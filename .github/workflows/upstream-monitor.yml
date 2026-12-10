@@ -1,0 +1,99 @@
+name: Upstream Monitor
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/upstream-monitor.yml'
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      import_upstream:
+        description: Import the original repository history (one-time)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: upstream-monitor
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: Raccoon-Office/Box-Agent
+  UPSTREAM_BRANCH: main
+  UPSTREAM_BASE_SHA: 398ae5552eb6e8eb963ccaca01fcffeb83941ca8
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  import:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.import_upstream)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Import upstream history
+        shell: bash
+        run: |
+          gh auth setup-git
+          git clone --single-branch --branch main "https://github.com/$GH_REPO.git" target
+          cd target
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          if git merge-base --is-ancestor "$UPSTREAM_BASE_SHA" HEAD; then
+            echo "Upstream history already imported."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --allow-unrelated-histories --no-commit -s ours "$UPSTREAM_BASE_SHA"
+          git read-tree --reset -u "$UPSTREAM_BASE_SHA"
+          git checkout HEAD -- .github/workflows/upstream-monitor.yml
+          git commit -m "Import upstream Box-Agent source and original commit history"
+          git diff --exit-code "$UPSTREAM_BASE_SHA" HEAD -- . ':!.github/workflows/upstream-monitor.yml'
+          git push origin HEAD:main
+
+  monitor:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.import_upstream)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check upstream updates
+        shell: bash
+        run: |
+          git clone --filter=blob:none --no-checkout --single-branch --branch "$UPSTREAM_BRANCH" "https://github.com/$UPSTREAM_REPO.git" upstream
+          cd upstream
+          NEW=$(git rev-parse "origin/$UPSTREAM_BRANCH")
+          LAST=$(gh api "repos/$GH_REPO/issues?state=all&labels=upstream-update&sort=created&direction=desc&per_page=100" --jq '[.[] | select(.pull_request == null and .user.login == "github-actions[bot]" and (.title | test("^Upstream update: [0-9a-f]{40}$")))] | .[0].title // ""')
+          OLD="${LAST##* }"
+          OLD="${OLD:-$UPSTREAM_BASE_SHA}"
+          if [ "$OLD" = "$NEW" ]; then
+            echo "No upstream changes."
+            exit 0
+          fi
+          git cat-file -e "$OLD^{commit}" || git fetch --no-tags origin "$OLD"
+          {
+            echo "## Upstream commits"
+            echo
+            echo "Branch: `$UPSTREAM_BRANCH`"
+            echo
+            echo "New commits: $(git rev-list --count "$OLD..$NEW")"
+            echo
+            git log -n 100 "$OLD..$NEW" --format="- [%h](https://github.com/$UPSTREAM_REPO/commit/%H) %s"
+            echo
+            echo "## Changed files"
+            echo '~~~'
+            git diff --stat=120,80,200 "$OLD" "$NEW"
+            echo '~~~'
+            echo
+            echo "## Full comparison"
+            echo "https://github.com/$UPSTREAM_REPO/compare/$OLD...$NEW"
+            echo
+            echo "Review and port applicable changes manually. No source files are automatically merged."
+          } > /tmp/upstream-update.md
+          gh label create upstream-update --color 1d76db --description "Changes in the upstream repository" --force
+          gh issue create --title "Upstream update: $NEW" --body-file /tmp/upstream-update.md --label upstream-update
