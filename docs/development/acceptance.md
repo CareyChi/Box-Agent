@@ -400,3 +400,70 @@ Python 3.10.22 将该 binary 加入 PATH 并设置 `BOX_AGENT_TEST_REQUIRE_RG=1`
 进程验收包括 import/help、四个 Agent、默认 hybrid、settings/sessions、显式 config 的读写隔离、两轮无头 JSON 任务与 delete/purge 后相同 ID 的新历史。两次原生 loopback HTTP/SSE 请求的 body/headers 与固定身份断言通过，管理阶段零 provider 请求；清理后第二次请求和导出均没有旧历史。Office 默认模板、五份原身份/提示文件、五个 entry points 与版本 1.0.7 保持。
 
 证据为本批 `acceptance.json`、`all-package-files.json`、清单与 `case-private/result.json` 的独立安装回执。这里验证 Python wheel/sdist，不包含 native executable runtime 构建、真实 Office 账户/付费 API、Windows/macOS 原生终端、Office 宿主重启或物理 CUA。
+
+## 第四轮完整审查与精确 Head 验收
+
+本轮 Reviewed Head 为 [`5d260c9b9d453919ebd0e7fc88e55882aae5fc37`](https://github.com/CareyChi/Box-Agent/commit/5d260c9b9d453919ebd0e7fc88e55882aae5fc37)，本地等树提交为 `102e6bac1853b440d34df503ff3a377e3c5c4b8f`；base 仍为 `da029d484c86eb83d5af1f55f372170c4fb7df1c`。完整 tree 为 `a29a8f531ab2cfeb5fa964157cbee86d39ed9005`，产品 tree 为 `7ffa15a562b053d20b68ed7374ae84dd97e84c80`。
+
+第三修复先发布为 `6b4582c942a5068c98e5894447e813b44acba845`，随后异步发布交接产生同树空提交 `dd1ea05fca0903624942ae9168d6d64d6cc55cab`；两者完整 tree 都是 `e9135e0d27eb4917cc1610fabb4bbca6a73e2a31`，与本地 `2f5a42796c60f6239b085b0cf30a7dd77601fb9f` 相同。产品没有重复修改，历史没有强推或覆盖。空提交不匹配 workflow 路径过滤，因此不能沿用父提交检查。随后新增的 [发布回执](../review/third-repair-publication.md) 形成 `5d260c9`，它自己的完整检查实际成功后才开始本轮审查。
+
+### 准确提交的远端完整门禁
+
+主会话独立核验 [运行 48514668050](https://github.com/CareyChi/Box-Agent/actions/runs/48514668050) 的五个 job 均为 success；兼容分区另读五份原始日志，核对 checkout、安装过程和最终结果。此处只记录 `5d260c9`，不借用 `6b4582c` 的辅助运行，也不改写旧第三报告 Head 的 CI3-01 失败。
+
+| Job | 本轮准确 Head 的实际结果 |
+| --- | --- |
+| `teamwork/local-ci`，`149041507069` | **15,963 native passed / 486 skipped / 0 failed，928.13 秒**；随后 **243 ACP passed / 0 failed，12.32 秒**；G1.1 锁定安装、G1.2 编译、G1.3 native/ACP 和 G1.4 wheel/sdist 均成功 |
+| Linux Python 3.10，`149041508035` | **1,021 passed / 0 failed / 0 skipped，250.73 秒** |
+| Linux Python 3.12，`149041507788` | **1,021 passed / 0 failed / 0 skipped，293.69 秒**；分发包构建成功 |
+| macOS Python 3.12，`149041508030` | **1,018 passed / 0 failed / 3 skipped，345.47 秒** |
+| Windows Python 3.12，`149041507887` | **990 passed / 0 failed / 31 skipped，244.87 秒** |
+
+macOS 三个拒绝 fixture 要求 REPL sandbox 不可用，该 runner 条件不符；Windows 跳过 28 个 POSIX PTY 和三个 shebang fixture。原生 486 个条件跳过保留于日志。Windows/macOS 的这些结果不能转换为已实际操作 Windows PTY 或物理桌面的结论。
+
+CI3-01 的修复在本 Head 得到实际验证：Linux 3.10、Linux 3.12 和 native 三个 job 均使用已校验的 rg 15.1.0，完整测试确实执行。结构化比较另确认两个 workflow 只替换三个安装 run；原 preflight/test 脚本、native/ACP、平台矩阵、真实搜索断言和构建步骤保持，不把这五个 job 称为额外运行了 main workflow。
+
+### 同产品树安装证据核对
+
+本轮没有重新构建、安装或重跑上述 16 个 installed-package 进程。兼容 reviewer 确认本 Head 与冻结安装源 `6dc95e1f29de48157ad7d58e3377fc9cea73455a` 的 `box_agent` tree，以及 pyproject、lock、README、MANIFEST 构建输入 blob 相同；再将本 Head 全部 **1,342 个产品文件**的路径、长度和 SHA-256 对照既有清单，全部匹配。
+
+既有 wheel/sdist 的实物 hash 重新计算后仍分别为 `485a1aa4dbcef3df5d44b9059501ee25e952c545b3df06764e72845cd41396a0` 和 `20c1a3d40587a8793761a2af54c114d868aa9e2c0c3d75b1eeed09b982241027`。canonical 清单仍为 `85fedb188a975da48ae3b35e86f81ad63d7334ca6a201dc4eaeaee8462b9c541`。上述新非 editable 安装、78 包依赖检查、16 进程、两次 loopback HTTP/SSE、管理零请求、版本 1.0.7 和五个 entry points 的原始回执可用于同产品树；本轮源码 probe 不冒充新的安装结果。
+
+### 完整覆盖与本轮独立执行
+
+三分区全部完成，覆盖 base→Head 的 **69 个唯一变化路径**，无缺项和重复分配：runtime 19、terminal 15、compatibility/delivery 35；分类为产品 23、测试 19、文档 19、README 两项、交付配置六项。范围与 Git diff 精确相同，最终分区报告和证据摘要见 [fourth-review.md](../review/fourth-review.md)。所有审查源码保持冻结、干净；本轮没有修复产品，也没有先修改 D4-01 涉及的 runtime.md。
+
+reviewer 使用既有 Python 3.12.16 环境和各自冻结 worktree，显式设置 PYTHONPATH，关闭 bytecode/cacheprovider，不同步或安装依赖。本轮实际源码测试如下，各集合可能重叠，不相加成全库结果。
+
+| 独立检查 | 实际结果 |
+| --- | --- |
+| Runtime、profile、会话与身份八模块 | **196 passed / 0 failed，15.23 秒** |
+| Native compaction/persistence 七模块 | **83 passed / 0 failed，5.03 秒** |
+| CLI 九模块 | **293 passed / 0 failed / 0 skipped，389.40 秒**，含 56 个真实 HTTP/PTY 用例 |
+| Auth、模型、MCP、扩展、扩展进程、身份与路径七模块 | **120 passed / 0 failed / 0 skipped，42.71 秒** |
+| Runtime 原触发和多策略组合 probe | **10 个进程 exit 0，21.819 秒**；实际摘要、fallback 和物理关闭重开保持当前策略 |
+| C4 disposer update/uninstall 的 PTY 故障及正常重启恢复 | **同两项 probe 扩充后 2 passed，18.09 秒**；早期同两项的 13.58 秒不另加计数 |
+| 插件缺少必需配置的初始化恢复边界 | **1 passed，11.92 秒**；离线 disable 后 resume 成功，不列额外 finding |
+
+运行时两组各有一条关闭 cacheprovider 后遗留 cache_dir 选项 warning；终端 26 条为一条该 warning 与 25 条 forkpty 弃用提示；兼容四条为一条该 warning 与三条 forkpty 提示。记录 probe 成功是指其预期断言成立；故障 probe 的 exit 0 不代表被测功能已正确。
+
+旧 R1–R3、RR1/RR2、T1–T4、TR2-01–TR2-06、T3-01–T3-03、C01–C09、C2-01/C2-02、C3-01/C3-02 的原触发均独立复验关闭。关闭范围以报告逐项证据为准：运行中 MCP 管理、插件 Hook 重载组合和旧目录清理失败仍分别正确，不能代替新入口的验收。
+
+### 当前结论及边界
+
+完整审查结论为 **REQUEST_CHANGES：三项 P2、一项 P3**。四项均保留到报告发布后的统一修复阶段。
+
+| ID | 级别 | 真实失败或文档偏差 |
+| --- | --- | --- |
+| R4-01 | P2 | 初次 eager MCP 只注册活动工具，未同步 profile 基表；实际首轮调用成功后，切到另一个无工具限制的 Agent，v1 请求工具或 v2 搜索结果消失，服务端仍 connected |
+| T4-01 | P2 | Hook 命令成功同 ID 重开时，已确认接收的后续队列和待发附件消失；旧会话历史、策略和插件 Tool/Hook 仍正常 |
+| C4-01 | P2 | registry 已提交后 native disposer 抛错，session 留在 closing、writer 仍持有且缺少重开回执；当前终端后续两任务零 HTTP，正常退出再 resume 可恢复 |
+| D4-01 | P3 | 当前文档误称 ACP 默认严格恢复；真实普通 Python/ACP 装配为 False/True，源代码从 base 起已如此，不是新增原生运行时故障 |
+
+R4 实证使用真实 native managed loop、后台 loader、FastMCP stdio、工具和日志，adapter 只提供确定性模型调用；它不是新增完整 CLI PTY/HTTP 场景。T4 的三种 Hook 队列场景和 reload 附件场景均为真实 PTY；其他共用重开入口仅记录源码可达影响。C4 的普通 disposer 异常来自合法 fixture，原生 Host 未替换；明确再次 close 能完成原生 bookkeeping 且不重复 dispose，但 SessionLog 仍须由 host 正确释放。实际缺配置的 initializer 失败已有离线 disable/resume 恢复，不扩展成通用插件故障容错要求。
+
+本轮保留 probe 自身初次失败：MCP 探针起初选择了 BOX_AGENT_HOME 允许范围外的 workspace，原生配置按预期拒绝；附件 probe 的旧 12,000 预算无法容纳实际 12,918 历史，原生 hard-limit 按预期拒绝。只修正新 probe 的合法路径/20,000 预算后取证，原脚本与失败日志保留，冻结产品未变。合法 Office catalog probe 继续使用 level_1+level_5，不改写前轮审查原始记录。
+
+五个固定身份/提示文件、原生 LLM serializer 与请求协议、140 条 package/version 集合及既有日志前缀继续核对保持。离线 benchmark 仍是固定四任务合成口径，不推断真实缓存命中或费用。审查没有使用真实 Office 账户/远端刷新、付费 API、生产外部 MCP、物理 CUA、native executable runtime 或用户 Office 宿主重启。
+
+本轮完整报告先提交推送，再开始第四批修复；新的报告 Head 和后续修复 Head 都需各自真实门禁。当前没有第四批修复结果或最终批准结论，main 晋升继续等待最后完整报告 Head 的实际检查成功。
