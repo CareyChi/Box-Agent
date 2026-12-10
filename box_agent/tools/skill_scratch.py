@@ -429,7 +429,7 @@ def _restore_scratch_entry(isolated: Path, entry: Path) -> None:
 
 
 def cleanup_skill_scratch_dir(scratch: SkillScratchDirectory | SessionSkillScratch) -> list[str]:
-    """Detach disposable entries before deleting them, preserving their public paths for reuse."""
+    """Detach disposable entries and return the original paths of entries deleted by this call."""
     prepared = _prepared_scratch(scratch)
     return _CleanupLease().clean(prepared) if prepared is not None else []
 
@@ -478,7 +478,11 @@ def _clean_prepared_scratch(prepared: SkillScratchDirectory, lease: _CleanupLeas
             if quarantine is None:
                 quarantine = Path(tempfile.mkdtemp(prefix=".cleanup-", dir=scratch_dir))
             isolated = quarantine / entry.name
-            if not lease.detach(entry, isolated):
+            try:
+                detached = lease.detach(entry, isolated)
+            except FileNotFoundError:
+                continue
+            if not detached:
                 break
             try:
                 entry_mode = isolated.lstat().st_mode
@@ -486,7 +490,13 @@ def _clean_prepared_scratch(prepared: SkillScratchDirectory, lease: _CleanupLeas
                     shutil.rmtree(isolated)
                 else:
                     isolated.unlink()
-            except OSError:
+            except OSError as error:
+                if isinstance(error, FileNotFoundError):
+                    # 子文件缺失不代表整个条目已经删除。
+                    try:
+                        isolated.lstat()
+                    except FileNotFoundError:
+                        continue
                 if not lease.stopped:
                     # This entry was confirmed disposable. A later cleanup can retry it.
                     with suppress(FileExistsError):

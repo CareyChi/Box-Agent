@@ -3464,7 +3464,7 @@ async def _run_interactive_terminal(
                                         return 0
                                     try:
                                         await controller.during_run(next_input)
-                                    except (ValueError, RuntimeError) as exc:
+                                    except (ValueError, OSError, RuntimeError) as exc:
                                         print(f"Error: {exc}")
                                     input_task = None
                                     if agent_task not in done:
@@ -3488,7 +3488,7 @@ async def _run_interactive_terminal(
                             if submitted is not None:
                                 try:
                                     await controller.during_run(submitted)
-                                except (ValueError, RuntimeError) as exc:
+                                except (ValueError, OSError, RuntimeError) as exc:
                                     print(f"Error: {exc}")
                     if agent_task is not None and not agent_task.done():
                         if session.run_handle.is_active:

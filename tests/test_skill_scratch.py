@@ -148,6 +148,42 @@ def test_prepare_and_cleanup_skill_scratch_dir(tmp_path: Path) -> None:
     assert outside.read_text(encoding="utf-8") == "keep"
 
 
+@pytest.mark.parametrize("phase", ["move", "delete"])
+def test_cleanup_continues_when_first_entry_disappears(tmp_path, monkeypatch, phase):
+    scratch = prepare_skill_scratch_dir(tmp_path)
+    (scratch.path / "first").touch()
+    (scratch.path / "second").touch()
+    rename = Path.rename
+    unlink = Path.unlink
+    vanished = []
+
+    def remove_first(path):
+        if not vanished:
+            unlink(path)
+            vanished.append(path.name)
+
+    def move(path, target):
+        remove_first(path)
+        return rename(path, target)
+
+    def delete(path):
+        remove_first(path)
+        return unlink(path)
+
+    if phase == "move":
+        monkeypatch.setattr(Path, "rename", move)
+    else:
+        monkeypatch.setattr(Path, "unlink", delete)
+
+    removed = cleanup_skill_scratch_dir(scratch)
+
+    missing, = vanished
+    remaining = "second" if missing == "first" else "first"
+    assert removed == [str(scratch.path / remaining)]
+    assert not list(scratch.path.iterdir())
+    assert cleanup_skill_scratch_dir(scratch) == []
+
+
 @pytest.mark.parametrize("reuse_path", [False, True], ids=["available", "reused"])
 def test_scratch_retries_failed_deletion_without_nesting_quarantines(tmp_path, monkeypatch, reuse_path):
     scratch = prepare_skill_scratch_dir(tmp_path)
