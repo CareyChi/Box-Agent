@@ -1,0 +1,625 @@
+"""Persist oversized tool results and bound their model/host representations."""
+
+from __future__ import annotations
+
+import filecmp
+import hashlib
+import json
+import math
+import re
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Iterator, Mapping
+from uuid import uuid4
+
+from .schema import Message
+from .tools.base import Tool
+from .tools.output_capture import OUTPUT_REPLY_BYTES, bound_output_text
+
+
+DEFAULT_MAX_RESULT_SIZE_CHARS = 20_000
+DEFAULT_TOOL_RESULTS_BUDGET_CHARS = 50_000
+PREVIEW_SIZE_CHARS = 2_000
+CONTEXT_RESULT_LIMIT_RATIO = 0.25
+CONTEXT_AGGREGATE_BUDGET_RATIO = 0.50
+PERSISTED_OUTPUT_TAG = "<persisted-output>"
+PERSISTED_OUTPUT_CLOSING_TAG = "</persisted-output>"
+# Preserve valid read_file pages (up to 100k Unicode characters) and existing
+# semantic model projections. The final budget also accounts for JSON escaping.
+MAX_INLINE_OUTPUT_BYTES = 512 * 1024
+MAX_RAW_OUTPUT_BYTES = 64 * 1024
+MAX_TOOL_RESULT_BYTES = 1024 * 1024
+
+
+def _json_chunks(value: Any, *, ascii_only: bool = False) -> Iterator[str]:
+    """Encode JSON in bounded string chunks, rejecting cycles/invalid values.
+
+    JSONEncoder.iterencode still constructs one huge string for a huge leaf.
+    Escape string leaves in pieces instead, so persistence and size checks do
+    not allocate another copy of an unbounded tool payload.
+    """
+    parents: set[int] = set()
+
+    def encode(item: Any, depth: int) -> Iterator[str]:
+        if depth > 100:
+            raise ValueError("tool output nesting exceeds serialization limit")
+        if isinstance(item, str):
+            yield '"'
+            for offset in range(0, len(item), 8192):
+                yield json.dumps(item[offset:offset + 8192], ensure_ascii=ascii_only)[1:-1]
+            yield '"'
+        elif item is None or isinstance(item, (bool, int, float)):
+            yield json.dumps(item, allow_nan=False)
+        elif isinstance(item, (dict, list, tuple)):
+            identity = id(item)
+            if identity in parents:
+                raise ValueError("circular tool output")
+            parents.add(identity)
+            try:
+                mapping = isinstance(item, dict)
+                yield "{" if mapping else "["
+                for index, entry in enumerate(item.items() if mapping else item):
+                    if index:
+                        yield ","
+                    if mapping:
+                        key, child = entry
+                        if not isinstance(key, str):
+                            raise TypeError("tool output JSON keys must be strings")
+                        yield from encode(key, depth + 1)
+                        yield ":"
+                    else:
+                        child = entry
+                    yield from encode(child, depth + 1)
+                yield "}" if mapping else "]"
+            finally:
+                parents.remove(identity)
+        else:
+            raise TypeError("tool output is not JSON serializable")
+
+    yield from encode(value, 0)
+
+
+def _json_fits(value: Any, limit: int) -> bool:
+    try:
+        size = 0
+        for chunk in _json_chunks(value):
+            size += len(chunk.encode("utf-8"))
+            if size > limit:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResultDelivery:
+    content: str
+    error: str | None
+    raw_output: dict[str, Any] | None
+    model_content: str
+
+
+@dataclass(frozen=True, slots=True)
+class PersistedToolResult:
+    """Metadata needed to render a stable model-facing persisted preview."""
+
+    path: Path
+    original_size: int
+    is_json: bool
+    preview: str
+    has_more: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResultBudgetOutcome:
+    """Observable result of one aggregate fresh-result budget pass."""
+
+    fresh_count: int = 0
+    persisted_count: int = 0
+    original_chars: int = 0
+    remaining_chars: int = 0
+    edits: dict[int, dict[str, Any]] = field(default_factory=dict)
+
+
+def generate_preview(
+    content: str,
+    max_chars: int = PREVIEW_SIZE_CHARS,
+) -> tuple[str, bool]:
+    """Return a bounded head-and-tail preview of one persisted result."""
+
+    if len(content) <= max_chars:
+        return content, False
+    if max_chars <= 0:
+        return "", True
+
+    marker = "\n...[middle omitted from preview]...\n"
+    if max_chars <= len(marker) + 1:
+        head_chars = max_chars // 2
+        tail_chars = max_chars - head_chars
+        return content[:head_chars] + content[-tail_chars:], True
+
+    available = max_chars - len(marker)
+    head_chars = available // 2
+    tail_chars = available - head_chars
+    head = content[:head_chars]
+    tail = content[-tail_chars:]
+
+    last_newline = head.rfind("\n")
+    if last_newline > len(head) * 0.5:
+        head = head[:last_newline]
+    first_newline = tail.find("\n")
+    if 0 <= first_newline < len(tail) * 0.5:
+        tail = tail[first_newline + 1 :]
+    return f"{head}{marker}{tail}", True
+
+
+def build_persisted_output(
+    result: PersistedToolResult,
+    *,
+    preview_label: str | None = None,
+) -> str:
+    """Build the stable preview shown to the model for a persisted result."""
+
+    message = (
+        f"{PERSISTED_OUTPUT_TAG}\n"
+        f"Output too large ({_format_size(result.original_size)}). "
+        f"Full output saved to: {result.path}\n"
+    )
+    if result.preview:
+        label = preview_label or (
+            f"Preview (head + tail, up to {_format_size(PREVIEW_SIZE_CHARS)})"
+        )
+        message += f"\n{label}:\n{result.preview}"
+        message += "\n"
+    return message + PERSISTED_OUTPUT_CLOSING_TAG
+
+
+def _format_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{int(value)}B" if unit == "B" else f"{value:.1f}{unit}"
+        value /= 1024
+    return f"{size}B"
+
+
+def _content_text(content: str | list[dict[str, Any]]) -> tuple[str, bool] | None:
+    """Return serialized persistable content and whether it is JSON."""
+
+    if isinstance(content, str):
+        return content, False
+    if not isinstance(content, list):
+        return None
+    if any(
+        not isinstance(block, dict)
+        or block.get("type") != "text"
+        or not isinstance(block.get("text"), str)
+        for block in content
+    ):
+        return None
+    return json.dumps(content, ensure_ascii=False, indent=2), True
+
+
+def _content_size(content: str | list[dict[str, Any]]) -> int:
+    serialized = _content_text(content)
+    return len(serialized[0]) if serialized is not None else 0
+
+
+def is_persisted_output(content: str | list[dict[str, Any]]) -> bool:
+    """Recognize a storage receipt, including receipts from older logs."""
+    if not isinstance(content, str):
+        return False
+    prefix = PERSISTED_OUTPUT_TAG + "\nOutput too large ("
+    return (content.startswith((prefix, "Error: " + prefix))
+            and "\n" + PERSISTED_OUTPUT_CLOSING_TAG in content)
+
+
+def _content_is_empty(content: str | list[dict[str, Any]]) -> bool:
+    if isinstance(content, str):
+        return not content.strip()
+    if not content:
+        return True
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            return False
+        text = block.get("text")
+        if not isinstance(text, str) or text.strip():
+            return False
+    return True
+
+
+def _safe_path_segment(value: str, fallback: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
+    return safe[:180] or fallback
+
+
+def _save_result_text(path: Path, text: str) -> Path:
+    """Publish complete files without overwriting a previous use of the call ID."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_name(f"{path.stem}-{uuid4().hex}{path.suffix}")
+    digest = hashlib.sha256()
+    stream = pending.open("xb")
+    keep_pending = False
+    try:
+        with stream:
+            for offset in range(0, len(text), 8192):
+                chunk = text[offset:offset + 8192].encode("utf-8")
+                stream.write(chunk)
+                digest.update(chunk)
+        alternate = path.with_name(f"{path.stem}-{digest.hexdigest()[:12]}{path.suffix}")
+        for candidate in (path, alternate):
+            try:
+                candidate.hardlink_to(pending)
+                return candidate
+            except FileExistsError:
+                if filecmp.cmp(candidate, pending, shallow=False):
+                    return candidate
+            except OSError:
+                # Some filesystems have no hard links. The unique, complete
+                # file is already a usable receipt on those volumes.
+                break
+        keep_pending = True
+        return pending
+    finally:
+        if not keep_pending:
+            with suppress(OSError):
+                pending.unlink()
+
+
+class ToolResultStorage:
+    """Own oversized-result persistence and the first-send tool budget.
+
+    Model budgets keep their existing policy. prepare_delivery applies a final
+    shared output budget before model history, public events and trace commit.
+    """
+
+    def __init__(
+        self,
+        root_dir: str | Path,
+        *,
+        default_result_limit: int | None = None,
+        aggregate_budget: int | None = None,
+    ) -> None:
+        self.root_dir = Path(root_dir)
+        self._contextual_result_limit = default_result_limit is None
+        self._contextual_aggregate_budget = aggregate_budget is None
+        self.default_result_limit = (
+            DEFAULT_MAX_RESULT_SIZE_CHARS
+            if default_result_limit is None
+            else default_result_limit
+        )
+        self.aggregate_budget = (
+            DEFAULT_TOOL_RESULTS_BUDGET_CHARS
+            if aggregate_budget is None
+            else aggregate_budget
+        )
+        self._default_session_id = f"local-{uuid4().hex}"
+
+    def set_context_token_limit(self, token_limit: int) -> None:
+        """Scale default result budgets to the active model's safe input window."""
+
+        if token_limit <= 0:
+            raise ValueError("token_limit must be positive")
+        if self._contextual_result_limit:
+            self.default_result_limit = max(
+                DEFAULT_MAX_RESULT_SIZE_CHARS,
+                int(token_limit * CONTEXT_RESULT_LIMIT_RATIO),
+            )
+        if self._contextual_aggregate_budget:
+            self.aggregate_budget = max(
+                DEFAULT_TOOL_RESULTS_BUDGET_CHARS,
+                int(token_limit * CONTEXT_AGGREGATE_BUDGET_RATIO),
+            )
+
+    def initialize_history(self, messages: list[Message]) -> None:
+        """Compatibility hook for store plugins. Freshness follows the message order."""
+
+    def save_full_result(self, text: str, tool_call_id: str, *, session_id: str, label: str) -> Path | None:
+        """Save a complete result whose model copy omits parts, for on-demand reads."""
+        session = _safe_path_segment(session_id or self._default_session_id, "local")
+        identifier = _safe_path_segment(f"{tool_call_id}-{label}", "tool-result")
+        try:
+            return _save_result_text(self.root_dir / session / "tool-results" / f"{identifier}.json", text)
+        except OSError:
+            return None
+
+    def prepare_delivery(
+        self,
+        *,
+        tool_call_id: str,
+        session_id: str,
+        content: str,
+        error: str | None,
+        raw_output: dict[str, Any] | None,
+        model_content: str,
+        original_model_content: str,
+        event_metadata: dict[str, Any],
+        raw_output_preview: dict[str, Any] | None = None,
+        raw_output_notice_in_model: bool = True,
+    ) -> ToolResultDelivery:
+        """Bound all tool results without changing execution/commit semantics."""
+        directory = (
+            self.root_dir / _safe_path_segment(session_id or self._default_session_id, "local")
+            / "tool-results"
+        )
+        label = _safe_path_segment(tool_call_id, "result")
+        # Reuse an existing model-side file instead of persisting stdout twice.
+        if (
+            content == original_model_content
+            and model_content.startswith(PERSISTED_OUTPUT_TAG)
+            and not _json_fits(content, MAX_INLINE_OUTPUT_BYTES)
+        ):
+            content = model_content
+        elif (
+            error and original_model_content == f"Error: {error}"
+            and model_content.startswith(PERSISTED_OUTPUT_TAG)
+            and not _json_fits(error, MAX_INLINE_OUTPUT_BYTES)
+        ):
+            if content == error:
+                content = model_content
+            error = model_content
+        original_content = content
+        content = bound_output_text(content, directory, label, inline_limit=MAX_INLINE_OUTPUT_BYTES)
+        if error == original_content:
+            error = content
+        elif error is not None:
+            error = bound_output_text(error, directory, label + "-error", inline_limit=MAX_INLINE_OUTPUT_BYTES)
+        model_content = (
+            content if model_content == original_content else
+            bound_output_text(model_content, directory, label + "-model", inline_limit=MAX_INLINE_OUTPUT_BYTES)
+        )
+        if raw_output is not None and not _json_fits(raw_output, MAX_RAW_OUTPUT_BYTES):
+            raw_output, notice = self._externalize_raw_output(raw_output, directory, label, raw_output_preview)
+            content += "\n\n" + notice
+            if raw_output_notice_in_model:
+                model_content += "\n\n" + notice
+            if error is not None:
+                error += "\n\n" + notice
+
+        fields = {**event_metadata, "content": content, "error": error, "raw_output": raw_output}
+        if not _json_fits(fields, MAX_TOOL_RESULT_BYTES):
+            # Aggregate/escaping fallback. It uses the same full-file + preview
+            # representation, rather than rejecting the completed invocation.
+            previous_content = content
+            content = bound_output_text(content, directory, label + "-event", inline_limit=OUTPUT_REPLY_BYTES)
+            if error == previous_content:
+                error = content
+            elif error is not None:
+                error = bound_output_text(error, directory, label + "-event-error", inline_limit=OUTPUT_REPLY_BYTES)
+        return ToolResultDelivery(content, error, raw_output, model_content)
+
+    def _externalize_raw_output(
+        self, raw_output: dict[str, Any], directory: Path, label: str,
+        tool_preview: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        path: Path | None = None
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            candidate = directory / f"{label}-raw-{uuid4().hex[:12]}.json"
+            with candidate.open("x", encoding="utf-8", newline="\n") as stream:
+                path = candidate
+                # ASCII escapes preserve even malformed Unicode in a valid JSON
+                # file, without permitting it in the UTF-8 public event itself.
+                for chunk in _json_chunks(raw_output, ascii_only=True):
+                    stream.write(chunk)
+            reference = {"path": str(path), "format": "json", "file_complete": True, "output_truncated": True}
+            notice = (
+                f"Structured output externalized. Full JSON saved to: {path}\n"
+                "Inline metadata is incomplete. Inspect selected fields or bounded ranges; do not print the whole file."
+            )
+        except Exception as exc:
+            reference = {"format": "json", "file_complete": False, "output_truncated": True, "error": type(exc).__name__}
+            if path is not None:
+                reference["partial_path"] = str(path)
+            notice = (
+                f"Full structured output unavailable ({type(exc).__name__}); "
+                "only bounded metadata is retained. Omitted fields cannot be recovered."
+            )
+        projected: dict[str, Any] = {"_persisted_output": reference}
+        # The capability owns business-field semantics. The common boundary only
+        # validates its preview; it never recursively rewrites arbitrary data.
+        if tool_preview is not None:
+            projected.update({key: value for key, value in tool_preview.items() if key != "_persisted_output"})
+            if _json_fits(projected, MAX_RAW_OUTPUT_BYTES):
+                return projected, notice
+            projected = {"_persisted_output": reference}
+        # Unknown result shapes get a file receipt and only verbatim small
+        # fields. No inferred schema or string/list-to-object substitutions.
+        for containers in (False, True):
+            for key, value in raw_output.items():
+                if isinstance(value, (dict, list, tuple)) != containers:
+                    continue
+                if not isinstance(key, str) or key == "_persisted_output" or len(key) > 256 or not _json_fits(key, 2048):
+                    continue
+                if len(projected) >= 65:
+                    break
+                if _json_fits(value, 4096):
+                    projected[key] = value
+                if not _json_fits(projected, MAX_RAW_OUTPUT_BYTES):
+                    del projected[key]
+                    break
+        return projected, notice
+
+    def process_message(
+        self,
+        message: Message,
+        *,
+        tool: Tool | None,
+        session_id: str = "",
+        persistence_content: str | list[dict[str, Any]] | None = None,
+        content_already_processed: bool = False,
+    ) -> Message:
+        """Apply empty-result and immediate per-tool persistence policy.
+
+        ``persistence_content`` lets a tool keep a bounded host-facing result
+        while handing the complete text to this single persistence owner. It
+        is never used as a second model-facing representation.
+
+        ``content_already_processed`` freezes a semantic ``model_context``
+        projection so neither the immediate limit nor the later fresh-result
+        budget replaces it again.
+        """
+
+        if message.role != "tool" or not message.tool_call_id:
+            return message
+        model_content = message.content
+        if _content_is_empty(model_content):
+            display_name = message.name or (tool.name if tool is not None else "Tool")
+            if display_name.casefold() == "bash":
+                display_name = "Bash"
+            return message.model_copy(
+                update={"content": f"({display_name} completed with no output)"}
+            )
+
+        if persistence_content is not None:
+            persisted = self._persist_content(
+                persistence_content,
+                message.tool_call_id,
+                session_id=session_id,
+                model_content=model_content,
+            )
+            if persisted is None:
+                return message.model_copy(update={"tool_result_budget_exempt": True})
+            replacement = build_persisted_output(
+                persisted, preview_label="Tool-bounded output" if _content_text(model_content) is not None else None,
+            )
+            return message.model_copy(update={"content": replacement, "tool_result_budget_exempt": True})
+
+        if content_already_processed:
+            return message.model_copy(update={"tool_result_budget_exempt": True})
+
+        declared_limit = getattr(tool, "max_result_size_chars", None)
+        if isinstance(declared_limit, (int, float)) and math.isinf(declared_limit):
+            return message
+        threshold = self.default_result_limit
+        if isinstance(declared_limit, (int, float)):
+            threshold = min(int(declared_limit), threshold)
+        if _content_size(model_content) <= threshold:
+            return message
+
+        persisted = self._persist_content(
+            model_content,
+            message.tool_call_id,
+            session_id=session_id,
+        )
+        if persisted is None:
+            return message
+        replacement = build_persisted_output(persisted)
+        return message.model_copy(update={"content": replacement, "tool_result_budget_exempt": True})
+
+    def enforce_fresh_budget(
+        self,
+        messages: list[Message],
+        *,
+        tools: Mapping[str, Tool],
+        session_id: str = "",
+    ) -> ToolResultBudgetOutcome:
+        """Persist largest fresh results until their aggregate fits the budget."""
+
+        candidates: list[tuple[int, int, Message]] = []
+        # User/host injections can follow a tool batch before it is first sent.
+        # Only a model response closes that batch; a local reply has not sent it.
+        last_assistant = next(
+            (i for i in range(len(messages) - 1, -1, -1) if messages[i].is_model_response), -1,
+        )
+        for index in range(last_assistant + 1, len(messages)):
+            message = messages[index]
+            if (message.role != "tool" or not message.tool_call_id
+                    or message.tool_result_budget_exempt or message._tool_result_submitted):
+                continue
+            # Older logs also carry self-describing receipts.
+            if is_persisted_output(message.content):
+                continue
+            size = _content_size(message.content)
+            if size > 0:
+                candidates.append((size, index, message))
+
+        original_chars = sum(size for size, _, _ in candidates)
+        remaining_chars = original_chars
+        edits: dict[int, dict[str, Any]] = {}
+        for size, index, message in sorted(candidates, key=lambda item: -item[0]):
+            if remaining_chars <= self.aggregate_budget:
+                break
+            required_reduction = remaining_chars - self.aggregate_budget
+            target_replacement_size = max(1, size - required_reduction)
+            persisted = self._persist_content(
+                message.content, message.tool_call_id or "tool-result", session_id=session_id,
+            )
+            if persisted is None:
+                continue
+            recovery = ""
+            if message.name == "read_file":
+                recovery = (
+                    "\nRe-read the original path from the matching read_file call with "
+                    "a smaller offset/limit to recover exact content."
+                )
+            elif message.name == "read_email":
+                recovery = (
+                    "\nThis email page is incomplete in this preview. Do not advance next_offset "
+                    "until the full page is recovered. Re-read the original email at the same "
+                    "offset with a smaller limit and expected_sha256 from the matching call/result, "
+                    "or read the complete persisted output."
+                )
+            replacement = build_persisted_output(persisted) + recovery
+            if len(replacement) > target_replacement_size:
+                preview_limit = max(
+                    1, len(persisted.preview) - (len(replacement) - target_replacement_size),
+                )
+                serialized = _content_text(message.content)
+                assert serialized is not None  # Persisted above.
+                preview, has_more = generate_preview(serialized[0], preview_limit)
+                replacement = build_persisted_output(
+                    replace(persisted, preview=preview, has_more=has_more),
+                    preview_label=f"Preview (head + tail, up to {_format_size(preview_limit)})",
+                ) + recovery
+            replacement_size = len(replacement)
+            if replacement_size >= size:
+                continue
+            messages[index] = message.model_copy(update={"content": replacement, "tool_result_budget_exempt": True})
+            remaining_chars += replacement_size - size
+            edits[index] = {
+                "reason": "tool_result_budget", "persistedPath": str(persisted.path),
+                "originalChars": size,
+            }
+
+        return ToolResultBudgetOutcome(
+            fresh_count=len(candidates),
+            persisted_count=len(edits),
+            original_chars=original_chars,
+            remaining_chars=remaining_chars,
+            edits=edits,
+        )
+
+    def _persist_content(
+        self,
+        content: str | list[dict[str, Any]],
+        tool_use_id: str,
+        *,
+        session_id: str,
+        model_content: str | list[dict[str, Any]] | None = None,
+    ) -> PersistedToolResult | None:
+        serialized = _content_text(content)
+        if serialized is None:
+            return None
+        content_text, is_json = serialized
+        effective_session_id = session_id or self._default_session_id
+        session = _safe_path_segment(effective_session_id, "local")
+        identifier = _safe_path_segment(tool_use_id, "tool-result")
+        path = self.root_dir / session / "tool-results" / (
+            f"{identifier}.json" if is_json else f"{identifier}.txt"
+        )
+
+        try:
+            path = _save_result_text(path, content_text)
+        except OSError:
+            return None
+        projected = _content_text(model_content) if model_content is not None else None
+        if projected is None:
+            preview, has_more = generate_preview(content_text)
+        else:
+            preview, has_more = projected[0], False
+        return PersistedToolResult(
+            path=path, original_size=len(content_text), is_json=is_json,
+            preview=preview, has_more=has_more,
+        )

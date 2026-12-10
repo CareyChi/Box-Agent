@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "box_agent_version": "1.0.7",
+  "generated_at": "2026-12-08T16:01:25Z",
+  "skills": [
+    {
+      "name": "browser-use",
+      "path": "browser-use/SKILL.md"
+    },
+    {
+      "name": "computer-use",
+      "path": "computer-use/SKILL.md"
+    },
+    {
+      "name": "data-analysis-workflow",
+      "path": "data-analysis-workflow/SKILL.md"
+    },
+    {
+      "name": "data-dashboard",
+      "path": "data-dashboard/SKILL.md"
+    },
+    {
+      "name": "docx",
+      "path": "document-skills/docx/SKILL.md"
+    },
+    {
+      "name": "pdf",
+      "path": "document-skills/pdf/SKILL.md"
+    },
+    {
+      "name": "ppt-fast",
+      "path": "document-skills/pptx/SKILL.md"
+    },
+    {
+      "name": "xlsx",
+      "path": "document-skills/xlsx/SKILL.md"
+    },
+    {
+      "name": "html-templates",
+      "path": "html-templates/SKILL.md"
+    },
+    {
+      "name": "mcp-config",
+      "path": "mcp-config/SKILL.md"
+    },
+    {
+      "name": "memory-guide",
+      "path": "memory-guide/SKILL.md"
+    },
+    {
+      "name": "office-gui-basics",
+      "path": "office-gui-basics/SKILL.md"
+    },
+    {
+      "name": "pptx",
+      "path": "pptx/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-design-doctor",
+      "path": "presentation-design/skills/sn-ppt-design-doctor/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-design-entry",
+      "path": "presentation-design/skills/sn-ppt-design-entry/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-design-story",
+      "path": "presentation-design/skills/sn-ppt-design-story/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-design-tools",
+      "path": "presentation-design/skills/sn-ppt-design-tools/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-dsl",
+      "path": "presentation-design/skills/sn-ppt-dsl/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-dazzle",
+      "path": "presentation-suite/skills/sn-ppt-dazzle/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-doctor",
+      "path": "presentation-suite/skills/sn-ppt-doctor/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-entry",
+      "path": "presentation-suite/skills/sn-ppt-entry/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-standard",
+      "path": "presentation-suite/skills/sn-ppt-standard/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-story",
+      "path": "presentation-suite/skills/sn-ppt-story/SKILL.md"
+    },
+    {
+      "name": "sn-ppt-tools",
+      "path": "presentation-suite/skills/sn-ppt-tools/SKILL.md"
+    },
+    {
+      "name": "research-synthesis",
+      "path": "research-synthesis/SKILL.md"
+    },
+    {
+      "name": "roadmap",
+      "path": "roadmap/SKILL.md"
+    },
+    {
+      "name": "scheduled-task",
+      "path": "scheduled-task/SKILL.md"
+    }
+  ]
+}

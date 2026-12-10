@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}ACP 离线评测{% endblock %}</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  {% block head %}{% endblock %}
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+  <header><a href="/" class="brand">ACP 离线评测</a></header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

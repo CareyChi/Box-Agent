@@ -1,0 +1,18 @@
+recursive-include box_agent/skills *
+prune box_agent/skills/presentation-design/skills/sn-ppt-dsl/node_modules
+global-exclude *.pyc *.pyo
+global-exclude .DS_Store
+include box_agent/skills/README.md
+include box_agent/skills/THIRD_PARTY_NOTICES.md
+include box_agent/skills/agent_skills_spec.md
+
+recursive-include box_agent/config *
+recursive-include box_agent/_vendor/mac_cua *.py *.mjs *.md *.json
+recursive-include box_agent/mcp_servers/native *.swift
+include box_agent/config/config-example.yaml
+include box_agent/config/mcp-example.json
+include box_agent/config/system_prompt.md
+
+recursive-include box_agent/trace_viewer *
+recursive-exclude box_agent/trace_viewer *.pyc *.pyo
+prune box_agent/trace_viewer/__pycache__

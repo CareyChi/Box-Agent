@@ -1,0 +1,90 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv
+
+# graphify
+graphify-out
+
+# Understand Anything: share the refresh baseline and config; ignore local state
+.understand-anything/*
+!.understand-anything/
+!.understand-anything/.understandignore
+!.understand-anything/config.json
+!.understand-anything/knowledge-graph.json
+!.understand-anything/meta.json
+!.understand-anything/fingerprints.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Workspace
+workspace/
+/test_workspace/inputs/hermes_antilia_v2/
+/test_workspace/outputs/
+*.log
+
+# Local test, browser, and rendered-artifact output
+output/
+.playwright-cli/
+.playwright-mcp/
+.pytest_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Config (contains API keys)
+config.yaml
+mcp.json
+
+# test file
+demo.py
+hello.py
+test.txt
+hello_world.py
+demo_test.txt
+demo_commands.txt
+mcp.json.bak
+
+docs/assets/backup/
+docs/assets/preview.html
+
+.agent_memory.json
+.omx/
+
+box_agent/skills/raccoon-ppt-skill
+
+# Keep the bundled presentation exporter libraries in source/runtime archives.
+!box_agent/skills/presentation-suite/skills/sn-ppt-standard/scripts/export_pptx/lib/
+!box_agent/skills/presentation-suite/skills/sn-ppt-standard/scripts/export_pptx/lib/**
+
+# temp
+tmp/
