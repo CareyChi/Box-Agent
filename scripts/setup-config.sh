@@ -38,7 +38,7 @@ fi
 echo -e "${BLUE}[2/2]${NC} Downloading configuration files..."
 
 FILES_COPIED=0
-GITHUB_RAW_URL="https://raw.githubusercontent.com/Raccoon-Office/Box-Agent/main/box_agent/config"
+GITHUB_RAW_URL="https://raw.githubusercontent.com/CareyChi/Box-Agent/main/box_agent/config"
 
 # Download config-example.yaml as config.yaml
 if curl -fsSL "$GITHUB_RAW_URL/config-example.yaml" -o "$CONFIG_DIR/config.yaml" 2>/dev/null; then
@@ -82,7 +82,7 @@ echo ""
 echo -e "${YELLOW}Next Steps:${NC}"
 echo ""
 echo -e "${YELLOW}1. Install Box Agent:${NC}"
-echo -e "   ${GREEN}pipx install git+https://github.com/Raccoon-Office/Box-Agent.git${NC}"
+echo -e "   ${GREEN}uv tool install \"git+https://github.com/CareyChi/Box-Agent.git\" --force --refresh --with \"pydantic==2.12.3\" --no-managed-python --no-python-downloads${NC}"
 echo ""
 echo -e "${YELLOW}2. Configure your API Key:${NC}"
 echo -e "   Edit config.yaml and add your API Key:"

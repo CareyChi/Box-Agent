@@ -51,7 +51,7 @@ if (Test-Path $CONFIG_DIR) {
 Write-ColorOutput "[2/2] Downloading configuration files..." -Color "Blue"
 
 $FILES_COPIED = 0
-$GITHUB_RAW_URL = "https://raw.githubusercontent.com/Raccoon-Office/Box-Agent/main/box_agent/config"
+$GITHUB_RAW_URL = "https://raw.githubusercontent.com/CareyChi/Box-Agent/main/box_agent/config"
 
 # Download config-example.yaml as config.yaml
 try {
@@ -110,7 +110,7 @@ Write-Host ""
 Write-ColorOutput "Next Steps:" -Color "Yellow"
 Write-Host ""
 Write-ColorOutput "1. Install Box Agent:" -Color "Yellow"
-Write-ColorOutput "   pipx install git+https://github.com/Raccoon-Office/Box-Agent.git" -Color "Green"
+Write-ColorOutput "   uv tool install `"git+https://github.com/CareyChi/Box-Agent.git`" --force --refresh --with `"pydantic==2.12.3`" --no-managed-python --no-python-downloads" -Color "Green"
 Write-Host ""
 Write-ColorOutput "2. Configure your API Key:" -Color "Yellow"
 Write-Host "   Edit config.yaml and add your API Key:"
