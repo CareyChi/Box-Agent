@@ -1,6 +1,17 @@
 name: Code search platform compatibility
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'box_agent/tools/ripgrep_tool.py'
+      - 'tests/test_ripgrep_tool.py'
+      - 'box_agent/session_assembly.py'
+      - 'box_agent/tools/bash_tool.py'
+      - 'box_agent/config/code_prompt.md'
+      - 'tests/test_session_adapter_assembly.py'
+      - 'tests/test_bash_tool.py'
+      - '.github/workflows/code-search-platform.yml'
   pull_request:
     paths:
       - 'box_agent/tools/ripgrep_tool.py'

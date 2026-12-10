@@ -32,7 +32,6 @@ def bound_context_token_limit(llm: Any, token_limit: int | None) -> int:
 
 # Known vision model names matched as substrings (gateway prefixes and snapshots
 # are common). Catalog tags and explicit declarations always win.
-# Sources and update policy: docs/IMAGE_CONTEXT.md#image-input-capability
 _IMAGE_INPUT_MODELS = frozenset(
     {
         # OpenAI

@@ -8,11 +8,10 @@ CI infrastructure. It does not contain a deployment configuration for
 - `vote/` is the optional G2 vote review: parallel read-only hunters,
   independent verifier votes, and a deterministic tally. See
   `vote/README.md`.
-- `../docs/PR_REVIEW_STANDARD.md` and
-  `../docs/PR_REVIEW_STANDARD_CN.md` define the repository-specific review
-  standard.
+- [`dev-core.md` §1.8](../docs/dev-core.md) defines the repository-specific
+  review standard.
 
-Ordinary local commits use the [focused development checks](../CONTRIBUTING.md#development-process).
+Ordinary local commits use the focused development checks.
 Before PR merge, run full Preflight from the repository root for the current
 PR Head SHA:
 

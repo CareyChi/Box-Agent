@@ -63,6 +63,29 @@
 
 只改终端 CLI 的任务到“源码测试通过”与伪终端实测即可；涉及 ACP 或打包的任务由任务单写明需要到达的环节。
 
+### 1.8 审查标准
+
+审查子代理、评审投票工具（`general_review/vote/`）与提交前检查都按本节执行。
+
+1. **门禁顺序**：门禁（`bash general_review/ci/preflight.sh` 或 CI 对应作业）通过后才开始审查；门禁未通过时不启动审查，先修门禁。
+2. **证据**：每项改动给出与其影响相称的证据：最小验证命令与输出、§1.7 的验证状态链到达的环节；涉及对外契约的按 AGENTS.md「契约变更同步」逐项列出；涉及界面的附伪终端实测结果（[dev-ui.md](dev-ui.md) §1.3）。证据不足时不能给出通过结论。
+3. **严重级别**：
+
+| 级别 | 含义 |
+| --- | --- |
+| P0 | 数据或会话丢失、凭据泄露、安全边界失效、ACP stdout 混入非协议内容、启动或主流程崩溃 |
+| P1 | 功能错误、对外契约破坏、分层边界违规、取消或输入队列的归属错误 |
+| P2 | 边界条件与出错路径上的错误、平台相关的错误、可构造场景下的回归 |
+| P3 | 可维护性与风格建议 |
+
+   P0–P2 为“必须修复”，P3 为“建议修复”。每条问题给文件、行号、触发场景与修复建议；无法构造触发场景的不定级。改动之前就存在的问题标为“既有”，单独列出。
+4. **结论**：
+   - 通过：门禁通过、证据充分、没有已确认的 P0–P2，且审查过程完整（没有失败的审查者、没有合并冲突）。
+   - 要求修改：存在由本次改动引入或暴露的已确认 P0–P2。
+   - 仅评论：其余情况，包括审查不完整、证据不足、只有“既有”的 P0–P2 或无法定位的 P0–P2。
+5. **输出格式**：审查报告依次为“必须修复”（P0–P2）、“建议修复”（P3）、“既有问题”、“验证证据”、“结论”；每条问题按第 3 项给出位置、触发场景与修复建议。
+6. 审查只读，不顺手修改。一轮审查的全部问题先写入 `docs/review/<轮次>-review.md`，整体审查结束后再统一修复。
+
 ## 2. 内核与会话（K）
 
 范围：`kernel/`、`core.py`、`runtime.py`、`agent*.py`、`session_*.py`、`composition.py`、`events.py`、`schema/`、`loop_guards.py`、`hooks.py`、`artifacts.py`。
@@ -76,7 +99,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| L01 | 交互模式启动附件 | 修复 [bugs.md](bugs.md) B01：交互模式下 `--attach` 的文件作为首条消息的待发附件进入终端会话，与 `/attach` 行为一致 | 进程测试：`box-agent --attach FILE` 启动后首条消息携带该附件；`/files` 显示该附件 | 未开始 |
+| L01 | 交互模式启动附件 | 修复 [bugs.md](bugs.md) B01：交互模式下 `--attach` 的文件作为首条消息的待发附件进入终端会话，与 `/attach` 行为一致 | 进程测试：`box-agent --attach FILE` 启动后首条消息携带该附件；`/files` 显示该附件 | 进行中 |
 | L02 | 运行中引导文件缺失 | 修复 [bugs.md](bugs.md) B02：运行中引导文件缺失时不抛出到外层；运行状态、`/stop` 与后续输入的归属保持正确 | 单测：构造运行中引导文件缺失，界面不提前回到空闲，`/stop` 能取消该运行，下一条输入按队列送达 | 未开始 |
 
 ## 4. ACP（A）
@@ -149,10 +172,11 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| C01 | CI 触发条件 | `terminal-experience.yml` 的推送分支去掉已删除的 `feature/claw-experience`，路径过滤中的 `docs/review/**` 改为现行文档或删除 | actionlint 无错误；推送后 `main` 上该工作流按预期触发 | 未开始 |
-| C02 | 指向归档文档的链接 | `.github/ISSUE_TEMPLATE/config.yml` 与源码注释、测试中指向已归档文档的路径改为现行文档或删除 | 全仓检索不再有指向不存在文档的路径；相关测试通过 | 未开始 |
-| C03 | 平台工作流推送触发 | `code-search-platform.yml`、`ppt-platform.yml`、`ppt-design-windows.yml`、`windows-acp.yml` 增加推送 `main` 的触发，路径过滤与拉取请求一致（[decisions.md](decisions.md) D07） | actionlint 无错误；推送涉及路径的提交后对应工作流在 `main` 上运行 | 未开始 |
-| C04 | 删除代码图谱 | 删除 `.understand-anything/` 及其他文件中对它的引用（[decisions.md](decisions.md) D09） | 全仓检索无残留引用 | 未开始 |
+| C01 | CI 触发条件 | `terminal-experience.yml` 的推送分支去掉已删除的 `feature/claw-experience`，路径过滤中的 `docs/review/**` 改为现行文档或删除 | actionlint 无错误；推送后 `main` 上该工作流按预期触发 | 进行中 |
+| C02 | 指向归档文档的链接 | `.github/ISSUE_TEMPLATE/config.yml` 与源码注释、测试中指向已归档文档的路径改为现行文档或删除 | 全仓检索不再有指向不存在文档的路径；相关测试通过 | 进行中 |
+| C03 | 平台工作流推送触发 | `code-search-platform.yml`、`ppt-platform.yml`、`ppt-design-windows.yml`、`windows-acp.yml` 增加推送 `main` 的触发，路径过滤与拉取请求一致（[decisions.md](decisions.md) D07） | actionlint 无错误；推送涉及路径的提交后对应工作流在 `main` 上运行 | 进行中 |
+| C04 | 删除代码图谱 | 删除 `.understand-anything/` 及其他文件中对它的引用（[decisions.md](decisions.md) D09） | 全仓检索无残留引用 | 进行中 |
+| C05 | 其余过时引用 | `config-example.yaml` 注释、`general_review/` 的说明与评审提示词、PR 模板、`.dockerignore` 中指向已归档文档或代码图谱的引用改为现行文档或删除 | 全仓检索（排除 `obsolete/`）无残留；`lenses.json` 仍为合法 JSON | ✔ 完成 |
 
 ## 11. 上游移植（Y）
 

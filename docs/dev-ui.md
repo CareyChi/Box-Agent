@@ -42,10 +42,10 @@ box_agent/
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| X10 | 参考仓库登记 | 把 `CareyChi/claw-code`、`openai/codex`、MiniMax Code 放到 `reference/`（不入库），记录各自提交号与许可证，写入本列；claw-code 在 Windows x64 上构建可运行。已登记：claw-code `45e18d33`（2026-12-08，MIT，`reference/claw-code` 为本机仓库的目录联接）；终端程序为 `rust/crates/rusty-claude-cli`（可执行文件 `claw`），输入区基于 rustyline，样式基于 crossterm，斜杠命令补全为 rustyline 的列表补全而非自动弹出菜单，联想菜单（U02、U03）按 Claude Code 实现 | 三个仓库就位；claw-code 可启动到输入界面 | 进行中 |
-| X11 | 界面与交互差距清单 | 逐项对照 Claude Code（实际运行）、claw-code 与当前 Box-Agent：启动画面、输入框、斜杠命令与 `@` 联想菜单、按键、选择器、状态栏、消息与 Markdown 渲染、思考显示、工具调用与结果折叠、diff 显示、权限对话、计划与任务列表、压缩提示、错误、退出。每项给 Claude Code 的实际表现（截图）、claw-code 源码位置、Box-Agent 源码位置与差异描述 | 清单交主会话；主会话据此修订 ui.md 并拆出 U 任务 | 未开始 |
-| X12 | 功能差距清单 | 对照 Claude Code、claw-code 与 Codex：上下文压缩与自动压缩、模型切换、effort 切换、MCP、Computer Use、主 Agent 切换与自定义、无头参数、会话恢复与分叉、权限模式。每项给参考实现位置、Box-Agent 现状与差异 | 清单交主会话；主会话据此修订 ui.md、interfaces.md 并在 dev-core.md 拆出任务 | 未开始 |
-| X13 | token 效率做法 | 阅读 MiniMax Code，整理其减少 token 的做法（上下文裁剪、工具输出约束、缓存前缀稳定、压缩策略等），对照 Box-Agent 现状给出可移植项及预期收益的测量方法 | 清单附源码位置；主会话定取舍后在 dev-core.md 立任务 | 未开始 |
+| X10 | 参考仓库登记 | 把 `CareyChi/claw-code`、`openai/codex`、MiniMax Code 放到 `reference/`（不入库），记录各自提交号与许可证，写入本列；claw-code 在 Windows x64 上构建可运行。已登记：claw-code `45e18d33`（2026-12-08，MIT，`reference/claw-code` 为本机仓库的目录联接）；终端程序为 `rust/crates/rusty-claude-cli`（可执行文件 `claw`），输入区基于 rustyline，样式基于 crossterm，斜杠命令补全为 rustyline 的列表补全而非自动弹出菜单，联想菜单（U02、U03）按 Claude Code 实现；codex `3ce49efb`（2026-12-10，Apache-2.0，Rust 为主）；minimax-code `eccd4e06`（2026-12-10，MIT，TypeScript 为主）；claw-code 已在 Windows x64 构建（产物在 `.local/claw-target/release/claw.exe`，0.1.17），尚未实测进入交互界面 | 三个仓库就位；claw-code 可启动到输入界面 | 进行中 |
+| X11 | 界面与交互差距清单 | 逐项对照 Claude Code（实际运行）、claw-code 与当前 Box-Agent：启动画面、输入框、斜杠命令与 `@` 联想菜单、按键、选择器、状态栏、消息与 Markdown 渲染、思考显示、工具调用与结果折叠、diff 显示、权限对话、计划与任务列表、压缩提示、错误、退出。每项给 Claude Code 的实际表现（截图）、claw-code 源码位置、Box-Agent 源码位置与差异描述 | 清单交主会话；主会话据此修订 ui.md 并拆出 U 任务 | 进行中 |
+| X12 | 功能差距清单 | 对照 Claude Code、claw-code 与 Codex：上下文压缩与自动压缩、模型切换、effort 切换、MCP、Computer Use、主 Agent 切换与自定义、无头参数、会话恢复与分叉、权限模式。每项给参考实现位置、Box-Agent 现状与差异 | 清单交主会话；主会话据此修订 ui.md、interfaces.md 并在 dev-core.md 拆出任务 | 进行中 |
+| X13 | token 效率做法 | 阅读 MiniMax Code，整理其减少 token 的做法（上下文裁剪、工具输出约束、缓存前缀稳定、压缩策略等），对照 Box-Agent 现状给出可移植项及预期收益的测量方法 | 清单附源码位置；主会话定取舍后在 dev-core.md 立任务 | 进行中 |
 
 ## 3. 终端界面（U）
 

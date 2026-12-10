@@ -2,7 +2,7 @@ name: terminal-experience
 
 on:
   push:
-    branches: [main, feature/claw-experience]
+    branches: [main]
     paths:
       - 'box_agent/**'
       - 'tests/test_cli*.py'
@@ -16,7 +16,6 @@ on:
       - 'tests/test_user_paths.py'
       - 'pyproject.toml'
       - 'uv.lock'
-      - 'docs/review/**'
       - 'general_review/ci/**'
       - '.gitattributes'
       - '.github/workflows/terminal-experience.yml'
@@ -34,7 +33,6 @@ on:
       - 'tests/test_user_paths.py'
       - 'pyproject.toml'
       - 'uv.lock'
-      - 'docs/review/**'
       - 'general_review/ci/**'
       - '.gitattributes'
       - '.github/workflows/terminal-experience.yml'

@@ -752,7 +752,7 @@ def decide_verdict(
     *, preflight: str, tpr: str, outcomes: Sequence[Outcome], agent_failures: int,
     merge_conflicts: int = 0, proof: str = "sufficient", unverified: int = 0, target_unverified: bool = False,
 ) -> str:
-    """PR_REVIEW_STANDARD section 9, plus conditions that can never yield APPROVE.
+    """docs/dev-core.md §1.8 item 4, plus conditions that can never yield APPROVE.
 
     Failed agents, merge conflicts, an unverified Proof (``proof`` other than
     "sufficient", e.g. no proof lens at quick/standard depth), and a confirmed P0-P2

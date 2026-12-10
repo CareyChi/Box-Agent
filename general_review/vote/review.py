@@ -556,7 +556,7 @@ async def run_review(
         "skipped_reason": None,
     }
     if preflight != "success" and not local:
-        report["skipped_reason"] = "preflight is not success; G2 does not start (PR_REVIEW_STANDARD section 2)"
+        report["skipped_reason"] = "preflight is not success; G2 does not start (docs/dev-core.md §1.8 item 1)"
     elif round_number > MAX_ROUNDS:
         report["skipped_reason"] = (
             f"round {round_number} exceeds the {MAX_ROUNDS}-round cap; step back and reconsider the approach "

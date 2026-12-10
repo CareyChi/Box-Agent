@@ -1,6 +1,16 @@
 name: Windows PPT design package
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'box_agent/skills/presentation-design/**'
+      - 'scripts/build_runtime.py'
+      - 'scripts/build_win_runtime.py'
+      - 'scripts/verify_ppt_design_runtime.py'
+      - 'tests/test_build_win_runtime.py'
+      - 'tests/test_runtime_resource_layout.py'
+      - '.github/workflows/ppt-design-windows.yml'
   pull_request:
     paths:
       - 'box_agent/skills/presentation-design/**'

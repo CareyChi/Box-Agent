@@ -73,7 +73,7 @@ async def _check_gateway_retry(response: httpx.Response) -> None:
 _DEFAULT_MAX_TOKENS = 64000
 _EMPTY_ASSISTANT_CONTENT_PLACEHOLDER = "（该轮模型未返回可见回复。）"
 _DEEP_THINK_REASONING_EFFORT = "high"
-# Only opt documented model families into max; see docs/reasoning-configuration.md.
+# Only opt documented model families into max.
 _MAX_REASONING_EFFORT_MODELS = re.compile(
     r"(?:^|/)(?:"
     r"gpt-5\.6(?=$|[/:])|gpt-5\.6-(?:sol|terra|luna)|"

@@ -29,15 +29,6 @@ env/
 # graphify
 graphify-out
 
-# Understand Anything: share the refresh baseline and config; ignore local state
-.understand-anything/*
-!.understand-anything/
-!.understand-anything/.understandignore
-!.understand-anything/config.json
-!.understand-anything/knowledge-graph.json
-!.understand-anything/meta.json
-!.understand-anything/fingerprints.json
-
 # IDE
 .vscode/
 .idea/

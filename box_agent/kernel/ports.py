@@ -120,11 +120,10 @@ class SessionStorePort(Protocol):
     """Durable session operations already called by the kernel.
 
     The minimal contract is ``append`` / ``append_unlogged_messages`` /
-    ``replace_surface`` / ``flush`` (see docs/superpowers/specs/
-    2026-09-03-kernel-plugin-architecture-design.md §7). ``replay`` is an
+    ``replace_surface`` / ``flush``. ``replay`` is an
     *optional* native capability: the kernel feature-detects it and, when a
     third-party Store does not provide it, keeps the validated post-compaction
-    in-memory surface instead (docs/design/skill-engine.md §6). It is
+    in-memory surface instead. It is
     intentionally outside the required Protocol so custom Stores can omit it.
     The optional ``replace_surface_message(index, message, *, turn, step, edit)``
     capability appends one derived edit at a replay-visible message index.

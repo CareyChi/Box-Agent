@@ -6,7 +6,7 @@
     },
     "architecture": {
       "title": "Ownership and architecture boundaries",
-      "focus": "Shared behavior duplicated in CLI and ACP instead of the shared core, provider wire behavior leaking outside box_agent/llm/, tool semantics outside box_agent/tools/, imports that violate the layering checked by tests/test_architecture_boundaries.py, and PPT/document logic added to the core loop instead of Skills. Use docs/design/README.md to find the relevant design document."
+      "focus": "Shared behavior duplicated in CLI and ACP instead of the shared core, provider wire behavior leaking outside box_agent/llm/, tool semantics outside box_agent/tools/, imports that violate the layering checked by tests/test_architecture_boundaries.py, and PPT/document logic added to the core loop instead of Skills. Use docs/architecture.md to find the relevant design document."
     },
     "security": {
       "title": "Security, permissions and protocol safety",
@@ -18,7 +18,7 @@
     },
     "proof": {
       "title": "Proof coverage",
-      "focus": "Whether the tests and checks in the change actually exercise the changed behavior and its key failure paths, per the minimum-proof table in docs/PR_REVIEW_STANDARD_CN.md. Report missing coverage only where a concrete regression could slip through."
+      "focus": "Whether the tests and checks in the change actually exercise the changed behavior and its key failure paths, per the evidence rule in docs/dev-core.md §1.8 item 2. Report missing coverage only where a concrete regression could slip through."
     },
     "history": {
       "title": "History and target-branch consistency",

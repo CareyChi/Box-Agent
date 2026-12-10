@@ -9,7 +9,7 @@
   读取范围限制在仓库内，不写 memory，不启用 MCP、skills、bash 或网络工具。
 
 合并门禁、严重级别、输出格式和 Verdict 规则仍以
-[`docs/PR_REVIEW_STANDARD_CN.md`](../../docs/PR_REVIEW_STANDARD_CN.md) 为准。
+[`docs/dev-core.md`](../../docs/dev-core.md) §1.8 为准。
 
 ## 用法
 

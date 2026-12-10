@@ -1037,7 +1037,7 @@ async def test_compaction_without_native_replay_keeps_in_memory_surface(tmp_path
     """SessionStorePort compatibility: a third-party Store that only implements
     the minimal contract (no native ``replay``) must still compact. The kernel
     keeps the validated post-compaction in-memory surface instead of requiring
-    replay() (docs/design/skill-engine.md §6)."""
+    replay()."""
     root = tmp_path / "sessions"
     log = SessionLog.create(root, session_id="no-replay-store", cwd=tmp_path)
     store = _NoReplayStore(log)
