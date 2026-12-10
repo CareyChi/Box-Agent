@@ -99,8 +99,8 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| L01 | 交互模式启动附件 | 修复 [bugs.md](bugs.md) B01：交互模式下 `--attach` 的文件作为首条消息的待发附件进入终端会话，与 `/attach` 行为一致 | 进程测试：`box-agent --attach FILE` 启动后首条消息携带该附件；`/files` 显示该附件 | 进行中 |
-| L02 | 运行中引导文件缺失 | 修复 [bugs.md](bugs.md) B02：运行中引导文件缺失时不抛出到外层；运行状态、`/stop` 与后续输入的归属保持正确 | 单测：构造运行中引导文件缺失，界面不提前回到空闲，`/stop` 能取消该运行，下一条输入按队列送达 | 未开始 |
+| L01 | 交互模式启动附件 | 修复 [bugs.md](bugs.md) B01：交互模式下 `--attach` 的文件作为首条消息的待发附件进入终端会话，与 `/attach` 行为一致 | 进程测试：`box-agent --attach FILE` 启动后首条消息携带该附件；`/files` 显示该附件 | ✔ 完成 |
+| L02 | 运行中引导文件缺失 | 修复 [bugs.md](bugs.md) B02：运行中引导文件缺失时不抛出到外层；运行状态、`/stop` 与后续输入的归属保持正确 | 单测：构造运行中引导文件缺失，界面不提前回到空闲，`/stop` 能取消该运行，下一条输入按队列送达 | 进行中 |
 
 ## 4. ACP（A）
 
@@ -172,10 +172,10 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| C01 | CI 触发条件 | `terminal-experience.yml` 的推送分支去掉已删除的 `feature/claw-experience`，路径过滤中的 `docs/review/**` 改为现行文档或删除 | actionlint 无错误；推送后 `main` 上该工作流按预期触发 | 进行中 |
-| C02 | 指向归档文档的链接 | `.github/ISSUE_TEMPLATE/config.yml` 与源码注释、测试中指向已归档文档的路径改为现行文档或删除 | 全仓检索不再有指向不存在文档的路径；相关测试通过 | 进行中 |
-| C03 | 平台工作流推送触发 | `code-search-platform.yml`、`ppt-platform.yml`、`ppt-design-windows.yml`、`windows-acp.yml` 增加推送 `main` 的触发，路径过滤与拉取请求一致（[decisions.md](decisions.md) D07） | actionlint 无错误；推送涉及路径的提交后对应工作流在 `main` 上运行 | 进行中 |
-| C04 | 删除代码图谱 | 删除 `.understand-anything/` 及其他文件中对它的引用（[decisions.md](decisions.md) D09） | 全仓检索无残留引用 | 进行中 |
+| C01 | CI 触发条件 | `terminal-experience.yml` 的推送分支去掉已删除的 `feature/claw-experience`，路径过滤中的 `docs/review/**` 改为现行文档或删除 | actionlint 无错误；推送后 `main` 上该工作流按预期触发 | ✔ 完成 |
+| C02 | 指向归档文档的链接 | `.github/ISSUE_TEMPLATE/config.yml` 与源码注释、测试中指向已归档文档的路径改为现行文档或删除 | 全仓检索不再有指向不存在文档的路径；相关测试通过 | ✔ 完成 |
+| C03 | 平台工作流推送触发 | `code-search-platform.yml`、`ppt-platform.yml`、`ppt-design-windows.yml`、`windows-acp.yml` 增加推送 `main` 的触发，路径过滤与拉取请求一致（[decisions.md](decisions.md) D07） | actionlint 无错误；推送涉及路径的提交后对应工作流在 `main` 上运行 | ✔ 完成 |
+| C04 | 删除代码图谱 | 删除 `.understand-anything/` 及其他文件中对它的引用（[decisions.md](decisions.md) D09） | 全仓检索无残留引用 | ✔ 完成 |
 | C05 | 其余过时引用 | `config-example.yaml` 注释、`general_review/` 的说明与评审提示词、PR 模板、`.dockerignore` 中指向已归档文档或代码图谱的引用改为现行文档或删除 | 全仓检索（排除 `obsolete/`）无残留；`lenses.json` 仍为合法 JSON | ✔ 完成 |
 
 ## 11. 上游移植（Y）

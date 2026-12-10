@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2906,6 +2907,7 @@ async def run_agent(
                     select_skills=_select_cli_skills, filter_skills=_apply_skill_filter,
                     save_goal=_save_cli_goal, mcp_task=mcp_task,
                     sandbox_mode=sandbox_mode, pending_input=pending_input,
+                    attachments=attachments,
                 )
 
             # 9. Setup prompt_toolkit session
@@ -3309,6 +3311,7 @@ async def _run_interactive_terminal(
     session, *, workspace_dir: Path, config_path: Path, settings, session_id: str,
     trace_writer, session_start, select_skills, filter_skills, save_goal,
     mcp_task, sandbox_mode: bool, pending_input: "PendingTerminalState | None" = None,
+    attachments: tuple[str, ...] = (),
 ) -> int:
     from prompt_toolkit.patch_stdout import patch_stdout
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
@@ -3331,6 +3334,11 @@ async def _run_interactive_terminal(
 
     idle_input_task = None
     with patch_stdout(raw=True):
+        for path in attachments:
+            try:
+                await controller.dispatch(f"/attach {shlex.quote(path)}")
+            except (ValueError, KeyError, OSError, RuntimeError) as exc:
+                print(f"Error: {exc}")
         while True:
             try:
                 if controller.queued:
