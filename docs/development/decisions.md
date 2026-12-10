@@ -187,3 +187,11 @@ Skill 移除在既有跨进程锁中，将安装目录 rename 到同一文件系
 `SkillRuntime.allow_partial_restore=False` 表示严格恢复，`True` 表示允许部分恢复。直接构造器省略参数以及普通 Python host 的原生装配使用 `False`；原生 ACP assembler 从原版起就选择 `True`；增强终端扩展会话显式选择 `True`。历史修订沿用当前 runtime 的实际值，不能把构造默认推广到所有宿主，也不通过改动 ACP 实现来迎合此前错误描述。
 
 修正当前 [runtime.md](runtime.md) 中的宽泛说明，保留旧审查和修复报告的历史原文，并在 [fourth-review-fixes.md](../review/fourth-review-fixes.md) 解释校正。第四轮真实 `AgentSession.open` 探针已得到普通 Python/ACP 为 False/True、两者零 provider 请求；本项文档修复直接核对同一源码和已有证据，不重复运行测试。
+
+## D36 — 配置隔离测试局部禁用无关 npm 网络访问
+
+第四批 Windows CI 在配置隔离测试的真实 `doctor --json` 外层 25 秒预算失败。定向诊断证明原生可选 browser 检查中的真实 npx 可单独等待 30 秒，且包解析依赖 registry；该测试没有 browser 安装断言，因此只在其子进程 env 副本中设置标准 `NPM_CONFIG_OFFLINE=true`。保留原 25 秒、真实 doctor/npx、本地 API、全部配置隔离断言及共享 fixture，不修改生产行为、CI 全局环境或 browser 超时，也不通过跳过测试掩盖失败。
+
+真实离线候选在空 cache 和未改 PATH 下让两个原参数完成全部断言，延迟回环 registry GET 为零，本地 LLM 各收到一次正确模型请求；缺缓存按既有 warning 语义返回。这证明局部隔离有必要且可行，但 Windows 原日志没有内部调用栈，不能把 Linux 同形复现说成已确定当次 Windows 卡在 npm。原失败、诊断与修正后的实际验证分别记录在 [fourth-repair-ci.md](../review/fourth-repair-ci.md)。该事件是完整 CI 的验收补正，不是第五轮审查；后续新准确 Head 全门禁成功后才开始第五轮。
+
+实际修正后，父环境清除大小写两种 offline 设置，当前测试仍在两个 Python 版本通过；慢 registry 探针也不从外层设置 offline，共享 fixture env 前后保持原值。产品 tree 和构建输入没有改变，因此复用同产品的既有安装证明；新的测试改动由其直接验证与后续新 Head CI 负责，不为相同产品重复构建，也不把旧包描述成新测试快照。

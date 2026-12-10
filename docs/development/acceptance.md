@@ -504,3 +504,35 @@ D4-01 当前说明已更正：`allow_partial_restore=False` 为严格恢复，`T
 证据目录为 `package-repair-final-czor2pxr`，包含 acceptance.json/md、all-package-files.json、all-package-files-manifest.json、manifest-hash-details.json 与 case-private/result.json。主会话独立核对 source/build-input hashes、全文件清单与安装结果；文档核对清单两种摘要口径。AGENTS、pyproject、uv.lock、MANIFEST 本批未改，既有历史报告和原始 probes 保留。
 
 本次交付验证到 Python wheel/sdist 的构建、安装和本地原生进程。没有真实 Office 登录或远端刷新、付费 API、Windows/macOS 实机终端、物理 CUA、native executable runtime 构建或 Office 宿主重启证据。整批推送后的准确 Head 完整 native/ACP 门禁与平台矩阵尚待运行，成功后才开始第五轮完整只读审查；四项修复尚未被新一轮独立审查宣布关闭。
+
+## CI4-01：第四批首次门禁与测试环境补正
+
+第四批已发布为 [`42286536056b97351cbfeb923476ec9e3fdc06c1`](https://github.com/CareyChi/Box-Agent/commit/42286536056b97351cbfeb923476ec9e3fdc06c1)，本地对应 `1a9ae2eeada05530e03599c234d4b785e07d93ae`，完整 tree 为 `326822dc2e397da73d65868fae7554526f2bef8c`，产品 tree 为 `538286ae5dd7750863265a8ee699372f387cad86`。[运行 48525246970](https://github.com/CareyChi/Box-Agent/actions/runs/48525246970) attempt 1 的五个 job 已结束，整体 **failure**。
+
+| 准确 Head 的 job | 实际结果 |
+| --- | --- |
+| `teamwork/local-ci`，`149078152499` | **success**；15,999 native passed / 486 skipped / 0 failed，736.53 秒；243 ACP passed / 0 failed，8.48 秒；锁定安装、编译、完整测试和 wheel/sdist 构建均完成 |
+| Linux Python 3.10，`149078152588` | **success**；1,057 passed / 0 failed / 0 skipped，337.83 秒 |
+| Linux Python 3.12，`149078152703` | **success**；1,057 passed / 0 failed / 0 skipped，347.13 秒，分发包构建成功 |
+| macOS Python 3.12，`149078152428` | **success**；1,054 passed / 0 failed / 3 skipped，330.22 秒 |
+| Windows Python 3.12，`149078152465` | **failure**；1,011 passed / 1 failed / 45 skipped，326.38 秒 |
+
+唯一失败为配置隔离测试的 `[False]` 参数，在真实 `doctor --json` 的原 25 秒外层等待处收到 TimeoutExpired。原日志未提供 doctor 内部输出、堆栈、阶段耗时或 npm 记录，不能认定当次 Windows 一定卡在 browser/npm，也不能把其他四个 job 成功写成完整门禁通过。第五轮完整代码审查尚未开始；本项为单独 CI 验收事件，不修改前四轮报告或修复记录。
+
+完整只读诊断在 Linux 通过延迟回环 registry 复现同一失败机制：真实可选 browser 检查内部 npx 有 30 秒预算，外层只有 25 秒。另一次独立 doctor 验证允许内部完成，32.772 秒后 exit 0、API ok、browser warning；其诊断外层 40 秒没有写回产品或原测试。仅给测试 env 副本加 `NPM_CONFIG_OFFLINE=true` 后，原两参数在 8.523/8.755 秒完成全部断言，原 25 秒、真实 CLI/npx 和本地 LLM 保留，45 秒延迟 registry GET 均为零，本地 LLM 各一次正确模型请求。
+
+这些是原测试函数的过程探针，未执行 pytest 的其他 autouse fixtures，不计为新增 CI pytest pass。原共享 fixture 仍提供独立 home、配置和 HTTP；初始 npm cache 为空、PATH 未改，真实 npm 记录 ENOTCACHED 并按原 doctor warning 语义返回。局部清空 PATH 的早期候选未采用。源代码对照、原失败日志摘要和全部诊断证据见 [fourth-repair-ci.md](../review/fourth-repair-ci.md)。
+
+### 实际测试修正与直接验收
+
+作者提交 `b47faa9cd9ccbc7438e097357d1fac6af56a2d1e` 已集成为 `3924778bef40101b58fb9e4438ad338587330f1d`，完整 tree 为 `c43296fcaa20101a8961cbe0033ce03d9c3cc2df`。唯一测试文件两行新增、一行删除：在此测试自己的 env 副本加入 `NPM_CONFIG_OFFLINE=true`，内部 run 使用副本；原 25 秒、全部断言、共享 fixture、产品和 workflow 保持。
+
+原两个参数在 Python 3.12.16 为 **2 passed / 0 failed / 0 skipped，17.08 秒**，Python 3.10.22 为 **2 passed / 0 failed / 0 skipped，17.39 秒**。这是两个唯一用例跨解释器的四条执行记录，不累加为四个独立用例。随后实际修改后测试的两个慢 registry 场景分别 7.539/8.446 秒通过，GET 均为零、本地 LLM 各一次 `wizard-selection` 请求。
+
+验证父环境显式移除大小写两种 offline 变量，新过程探针也不从外层加入 offline。原 fixture env 在测试前后均无该键，PATH 未改、初始 cache 为空，真实 npm 仍执行 dry-run 并记录 ENOTCACHED；这次通过来自实际测试的局部副本。被执行文件 SHA-256 `a6959786dd3726961880debfa7fd448b52075a28b2ce157c9d801407af13350d` 与最终提交一致。完整命令、JUnit、协议观测和对象检查见 `ci-fourth-windows-repair/source-and-validation.json`、handoff.md 及 [fourth-repair-ci.md](../review/fourth-repair-ci.md)。
+
+### 相同产品安装证据复用
+
+主会话确认从 `c7c323f` 到 `3924778` 的 `box_agent`、pyproject、uv.lock、README 和 MANIFEST 无变化，产品 tree 仍为 `538286ae5dd7750863265a8ee699372f387cad86`。因此复用上述 `package-repair-final-czor2pxr` 的 1,342 文件字节一致、78 个依赖、16 个安装进程及原生任务回执；既有 wheel/sdist hash 和源快照保持原记录。
+
+本次未新构建、未安装、未重跑 16 个安装进程或此前 162 项整合，也不把旧 sdist 说成包含新测试/文档快照。原生身份/API/会话保持与同产品构建证据一致；真实账号、付费 API、物理桌面和用户宿主重启边界不变。本地补正未实测 Windows 新运行，准确新 Head 的完整 native/ACP 和平台矩阵尚待发布后执行，成功后才开始第五轮。

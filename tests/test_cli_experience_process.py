@@ -513,6 +513,7 @@ def test_real_purged_session_id_can_start_a_new_independent_history(terminal_pro
 @pytest.mark.parametrize("explicit", [False, True])
 def test_real_config_setup_and_doctor_keep_the_selected_file_isolated(terminal_process, explicit):
     case = terminal_process
+    environment = {**case["env"], "NPM_CONFIG_OFFLINE": "true"}
     default = case["home"] / "config" / "config.yaml"
     default.parent.mkdir(parents=True)
     binding = default.with_name("terminal-config.yaml")
@@ -524,7 +525,7 @@ def test_real_config_setup_and_doctor_keep_the_selected_file_isolated(terminal_p
 
     def run(*args, input=""):
         base = case["base"] if explicit else [sys.executable, "-m", "box_agent.cli", "--workspace", str(case["workspace"])]
-        return subprocess.run([*base, *args], cwd=case["cwd"], env=case["env"],
+        return subprocess.run([*base, *args], cwd=case["cwd"], env=environment,
                               input=input, capture_output=True, text=True, timeout=25)
 
     read = run("config", "--get", "model", "--json")

@@ -11,7 +11,7 @@
 | Office authentication, models and effort | Read-only shared Office view and native credential selections integrated | C02/C03/C2-01 independently closed, including legal catalog and native/shared credential routes |
 | MCP and computer-use integration | Initial eager sync and its no-task no-op share the existing native/profile contract | C01/C04 and R2 original triggers previously closed; new R4-01 fix has actual eager/deferred/restricted evidence |
 | Scoped Skills and plugin package lifecycle | Ordinary native cleanup errors finish close bookkeeping and preserve committed receipts | C4-01 repair passed source/native/PTY acceptance; fifth independent review pending |
-| Integrated acceptance and package verification | Fourth repair passed 162 Python 3.10 integrated checks, new build/install and 16 probes | New repair Head full preflight and matrix remain required; 5d260c9 success belongs to the preceding product tree |
+| Integrated acceptance and package verification | Fourth repair passed 162 Python 3.10 integrated checks, new build/install and 16 probes | Published 42286536 passed native/ACP/Linux/macOS but Windows doctor timed out; overall gate failed |
 | First implementation push | Published as `fbfaf46272a5631c31f3b7951eceec862bd8e720` | Complete |
 | First review report push | Published as `b459d4de64233df857a926fbb50535922d2cbf0f` | 16 confirmed issues; batch repairs started only after publication |
 | First repair push and subsequent review | Published as `3f121958a6feef09597637920cdc01a54f894700` | Second complete review finished after its exact-head gate succeeded |
@@ -21,7 +21,8 @@
 | Third repair batch | Source and CI frozen at `6dc95e1`; published at `6b4582c`, followed by same-tree `dd1ea05` and receipt `5d260c9` | Complete fourth review followed the receipt Head's successful exact-Head gate |
 | Report CI recovery | Fixed official rg helper delivered; isolated install, 108 search checks and 12 preflight contract checks passed | CI3-01 closed on 5d260c9: Linux 3.10/3.12 and native jobs installed verified rg and completed their tests |
 | Fourth complete review | All 69 original-base changed paths covered by three finished read-only partitions | Three P2 findings and one P3 finding published at `eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e` before repairs |
-| Fourth repair batch | Source frozen at `c7c323f`; terminal and extension repairs integrated; D4-01 documentation corrected | Python 3.10 compile/162 tests and new build/install/16 probes passed; new exact-Head CI and fifth review pending |
+| Fourth repair batch | Published at `42286536056b97351cbfeb923476ec9e3fdc06c1`; product tree still matches the independent package | First accurate-Head CI completed with one Windows test failure; fifth review has not started |
+| CI4-01 acceptance correction | One-test env fix integrated at `3924778`; same two cases pass on Python 3.12/3.10 with real npx | Product/build-input equality confirmed; existing install proof reused; new Head full gate required |
 | Final main promotion | Pending | Not started |
 
 ## Baseline verification
@@ -81,6 +82,8 @@ The [publication receipt](../review/third-repair-publication.md) was then publis
 The complete fourth report was published as [`eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e`](https://github.com/CareyChi/Box-Agent/commit/eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e), with parent `5d260c9b9d453919ebd0e7fc88e55882aae5fc37`, corresponding local commit `755bfd1292395eba8f9b1a154aa010271186427e` and full tree `fe282585330e6b73cb7d1bf98593dee520053b92`. The root session verified the remote ref before assigning the fourth repair batch. The report preserves its three P2 and one P3 findings; its publication does not make its parent Head's CI a check for new repairs.
 
 That report Head's own [run 48521703400](https://github.com/CareyChi/Box-Agent/actions/runs/48521703400) subsequently completed all five jobs successfully: native passed 15,963 with 486 skips in 810.13 seconds, followed by 243 ACP passes in 11.99 seconds. Its four terminal jobs also succeeded. This is the fourth report checkpoint with the preceding product tree, not the `c7c323f` repair source's future gate.
+
+The fourth repair batch was published as [`42286536056b97351cbfeb923476ec9e3fdc06c1`](https://github.com/CareyChi/Box-Agent/commit/42286536056b97351cbfeb923476ec9e3fdc06c1), with parent `eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e`, corresponding local commit `1a9ae2eeada05530e03599c234d4b785e07d93ae` and full tree `326822dc2e397da73d65868fae7554526f2bef8c`. The product tree is `538286ae5dd7750863265a8ee699372f387cad86`, equal to the frozen build/install source. Its own [run 48525246970](https://github.com/CareyChi/Box-Agent/actions/runs/48525246970) completed with an overall failure: native/ACP, Linux and macOS succeeded; one Windows configuration-isolation test timed out in doctor. This failed gate prevented the fifth complete review from starting.
 
 ## Final development acceptance
 
@@ -174,4 +177,14 @@ The unified source is frozen at `c7c323f78303d7da4b3f83602cc7ab174f135eaa`, full
 
 The wheel SHA-256 is `6005db7950c0b5b6c35ceb8265a7fa465ac4be87a80b0c2fbc6e44e5792a5084`; the sdist SHA-256 is `9b1a268401c6050a03afcd8062fceb3798653595eaefcf20304543e119723bff`. Fixed identities, five entry points, version 1.0.7, native request body/headers, Office defaults and fresh history after purge remain verified. [acceptance.md](acceptance.md) records artifact sizes and separate canonical/file manifest hashes. The installed probes do not repeat every new source PTY scenario.
 
-The complete batch is ready for publication. Its own accurate-Head full native/ACP preflight and terminal matrix must succeed before the fifth complete read-only review. No future CI outcome, independent finding closure or final main promotion is claimed; real Office accounts, paid API use, physical desktop operation and user-host restart remain unverified.
+The complete batch was published before the CI4-01 correction described below. Its first accurate-Head full native/ACP preflight succeeded, but the terminal matrix did not pass completely. The fifth complete read-only review and final main promotion remain pending; real Office accounts, paid API use, physical desktop operation and user-host restart remain unverified.
+
+## CI4-01: configuration-test npm isolation
+
+[fourth-repair-ci.md](../review/fourth-repair-ci.md) records the complete first gate: **15,999 native passed / 486 skipped / 0 failed in 736.53 seconds**, followed by **243 ACP passed in 8.48 seconds** and successful builds. Linux 3.10/3.12 each passed 1,057 cases, macOS passed 1,054 with three skips, and Windows passed 1,011 with 45 skips and one failure in 326.38 seconds. The single Windows failure was the original `test_real_config_setup_and_doctor_keep_the_selected_file_isolated[False]` doctor subprocess exceeding its unchanged 25-second outer timeout.
+
+Complete targeted read-only diagnosis reproduced the same timeout on Linux using a delayed loopback registry: optional native browser diagnostics can wait 30 seconds inside the 25-second wrapper. The original Windows log has no internal stack or phase timings, so the Windows incident is not definitively attributed to npm, DNS or runner resources. Both original parameter cases passed with local `NPM_CONFIG_OFFLINE=true`, real npx and the original assertions/time limit; the delayed registry saw zero GETs and the local model received one correct request each.
+
+Author commit `b47faa9cd9ccbc7438e097357d1fac6af56a2d1e` was integrated as `3924778bef40101b58fb9e4438ad338587330f1d`, full tree `c43296fcaa20101a8961cbe0033ce03d9c3cc2df`. The only test change copies its subprocess environment and sets `NPM_CONFIG_OFFLINE=true`; production doctor, both timeouts, the shared fixture, workflow and global npm configuration remain unchanged. The same two pytest cases passed on Python 3.12.16 in 17.08 seconds and Python 3.10.22 in 17.39 seconds. These are two unique cases, not four. Actual modified-test probes with delayed registry also passed in 7.539/8.446 seconds, with zero registry GETs, one correct local model request each and no offline key added to the original fixture env.
+
+Root verified the unchanged product tree `538286ae5dd7750863265a8ee699372f387cad86` and build inputs against the `c7c323f` package source. The existing 1,342-file/16-process installation evidence is reused; no new build, installation or 162-case run is claimed. This is a CI acceptance correction, not a fifth-round finding or review. Its new Head must pass the complete gate before the fifth review starts; the old Windows failure and its uncertain internal cause remain recorded.
