@@ -290,4 +290,44 @@ C2-01 的修复证明使用原生允许的 `level_1 + level_5` 声明，分别�
 
 随后在相同冻结源码、独立锁定验证环境执行前文 ACP 命令，追加 JUnit 输出至临时验收目录，得到 **243 passed / 0 failed / 0 skipped，12.53 秒**，命令 exit 0。这次 243 项来自本批实际运行，独立于首批相同数量的结果；两次本地集成期间源码和依赖环境保持固定。
 
-本批完整本地验收已通过，下一步提交推送整个修复检查点。远端完整 preflight 由该次推送触发；第三轮完整审查在确认新 Head 的真实成功门禁之后进行。物理桌面、真实 Office 账号/刷新、付费模型及已安装 Office 宿主重启仍未验证。
+本批完整本地验收通过后，整个修复检查点已提交推送。第三轮完整审查在确认该远端 Head 的真实完整门禁成功之后进行，准确结果见下节。物理桌面、真实 Office 账号/刷新、付费模型及已安装 Office 宿主重启仍未验证。
+
+## 第三轮完整审查的冻结对象与门禁
+
+第二批修复及其记录已发布为 [`c4c9d0e0eb7d4231d5496b97ed083faf41029718`](https://github.com/CareyChi/Box-Agent/commit/c4c9d0e0eb7d4231d5496b97ed083faf41029718)，对应本地 `81a6573d50ee64dadcceac8b4e9be1f59f6eacc4`，完整 tree `84deff51c4bba245e2354542bcb0367714fc2d7c`。其产品 tree `ab1731d777bffbb0ef76cbb9eb9fcc05aadd890f` 与冻结 `2f78449` 及前述独立安装来源相同。
+
+[运行 48504874980](https://github.com/CareyChi/Box-Agent/actions/runs/48504874980) 对应这个准确 Head。`teamwork/local-ci` job `149008100723` 执行原 `general_review/ci/preflight.sh`，G1.1 锁定依赖安装、G1.2 编译、G1.3 原生与独立 ACP 测试、G1.4 wheel/sdist 构建全部成功。主会话确认该门禁和四个终端 job 的实际结果后，才分派第三轮完整审查，没有把旧 SHA 的 success 复用为本轮结论。
+
+| Job | 实际结果 |
+| --- | --- |
+| `teamwork/local-ci` / `149008100723` | **15,939 passed / 486 skipped / 0 failed，868.32 秒**；独立 ACP **243 passed，12.19 秒**；安装、编译和 wheel/sdist 构建全部成功 |
+| Linux Python 3.10 / `149008100801` | **997 passed，213.08 秒** |
+| Linux Python 3.12 / `149008100894` | **997 passed，174.60 秒**；wheel/sdist 构建成功 |
+| macOS Python 3.12 / `149008100284` | **995 passed / 2 skipped，285.76 秒** |
+| Windows Python 3.12 / `149008100771` | **970 passed / 27 skipped，168.63 秒** |
+
+macOS 的两项跳过要求 REPL sandbox 不可用，但该 runner 的真实 sandbox 可用，因此拒绝场景不适用。Windows 的 27 项跳过是 24 项 POSIX PTY 和 3 项 shebang 可执行 fixture；不是 Windows 已执行这些交互验证。原生 486 项 skip 仍按实际结果保留。以上均来自真实 job，未伪造 status，也未在审查时重复运行整套 preflight。
+
+### 第三轮完整审查与独立复验
+
+三组完整审阅均已结束，范围为原版 `da029d4` 至准确 `c4c9d0e` 的完整差异，共 **64 个唯一分配路径**：运行时 19、终端 15、兼容/扩展/交付 30；实际 diff 为 23 产品、19 测试、16 文档、2 README 和 4 个配置/依赖文件。范围清单与 Git 差异集合完全相同，没有只读最新修复。
+
+| 本轮 reviewer 实际运行 | 结果 |
+| --- | --- |
+| 运行时、会话与身份八模块 | **196 passed，11.92 秒** |
+| 原生 compaction/commit/replay/plan/budget/retention 七模块 | **83 passed，5.05 秒** |
+| CLI 九模块，含全部 49 个 HTTP/PTY 进程用例 | **280 passed / 0 failed / 0 skipped，306.12 秒** |
+| 鉴权、模型、MCP、扩展、扩展进程、身份和路径七模块 | **109 passed / 0 failed / 0 skipped，24.08 秒** |
+| 新插件清理失败 PTY probe | **2 passed，9.10 秒**；这两项证明故障复现，不是业务验收通过 |
+
+测试均显式引用冻结审查树，依赖环境未同步改装。各集合可能重叠，不相加作为全库结果。原生完整 suite 和 ACP 的远端结果来自前表，本地 reviewer 没有重复运行整套 preflight、重新构建或安装 wheel。
+
+运行时 R1–R3、RR1–RR2，终端 TR2-01–TR2-06 与首轮 T1–T4，以及兼容 C01–C09、C2-01/C2-02 的原触发均独立复验关闭。当前策略多次切换→正常 summary→fallback→物理关闭重开的新组合也通过；固定 identity/system、原日志前缀和工具配对保持。合法 shared catalog probe 使用原生允许的 level_1+level_5，源文件/原 key/provider 不变。
+
+本轮仍确认 **5 项新的 P2，结论 REQUEST_CHANGES**：失败的 headless 启动持久化新 Agent、Hook 保存拒绝后仍生效、Hook reload 移除启用插件贡献、Skill 卸载保存失败损坏安装管理状态，以及插件提交后清理错误使 session 无法自动重开。它们与旧触发分别列出，完整最小位置、输入、状态与证据见 [third-review.md](../review/third-review.md)。不存在以原触发关闭代替新边界验收的结论。
+
+探针自身调整也按来源记录。运行时初次误将 v1 要求为 v2 catalog，又把正常 session/end-seed 追加误判为日志不应变化；纠正本轮断言后单独重跑，原失败日志保留。终端旧脚本对 requests[-1] 的残留输出不作为新请求证据，改以实际前后计数确认零请求。产品及旧审查文件均未为 probe 改动。YAML Hook 失败来自实际临时路径目录错误；两个扩展失败来自精确 write_json/rmtree 边界注入，没有声称制造真实磁盘故障或 Windows 文件锁。
+
+五个固定身份/提示文件对照通过。兼容审查重新确认 Reviewed Head 与 `2f78449` 的产品 tree 相同，并读取前述完整 1,342 文件、16 安装进程及产物 hash 回执；这属于独立核对已有安装证据，不是重新执行安装。离线成本 benchmark 再测与已记录口径一致，仍不代表真实账单或缓存命中率。
+
+完整报告先提交推送，随后才分派第三批修复；报告产生的新 Head 需运行自身门禁，最终 main 晋升仍待最后报告 Head 的真实检查成功。本轮使用离线模型、合成凭据、本地协议与 Linux PTY，没有真实 Office 登录/刷新、付费模型、实体桌面或 Office 宿主重启证据。

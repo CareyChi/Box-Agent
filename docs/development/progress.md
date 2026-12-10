@@ -4,19 +4,20 @@
 
 | Work | Development | Formal review |
 | --- | --- | --- |
-| Baselines, architecture and file ownership | Complete | Two complete rounds; current verdict REQUEST_CHANGES |
-| Terminal UI, commands and noninteractive output | TR2-01–TR2-06 repairs integrated; 280 terminal checks passed | Independent revalidation awaits the next complete review |
-| Agent profiles, settings and permissions | Current-policy restoration and prepared composite activation integrated | Original R2 closed; second-round clear/headless/activation repairs await independent revalidation |
-| Context controls and durable session operations | Required policies enter both compaction paths; soft trigger separated from hard budget | R1–R3 original triggers closed; RR1–RR2 repairs await independent revalidation |
-| Office authentication, models and effort | Read-only shared Office view and native credential selections integrated | C03 closed; C2-01 legal-catalog before/after proof recorded, independent revalidation pending |
+| Baselines, architecture and file ownership | Complete | Three complete rounds; current verdict REQUEST_CHANGES with five P2 findings |
+| Terminal UI, commands and noninteractive output | TR2-01–TR2-06 repairs integrated and independently verified | Original triggers closed; new startup/Hook findings T3-01–T3-03 |
+| Agent profiles, settings and permissions | Current-policy restoration and prepared composite activation integrated | Runtime and interactive original triggers closed; headless startup ordering is T3-01 |
+| Context controls and durable session operations | Required policies enter both compaction paths; soft trigger separated from hard budget | R1–R3 and RR1–RR2 independently closed; runtime partition approved with no new findings |
+| Office authentication, models and effort | Read-only shared Office view and native credential selections integrated | C02/C03/C2-01 independently closed, including legal catalog and native/shared credential routes |
 | MCP and computer-use integration | Host-policy and cross-process update repairs integrated | C01 and C04 closed after independent revalidation |
-| Scoped Skills and plugin package lifecycle | Registry-save failures preserve the active plugin session | R3 closed; C2-02 repair and process regression await independent revalidation |
-| Integrated acceptance and package verification | Second repair passed 997 Python 3.10 checks, 243 ACP checks, new build/install and 16 probes | First repair and second report heads passed exact-head CI; second-repair CI awaits publication |
+| Scoped Skills and plugin package lifecycle | Original plugin-save and Skill-rewind repairs independently verified | New Skill save-failure and post-commit plugin cleanup findings C3-01/C3-02 |
+| Integrated acceptance and package verification | Second repair passed 997 Python 3.10 checks, 243 ACP checks, new build/install and 16 probes | Exact second-repair Head passed full preflight and all four terminal matrix jobs |
 | First implementation push | Published as `fbfaf46272a5631c31f3b7951eceec862bd8e720` | Complete |
 | First review report push | Published as `b459d4de64233df857a926fbb50535922d2cbf0f` | 16 confirmed issues; batch repairs started only after publication |
 | First repair push and subsequent review | Published as `3f121958a6feef09597637920cdc01a54f894700` | Second complete review finished after its exact-head gate succeeded |
 | Second review report push | Published as `8e4992c99332a43e2d6a8f1c8758e345745598dd` before repairs | Ten confirmed P2 findings; its five CI jobs succeeded |
-| Second repair push and subsequent review | All ten repairs and local acceptance complete at frozen `2f78449`; ready for publication | Third complete review has not started |
+| Second repair push and subsequent review | Published as `c4c9d0e0eb7d4231d5496b97ed083faf41029718` | Third complete review finished after its exact-head gate succeeded |
+| Third review report push | Complete report assembled; ready for publication | Five confirmed P2 findings; no third-round repairs started |
 | Final main promotion | Pending | Not started |
 
 ## Baseline verification
@@ -65,6 +66,8 @@ The complete first repair batch and its record were published as [`3f121958a6fee
 
 The complete second report was published as [`8e4992c99332a43e2d6a8f1c8758e345745598dd`](https://github.com/CareyChi/Box-Agent/commit/8e4992c99332a43e2d6a8f1c8758e345745598dd), equivalent to local `47329b6b0262669437fdbbce71253402868083ca`, full tree `26a5a091a112fd624ee39edbe8c9633acbb4b156`. Second-round repairs started only after that publication. [Run 48500569700](https://github.com/CareyChi/Box-Agent/actions/runs/48500569700) passed its real full preflight and all four terminal matrix jobs; those results belong to the report's unchanged first-repair product tree.
 
+The complete second repair batch and its record were published as [`c4c9d0e0eb7d4231d5496b97ed083faf41029718`](https://github.com/CareyChi/Box-Agent/commit/c4c9d0e0eb7d4231d5496b97ed083faf41029718), equivalent to local `81a6573d50ee64dadcceac8b4e9be1f59f6eacc4`, full tree `84deff51c4bba245e2354542bcb0367714fc2d7c`. Product tree `ab1731d777bffbb0ef76cbb9eb9fcc05aadd890f` still matches the frozen `2f78449` build/install source. [Run 48504874980](https://github.com/CareyChi/Box-Agent/actions/runs/48504874980) completed the actual preflight and all four terminal matrix jobs successfully before the third complete review started.
+
 ## Final development acceptance
 
 The completed development snapshot is `0b63e2de7315b3d8af2ce13f9db768ff3a204ca0`, with `box_agent` tree `15d30670d32ae75008eb4182b9ba84f21ea526ad`. Subsequent acceptance-document commits do not alter this product tree.
@@ -99,4 +102,16 @@ All ten repairs are integrated into frozen source `2f78449b1136b3289c9ffebbfcc63
 
 The terminal's complete nine-module run passed 280 checks in 239.47 seconds, including 49 real HTTP/PTY cases. Runtime checks passed 128 focused cases, one added continuous-20-turn case and 276 related native contract cases. Model/authentication compatibility passed 164 cases; plugin/runtime checks passed 141. These overlapping sets remain separate from the frozen source's integrated acceptance.
 
-[second-review-fixes.md](../review/second-review-fixes.md) records the ten implemented repairs, the legal Office catalog before/after comparison, and the precise plugin history/disposal proof. The original reports remain unchanged. Python 3.10 compilation and the complete terminal/service/native compatibility selection passed **997 tests in 306.27 seconds**, with no failures or skips. The separate offline ACP harness passed **243 tests in 12.53 seconds**, also with no failures or skips. A new Git-archive wheel/sdist build, fresh non-editable installation and all 16 repository-external probes passed; all 1,342 package files and path sets match the Git source, snapshot, both archives and installation. The complete repair batch is ready for publication, followed by the new Head's real preflight and the third complete review. No independent closure verdict or final main promotion is claimed yet.
+[second-review-fixes.md](../review/second-review-fixes.md) records the ten implemented repairs, the legal Office catalog before/after comparison, and the precise plugin history/disposal proof. The original reports remain unchanged. Python 3.10 compilation and the complete terminal/service/native compatibility selection passed **997 tests in 306.27 seconds**, with no failures or skips. The separate offline ACP harness passed **243 tests in 12.53 seconds**, also with no failures or skips. A new Git-archive wheel/sdist build, fresh non-editable installation and all 16 repository-external probes passed; all 1,342 package files and path sets match the Git source, snapshot, both archives and installation.
+
+The published repair Head `c4c9d0e` passed the real unchanged four-stage preflight: **15,939 native tests passed, 486 skipped, 0 failed in 868.32 seconds**, then **243 ACP tests passed in 12.19 seconds**, with locked installation, compilation and wheel/sdist builds successful. Linux 3.10/3.12 each passed 997 terminal tests; macOS passed 995 with 2 inapplicable unavailable-sandbox cases skipped; Windows passed 970 with 24 POSIX PTY and 3 shebang fixture skips. These are exact-head remote results, separate from local installation and reviewer probes.
+
+## Third complete review
+
+[third-review.md](../review/third-review.md) consolidates all three finished read-only partitions across the full original-base diff: **64 unique paths**, assigned as 19 runtime, 15 terminal and 30 compatibility/delivery paths. The verdict is **REQUEST_CHANGES: five new P2 findings**. Runtime has no new findings; terminal reports T3-01–T3-03, and extensions reports C3-01/C3-02. No product repair was performed during the review.
+
+The previous findings' original triggers are independently closed. The new failures involve headless startup committing an Agent before rejecting its model selection, a failed Hook save still changing live behavior, configured-Hook reload removing enabled plugin Hooks, Skill uninstall removing its copy before a failed registry save, and plugin cleanup errors losing the reopen receipt after a successful commit. In particular, C2-02's failed-save path remains fixed; C3-02 occurs after registry commit and disposal and requires different handling.
+
+Reviewer executions passed 196 runtime/identity cases, 83 native compaction/persistence cases, 280 CLI cases including 49 process tests, and 109 compatibility cases. Seven independent/replayed terminal probes and the runtime/extension probes established the closures and the five new findings. Two additional PTY cases deliberately assert the plugin cleanup failure; their passing probe status is not a product acceptance result. The runtime report also retains two initial probe-assertion mistakes and their corrected reruns, without changing the frozen product or overwriting original logs.
+
+All review source trees remained clean and fixed. The complete report is ready to publish before any third repair batch begins. Final main promotion remains pending and requires the last report Head's actual successful checks.
