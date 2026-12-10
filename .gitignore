@@ -88,3 +88,15 @@ box_agent/skills/raccoon-ppt-skill
 
 # temp
 tmp/
+
+# 本机开发规则、过程记录与工具状态
+/AGENTS.md
+/AGENTS.local.md
+/CLAUDE.md
+/reference/
+/.claude/
+/.local/
+/docs/workflow.md
+/docs/quota.md
+/docs/trae.md
+/docs/directives.md

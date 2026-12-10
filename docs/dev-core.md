@@ -1,0 +1,165 @@
+# 核心开发文档
+
+本文件规定核心部分（内核、会话、终端宿主服务、ACP、模型、工具、Skill 与插件、记忆、构建与 CI、上游移植）的实现规则与任务。分层见 [architecture.md](architecture.md)，对外契约见 [interfaces.md](interfaces.md)，终端界面任务见 [dev-ui.md](dev-ui.md)。
+
+任务编号前缀：K 内核与会话，L 终端宿主服务与 CLI 接线，A ACP，M 模型服务商，T 工具、沙箱与 MCP，P Skill 与插件，E 记忆，C 构建与 CI，Y 上游移植，X 调研与整理。
+
+## 1. 实现规则
+
+### 1.1 通用
+
+- 模块归属与依赖方向按 [architecture.md](architecture.md) §3；不新增顶层包，不反向依赖。
+- 外部输入（ACP 帧、模型响应、MCP 返回、配置与会话文件、插件清单、用户输入）一律当作不可信：解析失败返回明确错误，不静默忽略。
+- 不吞错、不用默认值伪造成功。已规定的降级只有文档写明的几处（如 ACP 宿主不支持记忆提案时按全部跳过）。
+- 全部模型与工具调用为异步；阻塞调用（文件批量读写、子进程等待、内核执行）放到执行器中并带超时。
+- 取消为协作式：在步首、流式分块间、流结束后、工具前后检查；新增的长操作须可取消。
+- 跨平台：路径用 `pathlib`，文本文件读写显式 `encoding="utf-8"`，子进程与信号处理按平台分支，终端能力检测见 [dev-ui.md](dev-ui.md) §1.2。
+
+### 1.2 分层与扩展点
+
+- 新行为优先用 Tool、Skill、Hook、事件消费者、运行选项或插件表达；只有这些都无法表达时才改 `core.py` 或 `kernel/`，并在任务单写明原因。
+- CLI 与 ACP 都需要的行为放在共享会话层或能力层，两侧只做适配；不在 `acp/__init__.py` 或 `cli.py` 中各写一份。
+- 提示词只由 `session_assembly.build_session_prompt()` 组装。工具相关的提示按会话实际注册的工具生成，不提示不存在的工具。
+- 终端宿主服务（`session_control`、`cli_settings`、`agent_profiles`、`context_control`、`terminal_*`）只经共享会话层与原生服务工作，不直接操作内核。
+
+### 1.3 契约与兼容
+
+- 对外契约的变更按 AGENTS.md「契约变更同步」执行。
+- 提示词改动须由任务单写明；重新生成快照（`BOX_AGENT_UPDATE_PROMPT_SNAPSHOTS=1`）并在汇报中贴出快照 diff 摘要。
+- 持久化格式只做增量变更，旧文件可读（[data-model.md](data-model.md) §7）。
+- 新增配置键同步 `config.py`、`config-example.yaml` 与 [data-model.md](data-model.md) §3。
+
+### 1.4 性能与资源
+
+- 会话启动的关键路径上不做可延后的发现（Skill、MCP 在后台进行，首次使用前等待）。
+- 新增缓存、队列与后台任务须有上限与释放时机，并在会话或进程关闭时清理。
+- 工具输出、文件读取与搜索结果有长度上限；超限内容转存后以引用返回。
+
+### 1.5 测试
+
+- 测试放在 `tests/`，异步测试无需标记（`asyncio_mode = "auto"`）。
+- 模型服务用回环地址上的模拟服务或测试替身，不访问网络，不调用真实模型。
+- 写入数据目录的测试把 `BOX_AGENT_HOME` 指向临时目录。
+- 架构边界、提示词快照与 ACP 离线评测（`test_workspace/acp_eval/`）是门禁的一部分，不跳过、不放宽。
+- 不写照抄实现的测试；进程级测试驱动真实入口（CLI 子进程、ACP stdio）。
+
+### 1.6 公开仓库
+
+示例与测试中的域名用 `example.com`，令牌用明显虚构的值；不提交真实路径、账户名、令牌、会话日志与记忆文件。
+
+### 1.7 验证状态链
+
+源码改动到实际可用经过以下环节，汇报写明到达的最后一环：
+
+| 环节 | 含义 |
+| --- | --- |
+| 源码已改 | 改动已写入工作区 |
+| 源码测试通过 | 相关 pytest 用例在源码环境通过 |
+| 运行时已构建 | 按 §10.1 构建出独立运行时 |
+| 已安装 | 运行时已放到宿主使用的位置 |
+| 探针通过 | 对已安装运行时执行 ACP 握手与最小会话探针 |
+| 宿主已重启 | 宿主进程重启并加载新运行时 |
+| 新任务实测 | 在宿主中新建任务验证改动行为 |
+
+只改终端 CLI 的任务到“源码测试通过”与伪终端实测即可；涉及 ACP 或打包的任务由任务单写明需要到达的环节。
+
+## 2. 内核与会话（K）
+
+范围：`kernel/`、`core.py`、`runtime.py`、`agent*.py`、`session_*.py`、`composition.py`、`events.py`、`schema/`、`loop_guards.py`、`hooks.py`、`artifacts.py`。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+
+## 3. 终端宿主服务与 CLI 接线（L）
+
+范围：`cli.py` 的启动、参数与运行编排，`cli_commands.py` 的命令实现，终端宿主服务模块。界面呈现（输入区、渲染、选择器）归 [dev-ui.md](dev-ui.md)。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+| L01 | 交互模式启动附件 | 修复 [bugs.md](bugs.md) B01：交互模式下 `--attach` 的文件作为首条消息的待发附件进入终端会话，与 `/attach` 行为一致 | 进程测试：`box-agent --attach FILE` 启动后首条消息携带该附件；`/files` 显示该附件 | 未开始 |
+| L02 | 运行中引导文件缺失 | 修复 [bugs.md](bugs.md) B02：运行中引导文件缺失时不抛出到外层；运行状态、`/stop` 与后续输入的归属保持正确 | 单测：构造运行中引导文件缺失，界面不提前回到空闲，`/stop` 能取消该运行，下一条输入按队列送达 | 未开始 |
+
+## 4. ACP（A）
+
+范围：`acp/`，契约见 [interfaces.md](interfaces.md) §2。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+
+## 5. 模型服务商（M）
+
+范围：`llm/`、`auth.py`、`terminal_auth.py` 的认证部分。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+
+## 6. 工具、沙箱与 MCP（T）
+
+范围：`tools/`、`mcp_servers/`、`mcp_runtime.py`、`terminal_mcp.py`。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+
+## 7. Skill 与插件（P）
+
+范围：`skills/`、`skill_runtime.py`、`plugins/`、`terminal_extensions.py`，格式见 [interfaces.md](interfaces.md) §5–§6。
+
+- 新增或更新内置 Skill 后运行 `scripts/generate_skills_manifest.py` 重新生成 `_manifest.json`，并确认许可证与第三方声明。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+
+## 8. 记忆（E）
+
+范围：`memory*.py`、`desktop_memory/`，格式见 [data-model.md](data-model.md) §5。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+
+## 9. 调研与整理（X）
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+| X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | 未开始 |
+| X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | 未开始 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因 | 汇报附命令输出摘要与基线提交号 | 未开始 |
+
+## 10. 构建与 CI
+
+### 10.1 构建
+
+- 开发环境：`uv sync --extra dev --frozen`；包构建：`uv build`。发行只提供源码安装（[decisions.md](decisions.md) D06）。
+- 独立运行时：`uv run python scripts/build_runtime.py`，产物在 `dist/runtime/`；平台脚本见 [architecture.md](architecture.md) §8。运行时内 stdout 只输出 ACP 协议帧。
+- 内置 Skill 清单由 `scripts/generate_skills_manifest.py` 生成，构建前保持最新。
+
+### 10.2 CI
+
+| 工作流 | 触发 | 内容 |
+| --- | --- | --- |
+| `tests.yml` | 推送 `main` 与拉取请求 | Ubuntu，Python 3.10、3.11、3.12；`bash general_review/ci/test.sh`（主测试集并行运行，另跑 ACP 离线评测） |
+| `terminal-experience.yml` | 推送与拉取请求，按路径过滤 | Ubuntu、Windows、macOS 上的 Python 3.12 与 Ubuntu 上的 3.10；安装 ripgrep；Linux 3.12 另跑 `uv build`；另有作业运行 `bash general_review/ci/preflight.sh`（锁定依赖安装、编译检查、测试集、构建分发包） |
+| `code-search-platform.yml`、`ppt-platform.yml` | 拉取请求，按路径过滤 | 三平台的代码搜索与演示文稿能力 |
+| `ppt-design-windows.yml`、`windows-acp.yml` | 拉取请求，按路径过滤 | Windows 上的演示文稿设计与 ACP |
+| `upstream-monitor.yml` | 定时（每小时）与手动 | 比对上游提交，有更新时开 “Upstream update” issue（§11） |
+
+- 全量测试与门禁由 CI 覆盖；本机按 AGENTS.md「验证与沟通」做最小验证。
+- 不在 CI 中调用真实模型或付费服务。
+
+### 10.3 任务
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
+| C01 | CI 触发条件 | `terminal-experience.yml` 的推送分支去掉已删除的 `feature/claw-experience`，路径过滤中的 `docs/review/**` 改为现行文档或删除 | actionlint 无错误；推送后 `main` 上该工作流按预期触发 | 未开始 |
+| C02 | 指向归档文档的链接 | `.github/ISSUE_TEMPLATE/config.yml` 与源码注释、测试中指向已归档文档的路径改为现行文档或删除 | 全仓检索不再有指向不存在文档的路径；相关测试通过 | 未开始 |
+| C03 | 平台工作流推送触发 | `code-search-platform.yml`、`ppt-platform.yml`、`ppt-design-windows.yml`、`windows-acp.yml` 增加推送 `main` 的触发，路径过滤与拉取请求一致（[decisions.md](decisions.md) D07） | actionlint 无错误；推送涉及路径的提交后对应工作流在 `main` 上运行 | 未开始 |
+| C04 | 删除代码图谱 | 删除 `.understand-anything/` 及其他文件中对它的引用（[decisions.md](decisions.md) D09） | 全仓检索无残留引用 | 未开始 |
+
+## 11. 上游移植（Y）
+
+- 上游 `Raccoon-Office/Box-Agent` 的新提交由 `upstream-monitor.yml` 开 issue（标题 “Upstream update: <提交>”）；不自动合并。
+- 评估：派读取子代理阅读上游提交的 diff，逐项判断：与本仓库已改动部分是否冲突、是否改变对外契约、是否引入依赖或联网行为、是否属于本仓库功能范围。结论交主会话。
+- 需要移植的项逐项立为 Y 任务，写明上游提交与涉及文件，按本仓库分层重新实现或挑拣应用；冲突处以本仓库现行文档为准。不需要的项在 issue 中说明原因后关闭。
+- 移植保留上游许可证与版权声明；提交信息注明上游提交号。
+
+| 编号 | 任务 | 内容 | 验收 | 状态 |
+| --- | --- | --- | --- | --- |
