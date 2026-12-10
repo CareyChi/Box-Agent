@@ -4,6 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -296,7 +297,7 @@ def test_session_recycle_restore_and_confirmed_purge_use_native_service(tmp_path
         assert not controller.sessions.exists("archived")
         assert controller.sessions.exists("archived", include_deleted=True)
         await controller.dispatch("/session restore archived")
-        assert controller.sessions.info("archived").cwd == str(tmp_path)
+        assert Path(controller.sessions.info("archived").cwd) == tmp_path
         await controller.dispatch("/session delete archived")
         await controller.dispatch("/session purge archived")
         assert controller.sessions.exists("archived", include_deleted=True)

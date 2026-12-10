@@ -31,7 +31,11 @@ def server_script(tmp_path):
     script = tmp_path / "fixture-mcp.py"
     script.write_text(
         f"#!{sys.executable}\n"
+        "import json\n"
         "import sys\n"
+        "if sys.argv[1:4] == ['call', 'check_permissions', '{\"prompt\":false}']:\n"
+        "    print(json.dumps({'accessibility': True, 'screen_recording': True}))\n"
+        "    raise SystemExit(0)\n"
         "if len(sys.argv) > 1 and sys.argv[1] == 'status':\n"
         "    print('running')\n"
         "    raise SystemExit(0)\n"
@@ -134,6 +138,7 @@ async def test_cua_external_driver_uses_verified_readiness_and_real_mcp(tmp_path
     result = await computer_use(config, "enable")
     assert result["success"] and result["available"], result
     assert result["verification"] == "last_probe"
+    assert result["os_permissions"] == ("verified" if sys.platform == "darwin" else "not_checked")
     tool = loader.get_mcp_tools_for_server("computer-use")[0]
     assert (await tool.execute(text="desktop-contract")).success
     assert (await computer_use(config, "disable"))["state"] == "disabled"

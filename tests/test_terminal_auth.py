@@ -130,6 +130,7 @@ def test_invalid_token_does_not_create_credentials(tmp_path, token):
 
 def test_discovery_returns_paths_without_credentials(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     source, _ = office_login(tmp_path / ".office-raccoon/agent/config")
     assert terminal.discover_office_auth() == [{"path": str(source), "label": "Office Raccoon"}]
 
@@ -173,6 +174,7 @@ def test_default_config_does_not_replace_existing_provider(tmp_path):
 
 def test_missing_office_login_has_clear_next_action(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     config = terminal.load_login_config(tmp_path / "config.yaml")
     with pytest.raises(ValueError, match="sign in to Office Raccoon or select another provider"):
         terminal.login_office_default(config)

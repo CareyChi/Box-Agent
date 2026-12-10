@@ -16,6 +16,7 @@ on:
       - 'tests/test_user_paths.py'
       - 'pyproject.toml'
       - 'uv.lock'
+      - '.gitattributes'
       - '.github/workflows/terminal-experience.yml'
   pull_request:
     paths:
@@ -31,6 +32,7 @@ on:
       - 'tests/test_user_paths.py'
       - 'pyproject.toml'
       - 'uv.lock'
+      - '.gitattributes'
       - '.github/workflows/terminal-experience.yml'
 
 permissions:
@@ -62,6 +64,21 @@ jobs:
         run: uv python install "${{ matrix.python }}"
       - name: Install locked development dependencies
         run: uv sync --python "${{ matrix.python }}" --extra dev --frozen
+      - name: Install ripgrep (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Install ripgrep (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ripgrep
+      - name: Install ripgrep (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ripgrep -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:ChocolateyInstall\bin" >> $env:GITHUB_PATH
+      - name: Verify ripgrep
+        run: rg --version
       - name: Verify terminal and native compatibility
         run: >-
           uv run --frozen pytest -q --tb=short
