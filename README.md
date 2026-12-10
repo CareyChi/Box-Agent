@@ -12,7 +12,25 @@
 
 ## 安装与运行
 
-需要 Python 3.10–3.14 与 [uv](https://docs.astral.sh/uv/)。
+需要 [uv](https://docs.astral.sh/uv/) 与本机已安装的 Python 3.10–3.14。以下命令在 PowerShell、bash 与 zsh 中通用。
+
+安装（已安装时执行同一命令即升级到 `main` 最新提交）：
+
+```bash
+uv tool install "git+https://github.com/CareyChi/Box-Agent.git" --force --refresh --with "pydantic==2.12.3" --no-managed-python --no-python-downloads
+```
+
+`--with "pydantic==2.12.3"` 与 `uv.lock` 锁定的版本一致；`--no-managed-python --no-python-downloads` 使用本机 Python，不下载 uv 托管的解释器。安装指定提交或分支时在地址后加 `@<提交或分支>`。
+
+卸载：
+
+```bash
+uv tool uninstall box-agent
+```
+
+卸载不删除用户目录 `~/.box-agent/`（Windows 为 `%USERPROFILE%\.box-agent`）中的配置、会话与记忆，需要时手动删除；Office 小浣熊的登录文件不受影响。
+
+从源码运行（开发）：
 
 ```bash
 uv sync --extra dev --frozen
