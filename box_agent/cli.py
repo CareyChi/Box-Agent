@@ -1850,11 +1850,13 @@ def _doctor_browser_status() -> dict[str, Any]:
         )
 
     try:
+        # 健康检查要快速返回：自动化调用常以 25 秒为上限，npx 冷启动
+        # 或离线缓存异常时不能拖住整份 doctor 报告。
         dry_run = subprocess.run(
             [npx, "-y", "playwright", "install", "--dry-run", "chromium"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=10,
             env=execution_env,
         )
     except subprocess.TimeoutExpired:

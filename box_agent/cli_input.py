@@ -385,10 +385,14 @@ class TerminalInput:
             self.session.app.invalidate()
 
     def _requires_argument(self, command: str) -> bool:
-        """命令的参数含自由文本时，Enter 只补全命令名。"""
+        """所有补全项都还需要参数时，Enter 只补全命令名。
 
-        return any(str(choice).endswith(" ")
-                   for choice in self.session.completer.choices(command))
+        `/queue` 这类命令既有完整子命令（`clear`）又有带参数的子命令
+        （`remove `），裸命令本身可用，回车应直接执行而不是停在补全状态。
+        """
+
+        choices = [str(choice) for choice in self.session.completer.choices(command)]
+        return bool(choices) and all(choice.endswith(" ") for choice in choices)
 
     def _apply_selection(self, event, *, execute: bool) -> None:
         """把选中的命令写回输入区；命令需要参数时等同 Tab。"""

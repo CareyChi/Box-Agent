@@ -145,7 +145,7 @@ def test_enter_executes_the_selected_command(tmp_path):
 
 def test_enter_completes_commands_that_require_an_argument(tmp_path):
     commands = {"/help": "Commands and keyboard shortcuts", "/mcp": "Manage MCP servers"}
-    choices = {"/mcp": ["list", "add "]}
+    choices = {"/mcp": ["add ", "remove "]}
 
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe, commands=commands,
@@ -158,6 +158,22 @@ def test_enter_completes_commands_that_require_an_argument(tmp_path):
         await wait_until(lambda: terminal.session.default_buffer.text.endswith(" "))
         assert terminal.session.default_buffer.text == "/mcp "
         assert not pending.done()
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_enter_executes_a_command_with_optional_argument_choices(tmp_path):
+    choices = {"/queue": ["clear", "remove "]}
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe, choices=lambda command: choices.get(command, ()))
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("/queue")
+        await wait_until(lambda: terminal._menu.open)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == "/queue"
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
