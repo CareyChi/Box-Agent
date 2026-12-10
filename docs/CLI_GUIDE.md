@@ -51,6 +51,10 @@ Office 文件不存在或登录已失效且无法刷新时，先在 Office 小�
 
 运行中的普通输入按顺序排队，不会变成错误的权限回答，也不会静默插入当前任务。需要改变正在执行的任务时，输入 `/steer 新指令`，由原生 run handle 的消息注入入口处理。`/queue` 查看队列，`/queue remove 1` 删除一条，`/queue clear` 清空。`/stop` 与 Esc 使用同一取消入口。权限选择器暂停队列输入，并保留正在编辑的草稿；同一时刻只有一个组件读取 stdin。
 
+Hook、Skill、插件或配置操作在同一会话 ID、同一工作目录重开时，保留已接受的后续队列、待发附件、未提交草稿和 `/retry` 的上一条请求及附件路径；切换配置文件也遵循这一规则。队列按原顺序消费一次。重开先结束旧输入区的读取，边界上已提交的输入继续分派，尚未提交的文字保留为草稿。尚未开始的任务不写入会话历史；这些待发状态只在当前进程内交接，退出后不会恢复。
+
+显式 `/session new`、`/branch`、恢复另一个会话或切换工作目录时，清空原会话的队列、待发附件、草稿和重试缓存，并显示清空的队列、附件数量。旧工作目录的资源不会自动带入新目标；需要的文件须在目标会话重新选择。
+
 ## 文件与图片
 
 ```text
@@ -232,6 +236,8 @@ box-agent sessions export SESSION_ID transcript.md
 
 MCP 操作保存配置并使用原生连接、工具发现和重连流程更新当前会话。Computer use 的 `enable/start/probe` 进行真实准备或探测，`status` 区分 disabled、not_probed、ready 和 unavailable。需要独立安装的可信 CuaDriver、所需系统权限和可访问的桌面；原生 app interface 需要 macOS，driver interface 按平台与驱动支持情况工作。开发测试使用真实本地 stdio MCP 服务和驱动协议 fixture 验证连接及控制路径；真实 Office 账号刷新和物理 macOS/Windows 桌面操作需要对应运行环境，测试 fixture 不代表已经完成这些外部联调。
 
+预配置的 MCP 在首个任务前完成后台发现；eager 模式将当前完整工具集合纳入 Agent 的工具范围。随后切换 Agent 时，仍连接的 MCP 工具按新 Agent 的限制保留或隐藏，后续任务不会因没有新的加载结果而清空工具。deferred 模式继续通过发现目录按需使用工具。
+
 | 命令 | 实际操作 |
 | --- | --- |
 | `/skills list`、`show NAME [--scope user\|project]` | 读取原生 Skill 目录及完整说明 |
@@ -318,7 +324,7 @@ box-agent --task "继续任务" --resume SESSION_ID --output-format json
 ## 验证入口
 
 ```bash
-uv run pytest -q tests/test_cli_input.py tests/test_cli_output.py tests/test_cli_commands.py tests/test_cli_experience_process.py
+uv run pytest -q tests/test_cli_input.py tests/test_cli_output.py tests/test_cli_commands.py tests/test_cli_experience_process.py tests/test_cli_reopen_state.py tests/test_terminal_startup_mcp.py
 ```
 
-进程测试用本地 HTTP SSE 服务，验证真实 CLI 的无头协议和默认/显式 Agent；POSIX PTY 测试实际操作模型选择器、流式显示、排队和中断、权限请求后草稿恢复、跨工作区新建及恢复、PR/issue 文件草稿、插件启停与 disposer、Skill 安装后显式使用及卸载。回合完成时已提交的下一条输入继续分派；未提交文本保留为草稿。pipe-input 测试验证选择器筛选与确认，以及输入提交和 prompt 清理同时发生的边界。Windows 使用相同输入逻辑的 pipe-input 测试，PTY 部分只在 POSIX 执行。完整命令对照及明确的参考项目边界见 [feature-parity.md](development/feature-parity.md)。
+进程测试用本地 HTTP SSE 服务，验证真实 CLI 的无头协议和默认/显式 Agent；POSIX PTY 测试实际操作模型选择器、流式显示、排队和中断、权限请求后草稿恢复、跨工作区新建及恢复、PR/issue 文件草稿、插件启停与 disposer、Skill 安装后显式使用及卸载。同 ID 重开测试覆盖 Hook reload/add/remove 后的队列顺序、草稿续写、附件与 retry 校验，显式新会话及跨工作区清空，以及 setup 换配置文件时的待发附件。MCP 测试结合本地 HTTP 和真实 stdio 服务检查 v1/v2 的首次 eager 加载、Agent 切换、连续任务及 deferred、受限 Agent 对照。pipe-input 测试验证选择器筛选与确认，以及输入提交和 prompt 清理同时发生的边界。Windows 使用相同输入逻辑的 pipe-input 测试，PTY 部分只在 POSIX 执行。完整命令对照及明确的参考项目边界见 [feature-parity.md](development/feature-parity.md)。

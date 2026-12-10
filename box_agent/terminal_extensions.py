@@ -19,7 +19,7 @@ from uuid import uuid4
 from .cli_settings import write_json
 from .plugins.builtins import SessionInitializerPort
 from .plugins.descriptors import PluginDescriptor, PluginScope
-from .plugins.host import _is_valid_semver, _PLUGIN_ID_RE
+from .plugins.host import PluginCleanupError, _is_valid_semver, _PLUGIN_ID_RE
 from .plugins.runtime import PluginRuntime
 from .session_log import _acquire_writer_lock, _release_writer_lock, SessionLogInUseError
 from .tools.skill_loader import RESERVED_BUILTIN_SKILL_NAMES, SkillLoader, _SourceEntry
@@ -57,6 +57,12 @@ async def _cleanup_committed_directory(path: Path) -> list[dict[str, str]]:
     except OSError as error:
         return [{"path": str(path), "error": str(error)}]
     return []
+
+
+def _ordinary_plugin_cleanup(error: BaseException) -> bool:
+    if isinstance(error, PluginCleanupError):
+        return all(_ordinary_plugin_cleanup(item) for item in error.errors)
+    return isinstance(error, Exception)
 
 
 def _manifest(package: Path) -> dict[str, Any]:
@@ -320,14 +326,24 @@ class ExtensionRegistry:
             raise RuntimeError("Close the other sessions sharing this plugin runtime before changing plugins")
         return runtime
 
-    async def _close_session(self, session: AgentSession | None) -> bool:
+    async def _close_session(self, session: AgentSession | None) -> tuple[bool, list[dict[str, str]]]:
         runtime = self._session_runtime(session)
         if session is None:
-            return False
-        await session.aclose()
+            return False, []
+        cleanup_errors = []
+        closers = [("session_close", session.aclose)]
         if runtime is not None:
-            await runtime.aclose()
-        return True
+            closers.append(("runtime_close", runtime.aclose))
+        for stage, close in closers:
+            try:
+                await close()
+            except PluginCleanupError as error:
+                if not _ordinary_plugin_cleanup(error):
+                    raise
+                cleanup_errors.append({"stage": stage, "error": str(error)})
+                # Native Host marks ordinary failures disposed before raising.
+                await close()
+        return session._closed, cleanup_errors
 
     async def manage_plugin(
         self, action: str, *, name: str = "", source: str | Path | None = None,
@@ -376,11 +392,10 @@ class ExtensionRegistry:
                     _forget_module(staged)
                     await asyncio.to_thread(shutil.rmtree, Path(staged["path"]), ignore_errors=True)
                 raise
-            session_closed = await self._close_session(session)
-            cleanup_errors = []
+            session_closed, cleanup_errors = await self._close_session(session)
             if previous is not None and action in ("update", "uninstall"):
                 _forget_module(previous)
-                cleanup_errors = await _cleanup_committed_directory(Path(previous["path"]))
+                cleanup_errors.extend(await _cleanup_committed_directory(Path(previous["path"])))
             row = self._plugin_rows(candidate if action != "uninstall" else [changed])
             plugin = next(item for item in row if item["name"] == changed["name"] and item["scope"] == scope)
             return {"action": action, "plugin": plugin, "restart_required": session is not None,

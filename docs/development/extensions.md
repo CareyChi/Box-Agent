@@ -150,7 +150,7 @@ def descriptors():
 
 原生 `PluginRuntime` 的描述符集合在启动时确定。CLI 通过 `registry.create_runtime()` 创建运行时，再传入 `AgentSession.open(runtime=...)`；CLI 必须在结束和 open 失败时显式关闭这个借入的 runtime。
 
-传入当前 session 的插件变更先准备候选目录、检查 manifest、加载候选描述符、验证整个依赖集合，并确认当前会话可以关闭。候选验证或注册表保存失败时，旧 session 和已启用插件继续运行，历史与注册表保持原样；本次准备的新安装副本会被清理，旧插件的 disposer 不会被调用。候选注册表原子保存成功后，服务关闭当前 idle session 与它独占的 native runtime，使 session/process disposer 运行完毕。更新或卸载的旧安装文件在 disposer 完成之后才移除。命令回执包含：
+传入当前 session 的插件变更先准备候选目录、检查 manifest、加载候选描述符、验证整个依赖集合，并确认当前会话可以关闭。候选验证或注册表保存失败时，旧 session 和已启用插件继续运行，历史与注册表保持原样；本次准备的新安装副本会被清理，旧插件的 disposer 不会被调用。候选注册表原子保存成功后，服务关闭当前 idle session 与它独占的 native runtime。更新或卸载的旧安装文件在原生关闭完成之后才移除。命令回执包含：
 
 ```json
 {
@@ -162,15 +162,25 @@ def descriptors():
 }
 ```
 
-CLI 随后使用同一个 Session Log ID 重开。离线调用没有当前 session，其回执是 `effective: "next_session"`。另一个仍运行中的终端持有自己的旧 runtime，需要重开才能取得变更；服务不宣称跨进程实时卸载。共享 runtime 还有其他活动会话或当前 turn 尚未结束时，不会关闭它们来完成命令。
+CLI 随后在原有 finally 中关闭它持有的 Session Log，再使用同一个 ID 重开。`session_closed` 取已完成原生关闭的实际 session 状态，不表示 Session Log writer 已释放；服务返回时另一个 writer 仍会被原生锁拒绝。离线调用没有当前 session，其回执是 `effective: "next_session"`。另一个仍运行中的终端持有自己的旧 runtime，需要重开才能取得变更；服务不宣称跨进程实时卸载。共享 runtime 还有其他活动会话或当前 turn 尚未结束时，不会关闭它们来完成命令。
 
-Plugin update/uninstall 在注册表成功提交并完成 disposer 后，旧安装目录的删除若出现 `OSError`，仍返回 `committed: true` 及必要的重开字段，并在 `cleanup_errors` 中列出 `{ "path": "残留目录", "error": "实际错误" }`。CLI 显示诊断后按已经提交的注册表重开：update 使用新版本的 Tool/Hook，uninstall 不再加载旧插件。残留旧目录不在注册表中，不会被自动加载；回执列出的目录可在文件占用解除后清理。这里不回滚已提交动作，也不会将清理问题报告成保存失败。
+已提交的插件操作共享原生关闭交接：install、update、enable、disable 和 uninstall 中，session/process disposer 的普通异常由原生 Host 汇总为 `PluginCleanupError`，Host 继续其余 disposer 并将已处理实例标记为 disposed。服务保留该汇总错误，再次调用对应的原生 `aclose()` 完成剩余关闭状态与 runtime 登记清理；原生标记过的 disposer 不重复执行。最后返回已提交回执，CLI 显示诊断并重开同 ID，后续任务使用已保存的描述符集合。这一边界只处理递归嵌套后全部由普通 `Exception` 构成的 `PluginCleanupError`；`CancelledError`、含非普通 `BaseException` 的汇总、其他关闭错误及再次关闭本身的错误继续向上传播，不产生成功回执。
+
+`cleanup_errors` 保留按阶段发生的诊断，关闭错误和后续目录删除错误可以同时出现：
+
+| 来源 | 条目格式 |
+| --- | --- |
+| 原生 session 关闭 | `{ "stage": "session_close", "error": "plugin cleanup failed: <实际汇总错误>" }` |
+| 原生 process/runtime 关闭 | `{ "stage": "runtime_close", "error": "plugin cleanup failed: <实际汇总错误>" }` |
+| 旧安装目录删除 | `{ "path": "残留目录", "error": "实际错误" }` |
+
+Plugin update/uninstall 在注册表成功提交并完成原生关闭后，旧安装目录的删除若出现 `OSError`，仍返回 `committed: true` 及必要的重开字段，并在 `cleanup_errors` 中列出 `{ "path": "残留目录", "error": "实际错误" }`。CLI 显示诊断后按已经提交的注册表重开：update 使用新版本的 Tool/Hook，uninstall 不再加载旧插件。残留旧目录不在注册表中，不会被自动加载；回执列出的目录可在文件占用解除后清理。这里不回滚已提交动作，也不会将清理问题报告成保存失败。
 
 Skill 卸载也返回 `committed` 和 `cleanup_errors`。提交后的清理失败只会在扫描根之外留下暂存副本；user/project 原生目录发现和新的安装不再读取它。注册表保存失败则继续抛出原错误并恢复原安装，没有已提交回执。
 
 注册表保存失败的回归覆盖 install、update、enable、disable、uninstall 五种操作，使用真实 `AgentSession`、插件 Tool、Hook 与 disposer，验证失败后仍可继续任务和调用原工具。POSIX PTY 测试还从实际 CLI 注入保存错误，继续完成插件工具调用及后续任务，再解除错误、成功禁用并重开同一 Session Log ID；原有历史保留，禁用后的请求不再提供该工具。
 
-提交后的清理失败分别覆盖 Plugin update/uninstall 的原生服务及真实 POSIX PTY。测试核对同 ID 重开、更新后实际 v2 Tool/Hook 结果、卸载后的工具列表、连续后续请求、用户源文件字节及每个实例恰好一次的 disposer。Skill 回归覆盖 user/project 保存拒绝后的文件和注册表还原、原生 discovery、重试/重装、清理残留不可见，以及已有缺失副本与重复记录的清理。
+提交后的目录删除失败和普通 disposer 异常分别覆盖 Plugin update/uninstall 的原生服务及真实 POSIX PTY。测试核对当前进程同 ID 重开、更新后实际 v2 Tool/Hook 结果、卸载后的工具列表、连续两个后续任务、用户源文件字节及每个实例恰好一次的 disposer。原生服务还覆盖五种插件变更的关闭交接、session 与 process 同时清理失败、关闭与目录错误同时保留、第二 writer 拒绝，以及取消和其他异常传播。Skill 回归覆盖 user/project 保存拒绝后的文件和注册表还原、原生 discovery、重试/重装、清理残留不可见，以及已有缺失副本与重复记录的清理。
 
 Skill 的目录更新不要求替换 loader。`bind_skills(session)` 对同一 native loader 刷新。CLI 为更新目录显示和选择器，也可在命令后重开同一 session。
 

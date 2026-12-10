@@ -1,5 +1,6 @@
 """Installed extensions exercise the native tool, Hook, Skill and session paths."""
 
+import asyncio
 from contextlib import closing
 import json
 from pathlib import Path
@@ -11,10 +12,10 @@ import pytest
 from box_agent.agent_session import AgentSession
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
 from box_agent.events import DoneEvent, StopReason
-from box_agent.plugins.host import PluginValidationError
+from box_agent.plugins.host import PluginCleanupError, PluginValidationError
 from box_agent.schema import FunctionCall, StreamEvent, ToolCall
 from box_agent.session_context import HostBindings, SessionOptions
-from box_agent.session_log import SessionLog
+from box_agent.session_log import SessionLog, SessionLogInUseError
 from box_agent.terminal_extensions import ExtensionRegistry
 from box_agent.tools.skill_loader import SkillLoader
 
@@ -82,6 +83,23 @@ def descriptors():
     ),)
 '''.replace("NAME", repr(name)).replace("DEPENDENCY", repr(dependency)))
     return path
+
+
+def failing_disposer_package(path, *, error="OSError('fixture session disposer unavailable')"):
+    source = plugin_package(path)
+    entry = source / "plugin.py"
+    entry.write_text(entry.read_text() + '''
+import asyncio
+from box_agent.plugins.host import PluginCleanupError
+
+original_close = Extension.close
+async def failing_close(self):
+    await original_close(self)
+    if (self.resources.context.workspace / "fail-disposal").exists():
+        raise DISPOSER_ERROR
+Extension.close = failing_close
+'''.replace("DISPOSER_ERROR", error))
+    return source
 
 
 class FixtureLLM:
@@ -607,15 +625,192 @@ async def test_registry_save_failure_preserves_running_plugin_tasks_history_and_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["update", "uninstall"])
-async def test_committed_plugin_cleanup_failure_returns_restart_and_uses_new_registry(tmp_path, monkeypatch, action):
+@pytest.mark.parametrize("action", ["install", "update", "enable", "disable", "uninstall"])
+async def test_committed_plugin_disposer_failure_finishes_native_close_and_preserves_host_writer(tmp_path, action):
     workspace = tmp_path / "project"
     workspace.mkdir()
     registry = ExtensionRegistry(workspace)
+    source = failing_disposer_package(tmp_path / "source")
+    installed = await registry.manage_plugin("install", source=source)
+    old_path = Path(installed["plugin"]["path"])
+    kwargs = {"name": "example.echo"}
+    if action in ("install", "enable"):
+        optional = plugin_package(tmp_path / "optional", name="example.optional", version="3.0.0")
+        entry = optional / "plugin.py"
+        entry.write_text(entry.read_text() + "\nasync def prepare_optional(self):\n    pass\nExtension.prepare = prepare_optional\n")
+        kwargs = {"source": optional}
+        if action == "enable":
+            await registry.manage_plugin("install", source=optional)
+            await registry.manage_plugin("disable", name="example.optional")
+            kwargs = {"name": "example.optional"}
+    if action == "update":
+        plugin_package(source, version="2.0.0")
+    source_before = package_bytes(source)
+    session_id = "committed-disposer-" + action
+    marker = workspace / "fail-disposal"
+    with closing(SessionLog.create(tmp_path / "logs", session_id=session_id, cwd=workspace)) as log:
+        session, runtime = await open_session(registry, log, llm=FixtureLLM(tool=True))
+        try:
+            await run_turn(session)
+            history = log.path.read_bytes()
+            marker.touch()
+            receipt = await registry.manage_plugin(action, session=session, **kwargs)
+            assert receipt["committed"] and receipt["restart_required"] and receipt["session_closed"]
+            assert receipt["effective"] == "reopen_session"
+            assert receipt["cleanup_errors"] == [{
+                "stage": "session_close", "error": "plugin cleanup failed: fixture session disposer unavailable",
+            }]
+            assert session._closed and session.plugin_session._closed and runtime._closed
+            assert not runtime._sessions and not runtime.host._live_records
+            assert not log._closed
+            with pytest.raises(SessionLogInUseError):
+                SessionLog.open(tmp_path / "logs", session_id=session_id, cwd=workspace)
+            assert (workspace / "disposals.txt").read_text().splitlines() == ["1.0.0"]
+            assert old_path.exists() is (action not in ("update", "uninstall"))
+            saved = {row["name"]: (row["version"], row["enabled"]) for row in registry.list_plugins()}
+            if action == "uninstall":
+                assert saved == {}
+            elif action in ("install", "enable"):
+                assert saved == {"example.echo": ("1.0.0", True), "example.optional": ("3.0.0", True)}
+            else:
+                assert saved == {"example.echo": ("2.0.0" if action == "update" else "1.0.0", action != "disable")}
+            assert log.path.read_bytes().startswith(history) and package_bytes(source) == source_before
+        finally:
+            marker.unlink(missing_ok=True)
+            await session.aclose()
+            await runtime.aclose()
+    with closing(SessionLog.open(tmp_path / "logs", session_id=session_id, cwd=workspace)) as log:
+        llm = FixtureLLM(tool=action not in ("disable", "uninstall"))
+        session, runtime = await open_session(registry, log, llm=llm, resumed=True)
+        try:
+            assert log.header["id"] == session_id
+            assert ("extension_echo" in session.agent.tools) is llm.tool
+            await run_turn(session, "Continue after the committed plugin disposer failure.")
+            await run_turn(session, "A second task after the completed native close.")
+            assert len(llm.requests) == (3 if llm.tool else 2)
+            if llm.tool:
+                version = "2.0.0" if action == "update" else "1.0.0"
+                assert any(message.content == f"{version}:actual-call|hook-{version}" for message in log.replay().messages)
+            assert (workspace / "disposals.txt").read_text().splitlines() == ["1.0.0"]
+            assert log.path.read_bytes().startswith(history) and package_bytes(source) == source_before
+        finally:
+            await session.aclose()
+            await runtime.aclose()
+
+
+@pytest.mark.asyncio
+async def test_committed_plugin_change_reports_session_and_process_disposer_failures(tmp_path):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    source = failing_disposer_package(tmp_path / "source")
+    entry = source / "plugin.py"
+    entry.write_text(entry.read_text() + '''
+class ProcessResource:
+    async def prepare(self):
+        pass
+    async def close(self):
+        path = Path(WORKSPACE) / "process-disposals.txt"
+        with path.open("a") as handle:
+            handle.write("process-disposed\\n")
+        raise OSError("fixture process disposer unavailable")
+
+session_descriptors = descriptors
+def descriptors():
+    return (*session_descriptors(), PluginDescriptor(
+        "example.echo.process", VERSION, (SessionInitializerPort,),
+        scope=PluginScope.PROCESS, factory=ProcessResource,
+        disposer=lambda instance: instance.close(),
+    ))
+'''.replace("WORKSPACE", repr(str(workspace))))
+    registry = ExtensionRegistry(workspace)
+    await registry.manage_plugin("install", source=source)
+    with closing(SessionLog.create(tmp_path / "logs", session_id="process-disposer", cwd=workspace)) as log:
+        session, runtime = await open_session(registry, log)
+        try:
+            (workspace / "fail-disposal").touch()
+            receipt = await registry.manage_plugin("uninstall", name="example.echo", session=session)
+            assert receipt["cleanup_errors"] == [
+                {"stage": "session_close", "error": "plugin cleanup failed: fixture session disposer unavailable"},
+                {"stage": "runtime_close", "error": "plugin cleanup failed: fixture process disposer unavailable"},
+            ]
+            assert receipt["committed"] and receipt["restart_required"] and receipt["session_closed"]
+            assert session._closed and session.plugin_session._closed and runtime._closed
+            assert not runtime._sessions and not runtime.host._live_records
+            assert registry.list_plugins() == [] and not log._closed
+        finally:
+            await session.aclose()
+            await runtime.aclose()
+        assert (workspace / "disposals.txt").read_text().splitlines() == ["1.0.0"]
+        assert (workspace / "process-disposals.txt").read_text().splitlines() == ["process-disposed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error, expected", [
+    ("asyncio.CancelledError('fixture cleanup cancelled')", asyncio.CancelledError),
+    ("BaseException('fixture cleanup aborted')", PluginCleanupError),
+    ("PluginCleanupError([asyncio.CancelledError('fixture nested cancellation')])", PluginCleanupError),
+])
+async def test_committed_plugin_change_propagates_nonordinary_cleanup_and_retains_native_ownership(tmp_path, error, expected):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    source = failing_disposer_package(tmp_path / "source", error=error)
+    registry = ExtensionRegistry(workspace)
+    installed = await registry.manage_plugin("install", source=source)
+    marker = workspace / "fail-disposal"
+    with closing(SessionLog.create(tmp_path / "logs", session_id="interrupted-disposer", cwd=workspace)) as log:
+        session, runtime = await open_session(registry, log)
+        try:
+            marker.touch()
+            with pytest.raises(expected):
+                await registry.manage_plugin("uninstall", name="example.echo", session=session)
+            assert registry.list_plugins() == [] and Path(installed["plugin"]["path"]).is_dir()
+            assert session._closing and not session._closed and not runtime._closed
+            assert len(runtime._sessions) == 1 and not log._closed
+            with pytest.raises(SessionLogInUseError):
+                SessionLog.open(tmp_path / "logs", session_id="interrupted-disposer", cwd=workspace)
+            assert (workspace / "disposals.txt").read_text().splitlines() == ["1.0.0"]
+        finally:
+            marker.unlink(missing_ok=True)
+            await session.aclose()
+            await runtime.aclose()
+
+
+@pytest.mark.asyncio
+async def test_committed_plugin_change_does_not_swallow_unaggregated_close_errors(tmp_path, monkeypatch):
+    registry = ExtensionRegistry(tmp_path)
     source = plugin_package(tmp_path / "source")
+    await registry.manage_plugin("install", source=source)
+    with closing(SessionLog.create(tmp_path / "logs", session_id="unexpected-close", cwd=tmp_path)) as log:
+        session, runtime = await open_session(registry, log)
+        try:
+            async def fail_close():
+                raise RuntimeError("fixture unexpected close failure")
+
+            with monkeypatch.context() as blocked:
+                blocked.setattr(session, "aclose", fail_close)
+                with pytest.raises(RuntimeError, match="fixture unexpected close failure"):
+                    await registry.manage_plugin("disable", name="example.echo", session=session)
+            assert not registry.show_plugin("example.echo")["enabled"]
+            assert not session._closed and not runtime._closed and not log._closed
+            assert not (tmp_path / "disposals.txt").exists()
+        finally:
+            await session.aclose()
+            await runtime.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disposer_failure", [False, True])
+@pytest.mark.parametrize("action", ["update", "uninstall"])
+async def test_committed_plugin_cleanup_failure_returns_restart_and_uses_new_registry(tmp_path, monkeypatch, action, disposer_failure):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    registry = ExtensionRegistry(workspace)
+    source = (failing_disposer_package if disposer_failure else plugin_package)(tmp_path / "source")
     installed = await registry.manage_plugin("install", source=source)
     old_path = Path(installed["plugin"]["path"])
     remove = shutil.rmtree
+    if disposer_failure:
+        (workspace / "fail-disposal").touch()
     with closing(SessionLog.create(tmp_path / "logs", session_id="plugin-cleanup-failure", cwd=workspace)) as log:
         session, runtime = await open_session(registry, log, llm=FixtureLLM(tool=True))
         try:
@@ -636,7 +831,8 @@ async def test_committed_plugin_cleanup_failure_returns_restart_and_uses_new_reg
                 receipt = await registry.manage_plugin(action, name="example.echo", session=session)
             assert receipt["committed"] and receipt["restart_required"] and receipt["session_closed"]
             assert receipt["effective"] == "reopen_session"
-            assert receipt["cleanup_errors"] == [{
+            errors = [{"stage": "session_close", "error": "plugin cleanup failed: fixture session disposer unavailable"}] if disposer_failure else []
+            assert receipt["cleanup_errors"] == [*errors, {
                 "path": str(old_path), "error": "fixture installed package removal unavailable",
             }]
             assert session._closed and runtime._closed and old_path.is_dir()

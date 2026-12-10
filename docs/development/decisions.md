@@ -163,3 +163,27 @@ Skill 移除在既有跨进程锁中，将安装目录 rename 到同一文件系
 [官方 15.1.0 发布元数据](https://api.github.com/repos/BurntSushi/ripgrep/releases/tags/15.1.0) 中对应 asset 为 `307306614`，SHA-256 为 `1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599`。终端 Linux 矩阵、native preflight job 和现有 main 的 Python 版本矩阵三处复用相同安装入口；macOS Homebrew、Windows Chocolatey、runner、原 preflight/test 脚本及测试范围保持。
 
 不重跑旧 job 覆盖原失败记录。CI3-01 的失败、新安装路径的隔离验证和后续准确 Head 的完整检查分别留证。已完成的下载校验、真实搜索和 preflight 契约结果见 [third-review-fixes.md](../review/third-review-fixes.md)；它们不替代新 Head 的整轮 CI。
+
+## D32 — 同一逻辑会话重开交接尚未消费的输入
+
+重开前后 SessionLog ID 和解析后的 workspace 相同，就通过进程内 `PendingTerminalState` 移交 FIFO 队列、原始附件路径、草稿和 `last_prompt/last_attachments`；仅更换配置来源不改变这一身份。先收口正在等待的 stdin task，已提交文本进入队列一次，未提交内容保留为草稿。新 controller 正式采用输入时仍执行 `prepare_input` 和原生验证；已完成历史继续由 SessionLog 恢复，暂存状态不写入日志。
+
+明确新建、换 ID 或跨 workspace 时不携带旧目标的暂存输入，向用户显示清理数量或提示。暂存状态不伪造为已完成回合，不复制会话 writer；保存、原生关闭和重新装配的生命周期保持。真实 Hook FIFO/草稿、附件与 retry 校验、setup 更换配置及跨目标证据见 [fourth-review-fixes.md](../review/fourth-review-fixes.md)。
+
+## D33 — 初次 MCP 完成后同步完整目录
+
+三个生产 CLI 入口共用 `_complete_cli_mcp_loading` 初始同步边界：等待真实加载任务后，eager 模式从当前 loader 取得完整 MCP 集合，交给既有 `sync_profile_mcp_tools` 更新基表并应用当前 profile。无 profile 的旧路径继续使用该公开能力的原生 fallback；deferred discovery 和 profile 限制保持原语义。
+
+`mcp_task=None` 表示没有新的初始任务，调用无操作。它不能转换成向完整快照接口传空集合，因为同步接口的空集合表示撤销工具。后续 Agent 切换保留当前有效工具，也不把被禁用/删除的旧工具重新加入。真实 CLI/HTTP/stdio 已覆盖 eager v1/v2 首轮、切换后和后续回合，以及 deferred/受限对照；无 profile 的入口另由真实 Session/stdio 验证。
+
+## D34 — 普通 native 清理错误保留已提交事实并完成交接
+
+插件候选验证和 registry 保存仍先于关闭。提交之后，只对由普通 `Exception` 组成的 `PluginCleanupError` 处理原生剩余关闭 bookkeeping；嵌套聚合也递归核对。按 session/runtime 阶段记录错误，再调用该阶段既有 native close 一次补齐状态，然后完成另一阶段；重试本身的错误继续传播。取消、包含取消的嵌套聚合、其他 `BaseException` 和未聚合异常不被吞掉，也不回滚已提交 registry。
+
+原生 Host 负责已执行 disposer 的一次性语义，SessionLog writer 仍由 CLI host 释放；回执 `session_closed` 读取实际 session 状态，不能提前再开第二 writer。保留原 `committed/restart_required/session_closed/effective/cleanup_errors` 顶层结构；原生清理诊断在数组中增加 `{stage: "session_close" | "runtime_close", error}`，原目录错误仍为 `{path, error}`，两类可同时存在。完整原始聚合错误保留在诊断内；实际服务、writer、真实 PTY 后续任务及正常重启证据见 [fourth-review-fixes.md](../review/fourth-review-fixes.md)。
+
+## D35 — Skill 恢复说明按实际宿主装配区分
+
+`SkillRuntime.allow_partial_restore=False` 表示严格恢复，`True` 表示允许部分恢复。直接构造器省略参数以及普通 Python host 的原生装配使用 `False`；原生 ACP assembler 从原版起就选择 `True`；增强终端扩展会话显式选择 `True`。历史修订沿用当前 runtime 的实际值，不能把构造默认推广到所有宿主，也不通过改动 ACP 实现来迎合此前错误描述。
+
+修正当前 [runtime.md](runtime.md) 中的宽泛说明，保留旧审查和修复报告的历史原文，并在 [fourth-review-fixes.md](../review/fourth-review-fixes.md) 解释校正。第四轮真实 `AgentSession.open` 探针已得到普通 Python/ACP 为 False/True、两者零 provider 请求；本项文档修复直接核对同一源码和已有证据，不重复运行测试。

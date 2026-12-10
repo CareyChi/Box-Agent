@@ -43,6 +43,8 @@ compact_threshold: 0.85
 
 动态工具使用当前完整工具表作为切换基础。`sync_profile_mcp_tools(session, mcp_tools)` 接收 eager MCP 当前全集，沿用原生同步和同名本地 fallback 规则，再应用当前 Agent 的范围；新增、重连替换、禁用和删除不会因后续切换恢复过期对象。`sync_profile_native_tools(session, tools, managed_type=...)` 同步一种原生工具类型的完整集合，空列表撤销该类型；Computer Use app 工具通过这一入口更新。受限 Agent 下同步的工具继续隐藏，切回完整 Agent 后仅恢复当前仍存在且允许的能力。工具名称集合或实例改变时，v2 重新构建原有 direct 工具映射，实际请求不会继续绑定旧对象；没有能力变化时保留已缓存映射。deferred MCP 继续通过原生 catalog 与 profile filter 发现，不把远端全集提前加入请求。
 
+CLI 的三个初次加载入口共用 `_complete_cli_mcp_loading`：实际启动任务完成后，eager 模式读取 loader 当前完整集合并同步到上述基表。后续回合 `mcp_task=None` 无操作，不能用“没有新后台结果”的空返回值撤销当前工具。真正的完整空集合仍表示撤销；deferred 模式保留原生 catalog 路径，无 profile 的旧入口保留公开同步接口的原生 fallback。
+
 Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。终端的显式 Skill 选择先调用 `assert_profile_skill_allowed`，再进入原有 SkillRuntime。过去已经加载的消息仍属于历史；切换策略不通过删除历史来实现权限变化。
 
 `apply_agent_profile(session, profile, apply_permissions=True, apply_execution=True)` 只在空闲边界执行。新的工作方式作为一条 `source="runtime"` 消息附加到会话，原 system 消息不重写。恢复相同策略快照不会再追加一次。启动或恢复时，终端先用 `apply_execution=False` 绑定 Agent，再通过 `set_execution_profile` 应用合并后的最终设置，保留会话设置高于 Agent 默认值的优先级。切换回 `original` 会附加撤销此前工作策略的说明，保留历史事实。
@@ -112,7 +114,15 @@ Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。
 
 Rewind 包含在 `turn/start` 之前已经持久化的用户输入，避免留下被撤销回合的孤立提示词。传入活动 Session 时使用原生 `revise_agent_history` 恢复 messages、goal、plan、todo、Skill 和图片投影。终端随后读取该 revision 的 metadata 协调模型、Agent 和偏好。它回退对话，不回退磁盘文件或已经完成的外部操作。
 
-历史修订验证沿用当前 `SkillRuntime.allow_partial_restore` 只读策略。终端扩展会话允许恢复现存 Skill，因此已使用的 Skill 卸载后，同 ID 恢复、rewind 和后续执行使用同一策略；旧指令消息与 tool call/result 仍作为历史保留，不重新授予已卸载 Skill。原生、SDK 和 ACP 的默认值仍为 `False`，缺失必要 Skill 的严格恢复继续在写入 revision 前报错。
+历史修订验证沿用当前 `SkillRuntime.allow_partial_restore` 只读策略。该属性为 `False` 表示严格恢复，为 `True` 表示允许部分恢复；实际值由当前宿主的装配路径决定。
+
+| 装配入口 | `allow_partial_restore` | 恢复语义 |
+| --- | --- | --- |
+| 直接构造 `SkillRuntime` 时省略该参数，或普通 Python host 的原生装配 | `False` | 严格恢复；缺失必要 Skill 时拒绝恢复，历史修订在写入 revision 前报错 |
+| 原生 ACP assembler | `True` | 允许部分恢复；这是原版已有的 ACP 装配选择 |
+| 增强终端的扩展会话 | 显式 `True` | 允许恢复当前仍可解析的 Skill；同 ID 恢复、rewind 和后续执行使用一致策略 |
+
+`revise_agent_history` 按当前 runtime 的属性构造验证候选，不根据宿主名称另设默认值。已使用的 Skill 卸载后，部分恢复仍保留旧指令消息与 tool call/result 的历史，不重新授予已卸载 Skill。构造默认、ACP 和终端装配分别见 [skill_runtime.py](../../box_agent/skill_runtime.py)、[session_assembly.py](../../box_agent/session_assembly.py) 与 [terminal_extensions.py](../../box_agent/terminal_extensions.py)；revision 继承见 [session_history.py](../../box_agent/session_history.py)。
 
 ### 回收、恢复与永久清理
 

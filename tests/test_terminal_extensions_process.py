@@ -1,4 +1,4 @@
-"""Real terminal continuation after an extension registry write is rejected."""
+"""Real terminal continuation after extension save and cleanup failures."""
 
 import hashlib
 import json
@@ -9,7 +9,7 @@ import time
 import pytest
 
 from tests.test_cli_experience_process import terminal_process
-from tests.test_terminal_extensions import package_bytes, plugin_package
+from tests.test_terminal_extensions import failing_disposer_package, package_bytes, plugin_package
 
 
 def finished_history(path, turns):
@@ -107,12 +107,13 @@ raise SystemExit(main())
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY; native extension cleanup tests also run on Windows")
+@pytest.mark.parametrize("failure", ["directory", "disposer"])
 @pytest.mark.parametrize("action", ["update", "uninstall"])
-def test_plugin_committed_cleanup_failure_reopens_terminal_and_runs_tasks(terminal_process, tmp_path, action):
+def test_plugin_committed_cleanup_failure_reopens_terminal_and_runs_tasks(terminal_process, tmp_path, action, failure):
     import pexpect
 
     case = terminal_process
-    source = plugin_package(tmp_path / "plugin")
+    source = (failing_disposer_package if failure == "disposer" else plugin_package)(tmp_path / "plugin")
     installed = case["run"]("plugins", "install", str(source), input="")
     assert installed.returncode == 0, installed.stderr
     registry = case["home"] / "config/terminal-extensions.json"
@@ -120,9 +121,10 @@ def test_plugin_committed_cleanup_failure_reopens_terminal_and_runs_tasks(termin
     if action == "update":
         plugin_package(source, version="2.0.0")
     source_before = package_bytes(source)
-    marker = tmp_path / "reject-old-package-removal"
-    entry = tmp_path / "cleanup-entry.py"
-    entry.write_text('''import os
+    if failure == "directory":
+        marker = tmp_path / "reject-old-package-removal"
+        entry = tmp_path / "cleanup-entry.py"
+        entry.write_text('''import os
 from pathlib import Path
 from box_agent import terminal_extensions
 original_remove = terminal_extensions.shutil.rmtree
@@ -134,8 +136,15 @@ terminal_extensions.shutil.rmtree = controlled_cleanup_failure
 from box_agent.cli import main
 raise SystemExit(main())
 ''', encoding="utf-8")
-    environment = {**case["env"], "BOX_TEST_REMOVE_FAILURE": str(marker), "BOX_TEST_OLD_PACKAGE": str(old_path)}
-    child = pexpect.spawn(sys.executable, [str(entry), *case["base"][3:], "--agent", "original"],
+        environment = {**case["env"], "BOX_TEST_REMOVE_FAILURE": str(marker), "BOX_TEST_OLD_PACKAGE": str(old_path)}
+        arguments = [str(entry), *case["base"][3:], "--agent", "original"]
+        diagnostic = "fixture installed package removal unavailable"
+    else:
+        marker = case["workspace"] / "fail-disposal"
+        environment = case["env"]
+        arguments = [*case["base"][1:], "--agent", "original"]
+        diagnostic = "plugin cleanup failed: fixture session disposer unavailable"
+    child = pexpect.spawn(sys.executable, arguments,
                           cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 160))
     try:
         child.expect(r"╰─ (cli-[0-9a-f]+)")
@@ -152,13 +161,17 @@ raise SystemExit(main())
         child.send(f"/plugins {action} example.echo\r")
         child.expect('"committed": true')
         child.expect('"cleanup_errors":')
-        child.expect("fixture installed package removal unavailable")
+        if failure == "disposer":
+            child.expect('"stage": "session_close"')
+        child.expect(diagnostic)
         child.expect("╰─ " + session_id)
         child.expect(r"Ctrl\+J newline")
         child.expect_exact("❯")
         saved_plugins = json.loads(registry.read_text())["plugins"]
         assert [row["version"] for row in saved_plugins] == (["2.0.0"] if action == "update" else [])
-        assert old_path.is_dir() and (old_path / "marker.txt").read_text() == "1.0.0"
+        assert old_path.is_dir() is (failure == "directory")
+        if failure == "directory":
+            assert (old_path / "marker.txt").read_text() == "1.0.0"
         assert package_bytes(source) == source_before
         disposer = case["workspace"] / "disposals.txt"
         assert disposer.read_text().splitlines() == ["1.0.0"]

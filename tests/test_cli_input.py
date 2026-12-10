@@ -135,6 +135,50 @@ def test_prompt_transition_keeps_input_submitted_during_teardown(tmp_path, trans
         asyncio.run(exercise(pipe))
 
 
+@pytest.mark.parametrize("submitted", [False, True])
+def test_reopen_finishes_the_old_reader_before_restoring_draft(tmp_path, submitted):
+    async def exercise(pipe):
+        old = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                            commands={}, input=pipe, output=DummyOutput())
+        reading = asyncio.create_task(old.read(busy=True))
+        await asyncio.sleep(0.05)
+        old.session.default_buffer.text = "input at the reopen boundary"
+        if submitted:
+            old.session.app.exit(result="input at the reopen boundary")
+        accepted = await asyncio.wait_for(old.finish_read(reading), 2)
+        assert reading.done() and old._prompt_task is None
+        assert accepted == ("input at the reopen boundary" if submitted else None)
+        draft = old.take_draft()
+        assert old.take_draft() == ""
+        new = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                            commands={}, input=pipe, output=DummyOutput())
+        new.restore_draft(draft)
+        reading = asyncio.create_task(new.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text(" edited\r")
+        assert await asyncio.wait_for(reading, 2) == (
+            " edited" if submitted else "input at the reopen boundary edited")
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_reopen_settles_a_reader_paused_for_exclusive_input(tmp_path):
+    async def exercise(pipe):
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                                 commands={}, input=pipe, output=DummyOutput())
+        reading = asyncio.create_task(terminal.read(busy=True))
+        await asyncio.sleep(0.05)
+        terminal.session.default_buffer.text = "paused draft"
+        async with terminal.pause():
+            assert await asyncio.wait_for(terminal.finish_read(reading), 2) is None
+            assert reading.done() and terminal._prompt_task is None
+        assert terminal.take_draft() == "paused draft"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 def test_picker_filters_confirms_and_cancels_with_one_keypress(tmp_path):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",

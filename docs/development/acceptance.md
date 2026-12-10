@@ -467,3 +467,40 @@ R4 实证使用真实 native managed loop、后台 loader、FastMCP stdio、工�
 五个固定身份/提示文件、原生 LLM serializer 与请求协议、140 条 package/version 集合及既有日志前缀继续核对保持。离线 benchmark 仍是固定四任务合成口径，不推断真实缓存命中或费用。审查没有使用真实 Office 账户/远端刷新、付费 API、生产外部 MCP、物理 CUA、native executable runtime 或用户 Office 宿主重启。
 
 本轮完整报告先提交推送，再开始第四批修复；新的报告 Head 和后续修复 Head 都需各自真实门禁。当前没有第四批修复结果或最终批准结论，main 晋升继续等待最后完整报告 Head 的实际检查成功。
+
+## 第四轮修复验收
+
+第四轮完整报告已发布为 [`eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e`](https://github.com/CareyChi/Box-Agent/commit/eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e)，本地对应 `755bfd1292395eba8f9b1a154aa010271186427e`，完整 tree 为 `fe282585330e6b73cb7d1bf98593dee520053b92`；它的 parent 是已审 `5d260c9`。主会话核验发布后才分派本批四项修复。
+
+第四报告自身的 [运行 48521703400](https://github.com/CareyChi/Box-Agent/actions/runs/48521703400) 已完成，五个 job 全 success：native 15,963 passed / 486 skipped，810.13 秒；ACP 243 passed，11.99 秒；Linux 3.10 为 1,021 passed，240.13 秒；Linux 3.12 为 1,021 passed，311.50 秒并构建成功；macOS 为 1,018 passed / 3 skipped，373.05 秒；Windows 为 990 passed / 31 skipped，198.36 秒。该结果属于 `eebe6fb6` 的旧产品树，不能批准下述本批新修改。原回执为 fourth-report-ci.json 与五份日志，旧完整报告未回写。
+
+D4-01 当前说明已更正：`allow_partial_restore=False` 为严格恢复，`True` 为允许部分恢复。构造默认/普通 Python、原生 ACP、增强终端分别按实际装配说明，revision 继承当前 runtime 的选择。第四轮已记录的真实 host probe 为 Python False、ACP True，两个场景各零 provider 请求；此次仅核对源码与文档，没有改 ACP 行为或重跑探针。完整校正及其余三项映射见 [fourth-review-fixes.md](../review/fourth-review-fixes.md)。
+
+本批统一源已冻结为 `c7c323f78303d7da4b3f83602cc7ab174f135eaa`，完整 tree 为 `c8bddba5da72257989ddd7454b747b268b436737`，产品 tree 为 `538286ae5dd7750863265a8ee699372f387cad86`。Python 3.10 定向整合、新构建及独立安装均已完成，下文分别记录其真实结果，不套用第三批的成功计数、安装 hash 或已审 Head 的 CI。
+
+作者阶段证据已完成。终端提交 `bf3c175a650115cce792d7c231d2fe3db2fb9d3c` 的 Python 3.12.16 三个不重叠选择集分别为 61 passed（37.79 秒）、33 passed（48.41 秒）及 17 passed（83.69 秒），共 111 个不同用例；Python 3.10.22 的五项复验为 4.30 秒，是其中子集。扩展提交 `792eebd6b071f8ef328d00f318c3a0f55af5362d` 的 3.12 服务/进程分别为 40 passed（4.12 秒）与 5 passed（27.62 秒）；3.10 同两模块 45 passed（32.44 秒），不累加。其原 disposer 触发独立正向 PTY 两例为 13.89 秒，证明同进程后续任务完成及正常退出恢复。
+
+终端首次 fixture 对 runtime 消息来源、v2 工具可发现性、hosted 默认与合法 workspace 的前提错误，均在最终选择集运行前修正并保留旧日志；扩展修复前新增回归按原故障失败的日志也保留。完整真实队列/附件/MCP/Tool/Hook、关闭状态与 writer 证据，以及准确执行命令详见本批修复记录；这些源码结果不作为安装包结果。
+
+### 统一源的最低 Python 版本验收
+
+冻结源码使用 Python 3.10.22 编译成功，随后九模块定向整合 **162 passed / 0 failed / 0 skipped，111.50 秒**，完整命令 exit 0。模块覆盖 cli_input、cli_commands、cli_reopen_state、terminal_startup_mcp、terminal_extensions、terminal_extensions_process、terminal_models、agent_profiles_cli 和 terminal_compatibility。准确 cwd、PYTHONPATH、解释器和完整命令记录于 [fourth-review-fixes.md](../review/fourth-review-fixes.md)，原输出为 fourth-repair-python310.log/xml。
+
+这次整合验证同一冻结源的交叉边界，不与各作者重复选择集相加。本批本地未重跑完整 native/ACP；后续推送准确 Head 的完整门禁仍须真实运行。
+
+### 本批新构建及独立安装
+
+包 owner 从相同冻结源新建 Git-archive snapshot、wheel/sdist 和非 editable Python 3.12.16 安装环境。全部步骤首次成功，78 个安装依赖通过兼容性检查，16 个仓库外 CLI 进程 probe 均 exit 0。这里是本批实际新安装，没有复用第三批产物或安装结果。
+
+| 新产物 | 字节 | 成员数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| `box_agent-1.0.7-py3-none-any.whl` | 125,146,365 | 1,348 | `6005db7950c0b5b6c35ceb8265a7fa465ac4be87a80b0c2fbc6e44e5792a5084` |
+| `box_agent-1.0.7.tar.gz` | 126,335,169 | 2,166 | `9b1a268401c6050a03afcd8062fceb3798653595eaefcf20304543e119723bff` |
+
+全部 1,342 个 tracked 产品文件（1,009 个 Skill 文件、466 个 Python 文件、208,816,689 字节）在 Git blobs、archive、wheel、sdist 与安装目录的路径集合和逐字节内容相同，只排除安装生成的 bytecode。canonical 清单 SHA-256 为 `4bc2e542e39cf13528d9cbd508e0d5ac0921b52a877493f7d4f046dba9e62cc4`，按 `json.dumps(records, sort_keys=True, separators=(',', ':')).encode()`、无末尾换行计算；250,335 字节的格式化 JSON 文件实际 SHA-256 为 `cf084b1ad5e49568e085cfa944bc3a255355628183015dff20a3e05aa0e780e0`。摘要对象及序列化口径分开记录。
+
+两个已安装无头任务通过原生 loopback HTTP/SSE，管理阶段零 provider 请求。import/help、四个 Agent、默认 hybrid、Office 模板、settings/sessions、显式 config 隔离、无头 JSON、delete/purge 后同 ID 新历史与导出均通过；五份固定身份/提示、五个 entry points、1.0.7 版本及 native body/headers 保持。复杂队列/MCP/disposer 流程由前文源码真实进程证明，安装层验证同一产品文件与上述 16 个进程，不称已重跑全部源码交互场景。
+
+证据目录为 `package-repair-final-czor2pxr`，包含 acceptance.json/md、all-package-files.json、all-package-files-manifest.json、manifest-hash-details.json 与 case-private/result.json。主会话独立核对 source/build-input hashes、全文件清单与安装结果；文档核对清单两种摘要口径。AGENTS、pyproject、uv.lock、MANIFEST 本批未改，既有历史报告和原始 probes 保留。
+
+本次交付验证到 Python wheel/sdist 的构建、安装和本地原生进程。没有真实 Office 登录或远端刷新、付费 API、Windows/macOS 实机终端、物理 CUA、native executable runtime 构建或 Office 宿主重启证据。整批推送后的准确 Head 完整 native/ACP 门禁与平台矩阵尚待运行，成功后才开始第五轮完整只读审查；四项修复尚未被新一轮独立审查宣布关闭。

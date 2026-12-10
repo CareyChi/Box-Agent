@@ -580,10 +580,15 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
         arguments[arguments.index("--config") + 1] = str(selected)
     child = pexpect.spawn(case["base"][0], [*arguments, "--agent", "original"],
         cwd=case["cwd"], env=environment, encoding="utf-8", timeout=25, dimensions=(44, 160))
+    attachment = case["workspace"] / "setup-pending-reference.txt"
+    attachment.write_text("Evidence retained across the selected configuration change")
     try:
         child.expect(r"╰─ (cli-[0-9a-f]+)")
         session_id = child.match.group(1)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("/attach " + attachment.name + "\r")
+        child.expect_exact('"' + attachment.name + '"')
         child.expect_exact("❯")
         if selection == "office":
             child.send("/setup\r")
@@ -622,6 +627,7 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
     assert yaml.safe_load(selected.read_text())["model"] == "chosen-wizard-model"
     assert case["requests"][-1]["model"] == "chosen-wizard-model"
     assert "after-interactive-setup-marker" in json.dumps(case["requests"][-1]["messages"])
+    assert attachment.name in json.dumps(case["requests"][-1]["messages"])
     assert all(path.read_bytes() == content for path, content in untouched.items())
 
 

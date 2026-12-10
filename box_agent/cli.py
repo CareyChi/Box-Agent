@@ -27,7 +27,7 @@ from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from prompt_toolkit import PromptSession
@@ -89,7 +89,6 @@ from box_agent.tools.setup import (
     build_image_generation_prompt,
     build_sandbox_info_prompt,
     initialize_base_tools,
-    register_mcp_tools,
     render_system_prompt_template,
 )
 from box_agent.tools.runtime import (
@@ -119,6 +118,9 @@ from box_agent.workspace_registry import WorkspaceRegistry, WorkspaceRegistryErr
 from box_agent.session_log import SessionLog, default_session_root
 
 from box_agent.user_paths import box_agent_home, state_path
+
+if TYPE_CHECKING:
+    from box_agent.cli_commands import PendingTerminalState
 
 
 _CLI_PROBE_MAX_OUTPUT_TOKENS = SMALL_TASK_MAX_OUTPUT_TOKENS
@@ -2195,6 +2197,17 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
         return result.final_content
 
 
+async def _complete_cli_mcp_loading(session, mcp_task: asyncio.Task | None) -> None:
+    if mcp_task is None:
+        return
+    await await_mcp_tools(mcp_task)
+    if not session.config.tools.mcp.deferred_loading_enabled:
+        from box_agent.agent_profiles import sync_profile_mcp_tools
+        from box_agent.tools.mcp_loader import get_all_mcp_tools
+
+        sync_profile_mcp_tools(session, get_all_mcp_tools())
+
+
 async def run_agent(
     workspace_dir: Path,
     task: str | None = None,
@@ -2211,6 +2224,7 @@ async def run_agent(
     output: Any = None,
     attachments: tuple[str, ...] = (),
     config_file: str | Path | None = None,
+    pending_input: "PendingTerminalState | None" = None,
 ) -> int:
     """Run Agent in interactive or non-interactive mode.
 
@@ -2710,9 +2724,7 @@ async def run_agent(
             if task:
                 print(f"\n{Colors.BRIGHT_BLUE}Agent{Colors.RESET} {Colors.DIM}›{Colors.RESET} {Colors.DIM}Executing task...{Colors.RESET}\n")
                 # Block on MCP only when user is actually about to run
-                loaded_mcp_tools = await await_mcp_tools(mcp_task)
-                if not agent_session.config.tools.mcp.deferred_loading_enabled:
-                    register_mcp_tools(agent.tools, loaded_mcp_tools)
+                await _complete_cli_mcp_loading(agent_session, mcp_task)
                 await _select_cli_skills(task)
                 _apply_skill_filter(task)
                 agent_session.source_text = bind_user_source_text(
@@ -2893,7 +2905,7 @@ async def run_agent(
                     trace_writer=trace_writer, session_start=session_start,
                     select_skills=_select_cli_skills, filter_skills=_apply_skill_filter,
                     save_goal=_save_cli_goal, mcp_task=mcp_task,
-                    sandbox_mode=sandbox_mode,
+                    sandbox_mode=sandbox_mode, pending_input=pending_input,
                 )
 
             # 9. Setup prompt_toolkit session
@@ -3121,9 +3133,7 @@ async def run_agent(
                     # Run Agent with Esc cancellation support
                     # Finish background MCP discovery. Deferred mode leaves ordinary
                     # MCP tools catalog-only; legacy eager mode registers them here.
-                    loaded_mcp_tools = await await_mcp_tools(mcp_task)
-                    if not agent_session.config.tools.mcp.deferred_loading_enabled:
-                        register_mcp_tools(agent.tools, loaded_mcp_tools)
+                    await _complete_cli_mcp_loading(agent_session, mcp_task)
                     mcp_task = None  # clear so we don't re-await the cached result each turn
 
                     print(
@@ -3298,7 +3308,7 @@ def _print_terminal_header(session, settings, workspace: Path, session_id: str) 
 async def _run_interactive_terminal(
     session, *, workspace_dir: Path, config_path: Path, settings, session_id: str,
     trace_writer, session_start, select_skills, filter_skills, save_goal,
-    mcp_task, sandbox_mode: bool,
+    mcp_task, sandbox_mode: bool, pending_input: "PendingTerminalState | None" = None,
 ) -> int:
     from prompt_toolkit.patch_stdout import patch_stdout
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
@@ -3311,7 +3321,7 @@ async def _run_interactive_terminal(
                              toggle_details=renderer.toggle_details)
     controller = CommandController(session=session, workspace=workspace_dir, settings=settings,
                                    terminal=terminal, renderer=renderer, config_path=config_path,
-                                   session_id=session_id)
+                                   session_id=session_id, pending_input=pending_input)
     terminal._status = controller.footer
     terminal.session.completer.choices = controller.choices
     if agent._permission_negotiator is not None:
@@ -3407,9 +3417,7 @@ async def _run_interactive_terminal(
                         print(f"Unknown command: {user_text}. Type /help.")
                         continue
 
-                loaded = await await_mcp_tools(mcp_task)
-                if not session.config.tools.mcp.deferred_loading_enabled:
-                    register_mcp_tools(agent.tools, loaded)
+                await _complete_cli_mcp_loading(session, mcp_task)
                 mcp_task = None
                 await select_skills(user_text)
                 filter_skills(user_text)
@@ -3464,21 +3472,16 @@ async def _run_interactive_terminal(
                         terminal.set_busy(False)
                         idle_input_task = input_task
                     else:
-                        await terminal.stop_reading()
-                        if input_task is not None:
-                            if input_task.done() and not input_task.cancelled():
+                        try:
+                            submitted = await terminal.finish_read(input_task)
+                        except (EOFError, KeyboardInterrupt):
+                            controller.queued.append("/exit")
+                        else:
+                            if submitted is not None:
                                 try:
-                                    submitted = input_task.result()
-                                except (EOFError, KeyboardInterrupt):
-                                    controller.queued.append("/exit")
-                                else:
-                                    try:
-                                        await controller.during_run(submitted)
-                                    except (ValueError, RuntimeError) as exc:
-                                        print(f"Error: {exc}")
-                            else:
-                                input_task.cancel()
-                                await asyncio.gather(input_task, return_exceptions=True)
+                                    await controller.during_run(submitted)
+                                except (ValueError, RuntimeError) as exc:
+                                    print(f"Error: {exc}")
                     if agent_task is not None and not agent_task.done():
                         if session.run_handle.is_active:
                             await session.run_handle.cancel()
@@ -3489,7 +3492,15 @@ async def _run_interactive_terminal(
                     if session.skill_scratch_dir is not None:
                         await acleanup_skill_scratch_dir(session.skill_scratch_dir)
                 print()
-            except SessionSwitch:
+            except SessionSwitch as switch:
+                try:
+                    submitted = await terminal.finish_read(idle_input_task)
+                except (EOFError, KeyboardInterrupt):
+                    controller.queued.append("/exit")
+                else:
+                    if submitted is not None and submitted.strip():
+                        controller.queued.append(submitted)
+                switch.pending_input = controller.take_pending_input()
                 raise
             except (EOFError, KeyboardInterrupt):
                 break
@@ -3830,6 +3841,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     initial_goal = args.goal
     force_plan_start = args.force_plan_start
     attachments = tuple(getattr(args, "attach", ()))
+    pending_input = None
     while True:
         try:
             return asyncio.run(
@@ -3848,6 +3860,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 output=output,
                 attachments=attachments,
                 config_file=config_path,
+                pending_input=pending_input,
             )
         )
         except SessionSwitch as switch:
@@ -3860,6 +3873,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             initial_goal = None
             force_plan_start = False
             attachments = ()
+            pending_input = switch.pending_input
 
 
 if __name__ == "__main__":

@@ -110,11 +110,23 @@ class CommandOutcome:
     exit: bool = False
 
 
+@dataclass(frozen=True)
+class PendingTerminalState:
+    session_id: str
+    workspace: Path
+    queued: tuple[str, ...]
+    attachments: tuple[str, ...]
+    draft: str
+    last_prompt: str | None
+    last_attachments: tuple[str, ...]
+
+
 class SessionSwitch(Exception):
     def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None) -> None:
         self.session_id = session_id
         self.config_file = config_file
         self.workspace = workspace
+        self.pending_input: PendingTerminalState | None = None
         super().__init__(session_id)
 
 
@@ -298,7 +310,8 @@ def initialize_project(workspace: Path) -> dict[str, Any]:
 
 class CommandController:
     def __init__(self, *, session, workspace: Path, settings, terminal,
-                 renderer, config_path: Path, session_id: str) -> None:
+                 renderer, config_path: Path, session_id: str,
+                 pending_input: PendingTerminalState | None = None) -> None:
         from box_agent.agent_profiles import AgentRegistry
         from box_agent.session_control import SessionService
 
@@ -317,6 +330,32 @@ class CommandController:
         self.last_attachments: tuple[str, ...] = ()
         self._context_cache_key = None
         self._context_cache = None
+        if pending_input is not None:
+            if (pending_input.session_id == session_id
+                    and pending_input.workspace == workspace.resolve()):
+                self.queued = list(pending_input.queued)
+                self.attachments = list(pending_input.attachments)
+                self.last_prompt = pending_input.last_prompt
+                self.last_attachments = pending_input.last_attachments
+                terminal.restore_draft(pending_input.draft)
+            elif (pending_input.queued or pending_input.attachments
+                  or pending_input.draft or pending_input.last_prompt is not None):
+                print("Opened a different session or workspace; cleared "
+                      f"{len(pending_input.queued)} queued messages, "
+                      f"{len(pending_input.attachments)} pending attachments, and draft/retry state.")
+
+    def take_pending_input(self) -> PendingTerminalState:
+        state = PendingTerminalState(
+            session_id=self.session_id, workspace=self.workspace.resolve(),
+            queued=tuple(self.queued), attachments=tuple(self.attachments),
+            draft=self.terminal.take_draft(), last_prompt=self.last_prompt,
+            last_attachments=self.last_attachments,
+        )
+        self.queued.clear()
+        self.attachments.clear()
+        self.last_prompt = None
+        self.last_attachments = ()
+        return state
 
     @property
     def log(self):

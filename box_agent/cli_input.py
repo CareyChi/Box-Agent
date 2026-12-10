@@ -270,6 +270,28 @@ class TerminalInput:
                 prompt.cancel()
             await asyncio.gather(prompt, return_exceptions=True)
 
+    async def finish_read(self, task: asyncio.Task | None) -> str | None:
+        """Release stdin and return an input already submitted during teardown."""
+        prompt = self._prompt_task
+        await self.stop_reading()
+        if task is None:
+            return None
+        if prompt is None or prompt.cancelled():
+            task.cancel()
+        result, = await asyncio.gather(task, return_exceptions=True)
+        if isinstance(result, asyncio.CancelledError):
+            return None
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def take_draft(self) -> str:
+        draft, self._draft = self._draft, ""
+        return draft
+
+    def restore_draft(self, draft: str) -> None:
+        self._draft = draft
+
     async def choose(self, title: str, values: list[tuple[str, str]], current: str | None = None,
                      description: str = "↑/↓ select · Enter confirm · Esc cancel · type to filter") -> str | None:
         if not values:
