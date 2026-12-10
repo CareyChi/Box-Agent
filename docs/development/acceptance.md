@@ -1,6 +1,6 @@
 # 开发与审查验收记录
 
-日期：2026-12-10。首次正式审查前的开发验收、首轮修复验证和第二轮审查所用精确 Head 的门禁分别记录，不替代完整审查报告。
+日期：2026-12-10。开发验收、各轮修复验证和完整审查所用精确 Head 的门禁分别记录，不替代完整审查报告。
 
 ## 验收对象
 
@@ -231,3 +231,63 @@ Windows 的 19 项跳过为 16 项 POSIX PTY 用例和 3 项依赖 shebang 的 P
 本轮完整结论为 **REQUEST_CHANGES：10 项 P2**。原 R1–R3 已关闭；T1/T4 的原触发通过但相关配置与事务契约重新打开；C02 在共目录非 placeholder key 条件下仍复现，不能称首轮 16 项全部关闭。审查没有修改产品修复这些问题。
 
 门禁成功证明其确定性步骤通过，不能代替新边界的行为审查；完整问题、首轮关闭映射与复现见 [second-review.md](../review/second-review.md)。本轮源码在报告推送前保持冻结，没有边审边修。审查新增探针均使用离线模型、合成凭据或本地协议 fixture，没有真实账号、付费模型、实体桌面或 Office 宿主重启验证。
+
+## 第二轮修复验收
+
+第二轮完整报告先发布为 [`8e4992c99332a43e2d6a8f1c8758e345745598dd`](https://github.com/CareyChi/Box-Agent/commit/8e4992c99332a43e2d6a8f1c8758e345745598dd)，对应本地 `47329b6b0262669437fdbbce71253402868083ca`、完整 tree `26a5a091a112fd624ee39edbe8c9633acbb4b156`，之后才开始本批修复。[运行 48500569700](https://github.com/CareyChi/Box-Agent/actions/runs/48500569700) 的实际 `teamwork/local-ci` 与 Linux 3.10/3.12、Windows、macOS 四个终端 job 全部成功；这些是报告 Head 的结果，不是第二批修复的远端结果。
+
+### 源码冻结与分区结果
+
+| 对象 | 固定值 |
+| --- | --- |
+| 第二批完整修复源码 | `2f78449b1136b3289c9ffebbfcc63e0ba40173eb` |
+| 源码完整 tree | `70cfec4ded78a71addf5762263bc26d6f138b236` |
+| 产品目录 `box_agent` tree | `ab1731d777bffbb0ef76cbb9eb9fcc05aadd890f` |
+| 共享运行时恢复/权限接口 | `19cca6027b26836d18b14628351607559d6b0505` |
+| RR1/RR2 compaction 修复 | `519f0a64d599b8243fae6bddc8351536897c85bc` |
+| 模型完整候选/共享 Office | `f6875a6abefe009fc5ae8fb78d46e00edd060c3b` |
+| 插件持久化 | `89ceedfc978fd450977456b702dd698a5d475c34` |
+| 终端完整接入 | `dbb762992da239296632935b6964889a27714753`，根树集成为 `2f78449` |
+
+| 检查 | 已完成结果 | 证明范围 |
+| --- | --- | --- |
+| 终端九模块完整运行 | **280 passed / 0 failed / 0 skipped，239.47 秒** | 49 个真实 HTTP/PTY 进程用例，包含 TR2-01–TR2-06 |
+| 运行时针对性组合 | **128 passed** | 策略恢复、压缩、预算及共享端口 |
+| 追加连续回合回归 | **1 passed** | 20 回合、无收益提前尝试不反复阻塞合法任务 |
+| 相关原生契约组合 | **276 passed** | compaction、plan、replay、SDK/ACP、固定 prefix、behavior |
+| 模型/鉴权兼容 | **164 passed** | 真实候选绑定、native profile/reasoning、共享 Office、固定身份 |
+| 扩展与原生插件组合 | **141 passed** | 五种保存失败、真实进程、PluginRuntime/Host/context 和 Skill composition |
+| 冻结源码 Python 3.10 与编译 | **997 passed / 0 failed / 0 skipped，306.27 秒**；编译通过 | 新源码的完整终端/服务/原生兼容选择集合 |
+| 独立 ACP | **243 passed / 0 failed / 0 skipped，12.53 秒** | 同一冻结源码的离线 ACP harness |
+| 冻结 wheel/sdist、独立安装和仓库外探针 | **通过** | 新 Git archive、新环境、78 个兼容包、16 个进程全部 exit 0 |
+
+分区命令都显式令 `PYTHONPATH` 指向各自独占工作树；没有在另一工作树测试一份未集成的源码。各次选择集合可能重叠，不相加作为一次全库运行。终端完整批次的 23 条既有 forkpty DeprecationWarning 不影响结果；本地 POSIX PTY 成功不等于 Windows 已执行同一分支。
+
+终端命令沿用前文九模块完整运行的文件集合，在 `dbb7629` 上一次完成，包括全部 49 项 `test_cli_experience_process.py` 进程用例。运行时与兼容分区的实现和逐项证据详见 [second-review-fixes.md](../review/second-review-fixes.md)。原 `.25`/`.85` 大输入探针分别完成一次主任务、零次摘要；manual/auto fallback 的当前与关闭恢复请求均保留 Agent/deep。
+
+C2-01 的修复证明使用原生允许的 `level_1 + level_5` 声明，分别对冻结 `3f12195` 和修复树运行同一探针。旧原始 fixture 的 singleton `level_5` 会被既有 normalization 剥除，未通过修改原生规则或旧报告来掩盖。合法对照显示 context 128,000→32,000、有效预算 40,000→19,200、实际 HTTP effort level_1→level_5，用户 40,000 偏好和源文件/原 key/其他 provider 均保留。
+
+插件真实 PTY 在错误返回后、发送新任务前核对历史与注册表字节不变；后续两轮任务正常追加日志并执行原 Tool/Hook。解除落盘错误后的成功 disable 重开相同 Session ID，disposer 恰执行一次，后续模型请求不再提供插件工具。这里没有把后续新日志追加误记为失败当刻的状态变化。
+
+### 第二批冻结构建与独立安装
+
+构建使用冻结 `2f78449` 的 Git archive，独立安装到全新非 editable Python 3.12.16 环境；导入位置在该环境的 `site-packages`。78 个已安装包全部通过依赖检查。
+
+| 产物 | 字节数 | SHA-256 | 归档成员 |
+| --- | ---: | --- | ---: |
+| `box_agent-1.0.7-py3-none-any.whl` | 125,145,171 | `87ff7d14fa3bf3211387e57ac8e6e9338e1efb54454cfed210c65ed3ff450771` | 1,348 |
+| `box_agent-1.0.7.tar.gz` | 126,317,617 | `4a7106eed8496ca1c16fadf4ca6285c31f3411c1b141dd1b270e454735ac6328` | 2,164 |
+
+全部 **1,342 个 tracked `box_agent` 文件**在 Git blob、archive snapshot、wheel、sdist 与新安装目录的内容和路径集合相同，包括 1,009 个 Skill 文件与所有 466 个 Python 文件。目录对照只忽略安装生成的 `__pycache__`/`*.pyc`，没有只抽取新增模块来代替这次修改过的原生 kernel/CLI 文件。逐文件清单 SHA-256 为 `78c4fb8ea100b57afb8380dbbe88ff4c635c97b23891bde3a2af3737943c9334`。五个固定 identity/prompt 文件、五个 entrypoint 与 `1.0.7` 版本保持原版值。
+
+**16 项仓库外真实进程探针全部 exit 0**，验证导入、帮助、默认 hybrid 和四个内置 Agent、Office 默认模板、设置/会话管理、显式配置 get/set/reget、两次真实 headless JSON 任务、删除/purge/同 ID 新建和导出。指定配置以外的默认/terminal YAML 字节不变；purge 后第二次请求与新导出不含旧用户/助手历史。
+
+仅两次任务产生 **2 次 loopback 原生 HTTP/SSE 请求**，管理命令为 **0 次**。请求保留原生 body keys 和 headers，stdout JSON 通过解析。源码、构建、非 editable 安装和新进程验收均已完成；这是 Python wheel 验收，不是原生可执行 runtime 分发、Office 宿主重启、Windows/macOS 实机终端或物理 CUA 验证。
+
+### 本批冻结集成与后续门禁
+
+在冻结 `2f78449` 上，Python 3.10 先执行 `python -m compileall -q box_agent`，随后运行前文“最低 Python 版本命令”的同一文件选择集合，取得 **997 passed / 0 failed / 0 skipped，306.27 秒**。新增 `test_terminal_extensions_process.py` 由 `tests/test_terminal_*.py` 选择，完整 CLI 进程文件也包含在内；stdout 和 JUnit 分别记录结果，未因打包验收成功而跳过源码集成。
+
+随后在相同冻结源码、独立锁定验证环境执行前文 ACP 命令，追加 JUnit 输出至临时验收目录，得到 **243 passed / 0 failed / 0 skipped，12.53 秒**，命令 exit 0。这次 243 项来自本批实际运行，独立于首批相同数量的结果；两次本地集成期间源码和依赖环境保持固定。
+
+本批完整本地验收已通过，下一步提交推送整个修复检查点。远端完整 preflight 由该次推送触发；第三轮完整审查在确认新 Head 的真实成功门禁之后进行。物理桌面、真实 Office 账号/刷新、付费模型及已安装 Office 宿主重启仍未验证。

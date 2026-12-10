@@ -302,14 +302,20 @@ class ExtensionRegistry:
             await asyncio.to_thread(shutil.rmtree, target, ignore_errors=True)
             raise
 
-    async def _close_session(self, session: AgentSession | None) -> bool:
+    def _session_runtime(self, session: AgentSession | None) -> PluginRuntime | None:
         if session is None:
-            return False
+            return None
         if session.turn_active or session.run_handle.is_active or session._active_run_task is not None:
             raise RuntimeError("Finish the current turn before changing plugins")
         runtime = session.plugin_session.runtime if session.plugin_session is not None else None
         if runtime is not None and (len(runtime._sessions) > 1 or runtime._opening):
             raise RuntimeError("Close the other sessions sharing this plugin runtime before changing plugins")
+        return runtime
+
+    async def _close_session(self, session: AgentSession | None) -> bool:
+        runtime = self._session_runtime(session)
+        if session is None:
+            return False
         await session.aclose()
         if runtime is not None:
             await runtime.aclose()
@@ -354,7 +360,7 @@ class ExtensionRegistry:
                 if action != "uninstall":
                     candidate.append(changed)
                 self._load(candidate)
-                session_closed = await self._close_session(session)
+                self._session_runtime(session)
                 data["plugins"] = candidate
                 await asyncio.to_thread(write_json, self.path, data)
             except BaseException:
@@ -362,6 +368,7 @@ class ExtensionRegistry:
                     _forget_module(staged)
                     await asyncio.to_thread(shutil.rmtree, Path(staged["path"]), ignore_errors=True)
                 raise
+            session_closed = await self._close_session(session)
             if previous is not None and action in ("update", "uninstall"):
                 _forget_module(previous)
                 await asyncio.to_thread(shutil.rmtree, Path(previous["path"]))

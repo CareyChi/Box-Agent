@@ -1136,12 +1136,22 @@ async def _restore_runtime_state(_messages: list[Message], tools: dict[str, Tool
     return _runtime_state_message(_runtime_state_sections(tools))
 
 
+async def _project_required_history(
+    history: list[Message], projector: CompactedHistoryProjector | None,
+) -> list[Message]:
+    if projector is None:
+        return history
+    projected = projector(history)
+    return await projected if inspect.isawaitable(projected) else projected
+
+
 async def _fit_compacted_history(
     original: list[Message], cut: int, summary: str,
     runtime_sections: list[tuple[str, str]], *,
     llm: Any, budget_tools: dict[str, Any] | None, target: int,
     projector: CompactedHistoryProjector | None, calibration: ContextTokenCalibration | None,
     session_log: SessionLog | None, log_hint: str,
+    required_history_projector: CompactedHistoryProjector | None = None,
 ) -> tuple[list[Message], int, CompactionDegradation | None, int]:
     """Rebuild and measure after each removal, keeping the summary and current user."""
     degradation: CompactionDegradation = {
@@ -1172,6 +1182,7 @@ async def _fit_compacted_history(
             kwargs = {"max_skill_bodies": max_skill_bodies} if can_limit_skills else {}
             projected = projector(history, **kwargs)
             history = await projected if inspect.isawaitable(projected) else projected
+        history = await _project_required_history(history, required_history_projector)
         return history, _calibrated_context_estimate(history, budget_tools, llm=llm, calibration=calibration)
 
     history, tokens = await rebuild()
@@ -1282,6 +1293,7 @@ def _fallback_head(
 async def _fit_fallback(
     original: list[Message], *, llm: Any, target: int, budget_tools: dict[str, Any] | None,
     calibration: ContextTokenCalibration | None, session_log: SessionLog | None, log_hint: str,
+    required_history_projector: CompactedHistoryProjector | None = None,
 ) -> tuple[list[Message], int, CompactionDegradation | None, int]:
     groups = list(tool_message_groups(original, 1))
     anchors = [group.start for group in groups if _is_anchor(original[group.start])]
@@ -1312,7 +1324,7 @@ async def _fit_fallback(
     # Values count how many visible archive entries that anchor has shed.
     kept = dict.fromkeys([primary] if previous is None else [previous, primary], 0)
 
-    def rebuild():
+    async def rebuild():
         cut = chosen[0].start if chosen else len(original)
         if not chosen and not after and primary > boundary:
             cut = primary
@@ -1339,15 +1351,16 @@ async def _fit_fallback(
         history = [original[0], head, *original[cut:]]
         if had_notice or omitted or ranges:
             history.append(_omission_notice(ranges, path if isinstance(path, PurePath) else None))
+        history = await _project_required_history(history, required_history_projector)
         tokens = _calibrated_context_estimate(history, budget_tools, llm=llm, calibration=calibration)
         return history, tokens, cut
 
-    history, tokens, cut = rebuild()
+    history, tokens, cut = await rebuild()
     dropped_rounds = dropped_users = 0
     while tokens > target and chosen:
         chosen.pop(0)
         dropped_rounds += 1
-        history, tokens, cut = rebuild()
+        history, tokens, cut = await rebuild()
 
     for index in kept.copy():
         if tokens <= target:
@@ -1360,13 +1373,13 @@ async def _fit_fallback(
             for _ in range(visible_from, archive_end - protected):
                 kept[index] += 1
                 dropped_users += 1
-                history, tokens, cut = rebuild()
+                history, tokens, cut = await rebuild()
                 if tokens <= target:
                     break
         if index == previous and tokens > target:
             del kept[index]
             dropped_users += int(_is_real_user_message(anchor))
-            history, tokens, cut = rebuild()
+            history, tokens, cut = await rebuild()
 
     degradation = ({"droppedRounds": dropped_rounds, "droppedEarlierUsers": dropped_users,
                     "droppedSkillBodies": 0, "droppedRuntimeState": []} if dropped_rounds or dropped_users else None)
@@ -1403,6 +1416,7 @@ async def _maybe_summarize(
     durable_history: tuple[Message, ...] | None = None,
     rejected_request_input: RequestInputMeasurement | None = None,
     main_request_history: tuple[Message, ...] | None = None,
+    required_history_projector: CompactedHistoryProjector | None = None,
 ) -> CompactionOutcome:
     """Compact once when the complete next request exceeds its safe limit."""
     if skip_check:
@@ -1590,6 +1604,7 @@ async def _maybe_summarize(
         new_messages, estimated_after, degradation, cut = await _fit_fallback(
             messages, llm=llm, target=target, budget_tools=budget_tools, calibration=calibration, session_log=session_log,
             log_hint=_session_log_hint(session_log, tools),
+            required_history_projector=required_history_projector,
         )
     else:
         if head_truncated:
@@ -1598,6 +1613,7 @@ async def _maybe_summarize(
             messages, cut, summary, _runtime_state_sections(tools), llm=llm, budget_tools=budget_tools,
             target=target, projector=compacted_history_projector, calibration=calibration,
             session_log=session_log, log_hint=_session_log_hint(session_log, tools),
+            required_history_projector=required_history_projector,
         )
     protected_count = len(messages) - cut
     if cut == 1:

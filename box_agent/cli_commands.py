@@ -377,28 +377,48 @@ class CommandController:
     async def _pick(self, title: str, options: list[dict], current: str | None = None) -> str | None:
         return await self.terminal.choose(title, [(item["id"], item.get("label", item["id"])) for item in options], current)
 
+    async def _select_agent(self, name: str, *, scope: str | None = None) -> Path | None:
+        from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, validate_permission_mode
+        from box_agent.cli_settings import saved_settings
+        from box_agent.terminal_models import prepare_model_selection
+
+        profile = self.registry.get(name)
+        prepared = None
+        if profile.model is not None or profile.effort is not None:
+            prepared = await prepare_model_selection(self.session, profile.model,
+                effort=profile.effort, effort_explicit=profile.effort is not None)
+        try:
+            if profile.permission_mode is not None:
+                validate_permission_mode(self.session, profile.permission_mode)
+
+            async def activate() -> None:
+                values = {}
+                if profile.permission_mode is not None:
+                    permission = await set_permission_mode(self.session, profile.permission_mode)
+                    values["permission_mode"] = permission["permission_mode"]
+                if prepared is not None:
+                    values.update(self.model_settings(prepared.commit()))
+                await apply_agent_profile(self.session, profile, apply_permissions=False)
+                self.remember(**values, agent=profile.name, execution_profile=profile.execution_profile,
+                              **self.session.context_policy)
+
+            if scope is not None:
+                with saved_settings({"agent": profile.name}, workspace=self.workspace, scope=scope) as path:
+                    await activate()
+                return path
+            await activate()
+            return None
+        finally:
+            if prepared is not None:
+                await prepared.aclose()
+
     async def apply_setting(self, key: str, value: Any) -> None:
-        from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile
+        from box_agent.agent_profiles import set_permission_mode, set_execution_profile
         from box_agent.context_control import configure_context
         from box_agent.terminal_models import set_effort, set_model
 
         if key == "agent":
-            profile = self.registry.get(value)
-            if profile.model is not None:
-                def validate_effort(result):
-                    if profile.effort and profile.effort not in result["supported_efforts"]:
-                        raise ValueError(f"Effort '{profile.effort}' is unavailable for {result['model']}")
-                result = set_model(self.session, profile.model, before_bind=validate_effort)
-                self.remember_model(result)
-            if profile.effort:
-                set_effort(self.session, profile.effort)
-                self.remember(effort=profile.effort)
-            if profile.permission_mode:
-                await set_permission_mode(self.session, profile.permission_mode)
-                self.remember(permission_mode=profile.permission_mode)
-            await apply_agent_profile(self.session, profile, apply_permissions=False)
-            self.remember(agent=profile.name, execution_profile=profile.execution_profile,
-                          **self.session.context_policy)
+            await self._select_agent(value)
             return
         if key == "model":
             result = set_model(self.session, value)
@@ -454,12 +474,11 @@ class CommandController:
             return CommandOutcome()
         if command == "/setup":
             from box_agent.cli import run_setup_wizard
-            from box_agent.terminal_auth import terminal_config_path
             async with self.terminal.pause():
-                successful = await asyncio.to_thread(run_setup_wizard, self.config_path)
-            if successful:
+                selected_config = await asyncio.to_thread(run_setup_wizard, self.config_path)
+            if selected_config is not None:
                 self.remember(model=None, model_profile_revision=None, effort=None)
-                return CommandOutcome(resume=self.session_id, config_file=terminal_config_path(self.config_path))
+                return CommandOutcome(resume=self.session_id, config_file=selected_config)
             return CommandOutcome()
         if command in WORKFLOWS:
             return CommandOutcome(prompt=WORKFLOWS[command] + (f"\n\nUser details:\n{tail}" if tail else ""))
@@ -570,6 +589,10 @@ class CommandController:
                 raw = args[2:-1] if scope == "project" else args[2:]
                 key, value = args[1], parse_setting(" ".join(raw))
                 validate_settings({key: value}, current=self.settings)
+                if key == "agent":
+                    path = await self._select_agent(value, scope=scope)
+                    print(f"Saved {path}")
+                    return CommandOutcome()
                 if key == "model_profile_revision" or key == "model" and value is not None:
                     from box_agent.terminal_models import set_model
                     path, _ = prepare_settings({key: value}, workspace=self.workspace, scope=scope)
@@ -651,7 +674,7 @@ class CommandController:
                 await self._tool("todo_write", {"action": "set", "todos": [*items, {"task": " ".join(args[1:]), "status": status}]})
             elif args[0] == "done" and len(args) == 2:
                 await self._tool("todo_write", {"action": "transition", "todo_id": args[1]})
-            elif args[0] == "set":
+            elif args[0] == "set" and len(args) > 1:
                 await self._tool("todo_write", {"action": "set", "todos": json.loads(tail.split(maxsplit=1)[1])})
             else:
                 raise ValueError("Usage: /tasks [list | add TEXT | done ID | set JSON]")

@@ -18,6 +18,7 @@ import yaml
 @pytest.fixture
 def terminal_process(tmp_path):
     requests = []
+    request_targets = []
     behavior = {"tool_path": None, "plan": False, "tool": None}
 
     class Provider(BaseHTTPRequestHandler):
@@ -27,6 +28,9 @@ def terminal_process(tmp_path):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(payload)
+            request_targets.append({"path": self.path, "authorization": self.headers.get("Authorization")})
+            if self.headers.get("x-api-key"):
+                request_targets[-1]["api_key"] = self.headers["x-api-key"]
             user = next((str(message.get("content", "")) for message in reversed(payload["messages"])
                          if message["role"] == "user"), "")
             if "server-error" in json.dumps(payload["messages"]):
@@ -34,6 +38,30 @@ def terminal_process(tmp_path):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": {"message": "Fixture provider failure", "type": "server_error"}}).encode())
+                return
+            if self.path.endswith("/messages"):
+                message = {"id": "fixture", "type": "message", "role": "assistant", "model": payload["model"],
+                    "content": [{"type": "text", "text": "Hello from fixture\n"}], "stop_reason": "end_turn",
+                    "stop_sequence": None, "usage": {"input_tokens": 32, "output_tokens": 5}}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream" if payload.get("stream") else "application/json")
+                self.end_headers()
+                if not payload.get("stream"):
+                    self.wfile.write(json.dumps(message).encode())
+                    return
+                events = [
+                    {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
+                    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                    {"type": "content_block_delta", "index": 0,
+                     "delta": {"type": "text_delta", "text": "Hello from fixture\n"}},
+                    {"type": "content_block_stop", "index": 0},
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                     "usage": {"output_tokens": 5}},
+                    {"type": "message_stop"},
+                ]
+                for event in events:
+                    self.wfile.write(("event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n").encode())
+                self.wfile.flush()
                 return
             if not payload.get("stream"):
                 self.send_response(200)
@@ -125,11 +153,24 @@ def terminal_process(tmp_path):
                               input=input, capture_output=True, text=True, timeout=timeout)
 
     yield {"run": run, "base": base, "env": environment, "cwd": root,
-           "requests": requests, "workspace": workspace, "home": home,
+           "requests": requests, "request_targets": request_targets, "workspace": workspace, "home": home,
            "behavior": behavior, "config": config}
     server.shutdown()
     server.server_close()
     thread.join(timeout=2)
+
+
+def _write_alternate_profile(case, *, revision="alternate", model="alternate-model", auth_file="", provider="openai"):
+    path = case["home"] / "config" / "terminal-model-profiles.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    api_base = yaml.safe_load(case["config"].read_text())["api_base"].removesuffix("/v1")
+    api_base += "/alternate-anthropic" if provider == "anthropic" else "/alternate/v1"
+    path.write_text(json.dumps({"version": 1, "profiles": {revision: {
+        "profileId": "fixture-alternate", "profileRevision": revision, "provider": provider,
+        "apiBase": api_base, "apiKey": "synthetic-alternate-key", "authFile": str(auth_file),
+        "defaultModel": model, "contextWindow": 64000, "maxTokens": 8000,
+        "raccoonThinkingModels": {},
+    }}}))
 
 
 @pytest.mark.parametrize("format", ["text", "json", "stream-json"])
@@ -169,6 +210,108 @@ def test_real_headless_provider_error_is_machine_readable(terminal_process):
     assert lines[-1]["type"] == "result"
     assert lines[-1]["exit_code"] == result.returncode
     assert lines[-1]["status"] == "failed" or lines[-1]["status"] == "error"
+
+
+@pytest.mark.parametrize("model,explicit_model,provider", [
+    ("fixture-model", False, "openai"), ("alternate-model", False, "openai"),
+    ("alternate-model", True, "openai"), ("fixture-model", False, "anthropic"),
+])
+def test_real_standalone_profile_selects_its_model_and_provider_route(terminal_process, model, explicit_model, provider):
+    case = terminal_process
+    _write_alternate_profile(case, model=model, provider=provider)
+    arguments = ["--agent", "original", "--model-profile", "alternate"]
+    if explicit_model:
+        arguments += ["--model", model]
+    result = case["run"](*arguments, "-p", "selected-provider-route", "--output-format", "json", input="")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["completed"]
+    assert case["requests"][-1]["model"] == model
+    if provider == "anthropic":
+        assert case["request_targets"][-1]["path"] == "/alternate-anthropic/v1/messages"
+        assert case["request_targets"][-1]["api_key"] == "synthetic-alternate-key"
+    else:
+        assert case["request_targets"][-1] == {
+            "path": "/alternate/v1/chat/completions", "authorization": "Bearer synthetic-alternate-key",
+        }
+
+
+@pytest.mark.parametrize("arguments", [
+    ["--model-profile", "nonexistent-revision"],
+    ["--model-profile", "alternate", "--model", "not-in-selected-profile"],
+])
+def test_real_invalid_profile_selection_fails_before_any_api_request(terminal_process, arguments):
+    case = terminal_process
+    _write_alternate_profile(case)
+    base = [value for value in case["base"] if value != "--no-verify-api"]
+    result = subprocess.run([*base, "--agent", "original", *arguments, "-p", "must-not-send",
+        "--output-format", "json"], cwd=case["cwd"], env=case["env"], input="", capture_output=True, text=True, timeout=25)
+    assert result.returncode != 0
+    assert json.loads(result.stdout)["status"] == "error"
+    assert not case["requests"]
+
+
+@pytest.mark.parametrize("target,yaml_model,effort", [
+    ("gpt-4o", "fixture-model", None),
+    ("gpt-5-mini", "fixture-model", "high"),
+    ("gpt-4o", "gpt-4o", None),
+])
+def test_real_headless_model_switch_reconciles_inherited_effort_and_resumes(terminal_process, target, yaml_model, effort):
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["model"] = yaml_model
+    case["config"].write_text(yaml.safe_dump(config))
+    session_id = "headless-effort-selection"
+    first = case["run"]("--session-id", session_id, "--agent", "original", "--model", "gpt-5", "--effort", "high",
+                        "-p", "history-before-headless-model-switch", "--output-format", "json", input="")
+    assert first.returncode == 0, first.stderr
+    if effort is None:
+        refused = case["run"]("--resume", session_id, "--model", target, "--effort", "high",
+                              "-p", "invalid-explicit-effort", "--output-format", "json", input="")
+        assert refused.returncode != 0 and "Effort 'high' is unavailable" in refused.stderr
+        assert len(case["requests"]) == 1
+    changed = case["run"]("--resume", session_id, "--model", target,
+                          "-p", "after-headless-model-switch", "--output-format", "json", input="")
+    assert changed.returncode == 0, changed.stderr
+    resumed = case["run"]("--resume", session_id, "-p", "resume-changed-headless-model", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    for request in case["requests"][-2:]:
+        assert request["model"] == target
+        assert request.get("reasoning_effort") == effort
+        assert "history-before-headless-model-switch" in json.dumps(request["messages"])
+
+
+def test_real_headless_profile_switch_resets_inherited_effort_for_the_new_route(terminal_process):
+    case = terminal_process
+    auth = case["home"] / "synthetic-profile-auth.json"
+    auth.write_text('{"access_token":"synthetic-profile-token"}')
+    _write_alternate_profile(case, model="gpt-5", auth_file=auth)
+    session_id = "headless-profile-effort"
+    first = case["run"]("--session-id", session_id, "--agent", "original", "--model", "gpt-5", "--effort", "high",
+                        "-p", "before-headless-profile-switch", "--output-format", "json", input="")
+    assert first.returncode == 0, first.stderr
+    selected = case["run"]("--resume", session_id, "--model-profile", "alternate",
+                           "-p", "after-headless-profile-switch", "--output-format", "json", input="")
+    assert selected.returncode == 0, selected.stderr
+    resumed = case["run"]("--resume", session_id, "-p", "resume-headless-profile", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    for request, destination in zip(case["requests"][-2:], case["request_targets"][-2:]):
+        assert request["model"] == "gpt-5" and "reasoning_effort" not in request
+        assert destination["path"] == "/alternate/v1/chat/completions"
+        assert "before-headless-profile-switch" in json.dumps(request["messages"])
+
+
+@pytest.mark.parametrize("arguments", [[], ["--model", "gpt-4o"]])
+def test_real_unchanged_model_does_not_hide_an_invalid_configured_effort(terminal_process, arguments):
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["model"] = "gpt-4o"
+    case["config"].write_text(yaml.safe_dump(config))
+    saved = case["run"]("settings", "set", "effort", "high", input="")
+    assert saved.returncode == 0, saved.stderr
+    refused = case["run"]("--agent", "original", *arguments, "-p", "must-not-use-invalid-effort",
+                          "--output-format", "json", input="")
+    assert refused.returncode != 0 and "Effort 'high' is unavailable" in refused.stderr
+    assert not case["requests"]
 
 
 def test_real_local_commands_need_no_api_credentials(terminal_process, tmp_path):
@@ -289,6 +432,203 @@ def test_real_config_setup_and_doctor_keep_the_selected_file_isolated(terminal_p
     assert case["requests"][-1]["model"] == "wizard-selection"
     for path, content in unchanged.items():
         assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("selection", ["explicit", "default", "office"])
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives interactive provider setup")
+def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_process, selection):
+    import pexpect
+    from box_agent.terminal_auth import RACCOON_API_BASE
+
+    case = terminal_process
+    template = yaml.safe_load(case["config"].read_text())
+    arguments = list(case["base"][1:])
+    environment = dict(case["env"])
+    selected = case["config"]
+    untouched = {}
+    if selection == "explicit":
+        sibling = selected.with_name("terminal-config.yaml")
+        sibling.write_text(yaml.safe_dump({**template, "model": "unselected-binding-model"}))
+        untouched[sibling] = sibling.read_bytes()
+    elif selection == "default":
+        selected = case["home"] / "config" / "config.yaml"
+        selected.parent.mkdir(parents=True)
+        selected.write_text(yaml.safe_dump(template))
+        index = arguments.index("--config")
+        del arguments[index:index + 2]
+    else:
+        office_home = Path(environment["USERPROFILE"]) / ".office-raccoon" / "agent"
+        selected = office_home / "config" / "config.yaml"
+        selected.parent.mkdir(parents=True)
+        auth = selected.with_name("auth.json")
+        auth.write_text('{"access_token":"synthetic-office-token"}')
+        selected.write_text(yaml.safe_dump({**template, "api_base": RACCOON_API_BASE,
+            "api_key": "box-agent-auth-json", "auth_file": str(auth), "model": "office-source-model"}))
+        untouched = {path: path.read_bytes() for path in (auth, selected)}
+        environment["BOX_AGENT_HOME"] = str(office_home)
+        arguments[arguments.index("--config") + 1] = str(selected)
+    child = pexpect.spawn(case["base"][0], [*arguments, "--agent", "original"],
+        cwd=case["cwd"], env=environment, encoding="utf-8", timeout=25, dimensions=(44, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        if selection == "office":
+            child.send("/setup\r")
+            child.expect_exact("Enter choice [1] (1/2/3):")
+            child.send("1\r")
+            child.expect("已绑定本机小浣熊登录信息")
+            child.expect("original · office-source-model ·")
+            child.expect("╰─ " + session_id)
+            child.expect("Ctrl\\+J newline")
+            child.expect_exact("❯")
+            selected = selected.with_name("terminal-config.yaml")
+            assert selected.is_file() and not case["requests"]
+        child.send("/setup\r")
+        child.expect_exact("Enter choice [1] (1/2/3):")
+        child.send("3\r")
+        child.expect_exact("API Base URL [https://api.openai.com/v1]:")
+        child.send(template["api_base"] + "\r")
+        child.expect_exact("Model [gpt-4o]:")
+        child.send("chosen-wizard-model\r")
+        child.expect_exact("API Key:")
+        child.send("synthetic-local-provider-key\r")
+        child.expect("Configuration saved to:")
+        child.expect("original · chosen-wizard-model ·")
+        child.expect("╰─ " + session_id)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("after-interactive-setup-marker\r")
+        child.expect("Hello from fixture")
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    assert yaml.safe_load(selected.read_text())["model"] == "chosen-wizard-model"
+    assert case["requests"][-1]["model"] == "chosen-wizard-model"
+    assert "after-interactive-setup-marker" in json.dumps(case["requests"][-1]["messages"])
+    assert all(path.read_bytes() == content for path, content in untouched.items())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives local command errors")
+def test_real_tasks_set_missing_json_keeps_the_session_usable(terminal_process):
+    import pexpect
+    case = terminal_process
+    child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original"],
+        cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
+    try:
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("/tasks set\r")
+        child.expect("Usage: /tasks")
+        assert not case["requests"]
+        child.send("task-after-missing-todo-json\r")
+        child.expect("Hello from fixture")
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    assert len(case["requests"]) == 1
+    assert "task-after-missing-todo-json" in json.dumps(case["requests"][-1]["messages"])
+
+
+@pytest.mark.parametrize("command", ["/clear", "/clear_all"])
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives clear and same-ID resume")
+def test_real_clear_preserves_selected_agent_and_execution_in_following_requests(terminal_process, command):
+    import pexpect
+    from box_agent.agent_profiles import AgentProfile, AgentRegistry
+
+    case = terminal_process
+    profile_marker = "PRESERVED_CLEAR_PROFILE_43cb"
+    execution_marker = "Investigate the relevant dependencies, alternatives and failure cases"
+    AgentRegistry(case["workspace"], home=case["home"]).save(AgentProfile(
+        "clear-profile", instructions=profile_marker, execution_profile="deep"))
+    child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "clear-profile"],
+        cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("discarded-user-turn-before-clear\r")
+        child.expect("Hello from fixture")
+        before = case["requests"][-1]["messages"]
+        assert profile_marker in json.dumps(before) and execution_marker in json.dumps(before)
+        child.send(command + "\r")
+        child.expect(r"Cleared [0-9]+ conversation messages")
+        child.send("/status\r")
+        child.expect('"agent": "clear-profile"')
+        child.expect('"execution_profile": "deep"')
+        child.send("new-user-turn-after-clear\r")
+        child.expect("Hello from fixture")
+        after = case["requests"][-1]["messages"]
+        assert profile_marker in json.dumps(after) and execution_marker in json.dumps(after)
+        assert "discarded-user-turn-before-clear" not in json.dumps(after)
+        assert [m for m in after if m["role"] == "system"] == [m for m in before if m["role"] == "system"]
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    resumed = case["run"]("--resume", session_id, "-p", "continue-after-clear-resume", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    restored = case["requests"][-1]["messages"]
+    assert profile_marker in json.dumps(restored) and execution_marker in json.dumps(restored)
+    assert "discarded-user-turn-before-clear" not in json.dumps(restored)
+    assert [m for m in restored if m["role"] == "system"] == [m for m in before if m["role"] == "system"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives composite Agent selection")
+def test_real_composite_agent_switch_and_resume_keep_the_selected_binding(terminal_process):
+    import pexpect
+    from box_agent.agent_profiles import AgentProfile, AgentRegistry
+
+    case = terminal_process
+    marker = "VALID_COMPOSITE_AGENT_43a1"
+    AgentRegistry(case["workspace"], home=case["home"]).save(AgentProfile(
+        "combined-valid", instructions=marker, model="gpt-4o", permission_mode="full", execution_profile="deep"))
+    child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original", "--model", "gpt-5", "--effort", "high"],
+        cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("before-composite-agent-switch\r")
+        child.expect("Hello from fixture")
+        child.send("/settings set agent combined-valid\r")
+        child.expect("Saved ")
+        child.send("/status\r")
+        child.expect('"agent": "combined-valid"')
+        child.expect('"model": "gpt-4o"')
+        child.expect('"effort": null')
+        child.expect('"permission_mode": "full"')
+        child.expect('"execution_profile": "deep"')
+        child.send("after-composite-agent-switch\r")
+        child.expect("Hello from fixture")
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    resumed = case["run"]("--resume", session_id, "-p", "resume-composite-agent", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    for request in case["requests"][-2:]:
+        assert request["model"] == "gpt-4o" and "reasoning_effort" not in request
+        assert marker in json.dumps(request["messages"])
+        assert "Investigate the relevant dependencies" in json.dumps(request["messages"])
+        assert "before-composite-agent-switch" in json.dumps(request["messages"])
 
 
 def test_real_resume_prefix_preserves_history_and_unknown_resume_fails(terminal_process):

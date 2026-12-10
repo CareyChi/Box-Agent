@@ -18,7 +18,9 @@ from box_agent.schema import LLMProvider
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_log import SessionLog
 from box_agent.terminal_auth import RACCOON_API_BASE, terminal_model_profile_path
-from box_agent.terminal_models import effort_options, model_options, set_effort, set_model
+from box_agent.terminal_models import (
+    commit_model_selection, effort_options, model_options, prepare_model_selection, set_effort, set_model,
+)
 from box_agent.tools.base import Tool, ToolResult
 
 
@@ -282,14 +284,15 @@ def raccoon_profile(revision, auth_file, *, window=128000, level="level_1", crea
 
 
 @pytest.mark.asyncio
-async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credentials_in_real_requests(tmp_path, monkeypatch):
+@pytest.mark.parametrize("colocated", [False, True])
+async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credentials_in_real_requests(tmp_path, monkeypatch, colocated):
     from box_agent import terminal_auth
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    own = tmp_path / "state"
-    monkeypatch.setenv("BOX_AGENT_HOME", str(own))
     auth_file = terminal_auth.office_auth_path()
+    own = auth_file.parent.parent if colocated else tmp_path / "state"
+    monkeypatch.setenv("BOX_AGENT_HOME", str(own))
     auth_file.parent.mkdir(parents=True)
     auth_file.write_text('{"access_token": "shared-original-token"}')
     auth_file.with_name("config.yaml").write_text(
@@ -297,7 +300,10 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
     )
     registry = auth_file.with_name("model-profiles.json")
     old = raccoon_profile("old", auth_file)
+    if colocated:
+        old["apiKey"] = "native-office-key"
     registry.write_text(json.dumps({"version": 1, "profiles": {"old": old}}))
+    source_before = (registry.read_bytes(), auth_file.read_bytes(), auth_file.with_name("config.yaml").read_bytes())
     config = terminal_auth.load_login_config(own / "config/config.yaml")
     shared = terminal_auth.login_office_default(config)
     shared_revision = shared["profiles_imported"]["imported"][0]["profile_revision"]
@@ -305,6 +311,7 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
     copied = terminal_auth.login(copied_config, office_auth=auth_file)
     copied_revision = copied["profiles_imported"]["imported"][0]["profile_revision"]
     assert config.llm.auth_file != copied_config.llm.auth_file
+    assert (registry.read_bytes(), auth_file.read_bytes(), auth_file.with_name("config.yaml").read_bytes()) == source_before
     config.agent.enable_memory = config.agent.enable_memory_extraction = False
     config.agent.goal_autopilot_enabled = config.agent.retry_on_suspected_truncation = False
     config.tools.enable_mcp = config.tools.enable_skills = False
@@ -345,17 +352,24 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
             set_model(session, "catalog-model", profile_revision=shared_revision)
             set_effort(session, "level_1")
             new = raccoon_profile("new", auth_file, window=32000, level="level_5", created="2026-12-10")
+            if colocated:
+                new["apiKey"] = "native-office-key"
             registry.write_text(json.dumps({"version": 1, "profiles": {"new": new, "old": old}}))
+            current_registry = registry.read_bytes()
+            current_revision = "office-shared:new" if colocated else "new"
             auth_file.write_text('{"access_token": "shared-current-token"}')
             rows = [row for row in model_options(config, session) if row["profile_revision"]]
-            assert {row["profile_revision"] for row in rows} == {"new", copied_revision}
+            assert {row["profile_revision"] for row in rows} == {
+                current_revision, copied_revision, shared_revision, *( ["new"] if colocated else [] ),
+            }
+            assert [row["profile_revision"] for row in rows if row["selected"]] == [shared_revision]
 
             before = (bound._delegate, config.model_dump(), session.agent.token_limit,
                       [message.model_dump() for message in session.agent.messages], log.path.read_bytes())
             rejected = []
             def reject_save(receipt):
                 rejected.append(receipt)
-                assert receipt["profile_revision"] == "new" and not receipt["effort_reset"]
+                assert receipt["profile_revision"] == current_revision and not receipt["effort_reset"]
                 assert receipt["context_token_limit"] == derive_context_token_limit(32000, 8000)
                 assert receipt["supported_efforts"] == ["default", "off", "level_1", "level_5"]
                 raise OSError("fixture preference storage is read-only")
@@ -369,7 +383,7 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
             prepared = []
             receipt = set_model(session, "catalog-model", before_bind=prepared.append)
             assert receipt == prepared[0] == rejected[0]
-            assert receipt["profile_revision"] == "new" and receipt["context_window"] == 32000
+            assert receipt["profile_revision"] == current_revision and receipt["context_window"] == 32000
             assert session.context_policy["token_budget"] == 40000
             assert session.agent.token_limit == derive_context_token_limit(32000, 8000)
             assert {row["id"] for row in effort_options(session)} == {"off", "level_1", "level_5"}
@@ -379,6 +393,25 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
             assert requests[-1][0]["raccoon_thinking_level"] == "level_5"
             assert requests[-1][0]["model"] == "catalog-model" and requests[-1][0]["max_tokens"] == 8000
             assert requests[-1][1] == "Bearer shared-current-token"
+
+            selected, = [row for row in model_options(config, session) if row["selected"]]
+            assert selected["profile_revision"] == current_revision
+            selected_result = set_model(session, profile_revision=selected["profile_revision"])
+            assert selected_result["model"] == "catalog-model" and selected_result["context_window"] == 32000
+            await session.add_user_input("Use the revision selected from the current model picker.")
+            _ = [event async for event in session.run_events(options=session.build_run_options(logger=None))]
+            assert requests[-1][0]["raccoon_thinking_level"] == "level_5"
+            assert requests[-1][1] == "Bearer shared-current-token"
+            assert config.llm.api_key == "box-agent-auth-json"
+
+            if colocated:
+                native = set_model(session, profile_revision="new")
+                assert native["context_window"] == 32000 and session.agent.llm.api_key == "native-office-key"
+                await attach_transport(bound._delegate)
+                await session.add_user_input("Use the explicitly selected original native credential route.")
+                _ = [event async for event in session.run_events(options=session.build_run_options(logger=None))]
+                assert requests[-1][1] == "Bearer native-office-key"
+                assert [row["profile_revision"] for row in model_options(config, session) if row["selected"]] == ["new"]
 
             pinned_prepared = []
             pinned = set_model(session, "catalog-model", profile_revision=shared_revision, before_bind=pinned_prepared.append)
@@ -397,6 +430,7 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
             assert requests[-1][0]["raccoon_thinking_level"] == "level_1"
             assert requests[-1][1] == "Bearer shared-original-token"
             assert "shared-current-token" not in json.dumps(model_options(config, session))
+            assert registry.read_bytes() == current_registry
         finally:
             await session.aclose()
             await original.aclose()
@@ -421,8 +455,9 @@ async def test_colocated_native_office_registry_retains_all_provider_and_credent
     registry.write_text(json.dumps({"version": 1, "profiles": {"office-native": profile, "custom": custom}}))
     before = registry.read_bytes()
     profiles = {row["profileRevision"]: row for row in terminal_models._profiles()}
-    assert set(profiles) == {"office-native", "custom"}
+    assert set(profiles) == {"office-native", "office-shared:office-native", "custom"}
     assert profiles["office-native"]["apiKey"] == "native-office-key"
+    assert profiles["office-shared:office-native"]["apiKey"] == "box-agent-auth-json"
     assert profiles["custom"]["apiKey"] == "native-custom-key" and profiles["custom"]["authFile"] == ""
     config = Config(llm=LLMConfig(api_key="fixture-key"),
                     agent=AgentConfig(enable_memory=False, enable_memory_extraction=False),
@@ -464,5 +499,141 @@ async def test_model_before_bind_can_reject_without_changing_unmanaged_session(t
         assert session.agent.llm is before[0] and session.session_llm._delegate is before[1]
         assert request_body(session) == before[2] and session.config.model_dump() == before[3]
         assert session.reasoning_effort == "high"
+    finally:
+        await original.aclose()
+
+
+@pytest.mark.asyncio
+async def test_prepared_model_commit_keeps_state_until_commit_and_uses_validated_candidate(tmp_path, monkeypatch):
+    from box_agent import terminal_models
+
+    session, original = make_session(tmp_path)
+    set_effort(session, "high")
+    before = (session.session_llm._delegate, session.config.model_dump(), request_body(session), session.agent.token_limit)
+    prepared = await prepare_model_selection(session, "gpt-5.2")
+    try:
+        assert prepared.receipt["effort"] == "high" and prepared.receipt["route_changed"]
+        assert (session.session_llm._delegate, session.config.model_dump(), request_body(session), session.agent.token_limit) == before
+
+        def reject(receipt):
+            raise OSError("candidate settings were not saved")
+
+        with pytest.raises(OSError, match="not saved"):
+            prepared.commit(before_bind=reject)
+        assert (session.session_llm._delegate, session.config.model_dump(), request_body(session), session.agent.token_limit) == before
+
+        def no_second_catalog_read():
+            pytest.fail("commit must use its prepared native candidate")
+
+        monkeypatch.setattr(terminal_models, "_profiles", no_second_catalog_read)
+        receipt = commit_model_selection(session, prepared)
+        assert receipt == prepared.receipt
+        assert request_body(session)["model"] == "gpt-5.2" and request_body(session)["reasoning_effort"] == "high"
+        await prepared.aclose()
+        assert not original._client.client.is_closed()
+        with pytest.raises(ValueError, match="no longer available"):
+            prepared.commit()
+    finally:
+        await prepared.aclose()
+        await original.aclose()
+
+
+@pytest.mark.asyncio
+async def test_profile_only_preparation_validates_model_and_effort_before_binding_and_releases_unused_transport(tmp_path, monkeypatch):
+    from box_agent import terminal_models
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    session, original = make_session(tmp_path)
+    cleanup = SessionCleanup()
+    session.plugin_session = SimpleNamespace(resources=SimpleNamespace(cleanup=cleanup))
+    profile = {"profileId": "Alternate", "profileRevision": "alternate", "provider": "openai",
+               "apiBase": "https://alternate.example/v1", "apiKey": "alternate-fixture-key", "authFile": "",
+               "defaultModel": "gpt-4o", "contextWindow": 32000, "maxTokens": 8000}
+    path = terminal_model_profile_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"version": 1, "profiles": {"alternate": profile}}))
+    created = []
+    original_factory = terminal_models._profile_client
+
+    def capture(*args):
+        client = original_factory(*args)
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(terminal_models, "_profile_client", capture)
+    before = session.config.model_dump()
+    try:
+        for model, revision, message in ((None, "missing", "unavailable"), ("gpt-5", "alternate", "not declared")):
+            with pytest.raises(ValueError, match=message):
+                await prepare_model_selection(session, model, profile_revision=revision)
+        assert created == []
+        with pytest.raises(ValueError, match="unavailable"):
+            await prepare_model_selection(session, profile_revision="alternate", effort="high", effort_explicit=True)
+        assert len(created) == 1 and created[-1]._client.client.is_closed()
+        assert not cleanup._callbacks and session.config.model_dump() == before
+        assert session.session_llm.model == "gpt-5"
+
+        discarded = await prepare_model_selection(session, profile_revision="alternate", effort="default")
+        await discarded.aclose()
+        assert created[-1]._client.client.is_closed()
+        assert not original._client.client.is_closed() and not cleanup._callbacks
+
+        prepared = await prepare_model_selection(session, profile_revision="alternate", effort="default")
+        active = created[-1]
+        requests = []
+
+        async def respond(request):
+            body = json.loads(request.content)
+            requests.append((body, request.headers["authorization"]))
+            return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 1,
+                "model": body["model"], "choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "Validated alternate route"}}]})
+
+        await active._client.client.close()
+        active._client.client = AsyncOpenAI(api_key=active.api_key, base_url=active.api_base,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+        receipt = prepared.commit()
+        await prepared.aclose()
+        assert receipt["model"] == "gpt-4o" and receipt["profile_revision"] == "alternate"
+        assert receipt["context_window"] == 32000 and receipt["effort"] == "default"
+        assert len(cleanup._callbacks) == 1 and not active._client.client.is_closed()
+        await session.session_llm.generate(session.agent.messages)
+        assert requests[-1][0]["model"] == "gpt-4o" and requests[-1][1] == "Bearer alternate-fixture-key"
+        assert "alternate-fixture-key" not in json.dumps(receipt)
+        effort_only = await prepare_model_selection(session, effort="low", effort_explicit=True)
+        assert effort_only.receipt["profile_revision"] == "alternate" and not effort_only.receipt["route_changed"]
+        await effort_only.aclose()
+        assert session.session_llm.model == "gpt-4o" and not active._client.client.is_closed()
+    finally:
+        await cleanup.aclose()
+        await original.aclose()
+    assert created[-1]._client.client.is_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured,inherited,target,explicit,allowed", [
+    ("gpt-4o", "gpt-5", "gpt-4o", False, True),
+    ("fixture-model", "gpt-4o", "gpt-4o", False, False),
+    ("gpt-4o", "gpt-5", "gpt-4o", True, False),
+])
+async def test_startup_effort_validation_uses_inherited_selection_instead_of_yaml_binding(
+    tmp_path, configured, inherited, target, explicit, allowed,
+):
+    session, original = make_session(tmp_path, model=configured)
+    before = session.config.model_dump()
+    kwargs = dict(effort="high", effort_explicit=explicit,
+                  previous_selection={"model": inherited, "profile_revision": None})
+    try:
+        if allowed:
+            prepared = await prepare_model_selection(session, target, **kwargs)
+            assert prepared.receipt["route_changed"] and prepared.receipt["effort_reset"]
+            assert prepared.receipt["effort"] == "default"
+            prepared.commit()
+            await prepared.aclose()
+            assert "reasoning_effort" not in request_body(session)
+        else:
+            with pytest.raises(ValueError, match="unavailable"):
+                await prepare_model_selection(session, target, **kwargs)
+            assert session.config.model_dump() == before and session.session_llm.model == configured
     finally:
         await original.aclose()

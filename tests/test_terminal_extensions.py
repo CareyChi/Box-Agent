@@ -397,6 +397,70 @@ async def test_invalid_plugin_update_keeps_active_session_and_previous_installat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["install", "update", "enable", "disable", "uninstall"])
+async def test_registry_save_failure_preserves_running_plugin_tasks_history_and_disposer(tmp_path, monkeypatch, action):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    registry = ExtensionRegistry(workspace)
+    source = plugin_package(tmp_path / "source")
+    await registry.manage_plugin("install", source=source)
+    name = "example.echo"
+    kwargs = {"name": name}
+    if action == "install":
+        kwargs = {"source": plugin_package(tmp_path / "additional", name="example.additional")}
+    elif action == "update":
+        plugin_package(source, version="2.0.0")
+    elif action == "enable":
+        await registry.manage_plugin("install", source=plugin_package(tmp_path / "optional", name="example.optional"))
+        await registry.manage_plugin("disable", name="example.optional")
+        kwargs = {"name": "example.optional"}
+    before_registry = registry.path.read_bytes()
+    before_packages = {path.name for path in registry.packages.iterdir()}
+    with closing(SessionLog.create(tmp_path / "logs", session_id="failed-plugin-save", cwd=workspace)) as log:
+        llm = FixtureLLM(tool=True)
+        session, runtime = await open_session(registry, log, llm=llm)
+        try:
+            await run_turn(session)
+            assert any(message.content == "1.0.0:actual-call|hook-1.0.0" for message in log.replay().messages)
+            before_history = log.path.read_bytes()
+            before_messages = [message.model_dump() for message in session.agent.messages]
+            original_tool = session.agent.tools["extension_echo"]
+            request_count = len(llm.requests)
+
+            def reject_storage(*args):
+                raise OSError("fixture registry storage unavailable")
+
+            with monkeypatch.context() as blocked:
+                blocked.setattr("box_agent.terminal_extensions.write_json", reject_storage)
+                with pytest.raises(OSError, match="registry storage unavailable"):
+                    await registry.manage_plugin(action, session=session, **kwargs)
+            assert registry.path.read_bytes() == before_registry
+            assert {path.name for path in registry.packages.iterdir()} == before_packages
+            assert log.path.read_bytes() == before_history
+            assert [message.model_dump() for message in session.agent.messages] == before_messages
+            assert not session._closed and not runtime._closed
+            assert registry.show_plugin(name)["enabled"] and session.agent.tools["extension_echo"] is original_tool
+            assert not (workspace / "disposals.txt").exists()
+            result = await original_tool.execute(text="after-rejected-save")
+            assert result.success and result.content == "1.0.0:after-rejected-save"
+            await run_turn(session, "Continue the task after the rejected plugin change.")
+            assert len(llm.requests) > request_count
+            assert not (workspace / "disposals.txt").exists()
+
+            receipt = await registry.manage_plugin("disable", name=name, session=session)
+            assert receipt["session_closed"] and receipt["restart_required"]
+            assert runtime._closed and not registry.show_plugin(name)["enabled"]
+            assert (workspace / "disposals.txt").read_text().splitlines() == ["1.0.0"]
+            session, runtime = await open_session(registry, log, resumed=True)
+            assert "extension_echo" not in session.agent.tools
+            await run_turn(session, "Continue after the successful persisted disable.")
+            assert any(message.content == "1.0.0:actual-call|hook-1.0.0" for message in log.replay().messages)
+        finally:
+            await session.aclose()
+            await runtime.aclose()
+
+
+@pytest.mark.asyncio
 async def test_uninstall_respects_native_plugin_dependencies(tmp_path):
     registry = ExtensionRegistry(tmp_path)
     await registry.manage_plugin("install", source=plugin_package(tmp_path / "provider"))

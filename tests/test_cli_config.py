@@ -90,7 +90,7 @@ def test_main_early_dispatch_passes_the_explicit_configuration(tmp_path, monkeyp
     monkeypatch.setattr("sys.argv", ["box-agent", "--config", str(selected), command])
     calls = []
     if command == "setup":
-        monkeypatch.setattr(cli, "run_setup_wizard", lambda path: calls.append(path) or True)
+        monkeypatch.setattr(cli, "run_setup_wizard", lambda path: calls.append(path) or path)
     elif command == "config":
         monkeypatch.setattr(cli, "cmd_config", lambda **kwargs: calls.append(kwargs["config_file"]) or 0)
     else:

@@ -30,9 +30,11 @@ class ScenarioModel:
     context_window = 200_000
     max_output_tokens = 8_000
 
-    def __init__(self, *, completed_rounds=0):
+    def __init__(self, *, completed_rounds=0, summary_text=None):
         self.completed_rounds = completed_rounds
         self.requests = []
+        self.summary_text = (summary_text if summary_text is not None else
+                             "<summary>The source investigation is complete. Continue implementation and verification.</summary>")
 
     @staticmethod
     def estimate_text_tokens(text):
@@ -44,7 +46,7 @@ class ScenarioModel:
             "messages": [message.model_copy(deep=True) for message in messages],
         })
         if call_kind == "context_summary":
-            answer = "<summary>The source investigation is complete. Continue implementation and verification.</summary>"
+            answer = self.summary_text
         else:
             self.completed_rounds += 1
             answer = "\n".join(
@@ -89,14 +91,16 @@ async def complete_turn(session, text):
 
 
 @pytest.mark.parametrize("mode", ["manual", "auto"])
-async def test_managed_execution_keeps_profile_and_task_across_compaction_and_reopen(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("summary_failure", [False, True])
+async def test_managed_execution_keeps_profile_and_task_across_compaction_and_reopen(tmp_path, monkeypatch, mode, summary_failure):
     monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     workspace, root = tmp_path / "workspace", tmp_path / "sessions"
     workspace.mkdir()
     service = SessionService(root)
     profile = AgentProfile("evidence", instructions=PROFILE_RULE, tools=(), execution_profile="deep")
-    model = ScenarioModel()
+    model = ScenarioModel(summary_text="Malformed summary fixture" if summary_failure else None)
+    summary_calls = 5 if summary_failure else 1
     log = SessionLog.create(root, session_id=f"integration-{mode}", cwd=workspace)
     session = await open_session(workspace, log, model)
     original_system = session.agent.messages[0].content
@@ -109,18 +113,27 @@ async def test_managed_execution_keeps_profile_and_task_across_compaction_and_re
         assert len([request for request in model.requests if request["kind"] == "context_summary"]) == 0
         if mode == "manual":
             result = await compact_session(session, instructions="Preserve the task acceptance criteria.")
-            assert result["summary_calls"] == 1
+            assert result["summary_calls"] == summary_calls
+            assert result["mode"] == ("fallback" if summary_failure else "summary")
         else:
             configure_context(session, compact_threshold=0.25)
             events = await complete_turn(session, "Continue with the verified implementation choices.")
             assert any(isinstance(event, SummarizationEvent) for event in events)
-        assert len([request for request in model.requests if request["kind"] == "context_summary"]) == 1
+        assert len([request for request in model.requests if request["kind"] == "context_summary"]) == summary_calls
         compacted = log.replay().messages
         assert any(message.name == "agent_profile" and PROFILE_RULE in str(message.content) for message in compacted)
         assert any(message.name == "execution_profile" for message in compacted)
-        assert TASK in {text for message in compacted for text in message.earlier_user_messages or ()}
+        if summary_failure:
+            assert any(message.runtime_kind == "compaction_notice" and message.omitted_ranges for message in compacted)
+        else:
+            assert TASK in {text for message in compacted for text in message.earlier_user_messages or ()}
         assert session.agent.messages[0].content == original_system
         validate_tool_history(compacted)
+        await complete_turn(session, "Continue once before closing the compacted session.")
+        live_request = model.requests[-1]["messages"]
+        assert any("POLICY-ZEBRA" in str(message.content) for message in live_request)
+        assert any("relevant dependencies, alternatives and failure cases" in str(message.content) for message in live_request)
+        assert live_request[0].content == original_system
         SessionService.record_metadata(log, {"auto_compact": True, "compact_threshold": None})
         saved_profile = service.metadata(log)["agent_profile"]
         before_close = [message.model_dump() for message in session.agent.messages]
@@ -140,14 +153,97 @@ async def test_managed_execution_keeps_profile_and_task_across_compaction_and_re
         await complete_turn(session, "Finish the same task after reopening.")
         main = next(request for request in reversed(resumed_model.requests) if request["kind"] != "context_summary")
         sent_text = "\n".join(str(message.content) for message in main["messages"])
-        assert "TASK-OMEGA" in sent_text
-        assert "docs/decisions.md" in sent_text
+        if not summary_failure:
+            assert "TASK-OMEGA" in sent_text
+            assert "docs/decisions.md" in sent_text
+        else:
+            assert any(message.runtime_kind == "compaction_notice" for message in main["messages"])
         assert "POLICY-ZEBRA" in sent_text
         assert "relevant dependencies, alternatives and failure cases" in sent_text
         assert main["messages"][0].content == original_system
         assert len([message for message in log.replay().messages if message.name == "agent_profile"]) == 1
         assert len([message for message in log.replay().messages if message.name == "execution_profile"]) == 1
         assert TASK in [message.content for _, message, _ in log.history_messages()]
+    finally:
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("threshold,repetitions", [(0.25, 2400), (0.85, 5300)])
+async def test_early_compaction_accepts_required_input_inside_the_real_budget(tmp_path, monkeypatch, threshold, repetitions):
+    from box_agent.context_control import context_status
+
+    monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    model = ScenarioModel(completed_rounds=12)
+    log = SessionLog.create(tmp_path / "logs", session_id="soft-trigger", cwd=tmp_path)
+    session = await open_session(tmp_path, log, model)
+    try:
+        configure_context(session, compact_threshold=threshold)
+        task = "Use this current specification exactly:\n" + "CURRENT REQUIRED SPECIFICATION: preserve behavior.\n" * repetitions
+        await session.add_user_input(task)
+        status = context_status(session)
+        assert status["trigger_tokens"] < status["estimated_tokens"] < status["input_limit"] == 80_000
+        events = [event async for event in session.run_events(
+            options=context_run_options(session, session.build_run_options(logger=None, current_turn_text=task)),
+        )]
+        assert not [event for event in events if isinstance(event, ErrorEvent)]
+        assert [event.stop_reason for event in events if isinstance(event, DoneEvent)] == [StopReason.END_TURN]
+        assert [request["kind"] for request in model.requests] == [""]
+        assert task in [message.content for message in model.requests[0]["messages"]]
+        await session.aclose()
+        log.close()
+        log = SessionLog.open(tmp_path / "logs", session_id="soft-trigger", cwd=tmp_path)
+        resumed = ScenarioModel(completed_rounds=12)
+        session = await open_session(tmp_path, log, resumed, resume=True)
+        configure_context(session, compact_threshold=threshold)
+        await complete_turn(session, "Continue using the saved specification.")
+        assert log.header["id"] == "soft-trigger"
+        assert task in [message.content for _, message, _ in log.history_messages()]
+        assert resumed.requests[-1]["kind"] == ""
+    finally:
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("token_budget,repetitions", [(20_000, 2400), (None, 6500)])
+async def test_early_compaction_still_blocks_real_or_explicit_budget_overflow(tmp_path, monkeypatch, token_budget, repetitions):
+    monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    model = ScenarioModel(completed_rounds=12)
+    log = SessionLog.create(tmp_path / "logs", session_id="hard-budget", cwd=tmp_path)
+    session = await open_session(tmp_path, log, model)
+    try:
+        configure_context(session, compact_threshold=0.25, token_budget=token_budget)
+        task = "CURRENT REQUIRED SPECIFICATION: preserve behavior.\n" * repetitions
+        await session.add_user_input(task)
+        events = [event async for event in session.run_events(
+            options=context_run_options(session, session.build_run_options(logger=None, current_turn_text=task)),
+        )]
+        assert [event for event in events if isinstance(event, ErrorEvent)]
+        assert [event.stop_reason for event in events if isinstance(event, DoneEvent)] == [StopReason.ERROR]
+        assert all(request["kind"] == "context_summary" for request in model.requests)
+        assert task in [message.content for _, message, _ in log.history_messages()]
+        assert session.agent.token_limit == (token_budget or 80_000)
+    finally:
+        await session.aclose()
+        log.close()
+
+
+async def test_repeated_early_compaction_keeps_under_budget_turns_running(tmp_path, monkeypatch):
+    monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    model = ScenarioModel()
+    log = SessionLog.create(tmp_path / "logs", session_id="soft-refills", cwd=tmp_path)
+    session = await open_session(tmp_path, log, model)
+    try:
+        configure_context(session, compact_threshold=0.25)
+        for index in range(20):
+            model.completed_rounds = 0
+            await complete_turn(session, f"Continue source inspection {index}.")
+        assert len([request for request in model.requests if request["kind"] == ""]) == 20
+        assert len([request for request in model.requests if request["kind"] == "context_summary"]) >= 3
+        validate_tool_history(log.replay().messages)
     finally:
         await session.aclose()
         log.close()

@@ -199,3 +199,57 @@ def test_native_first_run_bootstrap_uses_office_provider_and_observed_model(tmp_
     assert config.llm.auth_file == str(source)
     assert config.llm.model == "gateway-model"
     assert config.llm.api_key == HOSTED_GATEWAY_API_KEY_PLACEHOLDER
+
+
+@pytest.mark.asyncio
+async def test_colocated_shared_login_logout_relogin_refresh_preserve_native_profiles_and_other_provider(tmp_path, monkeypatch):
+    from box_agent.config import Config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    source, office_config = office_login(tmp_path / ".office-raccoon/agent/config")
+    monkeypatch.setenv("BOX_AGENT_HOME", str(source.parent.parent))
+    registry = source.with_name("model-profiles.json")
+    profile = {"profileId": "Native Office", "profileRevision": "native", "provider": "openai",
+               "apiBase": terminal.RACCOON_API_BASE, "apiKey": "native-api-key", "authFile": str(source),
+               "defaultModel": "gateway-model", "contextWindow": 32000, "maxTokens": 8000}
+    other = {**profile, "profileId": "Other", "profileRevision": "other", "provider": "anthropic",
+             "apiBase": "https://other.example/v1", "apiKey": "other-api-key", "authFile": "",
+             "defaultModel": "other-model"}
+    registry.write_text(json.dumps({"version": 1, "profiles": {"native": profile, "other": other}}))
+    original = {path: path.read_bytes() for path in (source, office_config, registry)}
+    config = terminal.load_login_config(office_config)
+    login = terminal.login_office_default(config, config_path=office_config)
+    selected = Path(login["config_path"])
+    assert selected == office_config.with_name("terminal-config.yaml")
+    assert all(path.read_bytes() == contents for path, contents in original.items())
+    detached = terminal.logout(config, config_path=selected)
+    assert detached["office_login_preserved"]
+    assert terminal.terminal_config_path() == selected
+    restarted = Config.from_yaml(selected)
+    assert terminal.auth_status(restarted)["status"] == "signed_out"
+    assert auth.read_auth_token_file(restarted.llm.auth_file) == ""
+    assert all(path.read_bytes() == contents for path, contents in original.items())
+    relogin = terminal.login_office_default(restarted, config_path=selected)
+    assert relogin["shared_office_login"] and restarted.llm.auth_file == str(source)
+    seen = []
+
+    async def respond(request):
+        seen.append(request)
+        return httpx.Response(200, json={"data": {"access_token": "renewed-shared-token", "refresh_token": "renewed-refresh-token"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        async def native_refresh(*args, **kwargs):
+            return await auth.refresh_hosted_auth_token_if_needed(*args, **kwargs, http_client=client)
+        monkeypatch.setattr(terminal, "refresh_hosted_auth_token_if_needed", native_refresh)
+        refreshed = await terminal.refresh_login(restarted)
+    assert str(seen[0].url) == "https://xiaohuanxiong.com/api/web/auth/v1/refresh"
+    assert json.loads(seen[0].content) == {"refresh_token": "office-refresh-secret"}
+    assert refreshed["remote_verified"] and auth.read_auth_token_file(source) == "renewed-shared-token"
+    assert office_config.read_bytes() == original[office_config] and registry.read_bytes() == original[registry]
+    other_config = source.with_name("other-provider.yaml")
+    other_config.write_text("provider: anthropic\napi_base: https://other.example/v1\napi_key: other-api-key\nmodel: other-model\n")
+    other_before = other_config.read_bytes()
+    configured = terminal.default_raccoon_config(other_config)
+    assert configured.llm.provider == "anthropic" and configured.llm.api_key == "other-api-key"
+    assert other_config.read_bytes() == other_before

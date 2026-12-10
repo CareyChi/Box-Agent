@@ -109,3 +109,25 @@ Plugin packages use Box's native Python descriptor/factory contract. Explicit in
 交互保存设置先验证键、作用域和完整候选值，再持久化，最后改变当前会话。项目 full 被拒绝或文件写入失败时，不改变活动权限、模型或会话事实；原生激活拒绝候选时恢复原文件字节。模型绑定使用真实 receipt 同步模型、provider revision 和实际 effort，保存失败发生在绑定之前，不能留下新旧组合。
 
 `model: null` 表示移除该作用域覆盖并重新按项目、用户、Agent、provider 配置解析继承值，不向模型选择接口传递空对象。只有这项显式重置使用跨同 ID 重开的 pending 状态；恢复时按真实模型能力保留可用 effort 或清除不支持值，完成绑定和验证后清除标记。本次明确传入的不受支持 effort 仍报告错误，不借继承重置忽略用户输入。
+
+第二轮复合候选进一步明确提交次序：先完整准备模型/effort、只读验证原生权限，再保存设置、执行真实权限 setter，随后提交已验证模型、策略和 controller/metadata。权限预检查与 setter 共用规则，包含 Agent 隐藏的 REPL；实际 setter 的失败阶段先于模型提交。未提交候选只清理自己新建的 transport，借用的原 client 不关闭。启动传入继承 model/revision，区分实际选择变化与初始 YAML 装配；无头独立 revision 使用其 defaultModel，明确无效选择在请求前拒绝。
+
+## D23 — 必需策略进入压缩计划，提前比例不改变硬预算
+
+当前 Agent/execution 指令是可恢复的活动工作策略。clear、正常摘要和 deterministic fallback 都从当前实际快照恢复缺失内容，不读取磁盘同名定义替换已保存快照。正常摘要与 fallback 通过可选 `required_history_projector` 在预算拟合、plan 和 durable commit 前包含这些指令；默认 `None` 保持原生 SDK/ACP 行为，kernel 不包含终端特定策略。必要策略仍无法容纳时保留原生硬预算失败。
+
+`compact_threshold` 只控制提前尝试的时机，`token_budget` 与模型安全预算决定最终容量。首次必需输入仍能容纳且没有可压缩回合时直接执行；无收益提前尝试暂停重复调用，直到输入降回触发点以下或上下文策略/实际预算变化。该暂停跨同会话后续 run options 保留，但不跳过真实超限检查。成本验证继续包括摘要开销，不能用比例代替容量判断或只报告变短后的上下文。
+
+## D24 — 共目录的共享 Office 能力与原生凭据分别保留
+
+同一个 model-profile 文件可同时包含 native 凭据记录和共享 Office 能力来源。原生非 placeholder apiKey 会使用自身鉴权，不能强行改写成共享登录。保留 raw revision/key/auth_file 及其他 provider，同时提供只读 `office-shared:<source revision>` 视图供共享 Office client 选择当前能力；显式旧 revision 与复制登录保留自身路线。选择器标记真实唯一绑定，不改写源目录来满足 UI。
+
+能力 fixture 必须满足原生目录验证。第二轮原始 probe 的单独 level_5 声明会被既有 normalization 剥除，后续修复证明使用同一合法 level_1 + level_5 fixture 对照冻结与修复版本。原审查报告不改写，澄清与合法对照记录于 [second-review-fixes.md](../review/second-review-fixes.md)。
+
+## D25 — 插件候选保存成功后才销毁当前运行时
+
+完成候选与依赖验证、确认当前会话可关闭之后，先原子保存注册表，再关闭旧 session/runtime、运行 disposer 并移除旧安装目录。保存拒绝时旧插件和会话继续服务，本次临时副本被清理；不要求用户手动重开才能恢复。验证区分错误返回当刻的历史字节不变与后续任务正常追加，并核对工具/Hook 的实际输出和成功禁用时 disposer 恰执行一次。
+
+## D26 — 交互重开消费操作结果，不重新猜配置位置
+
+setup 返回实际保存的配置路径，Office 分支直接采用登录回执的 config_path，取消返回 None。会话重开消费该结果，保留明确 provider 选择和共享 Office 源文件。普通命令缺少必要参数在解析边界报告 usage，下一条任务仍可执行；不为维持交互吞掉任意运行异常。

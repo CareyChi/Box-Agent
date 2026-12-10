@@ -137,11 +137,14 @@ async def test_manual_compaction_failure_keeps_original_surface(tmp_path):
             assert log.events[-1]["type"] == "compaction/end"
 
 
-async def test_compaction_restores_current_agent_instructions_when_summary_omits_them(tmp_path):
+@pytest.mark.parametrize("malformed_summary", [False, True])
+async def test_compaction_restores_current_agent_instructions_when_summary_omits_them(tmp_path, malformed_summary):
     from box_agent.agent_profiles import AgentProfile, apply_agent_profile
 
     with closing(SessionLog.create(tmp_path / "logs", session_id="profile-compact", cwd=tmp_path)) as log:
         session, model = session_at(tmp_path, log)
+        if malformed_summary:
+            model.summary_text = "Malformed summary fixture"
         history = session.agent.messages[1:]
         session.agent.messages[:] = session.agent.messages[:1]
         profile = AgentProfile("special", instructions="Always retain the unique evidence code ZEBRA-42.")
@@ -154,8 +157,52 @@ async def test_compaction_restores_current_agent_instructions_when_summary_omits
         assert len(restored) == 1 and restored[0].content == profile_message
         assert "ZEBRA-42" not in model.summary_text
         assert "ZEBRA-42" in restored[0].content
+        assert result["mode"] == ("fallback" if malformed_summary else "summary")
+        assert result["after_tokens"] == request_input_tokens(session.agent.messages, {}, llm=model)
         options = context_run_options(session, session.agent.default_run_options())
         assert isinstance(options.compact_engine, ControlledCompactEngine)
+
+
+@pytest.mark.parametrize("malformed_summary", [False, True])
+async def test_required_policy_is_priced_before_accepting_summary_or_fallback(tmp_path, malformed_summary):
+    from box_agent.agent_profiles import AgentProfile, apply_agent_profile
+
+    with closing(SessionLog.create(tmp_path / "logs", session_id="required-budget", cwd=tmp_path)) as log:
+        session, model = session_at(tmp_path, log)
+        if malformed_summary:
+            model.summary_text = "Malformed summary fixture"
+        history = session.agent.messages[1:]
+        session.agent.messages[:] = session.agent.messages[:1]
+        await apply_agent_profile(session, AgentProfile("required", instructions="REQUIRED_POLICY " * 2000))
+        session.agent.messages.extend(history)
+        configure_context(session, token_budget=1_000)
+        before = [message.model_dump() for message in session.agent.messages]
+        with pytest.raises(RuntimeError):
+            await compact_session(session)
+        assert [message.model_dump() for message in session.agent.messages] == before
+        assert [message.model_dump() for message in log.replay().messages] == before[1:]
+
+
+async def test_unreachable_soft_target_does_not_repeat_summaries_or_reduce_the_hard_budget(tmp_path):
+    session, model = session_at(tmp_path)
+    task = "Keep the current required input exactly.\n" * 2400
+    session.agent.messages[:] = [session.agent.messages[0], Message(role="user", content=task),
+                                 Message(role="assistant", content="I have retained the current specification.")]
+    configure_context(session, compact_threshold=0.25)
+    history = tuple(session.agent.messages)
+    inputs = CompactionInput(history=history, token_limit=80_000, llm=model, skip_check=True)
+    first = await context_run_options(session, session.agent.default_run_options()).compact_engine.compact_if_needed(inputs)
+    assert not first.blocked and first.messages is None
+    assert len(model.requests) == 1
+    for _ in range(3):
+        engine = context_run_options(session, session.agent.default_run_options()).compact_engine
+        repeated = await engine.compact_if_needed(inputs)
+        assert repeated.messages is None and not repeated.blocked
+    assert len(model.requests) == 1
+    assert tuple(session.agent.messages) == history and session.agent.token_limit == 80_000
+    overflow = replace(inputs, token_limit=1_000, force=True, skip_check=False)
+    result = await engine.compact_if_needed(overflow)
+    assert result.blocked
 
 
 async def test_manual_compaction_keeps_native_goal_plan_and_todo_state(tmp_path):

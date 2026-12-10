@@ -105,6 +105,8 @@ class CompactionInput:
     rejected_request_input: RequestInputMeasurement | None = None
     # Budget the complete main projection, including overlays reserved for the main call.
     main_request_history: tuple[Message, ...] | None = None
+    # Required host context participates in every summary/fallback fit and plan.
+    required_history_projector: CompactedHistoryProjector | None = None
 
 
 @dataclass(frozen=True, slots=True)

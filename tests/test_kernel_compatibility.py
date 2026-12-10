@@ -11,6 +11,30 @@ from box_agent.schema import FunctionCall, Message, StreamEvent, ToolCall
 from box_agent.tools.base import Tool, ToolResult
 
 
+@pytest.mark.parametrize("provided", [False, True])
+async def test_required_context_compaction_port_is_omitted_by_default_and_forwarded_explicitly(monkeypatch, provided):
+    from box_agent.kernel import compact_engine
+    from box_agent.kernel.context_types import CompactionInput, CompactionOutcome
+    from box_agent.schema import Message
+
+    captured = {}
+
+    async def summarize(*args, **kwargs):
+        captured.update(kwargs)
+        return CompactionOutcome(None, 0, 0)
+
+    monkeypatch.setattr(compact_engine, "_maybe_summarize", summarize)
+    projector = (lambda history: history) if provided else None
+    inputs = CompactionInput(
+        history=(Message(role="system", content="Original Box identity"),), token_limit=80_000,
+        llm=object(), required_history_projector=projector,
+    )
+    await compact_engine.DefaultCompactEngine().compact_if_needed(inputs)
+    assert ("required_history_projector" in captured) is provided
+    if provided:
+        assert captured["required_history_projector"] is projector
+
+
 CONTEXT_SYMBOLS = (
     "CompactionOutcome",
     "_create_summary",

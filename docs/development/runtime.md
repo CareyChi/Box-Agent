@@ -8,6 +8,8 @@
 
 共享变化是 `agent.py` 的 `AgentRunOptions.compact_engine` 可选端口，以及 `core.py` compatibility facade 的同名可选透传参数。默认 `None` 不向旧 loop 调用或装配参数新增 keyword；只有显式提供引擎实例才原样传递。原公开参数的顺序、种类和默认值保持不变，契约测试在原冻结签名后单独记录这个可选增量端口，并验证默认省略和显式透传。实际策略位于 `agent_profiles.py`、`cli_settings.py`、`context_control.py` 和 `session_control.py`。
 
+压缩输入另有可选 `CompactionInput.required_history_projector`。默认 `None` 时不向原生算法传入新 keyword；宿主显式提供时，正常摘要和 deterministic fallback 每次重建都会在计价、预算判断和 plan 生成前调用它。终端通过这个通用端口恢复当前策略；kernel 不依赖 Agent 名称或终端设置，SDK/ACP 未提供该端口时保持原路径。
+
 ## Agent 定义与切换
 
 | 名称 | 工作策略 | 默认模型与 effort |
@@ -45,6 +47,8 @@ Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。
 
 `apply_agent_profile(session, profile, apply_permissions=True, apply_execution=True)` 只在空闲边界执行。新的工作方式作为一条 `source="runtime"` 消息附加到会话，原 system 消息不重写。恢复相同策略快照不会再追加一次。启动或恢复时，终端先用 `apply_execution=False` 绑定 Agent，再通过 `set_execution_profile` 应用合并后的最终设置，保留会话设置高于 Agent 默认值的优先级。切换回 `original` 会附加撤销此前工作策略的说明，保留历史事实。
 
+`await restore_current_policy(session)` 仅补回当前实际 Agent 快照与 execution 选择所需的缺失工作指令，并写入同一 SessionLog，返回本次补回的消息名。它不重新绑定模型、工具或权限；重复调用不增加消息。`clear_history()` 后调用这一接口即可恢复仍被选中的策略。恢复旧会话的相同快照时，也会核对活动消息，修复此前 clear 或压缩遗失指令的日志；当前 execution 的用户选择不会被 Agent 自身默认值替换。
+
 完整生效的策略快照存入 SessionLog 的 `cli/metadata` 事件。恢复时可用该快照维持原会话策略，而不受同名本地定义后来修改的影响。导出移除来源与继承链，生成可移植的完整定义；导入内置导出件前需赋予新的自定义名字。
 
 ## 设置优先级与权限
@@ -65,13 +69,17 @@ Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。
 
 已有 REPL realm 在切换前 reset，随后以新的 sandbox 模式重建 worker。无法提供默认模式所需 sandbox 的平台会报告具体不可用原因。该操作不宣称能改变宿主或 MCP 服务端自身的权限。
 
+`validate_permission_mode(session, mode)` 对复合候选作只读预检查，返回规范化模式，并与 `set_permission_mode` 共用 mode、空闲状态、配置和 REPL sandbox 判断。检查包含当前 Agent 隐藏的基础工具及插件资源；收窄工具范围不会绕过仍存在的 worker 约束。权限引擎构建与 worker reset 仍由实际 setter 执行，复合切换先完成这一阶段，再提交模型和策略；任一 reset 失败前不会改变 runtime 的 sandbox 模式。
+
 `set_execution_profile(session, profile)` 在空闲边界应用执行策略。`fast` 为 Skill reader、catalog 和 selector 增加原生 `FAST_OPTIONAL_SKILLS` 限制，保持用户已有 blocked 集合；返回 `standard` 时移除本次 fast 增量。宿主应先以 standard 装配工具，再调用此函数应用最终设置，从而保留每项限制的来源。`fast` 与 `deep` 都通过持久 runtime 消息给出相应的调查和验证方式，`deep` 不代表修改 provider effort。策略消息与 Agent 指令一同跨压缩恢复。
 
 ## 上下文生命周期
 
-`configure_context` 设置自动压缩开关、触发比例和 token 上限。`token_budget` 只能收紧原生模型输入上限；`refresh_context_limit` 在模型切换后重算上限，保留用户预算。`compact_threshold` 是相对于安全输入上限的比例。显式设置比例时会重新检查此较低阈值，即使原生请求投影在完整模型预算内也能提前触发。未设置比例时使用原有触发时机；`auto_compact=False` 时到达预算会返回可操作错误，提示手动压缩或重新开启自动压缩，不发送已知超预算请求。
+`configure_context` 设置自动压缩开关、触发比例和 token 上限。`token_budget` 只能收紧原生模型输入上限；`refresh_context_limit` 在模型切换后重算上限，保留用户预算。`compact_threshold` 只决定何时提前尝试压缩，不缩小真实硬预算。例如安全预算 80,000、比例 0.25 时，20,000 是触发点，32,000 的最新必需用户输入仍能执行。只有当前输入、尚无可压缩模型回合时，不发起无收益的提前摘要。未设置比例时使用原有触发时机；`auto_compact=False` 时到达预算会返回可操作错误，提示手动压缩或重新开启自动压缩，不发送已知超预算请求。
 
-`context_run_options` 是每轮的统一入口，组合 Agent 工具范围与上下文策略。原版且无策略调整时返回原来的 options 对象。压缩仍使用原生工具组配对、输入估算、用户原文保留、引用恢复和持久化计划，但增加一个确定性的恢复步骤：当前 Agent 工作指令若被压缩边界移除，会在压缩后重新附加。该指令在预算拟合阶段计价，不能被摘要模型的遗漏悄悄丢失。切回原版后的撤销说明同样保留。
+提前尝试不能缩短上下文时保留仍在预算内的原请求；压缩后仍高于触发点时也不以此拒绝任务。该会话会暂停重复的提前尝试，直到输入降到触发点以下或上下文策略／实际预算改变。暂停不影响原生硬预算检查，真正超限或显式 `token_budget` 超限仍按原生流程压缩、验证并在无法容纳时阻塞。这个状态在同一会话的后续运行之间共享，避免每轮重建 options 后反复付出同一笔无收益摘要成本。
+
+`context_run_options` 是每轮的统一入口，组合 Agent 工具范围与上下文策略。原版且无策略调整时返回原来的 options 对象。压缩仍使用原生工具组配对、输入估算、用户原文保留、引用恢复和持久化计划，但增加一个确定性的恢复步骤：从当前真实 Agent 快照与 execution 选择生成必要工作指令，补回被压缩边界移除的内容。正常摘要与摘要重试耗尽后的 fallback 都先将这些指令纳入预算拟合，再写入 plan 和原生日志；不在 commit 后只补内存。切回原版后的撤销说明同样保留。fallback 对旧对话的省略提示和原始日志仍按原生规则保留，不宣称失败的摘要已经总结了所有旧内容。
 
 `await compact_session(session, instructions="...")` 手动触发压缩，可附加本次需要保留的重点。它不伪造用户任务、不调用主任务推理循环。摘要使用原有 summary 路由与请求格式；额外重点附在摘要指令末尾。成功结果通过 `commit_compaction` 写入原 SessionLog，然后从日志回放替换活动 Surface。原 system 消息保持相同对象；失败保留未压缩会话并关闭对应尝试记录。
 
@@ -127,6 +135,8 @@ Rewind 包含在 `turn/start` 之前已经持久化的用户输入，避免留�
 `tests/test_session_control.py` 在真实文件系统验证回收列表、精确字节恢复、同 ID 冲突、当前及另一进程 writer 占用、失败移动回滚和外部资源不删除。附件场景先 Fork 含图片和 Skill 引用的会话，再回收、恢复并完成一个真实 AgentSession 回合，确认图片数据和原任务实际进入模型请求。跨平台测试验证持锁标记始终留在原路径；Windows 原生锁用对应平台测试验证，在 Linux 上不会将 Win32 专用测试跳过解释成 Windows 实机通过。
 
 第一轮运行时修复增加三条回归链：purge 后同 ID 新建、锁占用与损坏目录拒绝；真实 stdio MCP 在工具接口 v1/v2 下新增、重连、禁用、删除和受限 Agent 来回切换；项目 Skill 使用、卸载、物理关闭重开日志、rewind 并继续调用原生工具。Skill 场景验证保留回合的全部消息与 tool call/result 精确恢复，同时对照原生严格策略仍拒绝缺失 Skill 且不追加 revision。MCP 传输使用本地测试进程，不调用真实账号；Computer Use 工具表测试不操作桌面。
+
+第二轮增加手动／自动 fallback 的真实继续请求与关闭重开回归，验证当前策略和 system 不变、plan 回放与活动 Surface 一致，且必要策略本身超出硬预算时不提交错误压缩。提前压缩另覆盖 0.25／0.85 的大输入、显式预算与真实总预算超限、无收益尝试在后续 options 中不重复，以及连续 20 回合的合法执行。`clear_history()` 的共享恢复回归核对幂等、保存快照和用户 execution 优先级；只读权限候选回归确认隐藏 REPL 的拒绝不改变模型、权限或 metadata。
 
 ## 参考实现与取舍
 

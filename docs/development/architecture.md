@@ -46,4 +46,6 @@ Switches occur at a turn boundary. Cancellation must complete before replacing a
 
 Preserve stable request prefixes and existing deferred tool discovery. Reuse native context-resource deduplication and tool-result storage. Compaction uses existing tool-pair and persistence semantics. Explicit user resource references remain available after compaction; shortening a display does not silently discard the underlying result.
 
+The optional native `required_history_projector` defaults to `None`. The terminal context adapter supplies current Agent/execution policies through this port; normal summaries and deterministic fallback both include them before final budget fitting, plan construction and durable commit. Kernel code does not encode terminal profiles. The SDK/ACP default path omits the port and retains its native behavior. The early-compaction threshold selects when to try compression; the real model/user input budget still determines whether a request fits.
+
 Engineering checks compare observable request contents and task outcomes. They do not add runtime manifest/hash gates to bundled resources.

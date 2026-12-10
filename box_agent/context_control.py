@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import inspect
 from typing import Any
 
@@ -19,42 +19,74 @@ from .session_log import SessionLogReplayError, run_session_write
 from .tools.engine.preparation import prepare_tools
 
 
+@dataclass
+class _ThresholdState:
+    suspended: bool = False
+
+
 class ControlledCompactEngine:
     def __init__(
         self, *, auto_compact: bool = True, compact_threshold: float | None = None,
         delegate: CompactEnginePort | None = None,
+        policy_messages: tuple[Message, ...] | None = None,
+        threshold_state: _ThresholdState | None = None,
     ) -> None:
         CLISettings(auto_compact=auto_compact, compact_threshold=compact_threshold)
         self.auto_compact = auto_compact
         self.compact_threshold = compact_threshold
         self.delegate = delegate or DefaultCompactEngine()
+        self.policy_messages = policy_messages
+        self.threshold_state = threshold_state or _ThresholdState()
 
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
         if self.auto_compact:
-            selected = {}
-            for message in inputs.history:
-                if message.source == "runtime" and message.name in {"agent_profile", "execution_profile"}:
-                    selected[message.name] = message
+            from .agent_profiles import restore_policy_context
+
+            selected = self.policy_messages
+            if selected is None:
+                selected = tuple({message.name: message for message in inputs.history
+                                  if message.source == "runtime" and message.name in {
+                                      "agent_profile", "execution_profile",
+                                  }}.values())
+            original_projector = inputs.required_history_projector
+            can_retain_original = (
+                original_projector is None
+                and len(restore_policy_context(list(inputs.history), selected)) == len(inputs.history)
+            )
             if selected:
-                original_projector = inputs.compacted_history_projector
-
-                async def preserve_profile(history: list[Message], *, max_skill_bodies: int | None = None) -> list[Message]:
+                async def preserve_profile(history: list[Message]) -> list[Message]:
                     if original_projector is not None:
-                        kwargs = ({"max_skill_bodies": max_skill_bodies}
-                                  if "max_skill_bodies" in inspect.signature(original_projector).parameters else {})
-                        projected = original_projector(history, **kwargs)
+                        projected = original_projector(history)
                         history = await projected if inspect.isawaitable(projected) else projected
-                    for name, control in selected.items():
-                        if not any(message.name == name and message.content == control.content for message in history):
-                            history = [*history, control.model_copy(update={"compaction_node": "appended"})]
-                    return history
+                    return restore_policy_context(history, selected, compacted=True)
 
-                inputs = replace(inputs, compacted_history_projector=preserve_profile)
+                inputs = replace(inputs, required_history_projector=preserve_profile)
+            early = False
             if self.compact_threshold is not None:
-                inputs = replace(
-                    inputs, token_limit=max(1, int(inputs.token_limit * self.compact_threshold)), skip_check=False,
+                estimate = request_input_tokens(
+                    list(inputs.main_request_history or inputs.history),
+                    inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
+                    llm=inputs.llm, calibration=inputs.calibration,
                 )
-            return await self.delegate.compact_if_needed(inputs)
+                trigger = max(1, int(inputs.token_limit * self.compact_threshold))
+                if estimate < trigger:
+                    self.threshold_state.suspended = False
+                early = (not inputs.force and (inputs.skip_check or estimate < inputs.token_limit)
+                         and estimate >= trigger and not self.threshold_state.suspended
+                         and any(message.is_model_response for message in inputs.history))
+                if early:
+                    inputs = replace(inputs, force=True, skip_check=False)
+            result = await self.delegate.compact_if_needed(inputs)
+            if early:
+                self.threshold_state.suspended = result.messages is None or result.estimated_after >= trigger
+                if (can_retain_original and result.messages is not None
+                        and (result.blocked or result.estimated_after >= result.estimated_before)):
+                    self.threshold_state.suspended = True
+                    return replace(
+                        result, messages=None, plan=None, mode="none", still_over_limit=None,
+                        error="Early compaction did not reduce context; the original request still fits its budget.",
+                    )
+            return result
         estimate = request_input_tokens(
             list(inputs.main_request_history or inputs.history),
             inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
@@ -75,7 +107,10 @@ def refresh_context_limit(session: Any, native_limit: int | None = None) -> int:
         else bound_context_token_limit(session.session_llm or session.agent.llm, None)
     )
     budget = getattr(session, "context_policy", {}).get("token_budget")
-    session.agent.token_limit = min(session._context_native_limit, budget) if budget else session._context_native_limit
+    limit = min(session._context_native_limit, budget) if budget else session._context_native_limit
+    if limit != session.agent.token_limit:
+        session._context_threshold_state = _ThresholdState()
+    session.agent.token_limit = limit
     return session.agent.token_limit
 
 
@@ -88,19 +123,22 @@ def configure_context(
         raise RuntimeError("Change context settings after the active turn has finished")
     if not hasattr(session, "_context_native_limit"):
         session._context_native_limit = session.agent.token_limit
-    session.context_policy = {
+    policy = {
         "auto_compact": auto_compact, "compact_threshold": compact_threshold, "token_budget": token_budget,
     }
+    if getattr(session, "context_policy", None) != policy:
+        session._context_threshold_state = _ThresholdState()
+    session.context_policy = policy
     refresh_context_limit(session, session._context_native_limit)
 
 
 def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptions:
-    from .agent_profiles import profile_run_options
+    from .agent_profiles import current_policy_messages, profile_run_options
 
     options = profile_run_options(session, options)
     policy = getattr(session, "context_policy", {})
-    profile_context = any(message.source == "runtime" and message.name in {"agent_profile", "execution_profile"}
-                          for message in session.agent.messages)
+    required = current_policy_messages(session)
+    profile_context = bool(required)
     if policy.get("auto_compact", True) and policy.get("compact_threshold") is None and not profile_context:
         return options
     delegate = options.compact_engine
@@ -108,8 +146,10 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
         delegate = options.kernel_services.compact_engine
     engine = ControlledCompactEngine(
         auto_compact=policy.get("auto_compact", True), compact_threshold=policy.get("compact_threshold"),
-        delegate=delegate,
+        delegate=delegate, policy_messages=required,
+        threshold_state=getattr(session, "_context_threshold_state", None),
     )
+    session._context_threshold_state = engine.threshold_state
     services = options.kernel_services
     if services is not None:
         services = replace(services, compact_engine=engine)
@@ -209,7 +249,9 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
                 max_skill_bodies=max_skill_bodies, defer_skill_budget=True,
             )
 
-        result = await ControlledCompactEngine().compact_if_needed(CompactionInput(
+        from .agent_profiles import current_policy_messages
+
+        result = await ControlledCompactEngine(policy_messages=current_policy_messages(session)).compact_if_needed(CompactionInput(
             history=tuple(effective), durable_history=tuple(agent.messages), token_limit=agent.token_limit,
             llm=llm, summary_llm=session.summary_llm, tools=agent.tools, force=True,
             session_id=log.header["id"] if log is not None else "",

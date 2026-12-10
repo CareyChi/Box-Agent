@@ -102,6 +102,17 @@ def test_unknown_command_does_not_claim_handled(tmp_path):
     assert asyncio.run(controller.dispatch("/unknown")) == CommandOutcome(handled=False)
 
 
+def test_tasks_set_requires_json_before_invoking_todo(tmp_path):
+    controller, _ = _controller(tmp_path)
+
+    async def unused_tool(*args, **kwargs):
+        pytest.fail("Missing task JSON must be rejected before a tool call")
+
+    controller._tool = unused_tool
+    with pytest.raises(ValueError, match="Usage: /tasks"):
+        asyncio.run(controller.dispatch("/tasks set"))
+
+
 @pytest.mark.parametrize("arguments", ["remove 0", "remove -1", "remove 2", "remove invalid", "unexpected"])
 def test_queue_parameter_errors_leave_queued_messages_intact(tmp_path, arguments):
     controller, _ = _controller(tmp_path)
@@ -206,6 +217,104 @@ async def test_invalid_agent_effort_restores_saved_file_without_switching_model(
         assert writes == []
     finally:
         await raw.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/agent restricted-new", "/settings set agent restricted-new"])
+async def test_composite_agent_repl_rejection_preserves_every_active_choice(tmp_path, monkeypatch, command):
+    from box_agent.agent_profiles import AgentProfile, apply_agent_profile, set_permission_mode
+    from box_agent.cli_settings import save_settings
+    from box_agent.context_control import configure_context
+    from box_agent.plugins.repl.runtime import ReplRuntime
+    from box_agent.plugins.repl.tools import ReplTool
+    from box_agent.plugins.repl.worker_sandbox import sandbox_available
+    from box_agent.session_control import SessionService
+    from box_agent.session_log import SessionLog
+    from box_agent.terminal_models import set_effort
+    from tests.test_terminal_models import make_session
+
+    if sandbox_available():
+        pytest.skip("This native rejection requires an unavailable REPL sandbox")
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    controller, _ = _controller(tmp_path)
+    session, raw = make_session(tmp_path)
+    log = SessionLog.create(tmp_path / "sessions", session_id=controller.session_id, cwd=tmp_path)
+    session.agent.session_log = log
+    runtime = ReplRuntime(node="unused-native-repl-node", workspace=tmp_path, sandboxed=False)
+    session.agent.tools = {"browser_repl_js": ReplTool(runtime, "browser")}
+    await apply_agent_profile(session, AgentProfile("original"))
+    await set_permission_mode(session, "full")
+    set_effort(session, "high")
+    configure_context(session)
+    controller.session = session
+    controller.sessions = SessionService(tmp_path / "sessions")
+    controller.settings = CLISettings(agent="original", model="gpt-5", effort="high", permission_mode="full")
+    controller.registry = SimpleNamespace(get=lambda name: AgentProfile(
+        name, model="gpt-4o", permission_mode="default", execution_profile="deep"))
+    controller.remember(**controller.settings.to_dict())
+    path = save_settings({"agent": "original"}, workspace=tmp_path)
+    before_file, before_settings = path.read_bytes(), controller.settings
+    before_log, before_messages = list(log.events), list(session.agent.messages)
+    before_config, before_binding = session.config.model_dump(), session.session_llm._delegate
+    try:
+        with pytest.raises(RuntimeError, match="REPL sandbox is unavailable"):
+            await controller.dispatch(command)
+        assert session.session_llm._delegate is before_binding
+        assert session.config.model_dump() == before_config
+        assert session.reasoning_effort == "high"
+        assert session.agent_profile.name == "original" and session.permission_mode == "full"
+        assert session.execution_profile == "standard" and runtime.sandboxed is False
+        assert session.agent.messages == before_messages and list(log.events) == before_log
+        assert controller.settings == before_settings and path.read_bytes() == before_file
+    finally:
+        await runtime.close()
+        await raw.aclose()
+        log.close()
+
+
+@pytest.mark.asyncio
+async def test_composite_agent_commits_valid_model_permission_and_policy_together(tmp_path, monkeypatch):
+    from box_agent.agent_profiles import AgentProfile, apply_agent_profile, set_permission_mode
+    from box_agent.context_control import configure_context
+    from box_agent.session_control import SessionService
+    from box_agent.session_log import SessionLog
+    from box_agent.terminal_models import set_effort
+    from tests.test_terminal_models import make_session, request_body
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    controller, _ = _controller(tmp_path)
+    session, raw = make_session(tmp_path)
+    log = SessionLog.create(tmp_path / "sessions", session_id=controller.session_id, cwd=tmp_path)
+    session.agent.session_log = log
+    await apply_agent_profile(session, AgentProfile("original"))
+    await set_permission_mode(session, "default")
+    set_effort(session, "high")
+    configure_context(session)
+    controller.session = session
+    controller.sessions = SessionService(tmp_path / "sessions")
+    controller.settings = CLISettings(agent="original", model="gpt-5", effort="high")
+    controller.remember(**controller.settings.to_dict())
+    controller.registry = SimpleNamespace(get=lambda name: AgentProfile(name, instructions="new-agent-working-policy",
+        model="gpt-4o", permission_mode="full", execution_profile="deep", compact_threshold=0.8))
+    try:
+        await controller.dispatch("/settings set agent combined-new")
+        assert session.config.llm.model == controller.settings.model == "gpt-4o"
+        assert session.reasoning_effort is None and controller.settings.effort is None
+        assert session.agent_profile.name == controller.settings.agent == "combined-new"
+        assert session.permission_mode == controller.settings.permission_mode == "full"
+        assert session.execution_profile == controller.settings.execution_profile == "deep"
+        assert controller.settings.compact_threshold == 0.8
+        assert "new-agent-working-policy" in str(session.agent.messages)
+        assert "Investigate the relevant dependencies" in str(session.agent.messages)
+        body = request_body(session)
+        assert body["model"] == "gpt-4o" and "reasoning_effort" not in body
+        metadata = controller.sessions.metadata(log)
+        assert metadata["agent"] == "combined-new" and metadata["model"] == "gpt-4o"
+        assert metadata["permission_mode"] == "full" and metadata["effort"] is None
+        assert json.loads((tmp_path / "config" / "cli-settings.json").read_text())["agent"] == "combined-new"
+    finally:
+        await raw.aclose()
+        log.close()
 
 
 @pytest.mark.asyncio

@@ -9,6 +9,7 @@ from box_agent.agent_profiles import (
     AgentProfile, AgentRegistry, BUILTIN_PROFILES, apply_agent_profile, build_profile_suffix,
     assert_profile_skill_allowed, profile_run_options, set_execution_profile, set_permission_mode,
     sync_profile_mcp_tools, sync_profile_native_tools,
+    restore_current_policy, validate_permission_mode,
 )
 from box_agent.agent_session import AgentSession
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
@@ -406,3 +407,91 @@ async def test_native_tool_refresh_obeys_profiles_and_clears_mcp_fallbacks(tmp_p
     sync_profile_native_tools(session, [second], managed_type=DesktopTool)
     assert session.agent.tools[second.name] is second
     assert targets()[second.name] is second
+
+
+async def test_clear_restores_actual_policy_once_without_reapplying_settings(tmp_path):
+    with closing(SessionLog.create(tmp_path / "logs", session_id="clear-policy", cwd=tmp_path)) as log:
+        reader = NamedTool("read")
+        session = session_at(tmp_path, tools=[reader], log=log)
+        profile = AgentProfile("selected", instructions="CURRENT_POLICY_73", tools=("read",), execution_profile="deep")
+        await apply_agent_profile(session, profile)
+        set_execution_profile(session, "fast")
+        await set_permission_mode(session, "full")
+        system, model, config = session.agent.messages[0], session.agent.llm, session.config
+        metadata, tools = SessionService.metadata(log), dict(session.agent.tools)
+        session.agent.clear_history()
+        assert await restore_current_policy(session) == ("agent_profile", "execution_profile")
+        assert session.agent.messages[0] is system
+        assert "CURRENT_POLICY_73" in session.agent.messages[1].content
+        assert "targeted searches" in session.agent.messages[2].content
+        assert "failure cases" not in session.agent.messages[2].content
+        count = log.event_count
+        assert await restore_current_policy(session) == ()
+        await apply_agent_profile(session, profile)
+        assert log.event_count == count
+        assert session.agent.tools == tools and session.agent.tools["read"] is reader
+        assert session.agent.llm is model and session.config is config and session.permission_mode == "full"
+        assert SessionService.metadata(log) == metadata
+        assert session.agent.messages[1:] == log.replay().messages
+
+
+async def test_restoring_saved_policy_repairs_legacy_clear_and_keeps_snapshot(tmp_path):
+    root = tmp_path / "logs"
+    profile = AgentProfile("saved", instructions="SAVED_POLICY_47", execution_profile="deep")
+    with closing(SessionLog.create(root, session_id="legacy-clear", cwd=tmp_path)) as log:
+        session = session_at(tmp_path, log=log)
+        await apply_agent_profile(session, profile)
+        set_execution_profile(session, "fast")
+        metadata = SessionService.metadata(log)
+        session.agent.clear_history()
+    with closing(SessionLog.open(root, session_id="legacy-clear", cwd=tmp_path)) as log:
+        session = session_at(tmp_path, log=log)
+        assert len(session.agent.messages) == 1
+        await apply_agent_profile(session, AgentProfile(**metadata["agent_profile"]), apply_execution=False)
+        set_execution_profile(session, metadata["execution_profile"])
+        assert "SAVED_POLICY_47" in session.agent.messages[1].content
+        assert "targeted searches" in session.agent.messages[2].content
+        assert await restore_current_policy(session) == ()
+        assert session.agent.messages[1:] == log.replay().messages
+
+
+async def test_original_policy_cancellation_survives_clear_but_fresh_original_stays_unchanged(tmp_path):
+    session = session_at(tmp_path)
+    await apply_agent_profile(session, BUILTIN_PROFILES["original"])
+    session.agent.clear_history()
+    assert await restore_current_policy(session) == ()
+    assert len(session.agent.messages) == 1
+    await apply_agent_profile(session, AgentProfile("custom", instructions="Earlier method", execution_profile="deep"))
+    await apply_agent_profile(session, BUILTIN_PROFILES["original"])
+    session.agent.clear_history()
+    assert await restore_current_policy(session) == ("agent_profile", "execution_profile")
+    assert "original working instructions" in session.agent.messages[1].content
+    assert "normal task-appropriate" in session.agent.messages[2].content
+
+
+async def test_permission_preflight_sees_hidden_repl_and_leaves_all_bindings_unchanged(tmp_path, monkeypatch):
+    from box_agent.plugins.repl.runtime import ReplRuntime
+    from box_agent.plugins.repl.tools import ReplTool
+    from box_agent.plugins.repl import worker_sandbox
+
+    monkeypatch.setattr(worker_sandbox, "sandbox_available", lambda: False)
+    runtime = ReplRuntime(node="unused-fixture-node", workspace=tmp_path, sandboxed=False)
+    with closing(SessionLog.create(tmp_path / "logs", session_id="permission-candidate", cwd=tmp_path)) as log:
+        session = session_at(tmp_path, tools=[ReplTool(runtime, "browser")], log=log)
+        await set_permission_mode(session, "full")
+        await apply_agent_profile(session, AgentProfile("hidden", tools=()))
+        assert not session.agent.tools
+        before = log.path.read_bytes()
+        config, model, profile = session.config, session.agent.llm, session.agent_profile
+        messages = list(session.agent.messages)
+        assert validate_permission_mode(session, "full_access") == "full"
+        with pytest.raises(RuntimeError, match="REPL sandbox is unavailable"):
+            validate_permission_mode(session, "default")
+        with pytest.raises(RuntimeError, match="REPL sandbox is unavailable"):
+            await set_permission_mode(session, "default")
+        with pytest.raises(RuntimeError, match="REPL sandbox is unavailable"):
+            await apply_agent_profile(session, AgentProfile("rejected", permission_mode="default"))
+        assert session.config is config and session.agent.llm is model
+        assert session.agent_profile is profile and session.permission_mode == "full"
+        assert session.agent.messages == messages and log.path.read_bytes() == before
+        assert runtime.sandboxed is False and not runtime.realms

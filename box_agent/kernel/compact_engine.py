@@ -9,6 +9,8 @@ class DefaultCompactEngine:
     """Preserve current summary, fallback, budgets and retained tool groups."""
 
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
+        required = ({"required_history_projector": inputs.required_history_projector}
+                    if inputs.required_history_projector is not None else {})
         return await _maybe_summarize(
             inputs.llm, list(inputs.history), inputs.token_limit,
             inputs.api_total_tokens, inputs.skip_check, inputs.session_id,
@@ -27,4 +29,5 @@ class DefaultCompactEngine:
             summary_request_history=inputs.summary_request_history,
             durable_history=inputs.durable_history,
             rejected_request_input=inputs.rejected_request_input, main_request_history=inputs.main_request_history,
+            **required,
         )

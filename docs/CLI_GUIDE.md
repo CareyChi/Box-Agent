@@ -25,6 +25,8 @@ Office 文件不存在或登录已失效且无法刷新时，先在 Office 小�
 
 启动、`config`、`setup`、`doctor` 使用同一个配置选择结果。交互 `/doctor` 检查当前会话选中的文件；例如 `box-agent --config custom.yaml config --set model MODEL` 只更新 `custom.yaml`，不会改写旁边的默认文件或独立终端绑定。
 
+交互 `/setup` 完成后，用向导实际保存的配置重开同一会话。普通 provider 继续使用明确选中的文件；Office 登录为了保护原 Office 配置而生成独立 `terminal-config.yaml` 时，重开使用这个返回的目标，不重新发现并选择其他相邻配置。
+
 ## 输入、显示与运行控制
 
 启动后仍显示 **Box Agent** 名字、原版本号、工作目录和逻辑会话 ID。新的输入区、紧凑工具输出和选择器属于终端适配层，固定系统提示词和服务端身份字段沿用 Box-Agent。
@@ -74,6 +76,8 @@ Office 文件不存在或登录已失效且无法刷新时，先在 Office 小�
 | `hybrid` | 综合上述策略，强调有界工具输出、上下文复用和明确的并行任务边界 |
 
 这些是运行于 Box-Agent 原生能力之上的工作策略，不是替换 API 身份的其他官方客户端。`/agent` 切换当前主会话；子智能体仍由原生工具管理。
+
+Agent 同时指定模型、effort、权限和执行策略时，先验证完整模型候选与原生权限条件，再保存、激活。权限环境拒绝切换时，当前模型、effort、Agent、权限、会话记录和设置文件保持原值；例如需要 REPL 沙箱而本机不可用时，不会先切换一半配置。
 
 ```bash
 box-agent --agent original
@@ -127,7 +131,11 @@ box-agent settings set theme dark --project
 
 `/model`（`/providers` 为别名）显示真实配置与原生 model profile 目录中的模型。`/model MODEL [PROFILE_REVISION]` 或启动参数 `--model MODEL --model-profile REVISION` 选择相应 provider。选择器即使遇到两个提供商使用同一个模型名，也保留所选 profile revision；恢复会话会使用同一路由。没有目录声明时，不编造远端可用模型列表。
 
+单独使用 `--model-profile REVISION` 会采用该 revision 声明的默认模型和路由。若同时提供 `--model MODEL`，模型须在该 profile 的声明中；revision 不存在或模型不匹配时，在 API 验证和任务请求之前报错。
+
 `/effort` 显示该模型真正可控的选项。小浣熊使用目录声明的 `off`、`level_1` 至 `level_5` 子集；其他 provider 使用原生支持的 effort。选择 `default` 恢复 provider 默认。切换到不支持原 effort 的模型时，清除旧值并显示实际结果。
+
+无头恢复时明确修改 `--model` 或 `--model-profile` 也遵循同一规则：支持继承 effort 则保留，不支持则清除并保存实际状态，之后恢复沿用该结果。本次明确提供的不支持 `--effort` 仍拒绝；没有实际改变模型或路由时，也不会掩盖已有配置中的非法 effort。
 
 ```text
 /permissions
@@ -188,7 +196,7 @@ box-agent sessions list
 box-agent sessions export SESSION_ID transcript.md
 ```
 
-交互中 `/resume` 打开选择器；`/session new` 新建；`/rename 标题` 重命名；`/branch [NEW_ID]` Fork；`/rewind [TURNS]` 回退会话；`/export FILE [markdown|json]` 导出。切换先关闭旧会话，再打开新会话，不保留两个 writer。Rewind 只回退会话记录与相关 Agent 状态，不回滚已经写入的工作目录文件。`/clear` 清空对话，`/clear_all` 还关闭 Python sandbox。
+交互中 `/resume` 打开选择器；`/session new` 新建；`/rename 标题` 重命名；`/branch [NEW_ID]` Fork；`/rewind [TURNS]` 回退会话；`/export FILE [markdown|json]` 导出。切换先关闭旧会话，再打开新会话，不保留两个 writer。Rewind 只回退会话记录与相关 Agent 状态，不回滚已经写入的工作目录文件。`/clear` 清空对话，`/clear_all` 还关闭 Python sandbox；两者保留固定 system 内容，并恢复当前 Agent 完整快照及 execution 策略的工作指令，使下一轮和同 ID 恢复继续采用当前选择。
 
 `/workspace PATH` 验证目标目录和项目设置后，关闭当前会话与插件 runtime，在目标目录建立新的会话 ID，并重新解析该项目的 Agent、权限和上下文设置。旧会话保留，不把旧消息复制进新工作区。`/resume ID` 可从其他工作区恢复原会话及其原目录。启动 `--resume ID_OR_PREFIX` 只恢复已有会话，未知或不唯一的前缀明确报错；`--session-id ID` 保留显式新建 ID 的用法。恢复时显式传入不匹配的 `--workspace` 会报错，避免把原会话的工具绑定到另一个目录。
 
@@ -248,7 +256,7 @@ Python hooks 和插件协议保留原生格式。Claw 的 JavaScript 插件或 m
 
 ## 项目工作流
 
-`/init`（或 `box-agent init`）创建 `.box-agent/settings.json` 和 `AGENTS.md`，从项目已声明的脚本中列出检查命令，并保留现有文件。`/tasks` 使用实际 Todo 工具和持久化日志；支持 `add TEXT`、`done ID` 和 `set JSON`。`/memory review` 进入本地记忆候选审阅；`/diff` 和只读 `/git` 命令显示实际仓库输出。
+`/init`（或 `box-agent init`）创建 `.box-agent/settings.json` 和 `AGENTS.md`，从项目已声明的脚本中列出检查命令，并保留现有文件。`/tasks` 使用实际 Todo 工具和持久化日志；支持 `add TEXT`、`done ID` 和 `set JSON`。`set` 必须提供 JSON，缺参时显示用法并继续当前会话。`/memory review` 进入本地记忆候选审阅；`/diff` 和只读 `/git` 命令显示实际仓库输出。
 
 `/review`、`/security-review`、`/commit`、`/pr`、`/issue`、`/test`、`/lint`、`/build`、`/explain`、`/fix`、`/refactor`、`/docs` 是明确的 Agent 工作流入口：它们创建带相应目标的用户任务，经同一个原生运行服务执行、审批和保存结果。命令本身不会在模型实际执行前打印“已完成”。`/pr [要求]` 根据实际 Git 变更、项目模板和验证记录生成标题、正文及证据，并将草稿写为工作区 Markdown；`/issue [问题]` 调查并生成包含环境、复现步骤、预期/实际行为和证据的 Markdown 草稿。默认准备可审阅草稿；远端创建或发布需要用户另外明确要求。
 
@@ -280,6 +288,7 @@ box-agent --task "继续任务" --resume SESSION_ID --output-format json
 | `--agent NAME` | 本次主 Agent |
 | `--default-agent NAME` | 持久默认；无任务时离线保存退出 |
 | `--model ID --model-profile REVISION` | 明确模型及 provider profile |
+| `--model-profile REVISION` | 使用该 provider profile 的默认模型 |
 | `--effort VALUE` | 当前模型支持的 effort/小浣熊等级 |
 | `--permission-mode default/plan/full` | 本次权限模式，命令中三者选一 |
 | `--execution-profile fast/standard/deep` | 本次执行策略，命令中三者选一 |

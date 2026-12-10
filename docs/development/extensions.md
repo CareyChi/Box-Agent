@@ -18,7 +18,7 @@
 | Plugin show / list | 读取安装记录，显示来源、版本、revision、作用域、启用状态及当前项目是否实际选中 |
 | Plugin enable / disable | 保存下一次 native runtime 使用的描述符集合 |
 | Plugin update | 显式重新读取原来源，校验新包后替换安装副本，保持启用状态 |
-| Plugin uninstall | 原生 disposer 完成后移除安装副本和记录；重开后没有该包提供的工具或 Hook |
+| Plugin uninstall | 先保存移除记录后的注册表，再关闭当前会话；原生 disposer 完成后移除安装副本，重开后没有该包提供的工具或 Hook |
 
 安装即启用是用户显式 `install` 的一部分。项目中出现一个 manifest、Python 文件或者项目设置文件，不会自动安装或启用 Python 插件。
 
@@ -147,7 +147,7 @@ def descriptors():
 
 原生 `PluginRuntime` 的描述符集合在启动时确定。CLI 通过 `registry.create_runtime()` 创建运行时，再传入 `AgentSession.open(runtime=...)`；CLI 必须在结束和 open 失败时显式关闭这个借入的 runtime。
 
-传入当前 session 的插件变更先准备候选目录、检查 manifest、加载候选描述符并验证整个依赖集合。验证失败时，旧 session 和注册表保持原样。验证成功后，服务关闭当前 idle session 与它独占的 native runtime，使 session/process disposer 运行完毕，再更新注册表及安装文件。删除的文件在 disposer 完成之后才移除。命令回执包含：
+传入当前 session 的插件变更先准备候选目录、检查 manifest、加载候选描述符、验证整个依赖集合，并确认当前会话可以关闭。候选验证或注册表保存失败时，旧 session 和已启用插件继续运行，历史与注册表保持原样；本次准备的新安装副本会被清理，旧插件的 disposer 不会被调用。候选注册表原子保存成功后，服务关闭当前 idle session 与它独占的 native runtime，使 session/process disposer 运行完毕。更新或卸载的旧安装文件在 disposer 完成之后才移除。命令回执包含：
 
 ```json
 {
@@ -158,6 +158,8 @@ def descriptors():
 ```
 
 CLI 随后使用同一个 Session Log ID 重开。离线调用没有当前 session，其回执是 `effective: "next_session"`。另一个仍运行中的终端持有自己的旧 runtime，需要重开才能取得变更；服务不宣称跨进程实时卸载。共享 runtime 还有其他活动会话或当前 turn 尚未结束时，不会关闭它们来完成命令。
+
+注册表保存失败的回归覆盖 install、update、enable、disable、uninstall 五种操作，使用真实 `AgentSession`、插件 Tool、Hook 与 disposer，验证失败后仍可继续任务和调用原工具。POSIX PTY 测试还从实际 CLI 注入保存错误，继续完成插件工具调用及后续任务，再解除错误、成功禁用并重开同一 Session Log ID；原有历史保留，禁用后的请求不再提供该工具。
 
 Skill 的目录更新不要求替换 loader。`bind_skills(session)` 对同一 native loader 刷新。CLI 为更新目录显示和选择器，也可在命令后重开同一 session。
 

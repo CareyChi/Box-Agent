@@ -5,17 +5,18 @@
 | Work | Development | Formal review |
 | --- | --- | --- |
 | Baselines, architecture and file ownership | Complete | Two complete rounds; current verdict REQUEST_CHANGES |
-| Terminal UI, commands and noninteractive output | First repair batch integrated and published | Six P2 findings TR2-01–TR2-06; original T1–T4 triggers passed, related T1/T4 contracts reopened |
-| Agent profiles, settings and permissions | Dynamic-tool and terminal-setting repairs integrated | R2 original trigger closed; clear, headless and composite activation boundaries remain |
-| Context controls and durable session operations | Runtime repairs integrated; installed same-ID reuse acceptance passed | R1–R3 original triggers closed; RR1–RR2 confirmed in second review |
-| Office authentication, models and effort | Current Office catalog and native registry repairs integrated | C03 closed; C02 colocated shared-catalog combination reopened as C2-01 |
+| Terminal UI, commands and noninteractive output | TR2-01–TR2-06 repairs integrated; 280 terminal checks passed | Independent revalidation awaits the next complete review |
+| Agent profiles, settings and permissions | Current-policy restoration and prepared composite activation integrated | Original R2 closed; second-round clear/headless/activation repairs await independent revalidation |
+| Context controls and durable session operations | Required policies enter both compaction paths; soft trigger separated from hard budget | R1–R3 original triggers closed; RR1–RR2 repairs await independent revalidation |
+| Office authentication, models and effort | Read-only shared Office view and native credential selections integrated | C03 closed; C2-01 legal-catalog before/after proof recorded, independent revalidation pending |
 | MCP and computer-use integration | Host-policy and cross-process update repairs integrated | C01 and C04 closed after independent revalidation |
-| Scoped Skills and plugin package lifecycle | Skill rewind repair verified | R3 closed; registry-write failure leaves a closed session, C2-02 |
-| Integrated acceptance and package verification | Frozen repair snapshot passed local installation and exact-head full preflight | Native and all four terminal CI jobs succeeded for `3f12195` |
+| Scoped Skills and plugin package lifecycle | Registry-save failures preserve the active plugin session | R3 closed; C2-02 repair and process regression await independent revalidation |
+| Integrated acceptance and package verification | Second repair passed 997 Python 3.10 checks, 243 ACP checks, new build/install and 16 probes | First repair and second report heads passed exact-head CI; second-repair CI awaits publication |
 | First implementation push | Published as `fbfaf46272a5631c31f3b7951eceec862bd8e720` | Complete |
 | First review report push | Published as `b459d4de64233df857a926fbb50535922d2cbf0f` | 16 confirmed issues; batch repairs started only after publication |
 | First repair push and subsequent review | Published as `3f121958a6feef09597637920cdc01a54f894700` | Second complete review finished after its exact-head gate succeeded |
-| Second review report push | Complete report assembled; ready for publication | Ten confirmed P2 findings; no second-round code repairs started |
+| Second review report push | Published as `8e4992c99332a43e2d6a8f1c8758e345745598dd` before repairs | Ten confirmed P2 findings; its five CI jobs succeeded |
+| Second repair push and subsequent review | All ten repairs and local acceptance complete at frozen `2f78449`; ready for publication | Third complete review has not started |
 | Final main promotion | Pending | Not started |
 
 ## Baseline verification
@@ -62,6 +63,8 @@ The complete first review was published as [`b459d4de64233df857a926fbb50535922d2
 
 The complete first repair batch and its record were published as [`3f121958a6feef09597637920cdc01a54f894700`](https://github.com/CareyChi/Box-Agent/commit/3f121958a6feef09597637920cdc01a54f894700), equivalent to local `f24613fd518b4f28827a19c292ca72914c9940b6` and full tree `0fbd111878e9da07107d2b3f19044ab5cc2dacdf`. Its product tree remains `264102ba1dce20467b764ce2b4ce3dcc93c86fe7`, matching the frozen build/install source. The second review uses this published Head and the entire original-base diff.
 
+The complete second report was published as [`8e4992c99332a43e2d6a8f1c8758e345745598dd`](https://github.com/CareyChi/Box-Agent/commit/8e4992c99332a43e2d6a8f1c8758e345745598dd), equivalent to local `47329b6b0262669437fdbbce71253402868083ca`, full tree `26a5a091a112fd624ee39edbe8c9633acbb4b156`. Second-round repairs started only after that publication. [Run 48500569700](https://github.com/CareyChi/Box-Agent/actions/runs/48500569700) passed its real full preflight and all four terminal matrix jobs; those results belong to the report's unchanged first-repair product tree.
+
 ## Final development acceptance
 
 The completed development snapshot is `0b63e2de7315b3d8af2ce13f9db768ff3a204ca0`, with `box_agent` tree `15d30670d32ae75008eb4182b9ba84f21ea526ad`. Subsequent acceptance-document commits do not alter this product tree.
@@ -88,4 +91,12 @@ The workflow ran the unchanged four-stage `general_review/ci/preflight.sh` as th
 
 [second-review.md](../review/second-review.md) consolidates all three completed read-only partitions over the full original-base diff. The verdict is **REQUEST_CHANGES: 10 confirmed P2 findings**: six terminal, two runtime and two compatibility/extension findings. Original R1–R3 are closed. Original T1/T4 reproductions now pass, but interactive setup and composite Agent activation reopen their related contracts; C02's colocated non-placeholder credential combination is explicitly reopened. The report does not mark all 16 first-round findings closed.
 
-Review-time checks passed 162 runtime cases, 141 terminal module cases, 16 selected real-process cases and 96 compatibility cases; independent boundary probes established the ten findings despite successful preflight. Five fixed identity/prompt files, native request serializers, wheel product bytes and lock package versions remain unchanged as documented. All source review worktrees were clean at completion. No second-round code repairs have begun; the complete report must be published before the next batch.
+Review-time checks passed 162 runtime cases, 141 terminal module cases, 16 selected real-process cases and 96 compatibility cases; independent boundary probes established the ten findings despite successful preflight. Five fixed identity/prompt files, native request serializers, wheel product bytes and lock package versions remain unchanged as documented. All source review worktrees were clean at completion, with no second-round repair performed before the report publication.
+
+## Second repair batch
+
+All ten repairs are integrated into frozen source `2f78449b1136b3289c9ffebbfcc63e0ba40173eb`, full tree `70cfec4ded78a71addf5762263bc26d6f138b236`, product tree `ab1731d777bffbb0ef76cbb9eb9fcc05aadd890f`. Shared runtime interfaces `19cca602`, model preparation/shared Office views `f6875a6`, plugin persistence `89ceedf`, runtime compaction `519f0a6` and terminal `dbb7629` were integrated sequentially. No simultaneous editing of shared interfaces occurred.
+
+The terminal's complete nine-module run passed 280 checks in 239.47 seconds, including 49 real HTTP/PTY cases. Runtime checks passed 128 focused cases, one added continuous-20-turn case and 276 related native contract cases. Model/authentication compatibility passed 164 cases; plugin/runtime checks passed 141. These overlapping sets remain separate from the frozen source's integrated acceptance.
+
+[second-review-fixes.md](../review/second-review-fixes.md) records the ten implemented repairs, the legal Office catalog before/after comparison, and the precise plugin history/disposal proof. The original reports remain unchanged. Python 3.10 compilation and the complete terminal/service/native compatibility selection passed **997 tests in 306.27 seconds**, with no failures or skips. The separate offline ACP harness passed **243 tests in 12.53 seconds**, also with no failures or skips. A new Git-archive wheel/sdist build, fresh non-editable installation and all 16 repository-external probes passed; all 1,342 package files and path sets match the Git source, snapshot, both archives and installation. The complete repair batch is ready for publication, followed by the new Head's real preflight and the third complete review. No independent closure verdict or final main promotion is claimed yet.

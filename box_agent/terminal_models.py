@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from copy import copy
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,14 @@ def _profiles() -> list[dict[str, Any]]:
             profile["_catalog_created_at"] = raw.get("createdAt") if isinstance(raw.get("createdAt"), str) else ""
             profile["_catalog_order"] = order
             result.append(profile)
+            if (source == "native" and resolved_path == office_registry.resolve()
+                    and profile["provider"] == "openai" and profile["apiBase"] == RACCOON_API_BASE
+                    and (profile["apiKey"] != HOSTED_GATEWAY_API_KEY_PLACEHOLDER
+                         or profile["authFile"] != str(office_auth_path()))):
+                result.append({**profile, "profileRevision": "office-shared:" + revision,
+                               "apiKey": HOSTED_GATEWAY_API_KEY_PLACEHOLDER,
+                               "authFile": str(office_auth_path()), "_catalog_priority": 1,
+                               "_source_profile_revision": revision})
     return result
 
 
@@ -82,10 +91,8 @@ def _require_idle(session: AgentSession) -> None:
 def model_options(config: Config, session: AgentSession | None = None) -> list[dict[str, Any]]:
     current = session.agent.llm.model if session is not None else config.llm.model
     provider = config.llm.provider
-    rows = [{
-        "id": current, "label": current or "Gateway default", "provider": provider,
-        "selected": True, "profile_revision": None,
-    }]
+    active_revision = getattr(session, "_terminal_model_profile_revision", None)
+    rows = []
     latest: dict[tuple[str, ...], dict[str, Any]] = {}
     for profile in _profiles():
         route = _profile_route(profile)
@@ -94,20 +101,29 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
     for profile in latest.values():
         models = dict.fromkeys([profile["defaultModel"], *profile["raccoonThinkingModels"]])
         for model in models:
+            label = profile["profileId"] + (" / Office login" if "_source_profile_revision" in profile else "")
             rows.append({
                 "id": model,
-                "label": f"{model} ({profile['profileId']})",
+                "label": f"{model} ({label})",
                 "provider": profile["provider"],
                 "profile_revision": profile["profileRevision"],
                 "profile_id": profile["profileId"],
-                "selected": model == current and profile["apiBase"] == config.llm.api_base.rstrip("/"),
+                "selected": model == current and profile["profileRevision"] == active_revision,
             })
+    if not any(row["selected"] for row in rows):
+        rows.insert(0, {
+            "id": current, "label": current or "Gateway default", "provider": provider,
+            "selected": True, "profile_revision": active_revision,
+        })
     return rows
 
 
-def _matching_profile(client: LLMClient, model: str, *, credentials: bool = True) -> dict[str, Any] | None:
+def _matching_profile(
+    client: LLMClient, model: str, *, credentials: bool = True,
+    profiles: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
     provider = client.provider.value if isinstance(client.provider, LLMProvider) else client.provider
-    matches = [p for p in _profiles()
+    matches = [p for p in (_profiles() if profiles is None else profiles)
                if p["apiBase"] == client.api_base.rstrip("/") and p["provider"] == provider
                and (not credentials or (p["authFile"] == client.auth_file and p["apiKey"] == client.api_key))
                and (p["defaultModel"] == model or model in p["raccoonThinkingModels"])]
@@ -216,23 +232,155 @@ def _profile_client(profile: dict[str, Any], model: str, previous: LLMClient) ->
     return client
 
 
-def set_model(
-    session: AgentSession, model: str, *, profile_revision: str | None = None,
-    before_bind: Callable[[dict[str, Any]], None] | None = None,
-) -> dict[str, Any]:
-    """Change the next request, keeping transport identity and session history."""
+@dataclass(repr=False)
+class PreparedModelSelection:
+    """Validated candidate whose transport is borrowed until an owned route is created."""
+
+    _session: AgentSession
+    _client: LLMClient
+    _previous_client: LLMClient
+    _profile: dict[str, Any] | None
+    _profile_revision: str | None
+    _owns_transport: bool
+    _receipt: dict[str, Any] = field(default_factory=dict)
+    _native_limit: int | None = None
+    _reasoning_effort: str | None = None
+    _raccoon_thinking_level: str | None = None
+    _thinking_enabled: bool = False
+    _default_thinking: bool = False
+    _remember_default: bool = False
+    _committed: bool = False
+    _closed: bool = False
+
+    @property
+    def receipt(self) -> dict[str, Any]:
+        return dict(self._receipt)
+
+    def _validate(
+        self, effort: str | None, effort_explicit: bool,
+        previous_selection: dict[str, str | None] | None,
+    ) -> None:
+        session, client, old = self._session, self._client, self._previous_client
+        previous_effort = session.raccoon_thinking_level or session.reasoning_effort
+        requested = previous_effort if effort is None else effort
+        choices = {choice["id"]: choice for choice in _effort_options(client, list(session.agent.tools.values())[:1])}
+        if previous_selection is None:
+            route_changed = (
+                (client.model, client.provider, client.api_base, client.auth_file, client.api_key, self._profile_revision)
+                != (old.model, old.provider, old.api_base, old.auth_file, old.api_key,
+                    getattr(session, "_terminal_model_profile_revision", None))
+            )
+        else:
+            previous_model = previous_selection.get("model")
+            route_changed = (client.model != (old.model if previous_model is None else previous_model)
+                             or self._profile_revision != previous_selection.get("profile_revision"))
+        supported = requested in choices
+        if requested not in (None, "default") and not supported and (effort_explicit or not route_changed):
+            values = ", ".join(choices) or "no declared effort controls"
+            raise ValueError(f"Effort '{requested}' is unavailable for {client.model}: {values}")
+        selected = requested if supported else "default"
+        self._default_thinking = getattr(session, "_terminal_default_thinking", session.thinking_enabled)
+        self._remember_default = requested is not None
+        self._thinking_enabled = self._default_thinking if requested is not None else session.thinking_enabled
+        if supported:
+            choice = choices[selected]
+            if choice["source"] == "raccoon_catalog":
+                self._raccoon_thinking_level = selected
+                client._client.raccoon_thinking_models = {
+                    **getattr(client._client, "raccoon_thinking_models", {}),
+                    client.model: _thinking_capability(client),
+                }
+                self._thinking_enabled = selected != "off"
+            else:
+                self._reasoning_effort = selected
+                self._thinking_enabled = selected != "fast"
+        window = client.context_window
+        self._native_limit = derive_context_token_limit(window, client.max_output_tokens) if window is not None else None
+        effective_limit = self._native_limit if self._native_limit is not None else session.agent.token_limit
+        if self._native_limit is not None and hasattr(session, "_context_native_limit"):
+            budget = getattr(session, "context_policy", {}).get("token_budget")
+            effective_limit = min(effective_limit, budget) if budget else effective_limit
+        self._receipt = {
+            "model": client.model, "provider": client.provider.value,
+            "profile_revision": self._profile_revision,
+            "context_window": window, "context_token_limit": effective_limit,
+            "effort": selected, "effort_reset": bool(requested not in (None, "default") and not supported),
+            "supported_efforts": ["default", *choices], "route_changed": route_changed,
+            "effective": "next_request",
+            "capability_source": "profile" if window is not None and self._profile else "existing" if window is not None else "unknown",
+        }
+
+    def _transfer_transport(self) -> None:
+        if self._owns_transport:
+            self._session.plugin_session.resources.cleanup.push_async_callback(self._client.aclose)
+            self._owns_transport = False
+
+    async def aclose(self) -> None:
+        if self._owns_transport:
+            await self._client.aclose()
+            self._owns_transport = False
+        self._closed = True
+
+    def commit(self, *, before_bind: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        if self._closed or self._committed or not self._receipt:
+            raise ValueError("The prepared model selection is no longer available")
+        session, client, old = self._session, self._client, self._previous_client
+        _require_idle(session)
+        if before_bind is not None:
+            before_bind(self.receipt)
+        self._transfer_transport()
+        if session.summary_llm is None or session.summary_llm is session.agent.llm:
+            summary = SessionBoundLLM(old)
+            if isinstance(session.agent.llm, SessionBoundLLM):
+                summary.__dict__.update(session.agent.llm.__dict__)
+            session.summary_llm = summary
+        session.reasoning_effort = self._reasoning_effort
+        session.raccoon_thinking_level = self._raccoon_thinking_level
+        if self._remember_default:
+            session._terminal_default_thinking = self._default_thinking
+        session.thinking_enabled = session.agent.thinking_enabled = self._thinking_enabled
+        _bind(session, client)
+        session._terminal_model_profile_revision = self._profile_revision
+        if self._native_limit is not None:
+            session.agent.token_limit = self._native_limit
+            if hasattr(session, "_context_native_limit"):
+                from .context_control import refresh_context_limit
+                refresh_context_limit(session, self._native_limit)
+        config = session.config
+        if config is not None:
+            config.llm.model = client.model
+            config.llm.provider = client.provider.value
+            config.llm.api_base = client.api_base
+            config.llm.api_key = client.api_key
+            config.llm.auth_file = client.auth_file
+            config.llm.max_output_tokens = client.max_output_tokens
+            if client.context_window is not None:
+                config.llm.context_window = client.context_window
+        self._committed = True
+        return self.receipt
+
+
+def _model_candidate(
+    session: AgentSession, model: str | None, profile_revision: str | None,
+) -> PreparedModelSelection:
     _require_idle(session)
-    model = model.strip()
     old = _client(session)
-    if not model and not is_raccoon_gateway(old._client):
-        raise ValueError("Model must not be empty")
-    profiles = _profiles()
-    profile = next((p for p in profiles if p["profileRevision"] == profile_revision), None) if profile_revision else _matching_profile(old, model)
+    unchanged = model is None and profile_revision is None
+    profiles = [] if unchanged else _profiles()
+    profile = next((p for p in profiles if p["profileRevision"] == profile_revision), None) if profile_revision else None
     if profile_revision and profile is None:
         raise ModelProfileUnavailable("Requested model profile revision is unavailable")
+    model = ((profile["defaultModel"] if profile else old.model) if model is None else model).strip()
+    if profile is not None and model not in {profile["defaultModel"], *profile["raccoonThinkingModels"]}:
+        raise ValueError(f"Model '{model}' is not declared by profile '{profile_revision}'")
+    if not model and not is_raccoon_gateway(old._client):
+        raise ValueError("Model must not be empty")
+    if profile is None and not unchanged:
+        profile = _matching_profile(old, model, profiles=profiles)
+    owns_transport = False
     if profile is None:
         client = _clean_effort(old.for_model(model) if model else old)
-        if not model:
+        if not model and not unchanged:
             client.model = client._client.model = ""
             client.context_window = None
     elif (profile["apiBase"] == old.api_base.rstrip("/") and profile["provider"] == old.provider.value
@@ -251,56 +399,50 @@ def set_model(
         if session.plugin_session is None:
             raise ValueError("Changing provider profiles requires a managed session")
         client = _profile_client(profile, model, old)
-        session.plugin_session.resources.cleanup.push_async_callback(client.aclose)
-    window = client.context_window
-    native_limit = derive_context_token_limit(window, client.max_output_tokens) if window is not None else None
-    previous_effort = session.raccoon_thinking_level or session.reasoning_effort
-    supported_efforts = [choice["id"] for choice in _effort_options(client, list(session.agent.tools.values())[:1])]
-    preserved = bool(previous_effort and previous_effort in supported_efforts)
-    effective_limit = native_limit if native_limit is not None else session.agent.token_limit
-    if native_limit is not None and hasattr(session, "_context_native_limit"):
-        budget = getattr(session, "context_policy", {}).get("token_budget")
-        effective_limit = min(effective_limit, budget) if budget else effective_limit
-    receipt = {
-        "model": model, "provider": client.provider.value,
-        "profile_revision": profile["profileRevision"] if profile else None,
-        "context_window": window, "context_token_limit": effective_limit,
-        "effort": previous_effort if preserved else "default",
-        "effort_reset": bool(previous_effort and not preserved),
-        "supported_efforts": ["default", *supported_efforts],
-        "effective": "next_request",
-        "capability_source": "profile" if window is not None and profile else "existing" if window is not None else "unknown",
-    }
-    if before_bind is not None:
-        before_bind(dict(receipt))
-    if session.summary_llm is None or session.summary_llm is session.agent.llm:
-        summary = SessionBoundLLM(old)
-        if isinstance(session.agent.llm, SessionBoundLLM):
-            summary.__dict__.update(session.agent.llm.__dict__)
-        session.summary_llm = summary
-    session.reasoning_effort = None
-    session.raccoon_thinking_level = None
-    _bind(session, client)
-    if native_limit is not None:
-        session.agent.token_limit = native_limit
-        if hasattr(session, "_context_native_limit"):
-            from .context_control import refresh_context_limit
-            refresh_context_limit(session, native_limit)
-    config = session.config
-    if config is not None:
-        config.llm.model = model
-        config.llm.provider = client.provider.value
-        config.llm.api_base = client.api_base
-        config.llm.api_key = client.api_key
-        config.llm.auth_file = client.auth_file
-        config.llm.max_output_tokens = client.max_output_tokens
-        if window is not None:
-            config.llm.context_window = window
-    if preserved:
-        set_effort(session, previous_effort)
-    elif previous_effort:
-        session.thinking_enabled = session.agent.thinking_enabled = getattr(session, "_terminal_default_thinking", False)
-    return receipt
+        owns_transport = True
+    revision = (getattr(session, "_terminal_model_profile_revision", None) if unchanged
+                else profile["profileRevision"] if profile else None)
+    return PreparedModelSelection(session, client, old, profile, revision, owns_transport)
+
+
+async def prepare_model_selection(
+    session: AgentSession, model: str | None = None, *, profile_revision: str | None = None,
+    effort: str | None = None, effort_explicit: bool = False,
+    previous_selection: dict[str, str | None] | None = None,
+) -> PreparedModelSelection:
+    """Prepare a complete model/effort choice without changing the active session."""
+    prepared = _model_candidate(session, model, profile_revision)
+    try:
+        prepared._validate(effort, effort_explicit, previous_selection)
+    except BaseException:
+        await prepared.aclose()
+        raise
+    return prepared
+
+
+def commit_model_selection(
+    session: AgentSession, prepared: PreparedModelSelection, *,
+    before_bind: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    if prepared._session is not session:
+        raise ValueError("The model selection belongs to another session")
+    return prepared.commit(before_bind=before_bind)
+
+
+def set_model(
+    session: AgentSession, model: str | None = None, *, profile_revision: str | None = None,
+    before_bind: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Change the next request, keeping transport identity and session history."""
+    prepared = _model_candidate(session, model, profile_revision)
+    try:
+        prepared._validate(None, False, None)
+        return prepared.commit(before_bind=before_bind)
+    except BaseException:
+        # This synchronous compatibility API retains rejected new transports
+        # with the native session owner, as it did before prepared selections.
+        prepared._transfer_transport()
+        raise
 
 
 def set_effort(session: AgentSession, effort: str) -> dict[str, Any]:

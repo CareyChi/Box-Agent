@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from .cli_settings import AGENT_ALIASES, CLISettings, write_json
+from .schema import Message
 from .user_paths import box_agent_home
 
 if TYPE_CHECKING:
@@ -334,9 +335,68 @@ _EXECUTION_INSTRUCTIONS = {
 }
 
 
+def current_policy_messages(session: Any) -> tuple[Message, ...]:
+    """Build the selected live policy without reapplying its capabilities."""
+    active = {message.name for message in session.agent.messages if message.source == "runtime"}
+    messages = []
+    profile = getattr(session, "agent_profile", None)
+    if profile is not None:
+        suffix = build_profile_suffix(profile)
+        if suffix or getattr(session, "_profile_instruction_required", False) or "agent_profile" in active:
+            messages.append(Message(
+                role="user", source="runtime", name="agent_profile",
+                content="Working profile changed. This supersedes earlier profile-specific instructions.\n\n"
+                        + (suffix or "Use the original working instructions for subsequent tasks."),
+            ))
+    execution = getattr(session, "_cli_execution_profile", getattr(session, "execution_profile", "standard"))
+    if (execution != "standard" or getattr(session, "_execution_instruction_required", False)
+            or "execution_profile" in active):
+        messages.append(Message(
+            role="user", source="runtime", name="execution_profile",
+            content="Execution strategy changed; this supersedes earlier execution-strategy instructions.\n\n"
+                    + _EXECUTION_INSTRUCTIONS[execution],
+        ))
+    return tuple(messages)
+
+
+def restore_policy_context(
+    history: list[Message], required: tuple[Message, ...], *, compacted: bool = False,
+) -> list[Message]:
+    restored = list(history)
+    for control in required:
+        latest = next((message for message in reversed(restored)
+                       if (message.role, message.source, message.name)
+                       == (control.role, control.source, control.name)), None)
+        if latest is None or latest.content != control.content:
+            restored.append(control.model_copy(update={"compaction_node": "appended"} if compacted else {}))
+    return restored
+
+
+def _append_policy_messages(session: Any, required: tuple[Message, ...]) -> tuple[str, ...]:
+    agent, log = session.agent, session.agent.session_log
+    restored = restore_policy_context(agent.messages, required)
+    added = restored[len(agent.messages):]
+    if added:
+        agent.messages.extend(added)
+        if log is not None:
+            log.append_unlogged_messages(agent.messages[1:], turn=log.next_turn_number(), step=0)
+            log.flush()
+    return tuple(message.name for message in added)
+
+
+async def restore_current_policy(session: Any) -> tuple[str, ...]:
+    """Restore only absent live policy instructions and their durable messages."""
+    from .session_log import run_session_write
+
+    if session.turn_active or session.run_handle.is_active:
+        raise RuntimeError("Restore working instructions after the active turn has finished")
+    return await run_session_write(
+        session.agent.session_log, _append_policy_messages, session, current_policy_messages(session),
+    )
+
+
 def set_execution_profile(session: Any, profile: str) -> dict[str, str]:
     from .execution_profile import FAST_OPTIONAL_SKILLS
-    from .schema import Message
     from .session_control import SessionService
 
     CLISettings(execution_profile=profile)
@@ -360,16 +420,14 @@ def set_execution_profile(session: Any, profile: str) -> dict[str, str]:
     previous = getattr(session, "_cli_execution_profile", None)
     if previous is None and agent.session_log is not None:
         previous = SessionService.metadata(agent.session_log).get("execution_profile")
-    if previous != profile and (profile != "standard" or previous not in (None, "standard")):
-        agent.messages.append(Message(
-            role="user", source="runtime", name="execution_profile",
-            content="Execution strategy changed; this supersedes earlier execution-strategy instructions.\n\n"
-                    + _EXECUTION_INSTRUCTIONS[profile],
-        ))
-        if agent.session_log is not None:
-            agent.session_log.append_unlogged_messages(agent.messages[1:], turn=agent.session_log.next_turn_number(), step=0)
+    session._execution_instruction_required = (
+        getattr(session, "_execution_instruction_required", False)
+        or profile != "standard" or previous not in (None, "standard")
+    )
     session.execution_profile = profile
     session._cli_execution_profile = profile
+    _append_policy_messages(session, tuple(message for message in current_policy_messages(session)
+                                          if message.name == "execution_profile"))
     if session.plugin_session is not None:
         session.plugin_session.resources.state["execution_profile"] = profile
         session.plugin_session.context.options.state["execution_profile"] = profile
@@ -379,45 +437,62 @@ def set_execution_profile(session: Any, profile: str) -> dict[str, str]:
     return metadata
 
 
-async def set_permission_mode(session: Any, mode: str) -> dict[str, Any]:
-    """Rebind native permission checks and restart REPL workers at an idle boundary."""
-    from .agent_runtime import build_permission_engine
-    from .plugins.repl.runtime import ReplRuntime
-    from .session_assembly import build_session_permission_policy
-    from .session_control import SessionService
-    from .session_log import run_session_write
-    from .tools.permissions import GrantStore
+def _permission_tools(session: Any) -> dict[str, Tool]:
+    tools = dict(getattr(session, "_profile_base_tools", session.agent.tools))
+    tools.update(session.agent.tools)
+    if session.plugin_session is not None:
+        tools.update((tool.name, tool) for tool in session.plugin_session.resources.tools)
+    return tools
 
+
+def _permission_runtimes(tools: dict[str, Tool]) -> dict[int, Any]:
+    from .plugins.repl.runtime import ReplRuntime
+
+    return {id(tool.runtime): tool.runtime for tool in tools.values()
+            if isinstance(getattr(tool, "runtime", None), ReplRuntime)}
+
+
+def validate_permission_mode(session: Any, mode: str) -> str:
+    """Validate a permission candidate before any binding or persistence changes."""
     mode = {"full_access": "full", "acceptEdits": "default"}.get(mode, mode)
     CLISettings(permission_mode=mode)
     if session.turn_active or session.run_handle.is_active:
         raise RuntimeError("Change permissions after the active turn has finished")
     if session.config is None:
         raise ValueError("Permission switching requires a configured Agent session")
+    if mode != "full" and _permission_runtimes(_permission_tools(session)):
+        from .plugins.repl.worker_sandbox import sandbox_available
+
+        if not sandbox_available():
+            raise RuntimeError("The REPL sandbox is unavailable; restart the session with default permissions")
+    return mode
+
+
+async def set_permission_mode(session: Any, mode: str) -> dict[str, Any]:
+    """Rebind native permission checks and restart REPL workers at an idle boundary."""
+    from .agent_runtime import build_permission_engine
+    from .session_assembly import build_session_permission_policy
+    from .session_control import SessionService
+    from .session_log import run_session_write
+    from .tools.permissions import GrantStore
+
+    mode = validate_permission_mode(session, mode)
     full = mode == "full"
     grant_store = session.grant_store or GrantStore()
     engine = None
     if not full:
         policy = build_session_permission_policy(session.config, session.agent.workspace_dir, "default", None)
         engine = await asyncio.to_thread(build_permission_engine, policy, session.agent.workspace_dir, grant_store=grant_store)
-    tools = dict(getattr(session, "_profile_base_tools", session.agent.tools))
-    tools.update(session.agent.tools)
+    tools = _permission_tools(session)
     plugin_session = session.plugin_session
-    if plugin_session is not None:
-        tools.update((tool.name, tool) for tool in plugin_session.resources.tools)
-    runtimes = {id(tool.runtime): tool.runtime for tool in tools.values()
-                if isinstance(getattr(tool, "runtime", None), ReplRuntime)}
-    if not full and runtimes:
-        from .plugins.repl.worker_sandbox import sandbox_available
-
-        if not sandbox_available():
-            raise RuntimeError("The REPL sandbox is unavailable; restart the session with default permissions")
+    runtimes = _permission_runtimes(tools)
     for runtime in runtimes.values():
         for key in list(runtime.realms):
             await runtime.reset(key)
-        runtime.sandboxed = not full
 
     def commit() -> None:
+        for runtime in runtimes.values():
+            runtime.sandboxed = not full
         for tool in tools.values():
             targets = [tool]
             reader = getattr(tool, "_reader", None)
@@ -458,7 +533,6 @@ async def apply_agent_profile(
 ) -> None:
     """Switch an idle session's working style without editing its system prefix."""
     from .context_control import configure_context
-    from .schema import Message
     from .session_control import SessionService
     from .session_log import run_session_write
 
@@ -467,7 +541,10 @@ async def apply_agent_profile(
     agent = session.agent
     live_previous = getattr(session, "agent_profile", None)
     if live_previous == profile:
+        await restore_current_policy(session)
         return
+    if apply_permissions and profile.permission_mode is not None:
+        validate_permission_mode(session, profile.permission_mode)
     previous = live_previous
     if previous is None and agent.session_log is not None:
         saved = SessionService.metadata(agent.session_log).get("agent_profile")
@@ -483,16 +560,14 @@ async def apply_agent_profile(
             session.skill_selector._skill_filter if session.skill_selector is not None else None
         )
 
-    suffix = build_profile_suffix(profile)
     def commit() -> None:
-        if previous != profile and (suffix or previous is not None and previous.name != "original"):
-            instruction = suffix or "Use the original working instructions for subsequent tasks."
-            agent.messages.append(Message(
-                role="user", source="runtime", name="agent_profile",
-                content="Working profile changed. This supersedes earlier profile-specific instructions.\n\n" + instruction,
-            ))
-            if agent.session_log is not None:
-                agent.session_log.append_unlogged_messages(agent.messages[1:], turn=agent.session_log.next_turn_number(), step=0)
+        session._profile_instruction_required = (
+            getattr(session, "_profile_instruction_required", False)
+            or bool(build_profile_suffix(profile)) or previous is not None and previous.name != "original"
+        )
+        session.agent_profile = profile
+        _append_policy_messages(session, tuple(message for message in current_policy_messages(session)
+                                              if message.name == "agent_profile"))
         if agent.session_log is not None:
             SessionService.record_metadata(agent.session_log, {"agent": profile.name, "agent_profile": profile.to_dict()})
         for tool in session._profile_base_tools.values():
@@ -510,7 +585,6 @@ async def apply_agent_profile(
             )
         if profile.skills is not None:
             agent.skill_runtime.select(tuple(name for name in agent.skill_runtime.selected_names if name in profile.skills))
-        session.agent_profile = profile
         _project_profile_tools(session)
 
     await run_session_write(agent.session_log, commit)

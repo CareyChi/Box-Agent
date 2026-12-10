@@ -124,14 +124,14 @@ from box_agent.user_paths import box_agent_home, state_path
 _CLI_PROBE_MAX_OUTPUT_TOKENS = SMALL_TASK_MAX_OUTPUT_TOKENS
 
 
-def run_setup_wizard(config_path: Path) -> bool:
+def run_setup_wizard(config_path: Path) -> Path | None:
     """Interactive first-run setup wizard.
 
     Prompts the user to choose a provider and enter API credentials,
-    then writes the result to config_path.
+    then returns the configuration it actually saved.
 
     Returns:
-        True if setup completed successfully, False if cancelled.
+        The selected configuration path, or None if cancelled.
     """
     print(f"\n{Colors.BOLD}{Colors.BRIGHT_CYAN}╔{'═' * 48}╗{Colors.RESET}")
     print(f"{Colors.BOLD}{Colors.BRIGHT_CYAN}║  🚀 Box Agent - First Run Setup               ║{Colors.RESET}")
@@ -150,7 +150,7 @@ def run_setup_wizard(config_path: Path) -> bool:
             choice = input(f"{Colors.BRIGHT_CYAN}Enter choice [1] (1/2/3): {Colors.RESET}").strip() or "1"
         except (KeyboardInterrupt, EOFError):
             print(f"\n{Colors.YELLOW}Setup cancelled.{Colors.RESET}\n")
-            return False
+            return None
         if choice == "1":
             from box_agent.terminal_auth import load_login_config, login_office_default
             try:
@@ -159,7 +159,7 @@ def run_setup_wizard(config_path: Path) -> bool:
                 print(f"{Colors.YELLOW}未能读取小浣熊登录信息：{exc}\n请先在本机 Office 小浣熊登录，或选择其他 API 提供商。{Colors.RESET}")
                 continue
             print(f"{Colors.GREEN}已绑定本机小浣熊登录信息：{result.get('auth_file', 'Office auth.json')}{Colors.RESET}")
-            return True
+            return Path(result["config_path"])
         if choice in ("2", "3"):
             break
         print(f"{Colors.RED}  Please enter 1, 2 or 3{Colors.RESET}")
@@ -189,7 +189,7 @@ def run_setup_wizard(config_path: Path) -> bool:
         api_base = input(f"{Colors.BRIGHT_CYAN}API Base URL [{default_base}]: {Colors.RESET}").strip()
     except (KeyboardInterrupt, EOFError):
         print(f"\n{Colors.YELLOW}Setup cancelled.{Colors.RESET}\n")
-        return False
+        return None
     if not api_base:
         api_base = default_base
 
@@ -199,7 +199,7 @@ def run_setup_wizard(config_path: Path) -> bool:
         model = input(f"{Colors.BRIGHT_CYAN}Model [{default_model}]: {Colors.RESET}").strip()
     except (KeyboardInterrupt, EOFError):
         print(f"\n{Colors.YELLOW}Setup cancelled.{Colors.RESET}\n")
-        return False
+        return None
     if not model:
         model = default_model
 
@@ -209,10 +209,10 @@ def run_setup_wizard(config_path: Path) -> bool:
         api_key = input(f"{Colors.BRIGHT_CYAN}API Key: {Colors.RESET}").strip()
     except (KeyboardInterrupt, EOFError):
         print(f"\n{Colors.YELLOW}Setup cancelled.{Colors.RESET}\n")
-        return False
+        return None
     if not api_key:
         print(f"{Colors.RED}  API key cannot be empty.{Colors.RESET}\n")
-        return False
+        return None
 
     # Write config
     with open(config_path, encoding="utf-8") as f:
@@ -229,7 +229,7 @@ def run_setup_wizard(config_path: Path) -> bool:
     print(f"\n{Colors.GREEN}✅ Configuration saved to: {config_path}{Colors.RESET}")
     print(f"{Colors.DIM}   provider: {provider}, api_base: {api_base}{Colors.RESET}")
     print()
-    return True
+    return config_path
 
 
 MAIN_LLM_KEYS = {
@@ -2251,7 +2251,9 @@ async def run_agent(
         error_msg = str(e)
         if "API Key" in error_msg or "api_key" in error_msg or "empty" in error_msg.lower():
             # First-run or unconfigured — launch interactive setup
-            if run_setup_wizard(config_path):
+            selected_config = run_setup_wizard(config_path)
+            if selected_config is not None:
+                config_path = selected_config
                 # Retry loading after setup
                 try:
                     config = Config.from_yaml(config_path)
@@ -2292,6 +2294,13 @@ async def run_agent(
         terminal_settings = load_settings(workspace_dir, session=metadata, overrides=cli_options,
                                           profile=terminal_profile.to_dict())
         terminal_settings = replace(terminal_settings, agent=terminal_profile.name)
+        inherited = load_settings(workspace_dir, session=metadata, profile=terminal_profile.to_dict(),
+                                  overrides={key: value for key, value in cli_options.items()
+                                             if key not in {"model", "model_profile_revision", "effort"}})
+        inherited_model_selection = {
+            "model": inherited.model if inherited.model is not None else config.llm.model,
+            "profile_revision": inherited.model_profile_revision,
+        }
         config.tools.allow_full_access = terminal_settings.permission_mode == "full"
 
     try:
@@ -2404,7 +2413,9 @@ async def run_agent(
                     print()
                     return 1
                 if answer in ("", "y", "yes"):
-                    if run_setup_wizard(config_path):
+                    selected_config = run_setup_wizard(config_path)
+                    if selected_config is not None:
+                        config_path = selected_config
                         # Retry loading config and verifying
                         try:
                             config = Config.from_yaml(config_path)
@@ -2498,7 +2509,7 @@ async def run_agent(
             if terminal_settings is not None:
                 from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile
                 from box_agent.context_control import configure_context
-                from box_agent.terminal_models import effort_options, set_effort, set_model
+                from box_agent.terminal_models import effort_options, set_effort, prepare_model_selection
                 from box_agent.cli_renderer import TerminalRenderer
 
                 await extensions.bind_skills(agent_session)
@@ -2521,15 +2532,35 @@ async def run_agent(
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
                                   compact_threshold=terminal_settings.compact_threshold,
                                   token_budget=terminal_settings.token_budget)
-                if terminal_settings.model is not None:
-                    set_model(agent_session, terminal_settings.model, profile_revision=terminal_settings.model_profile_revision)
                 model_reset = bool(metadata.get("model_reset_pending"))
+                explicit_effort = cli_options.get("effort") is not None
+                model_selector = cli_options.get("model") is not None
+                profile_selector = cli_options.get("model_profile_revision") is not None
+                effort_applied = False
+                if terminal_settings.model is not None or terminal_settings.model_profile_revision is not None:
+                    preserve_reset_effort = model_reset and not explicit_effort
+                    prepared = await prepare_model_selection(
+                        agent_session, None if profile_selector and not model_selector else terminal_settings.model,
+                        profile_revision=terminal_settings.model_profile_revision,
+                        effort="default" if preserve_reset_effort else terminal_settings.effort or "default",
+                        effort_explicit=explicit_effort or not (model_selector or profile_selector or model_reset),
+                        previous_selection=inherited_model_selection,
+                    )
+                    try:
+                        receipt = prepared.commit()
+                    finally:
+                        await prepared.aclose()
+                    terminal_settings = replace(terminal_settings, model=receipt["model"],
+                        model_profile_revision=receipt["profile_revision"],
+                        effort=terminal_settings.effort if preserve_reset_effort else
+                               None if receipt["effort"] == "default" else receipt["effort"])
+                    effort_applied = not preserve_reset_effort
                 if model_reset and terminal_settings.effort and not cli_options.get("effort"):
                     available = {"default", *(choice["id"] for choice in effort_options(agent_session))}
                     if terminal_settings.effort not in available:
                         print(f"Effort {terminal_settings.effort!r} is unavailable for the inherited model; using provider default.")
                         terminal_settings = replace(terminal_settings, effort=None)
-                if terminal_settings.effort:
+                if terminal_settings.effort and not effort_applied:
                     set_effort(agent_session, terminal_settings.effort)
                 if verify_api:
                     print("Verifying the selected model...", end=" ", flush=True)
@@ -3316,7 +3347,9 @@ async def _run_interactive_terminal(
                     elif outcome.handled:
                         continue
                     elif user_text in {"/clear", "/clear_all"}:
+                        from box_agent.agent_profiles import restore_current_policy
                         count = agent.clear_history()
+                        await restore_current_policy(session)
                         session.source_text = bind_user_source_text(agent.tools, "", "")
                         if user_text == "/clear_all" and sandbox_mode:
                             await JupyterSandboxTool.shutdown_all()
@@ -3760,16 +3793,20 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 print("No usable login is available. Sign in to Office Raccoon, then run `box-agent login`; use `box-agent setup` for another provider.", file=sys.stderr)
                 return 1
             print(f"{Colors.BRIGHT_CYAN}First-time setup detected. Let's configure Box Agent.{Colors.RESET}\n")
-            if not run_setup_wizard(config_path):
+            selected_config = run_setup_wizard(config_path)
+            if selected_config is None:
                 return 1
+            config_path = selected_config
     except Exception as exc:
         if explicit_config or task is not None or not sys.stdin.isatty():
             print(f"Cannot load configuration {config_path}: {exc}", file=sys.stderr)
             return 1
         # Config can't be parsed or key is missing — run wizard
         print(f"{Colors.BRIGHT_CYAN}First-time setup detected. Let's configure Box Agent.{Colors.RESET}\n")
-        if not run_setup_wizard(config_path):
+        selected_config = run_setup_wizard(config_path)
+        if selected_config is None:
             return 1
+        config_path = selected_config
 
     # Ensure workspace directory exists
     workspace_dir.mkdir(parents=True, exist_ok=True)
