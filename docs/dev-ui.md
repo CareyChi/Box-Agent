@@ -13,6 +13,7 @@ box_agent/
 ├── cli.py                 启动、参数、运行编排（界面部分只做接线）
 ├── cli_input.py           输入区：prompt_toolkit 会话、按键、补全与联想菜单、历史
 ├── cli_renderer.py        事件渲染：Markdown 流式、工具调用、权限、计划、状态
+├── cli_theme.py           主题令牌：prompt_toolkit 样式与 ANSI 序列（U01）
 ├── cli_output.py          无头输出与重定向时的样式剥离
 ├── cli_permissions.py     终端权限提示
 ├── cli_commands.py        斜杠命令表与命令实现
@@ -23,8 +24,8 @@ box_agent/
 
 ### 1.2 规则
 
-- 颜色与文字样式只在一处定义：prompt_toolkit 样式（当前在 `cli_input.py` 的 `_style`）与 ANSI 颜色（当前在 `cli_renderer.py` 的颜色类）合并为一个主题定义（U01），组件中不写字面颜色值与转义序列。主题 `auto`、`dark`、`light`、`plain`。
-- 颜色、符号与布局的取值以 Claude Code 的实际显示为准，取值来源优先用 claw-code 的对应定义（`reference/claw-code` 中的源码位置写入任务单）；两者不一致时按 Claude Code，不自行设计。
+- 颜色与文字样式只在 `box_agent/cli_theme.py` 定义（U01）：按 [ui.md](ui.md) §4.1 的令牌生成 prompt_toolkit 样式与 ANSI 序列，组件只引用令牌，不写字面颜色值与转义序列。
+- 符号、文案、颜色与布局以 [ui.md](ui.md) §3、§4 为准，不自行设计；ui.md 未写明的细节先报告，由主会话补进 ui.md。claw-code 只作实现参考（渲染组织、Markdown 流式处理、终端能力处理），任务单写明对应源码位置；不照搬其品牌元素。
 - 终端能力检测：`NO_COLOR` 关闭颜色但保留光标交互；stdout 非 TTY 或 `TERM=dumb` 时不输出转义序列；窄终端按宽度折行，CJK 字符按显示宽度计算（`utils/terminal_utils.py`）。
 - 界面代码不做业务判断，不直接读写会话、配置与凭据文件；经终端宿主服务调用，缺接口时报告。
 - 同一时刻只有一个组件读取 stdin；菜单、选择器与权限提示的切换不丢失正在编辑的草稿。
@@ -35,7 +36,7 @@ box_agent/
 
 - 状态清单：空闲、输入中（单行、多行、含 CJK）、联想菜单打开、运行中（流式、工具执行、子代理）、等待权限、计划待批准、取消、错误、窄终端（≤ 60 列）、长文本与长工具输出、无颜色、非交互输出。
 - 伪终端实测：POSIX 用 PTY 进程测试，Windows 用相同输入逻辑的 pipe-input 测试；模型用回环地址上的模拟 SSE 服务。
-- 对照：在 Windows x64 上用同一操作序列运行 Box-Agent 与 claw-code（claw-code 指向回环模拟服务），比较屏幕输出；与 Claude Code 对照时只用与用户账户隔离的独立实例（[decisions.md](decisions.md) D10）。差异逐项列入汇报，属于 ui.md §1 允许的身份差异的注明。
+- 对照：实测屏幕逐项与 [ui.md](ui.md) §3、§4 的规定比对，差异列入汇报。子代理与测试不启动 Claude Code（[decisions.md](decisions.md) D10）；与 Claude Code 的最终对照由用户在本机进行。
 - 相关测试：`tests/test_cli_*.py`、`tests/test_terminal_*.py`。
 
 ## 2. 调研与对照（X）
@@ -43,19 +44,25 @@ box_agent/
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
 | X10 | 参考仓库登记 | 把 `CareyChi/claw-code`、`openai/codex`、MiniMax Code 放到 `reference/`（不入库），记录各自提交号与许可证，写入本列；claw-code 在 Windows x64 上构建可运行。已登记：claw-code `45e18d33`（2026-12-08，MIT，`reference/claw-code` 为本机仓库的目录联接）；终端程序为 `rust/crates/rusty-claude-cli`（可执行文件 `claw`），输入区基于 rustyline，样式基于 crossterm，斜杠命令补全为 rustyline 的列表补全而非自动弹出菜单，联想菜单（U02、U03）按 Claude Code 实现；codex `3ce49efb`（2026-12-10，Apache-2.0，Rust 为主）；minimax-code `eccd4e06`（2026-12-10，MIT，TypeScript 为主）；claw-code 已在 Windows x64 构建（产物在 `.local/claw-target/release/claw.exe`，0.1.17），尚未实测进入交互界面 | 三个仓库就位；claw-code 可启动到输入界面 | 进行中 |
-| X11 | 界面与交互差距清单 | 逐项对照 Claude Code（实际运行）、claw-code 与当前 Box-Agent：启动画面、输入框、斜杠命令与 `@` 联想菜单、按键、选择器、状态栏、消息与 Markdown 渲染、思考显示、工具调用与结果折叠、diff 显示、权限对话、计划与任务列表、压缩提示、错误、退出。每项给 Claude Code 的实际表现（独立实例录制，辅以官方文档）、claw-code 源码位置、Box-Agent 源码位置与差异描述 | 清单交主会话；主会话据此修订 ui.md 并拆出 U 任务 | 进行中 |
-| X12 | 功能差距清单 | 对照 Claude Code、claw-code 与 Codex：上下文压缩与自动压缩、模型切换、effort 切换、MCP、Computer Use、主 Agent 切换与自定义、无头参数、会话恢复与分叉、权限模式。每项给参考实现位置、Box-Agent 现状与差异 | 清单交主会话；主会话据此修订 ui.md、interfaces.md 并在 dev-core.md 拆出任务 | 进行中 |
-| X13 | token 效率做法 | 阅读 MiniMax Code，整理其减少 token 的做法（上下文裁剪、工具输出约束、缓存前缀稳定、压缩策略等），对照 Box-Agent 现状给出可移植项及预期收益的测量方法 | 清单附源码位置；主会话定取舍后在 dev-core.md 立任务 | 进行中 |
+| X11 | 界面与交互差距清单 | 逐项对照 Claude Code（实际运行）、claw-code 与当前 Box-Agent：启动画面、输入框、斜杠命令与 `@` 联想菜单、按键、选择器、状态栏、消息与 Markdown 渲染、思考显示、工具调用与结果折叠、diff 显示、权限对话、计划与任务列表、压缩提示、错误、退出。每项给 Claude Code 的表现（官方文档）、claw-code 源码位置、Box-Agent 源码位置与差异描述 | 清单交主会话；主会话据此修订 ui.md 并拆出 U 任务 | ✔ 完成 |
+| X12 | 功能差距清单 | 对照 Claude Code、claw-code 与 Codex：上下文压缩与自动压缩、模型切换、effort 切换、MCP、Computer Use、主 Agent 切换与自定义、无头参数、会话恢复与分叉、权限模式。每项给参考实现位置、Box-Agent 现状与差异 | 清单交主会话；主会话据此修订 ui.md、interfaces.md 并在 dev-core.md 拆出任务 | ✔ 完成 |
+| X13 | token 效率做法 | 阅读 MiniMax Code，整理其减少 token 的做法（上下文裁剪、工具输出约束、缓存前缀稳定、压缩策略等），对照 Box-Agent 现状给出可移植项及预期收益的测量方法 | 清单附源码位置；主会话定取舍后在 dev-core.md 立任务 | ✔ 完成 |
 
 ## 3. 终端界面（U）
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| U01 | 主题定义集中 | 按 §1.2 把 prompt_toolkit 样式与 ANSI 颜色合并为一个主题定义，取值按 Claude Code（来源优先取 claw-code）；各组件改为引用 | 全仓检索界面模块无字面颜色值与转义序列；四种主题与 `NO_COLOR` 下的伪终端截图 | 未开始 |
-| U02 | 斜杠命令联想菜单 | [ui.md](ui.md) §3：输入开头键入 `/` 即弹出命令菜单（命令名与说明），随输入筛选；↑/↓ 移动选中项，Tab 补全选中项，Enter 执行选中命令，Esc 关闭；菜单位置、行数、选中样式与 Claude Code 一致 | 伪终端测试：键入 `/`、`/co`、↑/↓、Tab、Enter、Esc 各步的屏幕内容；与 Claude Code 独立实例对照无差异 | 未开始 |
-| U03 | `@` 文件联想菜单 | [ui.md](ui.md) §3：键入 `@` 弹出工作区文件菜单，随输入筛选，交互同 U02；含空格的路径补全后加引号 | 伪终端测试；与 Claude Code 独立实例对照 | 未开始 |
+| U01 | 主题令牌 | 新建 `box_agent/cli_theme.py`：按 [ui.md](ui.md) §4.1 定义 dark、light 令牌与 `auto`、`plain`、`NO_COLOR`、非 TTY 的处理，提供 prompt_toolkit 样式与 ANSI 序列两种输出；`cli_input.py` 的 `_style` 与 `cli_renderer.py` 的颜色类改为引用令牌，现有用法按语义映射到最接近的令牌，显示随之改为令牌取值；ANSI 输出在 `COLORTERM` 为 `truecolor`/`24bit` 或 Windows Terminal（`WT_SESSION`）下用 24 位色，否则用最接近的 256 色 | `cli_input.py`、`cli_renderer.py` 中无字面颜色值与转义序列；单测覆盖四种主题、`NO_COLOR` 与非 TTY 的输出 | 未开始 |
+| U02 | 斜杠命令联想菜单 | [ui.md](ui.md) §3.2 | pipe-input 测试逐步断言：`/`、`/co`、↓↓、Tab、Enter、Esc、`/adddir`（别名与忽略分隔符）、无匹配；窄终端（60 列）截断 | 未开始 |
+| U03 | 文件联想菜单 | [ui.md](ui.md) §3.3 | pipe-input 测试：`@`、`@sr`、目录下钻、含空格路径、`.gitignore` 排除 | 未开始 |
+| U04 | 输入框与按键 | [ui.md](ui.md) §3.1（`!` 除外）、§4.2 的输入框与其上方区域（排队消息、任务列表、运行中指示器的位置）、§4.3；Shift+Tab 循环使用终端宿主服务提供的可用模式列表 | pipe-input 测试覆盖 §3.1 各按键、长粘贴折叠、Esc Esc、Ctrl+C/Ctrl+D 双按、`?` 面板、模式标签与上下文提示 | 未开始 |
+| U05 | 消息与运行中指示器 | [ui.md](ui.md) §4.4、§4.5：用户回显、助手正文与 Markdown、思考折叠、中断与错误、指示器内容（符号、动词、秒数、token） | 渲染单测逐项断言输出文本与令牌；流式 Markdown 与 CJK 折行 | 未开始 |
+| U06 | 工具调用、diff 与任务列表 | [ui.md](ui.md) §4.6、§4.7（diff、任务列表）、§4.9 压缩提示；显示名映射按 `tools/` 注册名逐项列出 | 渲染单测：各类工具的调用行与结果摘要、折叠与展开、diff 行号与背景、MCP 连续调用折叠、任务列表三种状态 | 未开始 |
+| U07 | 权限对话、计划批准与选择器 | [ui.md](ui.md) §4.8、§4.7 计划批准、§3.1 选择器 | pipe-input 测试：数字键直选、↑/↓、Esc 等同拒绝、会话授权项的显隐、计划批准三选项的结果、选择器筛选 | 未开始 |
+| U08 | 欢迎框与退出提示 | [ui.md](ui.md) §4.2 欢迎框、§4.9 退出提示 | 进程测试断言欢迎框各行与退出行；窄终端下欢迎框宽度 | 未开始 |
+| U09 | shell 模式 | [ui.md](ui.md) §3.1 的 `!`：输入框模式切换与显示；执行与写入上下文经终端宿主服务（[dev-core.md](dev-core.md) L04） | pipe-input 测试：进入与退出、执行结果显示、模型随后回应 | 未开始 |
 
-X11 完成后的界面任务从 U04 起续编。
+- 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 `acceptEdits` 循环项依赖 [dev-core.md](dev-core.md) L03，U09 依赖 L04。
 
 ## 4. 网页界面（W）
 

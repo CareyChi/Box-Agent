@@ -8,7 +8,8 @@
 - 技术栈不变：Python 与 prompt_toolkit，按现有分层实现。
 - 不对齐的只有 Box-Agent 的身份部分：名称 **Box Agent**、版本号、请求结构与提示词（[interfaces.md](interfaces.md) §1），以及 Claude Code 没有而本项目保留的功能（Office 登录、Python 沙箱、ACP）。
 - 终端是共享会话层之上的适配层：执行、审批、持久化都走原生运行服务，终端只负责输入、显示与命令接线。
-- 启动显示 **Box Agent** 名称、版本号、工作目录与逻辑会话 ID。主 Agent 与界面风格不改变 API 身份与固定提示词（[interfaces.md](interfaces.md) §1）。
+- 启动显示 **Box Agent** 名称、版本号与工作目录（§4.2）；逻辑会话 ID 在 `/status` 与退出提示中显示。主 Agent 与界面风格不改变 API 身份与固定提示词（[interfaces.md](interfaces.md) §1）。
+- 取值来源：本文件 §3、§4 写明的符号、文案、颜色与布局即验收依据，按 Claude Code 的可观察表现确定（[decisions.md](decisions.md) D11）；claw-code 用作模块划分与渲染实现的参考，不照搬其品牌元素（`🦀`、`CLAW` 标识、`Code 🦞`）。用户在本机与 Claude Code 对照发现差异时，先改本文件再改代码。
 - 命令只报告实际结果：未执行的操作不显示“已完成”，没有数据时显示 `null` 或缺失，不编造模型列表、价格与缓存收益。
 - 切换模型、主 Agent、权限、工作区等先校验完整的目标状态再激活；校验或保存失败时当前状态与设置文件保持原值，不切换一半。
 
@@ -32,37 +33,157 @@
 
 ## 3. 输入
 
+### 3.1 按键
+
 | 输入或按键 | 行为 |
 | --- | --- |
 | Enter | 提交；运行中排入下一轮 |
-| Ctrl+J、Alt+Enter | 插入换行 |
-| 粘贴多行 | 保留多行，Enter 整体提交 |
-| `/` | 在输入开头键入 `/` 即在输入框下方弹出命令联想菜单（命令名与说明），随输入实时筛选 |
-| `@` | 弹出工作区文件联想菜单，随输入实时筛选 |
-| ↑ / ↓（菜单打开时） | 在联想菜单中移动选中项 |
-| Tab | 把选中项补全到输入中；无菜单时补全参数与路径 |
-| Enter（菜单打开时） | 执行选中的命令 |
-| ↑ / ↓（无菜单时）、Ctrl+R | 浏览、搜索持久化的输入历史 |
-| Esc | 运行中取消本次运行；空闲时关闭补全或清空输入；选择器中取消 |
-| Ctrl+C | 运行中首次取消，1.5 秒内再按保存并退出；空闲时先清空输入，输入为空则退出 |
-| Ctrl+D | 输入为空时退出 |
-| Ctrl+U / Ctrl+L | 清空输入 / 清屏 |
-| Ctrl+O | 展开或折叠工具输出 |
-| Ctrl+T | 显示任务列表 |
-| Shift+Tab | 选择权限模式 |
-| Alt+M / Alt+E / Alt+A | 模型 / effort / 主 Agent 选择器 |
+| `\` 后 Enter、Shift+Enter（终端支持时）、Ctrl+J、Alt+Enter | 插入换行 |
+| 粘贴 | 超过 800 字符或多于 3 行时输入框内折叠显示为 `[Pasted text #N +M lines]`，提交时送出全文；较短的粘贴原样插入 |
+| `/`（输入开头） | 弹出命令联想菜单（§3.2） |
+| `@` | 弹出工作区文件联想菜单（§3.3） |
+| `!`（输入开头） | 进入 shell 模式：输入框边框与提示符改用 `bashBorder` 色，提示符为 `!`；提交后在工作区执行该命令，命令与输出写入会话上下文，模型随后回应；输入为空时 Esc、Backspace 或 Ctrl+U 退出该模式 |
+| `?`（输入为空） | 在输入框下方显示或隐藏快捷键面板；输入非空时为普通字符 |
+| ↑ / ↓ | 菜单打开时移动选中项；多行输入时先在行间移动光标，到首行或末行后浏览输入历史；有排队消息且输入为空时 ↑ 取回最后一条排队消息编辑 |
+| Tab | 菜单打开时把选中项补全到输入中；无菜单时补全参数与路径 |
+| Ctrl+R | 反向搜索输入历史 |
+| Esc | 运行中中断本次运行（已完成的工具结果保留）；菜单或选择器打开时关闭；权限对话中等同拒绝 |
+| Esc Esc | 输入非空时清空输入并存入历史（↑ 可找回）；输入为空时打开回退选择器（`/rewind`） |
+| Ctrl+C | 运行中中断本次运行；空闲时输入非空则清空；输入为空时显示 `Press Ctrl-C again to exit`，再按一次退出 |
+| Ctrl+D | 输入为空时显示 `Press Ctrl-D again to exit`，800 毫秒内再按退出；输入非空时删除光标后的字符 |
+| Ctrl+U | 删除光标到行首 |
+| Ctrl+L | 重绘屏幕，保留输入与对话 |
+| Ctrl+O | 展开或折叠工具输出与思考内容 |
+| Ctrl+T | 在输入框上方显示或隐藏任务列表 |
+| Shift+Tab | 按 `default → acceptEdits → plan` 循环切换权限模式；当前会话允许 `full` 时（以 `--permission-mode full` 启动或用户默认为 `full`）循环中加入 `full`；切换立即生效并更新输入框下方的模式标签（§4.3） |
+| Alt+P | 打开模型选择器 |
 
-- 选择器支持上下键、输入筛选、Enter 确认、Esc 取消。
+- 选择器（模型、effort、主 Agent、会话、权限等）统一为输入框位置的带边框列表：标题一行，选项前缀 `❯ ` 表示选中，选中项为 `suggestion` 色；支持 ↑/↓、数字键直选、输入筛选、Enter 确认、Esc 取消。模型选择器中 ←/→ 调节 effort，Enter 保存为用户默认，`s` 只用于本会话。
+
+### 3.2 斜杠命令联想菜单
+
+- 输入以 `/` 开头且光标位于命令名内时，在输入框下方显示菜单；删除 `/` 或输入空格后关闭（空格后转为参数补全）。
+- 每行为两列：`/命令名`（按当前列表中最长的命令名加两个空格对齐）与命令说明。最多显示 10 行，选中项超出范围时滚动；不显示滚动条与边框。
+- 选中行两列都用 `suggestion` 色；其他行命令名用 `text` 色，说明用 `inactive` 色。初始选中第一项。
+- 筛选：先按命令名与别名前缀匹配，再按包含匹配；匹配时忽略 `-`、`_`、`:`；别名命中时显示其目标命令。没有匹配项时不显示菜单。
+- ↑/↓ 移动选中项（首尾循环），Tab 把选中命令补全为 `/命令名 `，Enter 执行选中命令（选中命令需要参数时等同 Tab），Esc 关闭菜单并保留输入。菜单关闭后 Enter 按输入原文提交；未知命令显示 `Unknown command: /名称`。
+
+### 3.3 文件联想菜单
+
+- 输入 `@` 后在输入框下方显示工作区文件与目录，随后续字符按路径片段模糊筛选；目录以 `/` 结尾且排在文件前；跳过 `.git`、`node_modules`、`.venv` 与 `.gitignore` 中的路径。
+- 每行一个相对路径，样式与选中规则同 §3.2；最多 10 行。
+- Tab 或 Enter 把选中项补全为 `@路径`：文件补全后加一个空格；目录补全后保留末尾 `/` 并继续显示该目录下的条目；路径含空格时补全为 `@"路径"`。Esc 关闭菜单。
+
+### 3.4 其他
+
 - 运行中的普通输入按序排队，不当作权限回答，也不插入当前运行。改变运行中的任务用 `/steer 指令`（原生注入入口）；`/queue` 查看，`/queue remove N` 删除，`/queue clear` 清空；`/stop` 与 Esc 同一取消入口。
 - 权限选择器打开时暂停队列输入并保留正在编辑的草稿；同一时刻只有一个组件读取 stdin。
 - 文件与图片：`@path`（含空格用引号）引用工作区文件；`/attach`、`/image` 为下一条消息添加附件，`/files` 查看，`/detach` 清空。引用以原生 `resource_link` 传递，不把原文提前放入提示词；附件必须是工作区内的实际文件，图片能否发送取决于模型声明的图像能力。`/retry` 重用上一条请求及附件路径并重新校验。
 
 ## 4. 显示
 
-- 状态栏显示当前主 Agent、模型、effort、权限、上下文占用、队列长度与当前活动。
-- Markdown 按完整行流式显示，代码块语法高亮；工具结果默认显示前三行，`/tool-details`、`/output-style` 或 Ctrl+O 切换完整输出。
-- 主题 `auto`、`dark`、`light`、`plain`（`/theme`、`--theme`）。`NO_COLOR` 关闭颜色但保留光标交互；输出重定向或 `TERM=dumb` 时不输出颜色转义。
-- 计划显示真实步骤与验证项；只有一段普通回复不算计划执行完成。
+### 4.1 主题与颜色令牌
+
+主题 `auto`、`dark`、`light`、`plain`（`/theme`、`--theme`）；`auto` 按终端背景选 `dark` 或 `light`。`plain`、`NO_COLOR` 不输出颜色但保留粗体以外的光标交互；输出重定向或 `TERM=dumb` 时不输出任何转义序列。界面只引用下列令牌（RGB）：
+
+| 令牌 | 用途 | dark | light |
+| --- | --- | --- | --- |
+| `claude` | 品牌色：旋转指示器、欢迎框边框 | 215,119,87 | 215,119,87 |
+| `text` | 正文 | 255,255,255 | 0,0,0 |
+| `inactive` | 次要文字、菜单说明、用户消息回显 | 153,153,153 | 102,102,102 |
+| `subtle` | 提示行、分隔 | 80,80,80 | 175,175,175 |
+| `suggestion` | 菜单与选择器的选中项 | 177,185,249 | 87,105,247 |
+| `permission` | 权限对话边框与标题 | 177,185,249 | 87,105,247 |
+| `promptBorder` | 输入框边框 | 136,136,136 | 153,153,153 |
+| `bashBorder` | shell 模式边框与提示符 | 253,93,177 | 255,0,135 |
+| `autoAccept` | `acceptEdits` 模式标签 | 175,135,255 | 135,0,255 |
+| `planMode` | `plan` 模式标签与计划框 | 72,150,140 | 0,102,102 |
+| `success` | 完成的工具调用圆点 | 78,186,101 | 44,122,57 |
+| `error` | 错误、失败的工具调用、`full` 模式标签 | 255,107,128 | 171,43,63 |
+| `warning` | 警告 | 255,193,7 | 150,108,30 |
+| `diffAdded` / `diffRemoved` | diff 增删行背景 | 34,92,43 / 122,41,54 | 105,219,124 / 255,168,180 |
+| `diffAddedWord` / `diffRemovedWord` | diff 行内改动片段背景 | 56,166,96 / 179,89,107 | 47,157,68 / 209,69,75 |
+
+代码块语法高亮：dark 用 `monokai`，light 用 `default`（pygments）。
+
+### 4.2 欢迎框与输入框
+
+- 启动时输出一次欢迎框（圆角边框，`claude` 色，宽度为 `min(终端宽度, 60)`）：
+
+```
+╭──────────────────────────────────────────────╮
+│ ✻ Welcome to Box Agent!                      │
+│                                              │
+│   /help for help, /status for your current   │
+│   setup                                      │
+│                                              │
+│   cwd: <工作目录>                             │
+╰──────────────────────────────────────────────╯
+```
+
+  `✻` 为 `claude` 色，`Welcome to Box Agent!` 粗体，其余 `inactive` 色。版本号不在框内显示，在 `/status` 与 `--version` 中显示。恢复会话时在欢迎框后按 §4.4 重放会话记录。
+- 输入框为占满终端宽度的圆角边框（`promptBorder` 色），提示符 `> `；续行缩进与提示符对齐；无占位文字。
+- 输入框上方依次为：排队消息（每条一行，`inactive` 色）、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）。
+
+### 4.3 输入框下方
+
+- 左侧一行：默认 `? for shortcuts`（`subtle` 色）；非默认权限模式时改为模式标签（括号部分 `subtle` 色）：
+  - `⏵⏵ accept edits on (shift+tab to cycle)`，`autoAccept` 色
+  - `⏸ plan mode on (shift+tab to cycle)`，`planMode` 色
+  - `⏵⏵ bypass permissions on (shift+tab to cycle)`，`error` 色（`full` 模式）
+- 右侧：上下文剩余不足 20% 时显示 `Context left until auto-compact: N%`（关闭自动压缩时为 `Context low (N% remaining) · Run /compact to compact & continue`），`warning` 色。
+- 按 Ctrl+C、Ctrl+D 首次后左侧临时显示 `Press Ctrl-C again to exit` / `Press Ctrl-D again to exit`。
+- `?` 快捷键面板：三列列出 `! for bash mode`、`/ for commands`、`@ for file paths`、`esc to interrupt`、`double tap esc to clear input`、`shift + tab to cycle modes`、`ctrl + r to search history`、`ctrl + o to expand`、`ctrl + t to show todos`、`\⏎ for newline`、`alt + p to switch model`，`inactive` 色。
+- 当前主 Agent、模型与 effort 不常驻显示，由 `/status` 与对应选择器查看。
+
+### 4.4 消息
+
+- 用户消息：提交后在对话中回显为 `> ` 加原文，`inactive` 色；多行时续行缩进两格。
+- 助手正文：首行前缀 `● `（`text` 色），续行缩进两格。Markdown 按完整行流式显示：标题粗体、`**粗体**` 粗体、`*斜体*` 斜体、行内代码 `permission` 色、链接下划线、列表符号 `-`/数字按层级缩进两格、引用前缀 `▎ `（`inactive` 色）、表格用 `│` 与 `─` 绘制；代码块不画边框，按 §4.1 语法高亮，前后各空一行。
+- 思考内容：默认折叠为一行 `✻ Thinking…`（`inactive` 色，斜体）；Ctrl+O 展开时以 `inactive` 斜体显示全文。
+- 中断：本次运行被中断时输出 `  ⎿  Interrupted by user`（`error` 色）。
+- 错误：API 与运行错误输出 `● ` 加错误信息（`error` 色），信息给出原因与可执行的下一步；上下文已满时为 `Context limit reached · /compact or /clear to continue`。
+
+### 4.5 运行中指示器
+
+- 运行中在输入框上方显示一行：`<符号> <动词>… (<秒数>s · <箭头> <token 数> tokens · esc to interrupt)`。
+  - 符号按 `·`、`✢`、`✳`、`✶`、`✻`、`✽` 依次循环再反向，每 120 毫秒一帧，`claude` 色；`prefers_reduced_motion` 或无颜色时固定为 `✻`。
+  - 动词：思考中为 `Thinking`，生成正文为 `Responding`，执行工具为 `Running`，压缩为 `Compacting conversation`；动词与省略号为 `claude` 色。
+  - 括号内 `inactive` 色；`↑` 表示发送中（输入 token），`↓` 表示接收中（输出 token），token 数超过 1000 时显示为 `1.2k`；尚无数据时省略该段。
+- 结束后该行消失；不输出完成提示。
+
+### 4.6 工具调用
+
+- 调用行：`● <显示名>(<主参数>)`。圆点运行中为 `inactive` 色并闪烁，成功为 `success` 色，失败为 `error` 色；显示名粗体。主参数取命令、路径、查询或 URL 之一，换行替换为空格，超出终端宽度时以 `…` 截断。
+- 显示名（只影响界面，不改工具名与请求）：`bash` → `Bash`，`read_file` → `Read`，`write_file` → `Write`，编辑类 → `Update`，搜索类 → `Search`，`web_search` → `Web Search`，`web_fetch` → `Fetch`，`sub_agent` → `Task`，待办写入 → `Update Todos`，MCP 工具 → `<服务器> - <工具> (MCP)`；未列出的工具显示原名。实际工具名到显示名的映射在实现任务单中按 `tools/` 的注册名逐项列出。
+- 结果行：首行前缀 `  ⎿  `，续行缩进 5 格。默认最多显示 3 行，其余折叠为 `     … +N lines (ctrl+o to expand)`（`inactive` 色）；Ctrl+O 展开全部。按工具摘要：
+  - 读取：`Read N lines`（不显示内容）
+  - 写入：`Wrote N lines to <路径>`，下方显示前 10 行内容
+  - 编辑：`Updated <路径> with N additions and M removals`，下方显示 diff（§4.7）
+  - 搜索：`Found N files` 或 `Found N lines`
+  - 命令：输出原文；无输出时 `(No content)`
+  - 失败：`Error: <信息>`（`error` 色）
+- 同一服务器连续多次 MCP 调用折叠为一行 `Called <服务器> N times`，Ctrl+O 展开。
+
+### 4.7 diff、任务列表与计划
+
+- diff：每行为 `<行号> <+|-|空格> <内容>`，行号右对齐；增删行整行用 `diffAdded` / `diffRemoved` 背景，行内改动片段用 `diffAddedWord` / `diffRemovedWord` 背景；每个改动块前后各保留 3 行上下文，块之间以 `...` 分隔。被拒绝的编辑同样显示 diff，颜色降为 `inactive`。
+- 任务列表（待办工具调用后与 Ctrl+T）：调用行 `● Update Todos`，结果每项一行：待办 `☐ 内容`，进行中 `☐ 内容`（粗体），完成 `☒ 内容`（`inactive` 色、删除线）。Ctrl+T 面板最多显示 5 项，超出时末行 `… +N more`。
+- 计划待批准：`planMode` 色圆角边框框住计划正文（Markdown），框下 `Would you like to proceed?` 与选项 `❯ 1. Yes, and auto-accept edits`、`2. Yes, manually approve edits`、`3. No, keep planning`；选择 1 批准并切换到 `acceptEdits`，2 批准并保持 `default`，3 拒绝（等同 `/deny`）后回到输入框。计划显示真实步骤与验证项；只有一段普通回复不算计划执行完成。
+
+### 4.8 权限对话
+
+- 在输入框位置显示圆角边框（`permission` 色），标题按工具为 `Bash command`、`Edit file`、`Create file`、`Fetch`、`<服务器> - <工具> (MCP)` 或工具显示名，粗体；正文为命令（缩进两格）或文件路径与 diff（§4.7），下方为说明（`inactive` 色）。
+- 问题行 `Do you want to proceed?`，选项：
+  - `❯ 1. Yes`
+  - `2. Yes, and don't ask again this session`（只在支持会话授权时显示；编辑类工具为 `2. Yes, allow all edits during this session (shift+tab)`，选择后切换到 `acceptEdits`）
+  - `3. No, and tell Box Agent what to do differently (esc)`
+- 数字键直选，↑/↓ 与 Enter 选择，Esc 等同选项 3；选项 3 拒绝本次调用后回到输入框等待用户输入。
+
+### 4.9 压缩、退出
+
+- 压缩进行中由 §4.5 的指示器显示；完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。压缩失败按 §4.4 的错误格式。
+- 退出时输出一行 `Resume this session with: box-agent --resume <会话 ID>`（`inactive` 色），不输出统计与告别语。
 
 ## 5. 会话与运行控制
 
@@ -83,7 +204,7 @@
 
 - `/model`（别名 `/providers`）列出配置与模型档案中的模型；`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
 - `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
-- 权限模式：`default` 沿用工作区权限与审批；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
+- 权限模式：`default` 沿用工作区权限与审批；`acceptEdits` 在此基础上自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
 - `/plan` 读取计划，`/plan on|off` 控制计划批准，`/approve` 以原生请求与计划 ID 继续，`/deny` 拒绝。无头计划批准分两次调用：首次返回退出码 2 与 `pending_plan_approval`，第二次 `--resume SESSION_ID --approve-plan`；没有待批准计划时不伪造批准。
 - `--execution-profile fast|standard|deep` 与 effort 无关：`fast` 限制可选研究 Skill，`standard` 恢复，`deep` 增加深入调查与验证的工作策略；`/fast` 在 `fast` 与 `standard` 间切换。
 
