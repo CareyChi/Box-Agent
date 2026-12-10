@@ -84,7 +84,7 @@
 
 ### 4.1 主题与颜色令牌
 
-主题 `auto`、`dark`、`light`、`plain`（`/theme`、`--theme`）；`auto` 按终端背景选 `dark` 或 `light`。`plain`、`NO_COLOR` 不输出颜色但保留粗体以外的光标交互；输出重定向或 `TERM=dumb` 时不输出任何转义序列。界面只引用下列令牌（RGB）：
+主题 `auto`、`dark`、`light`、`plain`（`/theme`、`--theme`）；`auto` 按终端背景选 `dark` 或 `light`。`plain`、`NO_COLOR` 不输出颜色与文字样式（粗体、斜体等），光标交互保留；输出重定向或 `TERM=dumb` 时不输出任何转义序列。界面只引用下列令牌（RGB）：
 
 | 令牌 | 用途 | dark | light |
 | --- | --- | --- | --- |

@@ -47,19 +47,21 @@ box_agent/
 | X11 | 界面与交互差距清单 | 逐项对照 Claude Code（实际运行）、claw-code 与当前 Box-Agent：启动画面、输入框、斜杠命令与 `@` 联想菜单、按键、选择器、状态栏、消息与 Markdown 渲染、思考显示、工具调用与结果折叠、diff 显示、权限对话、计划与任务列表、压缩提示、错误、退出。每项给 Claude Code 的表现（官方文档）、claw-code 源码位置、Box-Agent 源码位置与差异描述 | 清单交主会话；主会话据此修订 ui.md 并拆出 U 任务 | ✔ 完成 |
 | X12 | 功能差距清单 | 对照 Claude Code、claw-code 与 Codex：上下文压缩与自动压缩、模型切换、effort 切换、MCP、Computer Use、主 Agent 切换与自定义、无头参数、会话恢复与分叉、权限模式。每项给参考实现位置、Box-Agent 现状与差异 | 清单交主会话；主会话据此修订 ui.md、interfaces.md 并在 dev-core.md 拆出任务 | ✔ 完成 |
 | X13 | token 效率做法 | 阅读 MiniMax Code，整理其减少 token 的做法（上下文裁剪、工具输出约束、缓存前缀稳定、压缩策略等），对照 Box-Agent 现状给出可移植项及预期收益的测量方法 | 清单附源码位置；主会话定取舍后在 dev-core.md 立任务 | ✔ 完成 |
+| X14 | 斜杠命令对照 | 逐个对照 Claude Code 内置斜杠命令与 Box-Agent `cli_commands.py` 的命令：名称、别名、参数、输出与行为；列出 Claude Code 有而 Box-Agent 缺失、两边同功能不同名、Box-Agent 独有的命令 | 每条附官方文档链接与 `文件:行号`；主会话据此补写 ui.md §6 并拆出 L05 | ✔ 完成 |
+| X15 | 次级按键与终端行为 | 对照 Claude Code 官方文档与 Box-Agent 现状：Ctrl+O 完整记录视图、Ctrl+R 历史搜索、Ctrl+G 外部编辑器、Ctrl+V 图片粘贴、Ctrl+B 后台运行、Ctrl+L、Ctrl+Z、Ctrl+_、Alt+T、vim 模式、首次信任对话、完成与待批准通知、终端标题 | 每项给 Claude Code 的表现（附官方文档链接）与 Box-Agent 源码位置；主会话据此补写 ui.md | ✔ 完成 |
 
 ## 3. 终端界面（U）
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| U01 | 主题令牌 | 新建 `box_agent/cli_theme.py`：按 [ui.md](ui.md) §4.1 定义 dark、light 令牌与 `auto`、`plain`、`NO_COLOR`、非 TTY 的处理，提供 prompt_toolkit 样式与 ANSI 序列两种输出；`cli_input.py` 的 `_style` 与 `cli_renderer.py` 的颜色类改为引用令牌，现有用法按语义映射到最接近的令牌，显示随之改为令牌取值；ANSI 输出在 `COLORTERM` 为 `truecolor`/`24bit` 或 Windows Terminal（`WT_SESSION`）下用 24 位色，否则用最接近的 256 色 | `cli_input.py`、`cli_renderer.py` 中无字面颜色值与转义序列；单测覆盖四种主题、`NO_COLOR` 与非 TTY 的输出 | 未开始 |
-| U02 | 斜杠命令联想菜单 | [ui.md](ui.md) §3.2 | pipe-input 测试逐步断言：`/`、`/co`、↓↓、Tab、Enter、Esc、`/adddir`（别名与忽略分隔符）、无匹配；窄终端（60 列）截断 | 未开始 |
+| U01 | 主题令牌 | 新建 `box_agent/cli_theme.py`：按 [ui.md](ui.md) §4.1 定义 dark、light 令牌与 `auto`、`plain`、`NO_COLOR`、非 TTY 的处理，提供 prompt_toolkit 样式与 ANSI 序列两种输出；`cli_input.py` 的 `_style` 与 `cli_renderer.py` 的颜色类改为引用令牌，现有用法按语义映射到最接近的令牌，显示随之改为令牌取值；ANSI 输出在 `COLORTERM` 为 `truecolor`/`24bit` 或 Windows Terminal（`WT_SESSION`）下用 24 位色，否则用最接近的 256 色 | `cli_input.py`、`cli_renderer.py` 中无字面颜色值与转义序列；单测覆盖四种主题、`NO_COLOR` 与非 TTY 的输出 | ✔ 完成 |
+| U02 | 斜杠命令联想菜单 | [ui.md](ui.md) §3.2 | pipe-input 测试逐步断言：`/`、`/co`、↓↓、Tab、Enter、Esc、`/adddir`（别名与忽略分隔符）、无匹配；窄终端（60 列）截断 | ✔ 完成 |
 | U03 | 文件联想菜单 | [ui.md](ui.md) §3.3 | pipe-input 测试：`@`、`@sr`、目录下钻、含空格路径、`.gitignore` 排除 | 未开始 |
 | U04 | 输入框与按键 | [ui.md](ui.md) §3.1（`!` 除外）、§4.2 的输入框与其上方区域（排队消息、任务列表、运行中指示器的位置）、§4.3；Shift+Tab 循环使用终端宿主服务提供的可用模式列表 | pipe-input 测试覆盖 §3.1 各按键、长粘贴折叠、Esc Esc、Ctrl+C/Ctrl+D 双按、`?` 面板、模式标签与上下文提示 | 未开始 |
-| U05 | 消息与运行中指示器 | [ui.md](ui.md) §4.4、§4.5：用户回显、助手正文与 Markdown、思考折叠、中断与错误、指示器内容（符号、动词、秒数、token） | 渲染单测逐项断言输出文本与令牌；流式 Markdown 与 CJK 折行 | 未开始 |
+| U05 | 消息与运行中指示器 | [ui.md](ui.md) §4.4、§4.5：用户回显、助手正文与 Markdown、思考折叠、中断与错误、指示器内容（符号、动词、秒数、token）；渲染器全部按 `cli_theme` 的主题输出，移除旧渲染路径的强制着色 | 渲染单测逐项断言输出文本与令牌；流式 Markdown 与 CJK 折行 | 未开始 |
 | U06 | 工具调用、diff 与任务列表 | [ui.md](ui.md) §4.6、§4.7（diff、任务列表）、§4.9 压缩提示；显示名映射按 `tools/` 注册名逐项列出 | 渲染单测：各类工具的调用行与结果摘要、折叠与展开、diff 行号与背景、MCP 连续调用折叠、任务列表三种状态 | 未开始 |
 | U07 | 权限对话、计划批准与选择器 | [ui.md](ui.md) §4.8、§4.7 计划批准、§3.1 选择器 | pipe-input 测试：数字键直选、↑/↓、Esc 等同拒绝、会话授权项的显隐、计划批准三选项的结果、选择器筛选 | 未开始 |
-| U08 | 欢迎框与退出提示 | [ui.md](ui.md) §4.2 欢迎框、§4.9 退出提示 | 进程测试断言欢迎框各行与退出行；窄终端下欢迎框宽度 | 未开始 |
+| U08 | 欢迎框与退出提示 | [ui.md](ui.md) §4.2 欢迎框、§4.9 退出提示；`cli.py` 把当前主题（`--theme`、用户设置、`/theme` 切换）传给渲染器与输入层，`/theme` 切换即时生效 | 进程测试断言欢迎框各行与退出行；窄终端下欢迎框宽度 | 未开始 |
 | U09 | shell 模式 | [ui.md](ui.md) §3.1 的 `!`：输入框模式切换与显示；执行与写入上下文经终端宿主服务（[dev-core.md](dev-core.md) L04） | pipe-input 测试：进入与退出（空输入时 Esc、Backspace、Ctrl+U）、`! <命令>` 回显与输出折叠、不启动模型运行 | 未开始 |
 
 - 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。

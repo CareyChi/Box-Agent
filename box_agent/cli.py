@@ -1161,6 +1161,8 @@ def parse_args() -> argparse.Namespace:
     Returns:
         Parsed arguments
     """
+    from box_agent.cli_settings import PERMISSION_MODES
+
     parser = argparse.ArgumentParser(
         description="Box Agent - AI assistant with file tools and MCP support",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1265,7 +1267,7 @@ Examples:
     parser.add_argument("--model", help="Override the model for this session")
     parser.add_argument("--model-profile", dest="model_profile_revision", help="Select a saved provider profile revision")
     parser.add_argument("--effort", help="Provider-supported effort or Raccoon thinking level")
-    parser.add_argument("--permission-mode", choices=("default", "plan", "full"))
+    parser.add_argument("--permission-mode", choices=PERMISSION_MODES)
     parser.add_argument("--approve-plan", action="store_true", help="Approve the saved pending plan when resuming a session")
     parser.add_argument("--auto-compact", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--compact-threshold", type=float)
@@ -2508,7 +2510,9 @@ async def run_agent(
                 auto_resolve_decisions=non_interactive,
                 session_mode="code_agent" if code_workspace else None,
                 shell_python_path=resolve_cli_shell_python(),
-                permission_mode=("full_access" if terminal_settings.permission_mode == "full" else terminal_settings.permission_mode) if terminal_settings else None,
+                permission_mode={"full": "full_access", "acceptEdits": "default"}.get(
+                    terminal_settings.permission_mode, terminal_settings.permission_mode,
+                ) if terminal_settings else None,
             ),
             host=HostBindings(
                 llm_client=llm_client, session_log=session_log,
@@ -2530,6 +2534,7 @@ async def run_agent(
                 await extensions.bind_skills(agent_session)
                 agent_session.session_llm = llm_client
                 agent_session._terminal_settings = terminal_settings
+                agent_session._terminal_started_with_full_permissions = cli_options.get("permission_mode") == "full"
                 agent_session._terminal_output = output
                 agent_session.pending_plan_approval = metadata.get("pending_plan_approval")
                 if cli_options.get("approve_plan"):
@@ -2575,7 +2580,8 @@ async def run_agent(
                     print("Verifying the selected model...", end=" ", flush=True)
                     await _probe_llm_api(agent_session.agent.llm)
                     print("OK")
-                await set_permission_mode(agent_session, terminal_settings.permission_mode)
+                await set_permission_mode(agent_session, terminal_settings.permission_mode,
+                                          interactive_terminal=not non_interactive)
                 agent_session.force_plan_start = agent_session.force_plan_start or force_plan_start
                 await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
                 set_execution_profile(agent_session, terminal_settings.execution_profile)

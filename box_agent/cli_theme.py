@@ -1,0 +1,283 @@
+"""终端主题令牌：集中定义颜色，向界面提供 prompt_toolkit 样式与 ANSI 序列。
+
+令牌取值来自 docs/ui.md §4.1；界面模块只引用令牌名，不写字面颜色值与转义序列。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import Mapping
+
+from prompt_toolkit.styles import Style
+
+__all__ = [
+    "Colors",
+    "DARK_TOKENS",
+    "LIGHT_TOKENS",
+    "TOKEN_NAMES",
+    "Theme",
+    "color_code",
+    "detect_background",
+    "nearest_256",
+    "resolve_theme",
+    "supports_truecolor",
+]
+
+
+TOKEN_NAMES = (
+    "claude",
+    "text",
+    "inactive",
+    "subtle",
+    "suggestion",
+    "permission",
+    "promptBorder",
+    "bashBorder",
+    "autoAccept",
+    "planMode",
+    "success",
+    "error",
+    "warning",
+    "diffAdded",
+    "diffRemoved",
+    "diffAddedWord",
+    "diffRemovedWord",
+)
+
+DARK_TOKENS: dict[str, tuple[int, int, int]] = {
+    "claude": (215, 119, 87),
+    "text": (255, 255, 255),
+    "inactive": (153, 153, 153),
+    "subtle": (80, 80, 80),
+    "suggestion": (177, 185, 249),
+    "permission": (177, 185, 249),
+    "promptBorder": (136, 136, 136),
+    "bashBorder": (253, 93, 177),
+    "autoAccept": (175, 135, 255),
+    "planMode": (72, 150, 140),
+    "success": (78, 186, 101),
+    "error": (255, 107, 128),
+    "warning": (255, 193, 7),
+    "diffAdded": (34, 92, 43),
+    "diffRemoved": (122, 41, 54),
+    "diffAddedWord": (56, 166, 96),
+    "diffRemovedWord": (179, 89, 107),
+}
+
+LIGHT_TOKENS: dict[str, tuple[int, int, int]] = {
+    "claude": (215, 119, 87),
+    "text": (0, 0, 0),
+    "inactive": (102, 102, 102),
+    "subtle": (175, 175, 175),
+    "suggestion": (87, 105, 247),
+    "permission": (87, 105, 247),
+    "promptBorder": (153, 153, 153),
+    "bashBorder": (255, 0, 135),
+    "autoAccept": (135, 0, 255),
+    "planMode": (0, 102, 102),
+    "success": (44, 122, 57),
+    "error": (171, 43, 63),
+    "warning": (150, 108, 30),
+    "diffAdded": (105, 219, 124),
+    "diffRemoved": (255, 168, 180),
+    "diffAddedWord": (47, 157, 68),
+    "diffRemovedWord": (209, 69, 75),
+}
+
+RESET_CODE = "\033[0m"
+BOLD_CODE = "\033[1m"
+ITALIC_CODE = "\033[3m"
+UNDERLINE_CODE = "\033[4m"
+STRIKETHROUGH_CODE = "\033[9m"
+
+
+def _hex(rgb: tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def detect_background(env: Mapping[str, str] | None = None) -> str:
+    """判断终端背景：COLORFGBG 背景值 0–6 或 8 为暗色，其余为亮色。"""
+
+    environment = os.environ if env is None else env
+    parts = environment.get("COLORFGBG", "").split(";")
+    if len(parts) < 2:
+        return "dark"
+    try:
+        background = int(parts[-1])
+    except ValueError:
+        return "dark"
+    return "dark" if background <= 6 or background == 8 else "light"
+
+
+def supports_truecolor(env: Mapping[str, str] | None = None) -> bool:
+    """24 位色条件：COLORTERM 为 truecolor/24bit，或存在 WT_SESSION。"""
+
+    environment = os.environ if env is None else env
+    if environment.get("COLORTERM", "").lower() in {"truecolor", "24bit"}:
+        return True
+    return "WT_SESSION" in environment
+
+
+def nearest_256(rgb: tuple[int, int, int]) -> int:
+    """把 RGB 映射到最接近的 xterm 256 色编号。"""
+
+    red, green, blue = rgb
+    if red == green == blue:
+        if red < 8:
+            return 16
+        if red > 248:
+            return 231
+        return 232 + int((red - 8) / 247 * 24 + 0.5)
+    return (16 + 36 * int(red / 255 * 5 + 0.5)
+            + 6 * int(green / 255 * 5 + 0.5)
+            + int(blue / 255 * 5 + 0.5))
+
+
+def color_code(rgb: tuple[int, int, int], *, background: bool = False,
+               truecolor: bool = True) -> str:
+    """生成一个颜色的 ANSI 序列前缀。"""
+
+    if truecolor:
+        return "\033[{};2;{};{};{}m".format(48 if background else 38, *rgb)
+    return "\033[{};5;{}m".format(48 if background else 38, nearest_256(rgb))
+
+
+def _stream_isatty(stream) -> bool:
+    if stream is None:
+        return sys.stdout.isatty()
+    isatty = getattr(stream, "isatty", None)
+    return bool(isatty()) if callable(isatty) else False
+
+
+class Theme:
+    """已解析的主题：令牌取值、颜色开关与两种颜色输出。"""
+
+    def __init__(self, name: str = "auto", *, env: Mapping[str, str] | None = None,
+                 stream=None, color: bool | None = None) -> None:
+        self.env = dict(os.environ if env is None else env)
+        self.name = self._resolve_name(name)
+        self.tokens = LIGHT_TOKENS if self.name == "light" else DARK_TOKENS
+        self.enabled = self._resolve_enabled(stream, color)
+
+    def _resolve_name(self, name: str) -> str:
+        if name in {"dark", "light", "plain"}:
+            return name
+        return detect_background(self.env)
+
+    def _resolve_enabled(self, stream, color: bool | None) -> bool:
+        if self.name == "plain":
+            return False
+        if color is not None:
+            return bool(color)
+        if "NO_COLOR" in self.env or self.env.get("TERM") == "dumb":
+            return False
+        return _stream_isatty(stream)
+
+    def token(self, name: str) -> tuple[int, int, int]:
+        """取令牌的 RGB 取值。"""
+
+        return self.tokens[name]
+
+    def hex(self, name: str) -> str:
+        """取令牌的十六进制颜色，供 prompt_toolkit 样式使用。"""
+
+        return _hex(self.tokens[name])
+
+    def pygments_style(self) -> str:
+        """代码块语法高亮使用的 pygments 样式名。"""
+
+        return "default" if self.name == "light" else "monokai"
+
+    def code(self, name: str, *, background: bool = False,
+             bold: bool = False, italic: bool = False, underline: bool = False,
+             strikethrough: bool = False) -> str:
+        """生成颜色的 ANSI 前缀序列，不受颜色开关影响。"""
+
+        rgb = self.tokens[name]
+        truecolor = supports_truecolor(self.env)
+        parts: list[str] = []
+        if bold:
+            parts.append(BOLD_CODE)
+        if italic:
+            parts.append(ITALIC_CODE)
+        if underline:
+            parts.append(UNDERLINE_CODE)
+        if strikethrough:
+            parts.append(STRIKETHROUGH_CODE)
+        parts.append(color_code(rgb, background=background, truecolor=truecolor))
+        return "".join(parts)
+
+    def ansi(self, text: str, name: str, *, background: bool = False,
+             bold: bool = False, italic: bool = False, underline: bool = False,
+             strikethrough: bool = False) -> str:
+        """给文本套上令牌颜色；无颜色时只返回原文。"""
+
+        if not self.enabled:
+            return text
+        prefix = self.code(name, background=background, bold=bold, italic=italic,
+                           underline=underline, strikethrough=strikethrough)
+        return prefix + text + RESET_CODE
+
+    def style_rules(self) -> dict[str, str]:
+        """prompt_toolkit 样式规则，类名为令牌名。"""
+
+        if not self.enabled:
+            return {}
+        rules = {name.lower(): self.hex(name) for name in TOKEN_NAMES}
+        rules.update({
+            "prompt": f"{self.hex('claude')} bold",
+            "bottom-toolbar": "noreverse",
+            "bottom-toolbar.text": self.hex("subtle"),
+            "completion-menu": f"{self.hex('text')} bg:default",
+            "completion-menu.completion": f"{self.hex('text')} bg:default",
+            "completion-menu.completion.current": (
+                f"{self.hex('suggestion')} bg:default noreverse"),
+            "completion-menu.meta.completion": f"{self.hex('inactive')} bg:default",
+            "completion-menu.meta.completion.current": (
+                f"{self.hex('inactive')} bg:default"),
+        })
+        return rules
+
+    def style(self) -> Style:
+        """prompt_toolkit 样式。"""
+
+        return Style.from_dict(self.style_rules())
+
+
+def resolve_theme(name: str = "auto", *, env: Mapping[str, str] | None = None,
+                  stream=None, color: bool | None = None) -> Theme:
+    """解析主题：auto 按终端背景判断，plain 与无颜色环境不输出颜色。"""
+
+    return Theme(name, env=env, stream=stream, color=color)
+
+
+_DEFAULT_THEME = resolve_theme("auto")
+
+
+class Colors:
+    """兼容旧调用方的 ANSI 前缀常量，取值来自主题令牌。"""
+
+    RESET = RESET_CODE
+    BOLD = BOLD_CODE
+    DIM = _DEFAULT_THEME.code("inactive")
+    BLACK = _DEFAULT_THEME.code("inactive")
+    RED = _DEFAULT_THEME.code("error")
+    GREEN = _DEFAULT_THEME.code("success")
+    YELLOW = _DEFAULT_THEME.code("warning")
+    BLUE = _DEFAULT_THEME.code("text")
+    MAGENTA = _DEFAULT_THEME.code("text")
+    CYAN = _DEFAULT_THEME.code("text")
+    WHITE = _DEFAULT_THEME.code("text")
+    BRIGHT_BLACK = _DEFAULT_THEME.code("inactive")
+    BRIGHT_RED = _DEFAULT_THEME.code("error")
+    BRIGHT_GREEN = _DEFAULT_THEME.code("success")
+    BRIGHT_YELLOW = _DEFAULT_THEME.code("warning")
+    BRIGHT_BLUE = _DEFAULT_THEME.code("text")
+    BRIGHT_MAGENTA = _DEFAULT_THEME.code("text")
+    BRIGHT_CYAN = _DEFAULT_THEME.code("text")
+    BRIGHT_WHITE = _DEFAULT_THEME.code("text")
+    BG_RED = _DEFAULT_THEME.code("error", background=True)
+    BG_GREEN = _DEFAULT_THEME.code("success", background=True)
+    BG_YELLOW = _DEFAULT_THEME.code("warning", background=True)
+    BG_BLUE = _DEFAULT_THEME.code("text", background=True)

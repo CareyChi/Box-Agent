@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-import os
 import re
+from dataclasses import dataclass
 from time import monotonic
 from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager
@@ -17,16 +17,17 @@ from prompt_toolkit.application import Application
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Condition
+from prompt_toolkit.filters import Condition, to_filter
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import HSplit, Layout, Window
+from prompt_toolkit.layout import BufferControl, HSplit, Layout, Window
+from prompt_toolkit.layout.containers import ConditionalContainer
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
-from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Frame, Label
 
+from box_agent import cli_theme
 from box_agent.api.input import UserInput
 
 
@@ -46,6 +47,10 @@ KEYBINDINGS = {
 }
 
 _FILE_REF = re.compile(r'''(?<![\w\\])@(?:"([^"]+)"|'([^']+)'|([^\s]+))''')
+
+SLASH_MENU_MAX_ROWS = 10
+
+_ALIAS_MARKER = re.compile(r"\(alias for (/[^\s)]+)\)")
 
 
 def file_reference(path: str | Path, workspace: Path) -> dict[str, Any]:
@@ -121,6 +126,185 @@ class TerminalCompleter(Completer):
             yield Completion(completed, start_position=-len(raw), display_meta="directory" if child.is_dir() else "file")
 
 
+@dataclass(frozen=True)
+class SlashMenuItem:
+    """联想菜单的一行：命令名、说明与用于匹配的键。"""
+
+    name: str
+    description: str
+    keys: tuple[str, ...]
+
+
+def _normalize_command(value: str) -> str:
+    """比较命令名时忽略 `-`、`_`、`:`。"""
+
+    return value.replace("-", "").replace("_", "").replace(":", "").lower()
+
+
+def _slash_menu_items(commands: dict[str, str]) -> list[SlashMenuItem]:
+    """从命令表生成菜单项；别名归到目标命令，同一命令只出现一次。"""
+
+    aliases: dict[str, str] = {}
+    for name, description in commands.items():
+        match = _ALIAS_MARKER.search(description)
+        if match and match.group(1) in commands:
+            aliases[name] = match.group(1)
+    keys: dict[str, list[str]] = {name: [name] for name in commands}
+    for alias, target in aliases.items():
+        keys[target].append(alias)
+    items = []
+    for name, description in commands.items():
+        if name in aliases:
+            continue
+        items.append(SlashMenuItem(name, description, tuple(keys[name])))
+    return items
+
+
+class SlashMenu:
+    """斜杠命令联想菜单：筛选、选中与两列渲染。"""
+
+    def __init__(self, commands: dict[str, str]) -> None:
+        self._items = _slash_menu_items(commands)
+        self.query = ""
+        self.matches: list[SlashMenuItem] = []
+        self.index = 0
+        self.open = False
+
+    @property
+    def selected(self) -> SlashMenuItem | None:
+        if not self.matches:
+            return None
+        return self.matches[min(self.index, len(self.matches) - 1)]
+
+    def update(self, text_before_cursor: str) -> bool:
+        """按光标前的输入刷新菜单，返回可见状态是否变化。"""
+
+        previous = (self.open, self.query, [item.name for item in self.matches])
+        query = self._query_of(text_before_cursor)
+        if query is None:
+            self.query = ""
+            self.matches = []
+            self.index = 0
+            self.open = False
+        else:
+            self.query = query
+            self.matches = self._filter(query)
+            self.open = bool(self.matches)
+            if query != previous[1] or not self.matches:
+                self.index = 0
+        current = (self.open, self.query, [item.name for item in self.matches])
+        return previous != current
+
+    @staticmethod
+    def _query_of(text: str) -> str | None:
+        """命令名区域内的输入；已离开命令名时返回 None。"""
+
+        if not text.startswith("/"):
+            return None
+        body = text[1:]
+        if any(character.isspace() for character in body):
+            return None
+        return body
+
+    def _filter(self, query: str) -> list[SlashMenuItem]:
+        """前缀匹配优先，其次包含匹配。"""
+
+        normalized = _normalize_command(query)
+        prefix: list[SlashMenuItem] = []
+        contains: list[SlashMenuItem] = []
+        for item in self._items:
+            rank: int | None = None
+            for key in item.keys:
+                candidate = _normalize_command(key.lstrip("/"))
+                if candidate.startswith(normalized):
+                    rank = 0
+                    break
+                if normalized in candidate:
+                    rank = 1 if rank is None else rank
+            if rank == 0:
+                prefix.append(item)
+            elif rank == 1:
+                contains.append(item)
+        return prefix + contains
+
+    def move(self, delta: int) -> None:
+        """上下移动选中项，首尾循环。"""
+
+        if not self.matches:
+            return
+        self.index = (self.index + delta) % len(self.matches)
+
+    def close(self) -> None:
+        """关闭菜单并清空选中状态。"""
+
+        self.open = False
+        self.matches = []
+        self.index = 0
+        self.query = ""
+
+    def rows(self) -> list[tuple[SlashMenuItem, bool]]:
+        """可见的行与是否选中；最多十行，随选中项滚动。"""
+
+        if not self.open or not self.matches:
+            return []
+        total = len(self.matches)
+        offset = max(0, min(self.index - SLASH_MENU_MAX_ROWS + 1, total - SLASH_MENU_MAX_ROWS))
+        visible = self.matches[offset:offset + SLASH_MENU_MAX_ROWS]
+        return [(item, offset + position == self.index)
+                for position, item in enumerate(visible)]
+
+    def name_width(self) -> int:
+        """命令名列宽：当前列表中最长的命令名加两个空格。"""
+
+        if not self.matches:
+            return 0
+        return max(len(item.name) for item in self.matches) + 2
+
+    def fragments(self, width: int) -> list[tuple[str, str]]:
+        """两列渲染：命令名与说明；超出终端宽度以 `…` 截断。"""
+
+        rows = self.rows()
+        if not rows:
+            return []
+        name_width = self.name_width()
+        available = width - name_width
+        result: list[tuple[str, str]] = []
+        for position, (item, selected) in enumerate(rows):
+            name_style = "class:suggestion" if selected else "class:text"
+            description_style = "class:suggestion" if selected else "class:inactive"
+            description = item.description
+            if available <= 0:
+                description = ""
+            elif len(description) > available:
+                description = description[:available - 1] + "…"
+            result.append((name_style, item.name.ljust(name_width)))
+            result.append((description_style, description))
+            if position < len(rows) - 1:
+                result.append(("", "\n"))
+        return result
+
+
+class _SlashAwareCompleter(Completer):
+    """菜单打开时不再给出命令补全，避免与联想菜单同时出现。"""
+
+    def __init__(self, inner: Completer, menu: SlashMenu) -> None:
+        self.inner = inner
+        self.menu = menu
+
+    @property
+    def choices(self):
+        return self.inner.choices
+
+    @choices.setter
+    def choices(self, value) -> None:
+        self.inner.choices = value
+
+    def get_completions(self, document: Document, complete_event):
+        if self.menu.open:
+            return
+        yield from self.inner.get_completions(document, complete_event)
+
+
 class TerminalInput:
     """One prompt owns stdin; legacy approval prompts temporarily borrow it."""
 
@@ -137,34 +321,103 @@ class TerminalInput:
         self._last_interrupt = 0.0
         self._status = status or (lambda: "")
         self._toggle_details = toggle_details or (lambda: None)
+        self._menu = SlashMenu(commands)
         self._bindings = self._key_bindings()
         self.session = PromptSession(
             history=FileHistory(str(history_path)),
             auto_suggest=AutoSuggestFromHistory(),
-            completer=TerminalCompleter(workspace, commands, choices),
+            completer=_SlashAwareCompleter(TerminalCompleter(workspace, commands, choices), self._menu),
             complete_while_typing=True, key_bindings=self._bindings,
-            style=self._style(theme), input=input, output=output,
+            style=self._style(theme, output), input=input, output=output,
         )
+        self.session.default_buffer.on_text_changed += self._on_text_changed
+        self.session.default_buffer.on_cursor_position_changed += self._on_cursor_position_changed
+        self._install_slash_menu()
 
     @staticmethod
-    def _style(theme):
-        if theme == "plain" or "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb":
-            return Style.from_dict({})
-        accent = "#b65836" if theme == "light" else "#d99376"
-        return Style.from_dict({
-            "prompt": f"{accent} bold", "bottom-toolbar": "noreverse",
-            "bottom-toolbar.text": "#888888", "completion-menu": "bg:#252525 #dddddd",
-            "completion-menu.completion.current": "bg:#555555 #ffffff",
-        })
+    def _style(theme: str, output=None):
+        return cli_theme.resolve_theme(theme, stream=output).style()
 
     def set_theme(self, theme: str) -> None:
-        self.session.style = self._style(theme)
+        self.session.style = self._style(theme, self.session.output)
+
+    def _install_slash_menu(self) -> None:
+        """把联想菜单插入输入区下方。"""
+
+        self._reserved_menu_space = self.session.reserve_space_for_menu
+        self.session.reserve_space_for_menu = 0
+        menu_window = Window(
+            FormattedTextControl(self._menu_fragments),
+            height=Dimension(min=0, max=SLASH_MENU_MAX_ROWS),
+            dont_extend_height=True,
+            wrap_lines=False,
+        )
+        menu_container = ConditionalContainer(
+            menu_window, filter=Condition(lambda: self._menu.open))
+        spacer = Window(FormattedTextControl(""), height=self._spacer_height)
+        children = self.session.layout.container.get_children()
+        children.insert(1, menu_container)
+        children.insert(2, spacer)
+        buffer_window = next(
+            window for window in self.session.layout.find_all_windows()
+            if isinstance(window.content, BufferControl)
+            and window.content.buffer is self.session.default_buffer)
+        buffer_window.dont_extend_height = to_filter(True)
+
+    def _spacer_height(self) -> Dimension:
+        """保留浮动的补全菜单所需空间；菜单的行数从保留空间中抵消。"""
+
+        if not self._menu.open:
+            reserved = self._reserved_menu_space
+        else:
+            reserved = max(0, self._reserved_menu_space - len(self._menu.rows()))
+        return Dimension(min=reserved, max=reserved)
+
+    def _menu_fragments(self) -> list[tuple[str, str]]:
+        return self._menu.fragments(self.session.output.get_size().columns)
+
+    def _on_text_changed(self, buffer: Buffer) -> None:
+        if self._menu.update(buffer.document.text_before_cursor):
+            self.session.app.invalidate()
+
+    def _on_cursor_position_changed(self, buffer: Buffer) -> None:
+        if self._menu.update(buffer.document.text_before_cursor):
+            self.session.app.invalidate()
+
+    def _requires_argument(self, command: str) -> bool:
+        """命令的参数含自由文本时，Enter 只补全命令名。"""
+
+        return any(str(choice).endswith(" ")
+                   for choice in self.session.completer.choices(command))
+
+    def _apply_selection(self, event, *, execute: bool) -> None:
+        """把选中的命令写回输入区；命令需要参数时等同 Tab。"""
+
+        item = self._menu.selected
+        if item is None:
+            return
+        buffer = event.current_buffer
+        text = buffer.document.text
+        before = buffer.document.text_before_cursor
+        tail = buffer.document.text_after_cursor
+        blanks = [index for index, char in enumerate(tail) if char.isspace()]
+        end = len(text) if not blanks else len(text) - len(tail) + blanks[0]
+        needs_argument = self._requires_argument(item.name)
+        replacement = item.name if execute and not needs_argument else f"{item.name} "
+        buffer.text = replacement + text[end:]
+        buffer.cursor_position = len(replacement)
+        event.app.invalidate()
+        if execute and not needs_argument:
+            buffer.validate_and_handle()
 
     def _key_bindings(self) -> KeyBindings:
         bindings = KeyBindings()
 
         @bindings.add("enter")
         def submit(event):
+            if self._menu.open and self._menu.selected is not None:
+                self._apply_selection(event, execute=True)
+                return
             event.current_buffer.validate_and_handle()
 
         @bindings.add("c-j")
@@ -177,10 +430,28 @@ class TerminalInput:
             if self._busy:
                 self._draft = event.current_buffer.text
                 event.app.exit(result="/stop")
+            elif self._menu.open:
+                self._menu.close()
+                event.current_buffer.cancel_completion()
+                event.app.invalidate()
             elif event.current_buffer.complete_state is not None:
                 event.current_buffer.cancel_completion()
             else:
                 event.current_buffer.reset()
+
+        @bindings.add("up", filter=Condition(lambda: self._menu.open))
+        def previous_item(event):
+            self._menu.move(-1)
+            event.app.invalidate()
+
+        @bindings.add("down", filter=Condition(lambda: self._menu.open))
+        def next_item(event):
+            self._menu.move(1)
+            event.app.invalidate()
+
+        @bindings.add("tab", filter=Condition(lambda: self._menu.open))
+        def complete_command(event):
+            self._apply_selection(event, execute=False)
 
         @bindings.add("c-c")
         def interrupt(event):
@@ -247,6 +518,7 @@ class TerminalInput:
                 if self._pause_depth == 0:
                     raise
             finally:
+                self._menu.close()
                 if self._prompt_task is prompt:
                     self._prompt_task = None
 

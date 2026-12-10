@@ -986,67 +986,13 @@ class BackgroundShellManager:
         return terminated
 
 
-class BashTool(Tool):
-    """Execute shell commands in foreground or background.
-
-    Automatically detects OS and uses appropriate shell:
-    - Windows: PowerShell
-    - Unix/Linux/macOS: bash
-    """
-
-    aliases = ("exec", "terminal")
-    max_result_size_chars = math.inf
-
-    def __init__(
-        self,
-        workspace_dir: str | None = None,
-        scope_root_dir: str | None = None,
-        allow_full_access: bool = True,
-        non_interactive: bool = False,
-        sandbox_venv_path: str | None = None,
-        permission_engine: PermissionEngine | None = None,
-        runtime_env: dict[str, str] | None = None,
-        process_owner_id: str | None = None,
-        bypass_dangerous_command_approval: bool = False,
-        default_timeout_seconds: int = (
-            _DEFAULT_TOOLS_CONFIG.bash_default_timeout_seconds
-        ),
-        max_timeout_seconds: int = _DEFAULT_TOOLS_CONFIG.bash_max_timeout_seconds,
-        pptx_sync_script_provider: Callable[[], Path | None] | None = None,
-        builtin_skills_dir: Path | None = None,
-        skill_scratch_dir: SessionSkillScratch | None = None,
-    ):
-        """Initialize BashTool with OS-specific shell detection.
-
-        Args:
-            workspace_dir: Working directory for command execution.
-                           If provided, all commands run in this directory.
-                           If None, commands run in the process's cwd.
-            scope_root_dir: Optional security boundary when the command cwd is
-                            a nested artifact directory.
-            allow_full_access: If False, block commands that escape the workspace.
-            non_interactive: If True, never prompt on stdin; dangerous commands
-                             return an approval request for the core/host.
-            sandbox_venv_path: If set, prepend venv bin to PATH and set VIRTUAL_ENV
-                               so subprocess commands use the sandbox Python.
-            permission_engine: If provided, use capability-based permission checks.
-            runtime_env: Extra runtime environment variables exposed to commands.
-            bypass_dangerous_command_approval: If True, skip approval for dangerous
-                                                commands in a trusted session.
-            default_timeout_seconds: Foreground timeout when the caller omits it.
-            max_timeout_seconds: Maximum accepted foreground timeout.
-        """
-        if default_timeout_seconds < 1:
-            raise ValueError("default_timeout_seconds must be positive")
-        if max_timeout_seconds < default_timeout_seconds:
-            raise ValueError(
-                "max_timeout_seconds cannot be lower than default_timeout_seconds"
-            )
-        self._pptx_sync_script_provider = pptx_sync_script_provider
-        self._builtin_skills_dir = builtin_skills_dir
+class _ShellProcessRunner:
+    def _init_shell_process(
+        self, workspace_dir: str | None, sandbox_venv_path: str | None,
+        runtime_env: dict[str, str] | None, skill_scratch_dir: SessionSkillScratch | None,
+    ) -> None:
         self._skill_scratch_dir = skill_scratch_dir
-        self.default_timeout_seconds = default_timeout_seconds
-        self.max_timeout_seconds = max_timeout_seconds
+        self.workspace_dir = workspace_dir
         self.is_windows = platform.system() == "Windows"
         self.shell_name = "PowerShell" if self.is_windows else "bash"
         # Win-only: prefer the PortableGit ``bash.exe`` shipped inside the
@@ -1067,16 +1013,6 @@ class BashTool(Tool):
         # PATH and managed runtime environment are inherited as before.
         if not self.is_windows:
             self._login_shell = _resolve_login_shell()
-        self.workspace_dir = workspace_dir
-        self.owned_file_cleanup = OwnedFileCleanup(workspace_dir or ".")
-        self.scope_root_dir = scope_root_dir or workspace_dir
-        self.allow_full_access = allow_full_access
-        self.non_interactive = non_interactive
-        self._perm = permission_engine
-        self.process_owner_id = process_owner_id
-        self._started_background_shell = False
-        self.bypass_dangerous_command_approval = bypass_dangerous_command_approval
-        self._approved_safety_commands: set[str] = set()
         self._subprocess_env = None
         self._use_login_shell = True
         if sandbox_venv_path or runtime_env or workspace_dir:
@@ -1127,69 +1063,6 @@ class BashTool(Tool):
                 ntpath.join(sys_root, "system32", "Wbem"),
                 ntpath.dirname(self._powershell_executable),
             ]
-
-    def update_runtime_env(self, values: dict[str, str | None]) -> None:
-        """Update environment values inherited by future subprocesses.
-
-        ACP uses this for turn-scoped provenance such as the accumulated user
-        source text.  Existing commands are unaffected; only subprocesses
-        created after this call inherit the new values.
-        """
-        if self._subprocess_env is None:
-            self._subprocess_env = os.environ.copy()
-        for key, value in values.items():
-            if key == "BOX_AGENT_OUTPUT_DIR":
-                log.warning("BOX_AGENT_OUTPUT_DIR is deprecated and ignored")
-                self._subprocess_env.pop(key, None)
-                continue
-            if value is None:
-                self._subprocess_env.pop(key, None)
-            elif isinstance(value, str):
-                self._subprocess_env[key] = value
-        if not self.is_windows and isinstance(values.get("PATH"), str):
-            prefixes = (
-                values["PATH"].split(os.pathsep)
-                + self._subprocess_env.get("BOX_AGENT_SKILL_PATH_PREFIX", "").split(os.pathsep)
-            )
-            self._subprocess_env["BOX_AGENT_SKILL_PATH_PREFIX"] = os.pathsep.join(
-                dict.fromkeys(path for path in prefixes if path)
-            )
-        if self.is_windows and "BOX_AGENT_BUNDLED_BASH" in values:
-            self._refresh_windows_shell(self._subprocess_env)
-
-    async def cleanup_background_processes(
-        self,
-        *,
-        lifetime: str | None = None,
-    ) -> list[str]:
-        """Reclaim background processes created by this ACP session."""
-        if self.process_owner_id is None:
-            return []
-        return await BackgroundShellManager.terminate_owner(
-            self.process_owner_id,
-            lifetime=lifetime,
-        )
-
-    def approve_permission_request(self, permission_request: dict[str, Any]) -> None:
-        """Record a one-shot approval before core retries a safety-gated command."""
-        if permission_request.get("scope") != _SAFETY_SCOPE:
-            return
-        if permission_request.get("requested_scope") != _DANGEROUS_COMMAND_SCOPE:
-            return
-        command = permission_request.get("command")
-        risk = permission_request.get("risk") or permission_request.get("reason")
-        if isinstance(command, str) and isinstance(risk, str):
-            self._approved_safety_commands.add(_safety_approval_key(command, risk))
-
-    def _consume_safety_approval(self, command: str, risk: str) -> bool:
-        key = _safety_approval_key(command, risk)
-        if key not in self._approved_safety_commands:
-            return False
-        self._approved_safety_commands.remove(key)
-        return True
-
-    def _has_safety_approval(self, command: str, risk: str) -> bool:
-        return _safety_approval_key(command, risk) in self._approved_safety_commands
 
     async def _create_subprocess(
         self, command: str, *, merge_stderr: bool = False,
@@ -1361,8 +1234,8 @@ class BashTool(Tool):
         if cancellation is not None:
             raise cancellation
 
-    @staticmethod
-    async def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
+    @classmethod
+    async def _kill_process_tree(cls, process: asyncio.subprocess.Process) -> None:
         """Kill a foreground process tree/group and reap the shell.
 
         The shell can outlive its own foreground command in two ways that
@@ -1389,10 +1262,7 @@ class BashTool(Tool):
 
         Reap with a deadline: an inherited pipe must not block cancellation.
         """
-        if not sys.platform.startswith("win"):
-            await BashTool._kill_process_tree_unix(process)
-        else:
-            await BashTool._kill_process_tree_windows(process)
+        await cls._terminate_process_tree(process)
         try:
             await asyncio.wait_for(process.wait(), timeout=2.0)
         except asyncio.TimeoutError:
@@ -1403,8 +1273,22 @@ class BashTool(Tool):
             # Reaping is best-effort; never let cleanup mask the timeout error.
             pass
 
+    @classmethod
+    async def _terminate_process_tree(
+        cls, process: asyncio.subprocess.Process, *, wait_after_kill: bool = True,
+    ) -> None:
+        if not sys.platform.startswith("win"):
+            if wait_after_kill:
+                await cls._kill_process_tree_unix(process)
+            else:
+                await cls._kill_process_tree_unix(process, wait_after_kill=False)
+        else:
+            await cls._kill_process_tree_windows(process)
+
     @staticmethod
-    async def _kill_process_tree_unix(process: asyncio.subprocess.Process) -> None:
+    async def _kill_process_tree_unix(
+        process: asyncio.subprocess.Process, *, wait_after_kill: bool = True,
+    ) -> None:
         """Unix two-beat: SIGTERM → wait → SIGKILL → wait, on the process group.
 
         The process was spawned with ``start_new_session=True`` so its pgid
@@ -1469,7 +1353,7 @@ class BashTool(Tool):
                     pass
             return
 
-        if not await _wait_for_group_exit(2.0):
+        if wait_after_kill and not await _wait_for_group_exit(2.0):
             if control := current_tool_run_control():
                 control.mark_cleanup_failed()
 
@@ -1535,6 +1419,142 @@ class BashTool(Tool):
                 await asyncio.wait_for(killer.wait(), timeout=0.5)
             except (asyncio.TimeoutError, OSError):
                 pass
+
+
+class BashTool(_ShellProcessRunner, Tool):
+    """Execute shell commands in foreground or background.
+
+    Automatically detects OS and uses appropriate shell:
+    - Windows: PowerShell
+    - Unix/Linux/macOS: bash
+    """
+
+    aliases = ("exec", "terminal")
+    max_result_size_chars = math.inf
+
+    def __init__(
+        self,
+        workspace_dir: str | None = None,
+        scope_root_dir: str | None = None,
+        allow_full_access: bool = True,
+        non_interactive: bool = False,
+        sandbox_venv_path: str | None = None,
+        permission_engine: PermissionEngine | None = None,
+        runtime_env: dict[str, str] | None = None,
+        process_owner_id: str | None = None,
+        bypass_dangerous_command_approval: bool = False,
+        default_timeout_seconds: int = (
+            _DEFAULT_TOOLS_CONFIG.bash_default_timeout_seconds
+        ),
+        max_timeout_seconds: int = _DEFAULT_TOOLS_CONFIG.bash_max_timeout_seconds,
+        pptx_sync_script_provider: Callable[[], Path | None] | None = None,
+        builtin_skills_dir: Path | None = None,
+        skill_scratch_dir: SessionSkillScratch | None = None,
+    ):
+        """Initialize BashTool with OS-specific shell detection.
+
+        Args:
+            workspace_dir: Working directory for command execution.
+                           If provided, all commands run in this directory.
+                           If None, commands run in the process's cwd.
+            scope_root_dir: Optional security boundary when the command cwd is
+                            a nested artifact directory.
+            allow_full_access: If False, block commands that escape the workspace.
+            non_interactive: If True, never prompt on stdin; dangerous commands
+                             return an approval request for the core/host.
+            sandbox_venv_path: If set, prepend venv bin to PATH and set VIRTUAL_ENV
+                               so subprocess commands use the sandbox Python.
+            permission_engine: If provided, use capability-based permission checks.
+            runtime_env: Extra runtime environment variables exposed to commands.
+            bypass_dangerous_command_approval: If True, skip approval for dangerous
+                                                commands in a trusted session.
+            default_timeout_seconds: Foreground timeout when the caller omits it.
+            max_timeout_seconds: Maximum accepted foreground timeout.
+        """
+        if default_timeout_seconds < 1:
+            raise ValueError("default_timeout_seconds must be positive")
+        if max_timeout_seconds < default_timeout_seconds:
+            raise ValueError(
+                "max_timeout_seconds cannot be lower than default_timeout_seconds"
+            )
+        self._pptx_sync_script_provider = pptx_sync_script_provider
+        self._builtin_skills_dir = builtin_skills_dir
+        self._skill_scratch_dir = skill_scratch_dir
+        self.default_timeout_seconds = default_timeout_seconds
+        self.max_timeout_seconds = max_timeout_seconds
+        self._init_shell_process(workspace_dir, sandbox_venv_path, runtime_env, skill_scratch_dir)
+        self.workspace_dir = workspace_dir
+        self.owned_file_cleanup = OwnedFileCleanup(workspace_dir or ".")
+        self.scope_root_dir = scope_root_dir or workspace_dir
+        self.allow_full_access = allow_full_access
+        self.non_interactive = non_interactive
+        self._perm = permission_engine
+        self.process_owner_id = process_owner_id
+        self._started_background_shell = False
+        self.bypass_dangerous_command_approval = bypass_dangerous_command_approval
+        self._approved_safety_commands: set[str] = set()
+    def update_runtime_env(self, values: dict[str, str | None]) -> None:
+        """Update environment values inherited by future subprocesses.
+
+        ACP uses this for turn-scoped provenance such as the accumulated user
+        source text.  Existing commands are unaffected; only subprocesses
+        created after this call inherit the new values.
+        """
+        if self._subprocess_env is None:
+            self._subprocess_env = os.environ.copy()
+        for key, value in values.items():
+            if key == "BOX_AGENT_OUTPUT_DIR":
+                log.warning("BOX_AGENT_OUTPUT_DIR is deprecated and ignored")
+                self._subprocess_env.pop(key, None)
+                continue
+            if value is None:
+                self._subprocess_env.pop(key, None)
+            elif isinstance(value, str):
+                self._subprocess_env[key] = value
+        if not self.is_windows and isinstance(values.get("PATH"), str):
+            prefixes = (
+                values["PATH"].split(os.pathsep)
+                + self._subprocess_env.get("BOX_AGENT_SKILL_PATH_PREFIX", "").split(os.pathsep)
+            )
+            self._subprocess_env["BOX_AGENT_SKILL_PATH_PREFIX"] = os.pathsep.join(
+                dict.fromkeys(path for path in prefixes if path)
+            )
+        if self.is_windows and "BOX_AGENT_BUNDLED_BASH" in values:
+            self._refresh_windows_shell(self._subprocess_env)
+
+    async def cleanup_background_processes(
+        self,
+        *,
+        lifetime: str | None = None,
+    ) -> list[str]:
+        """Reclaim background processes created by this ACP session."""
+        if self.process_owner_id is None:
+            return []
+        return await BackgroundShellManager.terminate_owner(
+            self.process_owner_id,
+            lifetime=lifetime,
+        )
+
+    def approve_permission_request(self, permission_request: dict[str, Any]) -> None:
+        """Record a one-shot approval before core retries a safety-gated command."""
+        if permission_request.get("scope") != _SAFETY_SCOPE:
+            return
+        if permission_request.get("requested_scope") != _DANGEROUS_COMMAND_SCOPE:
+            return
+        command = permission_request.get("command")
+        risk = permission_request.get("risk") or permission_request.get("reason")
+        if isinstance(command, str) and isinstance(risk, str):
+            self._approved_safety_commands.add(_safety_approval_key(command, risk))
+
+    def _consume_safety_approval(self, command: str, risk: str) -> bool:
+        key = _safety_approval_key(command, risk)
+        if key not in self._approved_safety_commands:
+            return False
+        self._approved_safety_commands.remove(key)
+        return True
+
+    def _has_safety_approval(self, command: str, risk: str) -> bool:
+        return _safety_approval_key(command, risk) in self._approved_safety_commands
 
     @property
     def name(self) -> str:
@@ -2190,6 +2210,79 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
             )
         finally:
             self.owned_file_cleanup.discard_empty(reservations)
+
+
+
+async def run_foreground_command(
+    command: str, *, cwd: str | Path, timeout: float,
+) -> tuple[int | None, str, bool]:
+    """直接执行命令，合并输出并在超时或取消时回收进程树。"""
+    runner = _ShellProcessRunner()
+    runner._init_shell_process(str(cwd), None, None, None)
+    process = await runner._create_subprocess(command, merge_stderr=True)
+    chunks: list[bytes] = []
+
+    async def read_output() -> None:
+        while data := await process.stdout.read(65536):
+            chunks.append(data)
+
+    reader = asyncio.create_task(read_output())
+    waiter = asyncio.create_task(process.wait())
+
+    terminated = False
+
+    async def stop_and_drain() -> None:
+        nonlocal terminated
+        deadline = asyncio.get_running_loop().time() + 2.0
+        await runner._terminate_process_tree(process, wait_after_kill=False)
+        terminated = True
+        try:
+            remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+            await asyncio.wait_for(asyncio.shield(reader), timeout=remaining)
+        except asyncio.TimeoutError:
+            # StreamReader 没有公开的关闭接口；关闭对应子进程管道传输。
+            process._transport.get_pipe_transport(1).close()
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+        _, pending = await asyncio.wait({waiter}, timeout=remaining)
+        if pending:
+            process._transport.close()
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+        else:
+            waiter.result()
+
+    async def finish_cleanup() -> None:
+        cleanup = asyncio.create_task(stop_and_drain())
+        cancellation = None
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError as error:
+                cancellation = error
+        cleanup.result()
+        if cancellation is not None:
+            raise cancellation
+
+    timed_out = False
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(asyncio.shield(reader), asyncio.shield(waiter)), timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        timed_out = True
+        await finish_cleanup()
+    except asyncio.CancelledError:
+        await finish_cleanup()
+        raise
+    finally:
+        if not terminated and getattr(process, "_box_agent_windows_job", None):
+            await runner._kill_process_tree(process)
+        if guard_task := getattr(process, "_box_agent_guard_task", None):
+            await asyncio.shield(guard_task)
+
+    return (None if timed_out else process.returncode, b"".join(chunks).decode("utf-8", errors="replace"), timed_out)
 
 
 class BashOutputTool(Tool):

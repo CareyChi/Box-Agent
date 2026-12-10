@@ -21,6 +21,7 @@ import yaml
 
 from box_agent.api import ControlCommand
 from box_agent.cli_input import KEYBINDINGS, file_reference, prepare_input
+from box_agent.cli_settings import PERMISSION_MODES, switch_permission_mode, validate_settings
 from box_agent.runtime import invoke_tool_with_permissions
 
 
@@ -29,7 +30,7 @@ COMMANDS = {
     "/model": "Choose model or /model ID [REVISION]", "/effort": "Choose supported reasoning effort",
     "/agent": "Choose the main-session agent", "/agents": "List, create, import, export, or set default agent",
     "/settings": "Show, get, or set terminal defaults", "/config": "Terminal settings (alias for /settings)",
-    "/permissions": "Choose default, plan, or full permissions",
+    "/permissions": "Choose default, acceptEdits, plan, or full permissions",
     "/compact": "Compact context, optionally with focus instructions",
     "/context": "Context usage; auto on/off, threshold or budget",
     "/cost": "Reported usage and cache tokens", "/usage": "Reported usage and cache tokens",
@@ -362,7 +363,6 @@ class CommandController:
         return self.session.agent.session_log
 
     def remember(self, **values) -> None:
-        from box_agent.cli_settings import validate_settings
         updated = validate_settings(values, current=self.settings)
         self.sessions.record_metadata(self.log, values)
         self.settings = updated
@@ -385,7 +385,7 @@ class CommandController:
             from box_agent.terminal_models import effort_options
             return [entry["id"] for entry in effort_options(self.session)]
         return {
-            "/permissions": ["default", "plan", "full", "default full", "default default"],
+            "/permissions": [*PERMISSION_MODES, *(f"default {mode}" for mode in PERMISSION_MODES)],
             "/context": ["auto on", "auto off", "threshold ", "budget "],
             "/mcp": ["list", "status", "add ", "remove ", "enable ", "disable ", "reconnect "],
             "/session": ["list", "new", "use ", "rename ", "fork", "rewind", "export ", "exists ", "delete ", "trash", "restore ", "purge "],
@@ -417,7 +417,7 @@ class CommandController:
         return await self.terminal.choose(title, [(item["id"], item.get("label", item["id"])) for item in options], current)
 
     async def _select_agent(self, name: str, *, scope: str | None = None) -> Path | None:
-        from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, validate_permission_mode
+        from box_agent.agent_profiles import apply_agent_profile, validate_permission_mode
         from box_agent.cli_settings import saved_settings
         from box_agent.terminal_models import prepare_model_selection
 
@@ -433,7 +433,7 @@ class CommandController:
             async def activate() -> None:
                 values = {}
                 if profile.permission_mode is not None:
-                    permission = await set_permission_mode(self.session, profile.permission_mode)
+                    permission = await switch_permission_mode(self.session, profile.permission_mode)
                     values["permission_mode"] = permission["permission_mode"]
                 if prepared is not None:
                     values.update(self.model_settings(prepared.commit()))
@@ -452,7 +452,7 @@ class CommandController:
                 await prepared.aclose()
 
     async def apply_setting(self, key: str, value: Any) -> None:
-        from box_agent.agent_profiles import set_permission_mode, set_execution_profile
+        from box_agent.agent_profiles import set_execution_profile
         from box_agent.context_control import configure_context
         from box_agent.terminal_models import set_effort, set_model
 
@@ -469,7 +469,9 @@ class CommandController:
         elif key == "effort":
             set_effort(self.session, value or "default")
         elif key == "permission_mode":
-            await set_permission_mode(self.session, value)
+            permission = await switch_permission_mode(self.session, value)
+            self.settings = validate_settings({key: permission[key]}, current=self.settings)
+            return
         elif key in {"auto_compact", "compact_threshold", "token_budget"}:
             context = {name: getattr(self.settings, name)
                        for name in ("auto_compact", "compact_threshold", "token_budget")}
@@ -666,6 +668,7 @@ class CommandController:
             persist = bool(args and args[0] == "default") and len(args) > 1
             selected = (args[-1] if args else await self._pick("Permissions", [
                 {"id": "default", "label": "Default — workspace permissions and approvals"},
+                {"id": "acceptEdits", "label": "Accept edits — approve workspace file edits automatically"},
                 {"id": "plan", "label": "Plan — require plan approval before execution"},
                 {"id": "full", "label": "Full — unrestricted local tools and commands"},
             ], self.settings.permission_mode))

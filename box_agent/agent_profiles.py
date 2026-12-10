@@ -454,7 +454,7 @@ def _permission_runtimes(tools: dict[str, Tool]) -> dict[int, Any]:
 
 def validate_permission_mode(session: Any, mode: str) -> str:
     """Validate a permission candidate before any binding or persistence changes."""
-    mode = {"full_access": "full", "acceptEdits": "default"}.get(mode, mode)
+    mode = {"full_access": "full"}.get(mode, mode)
     CLISettings(permission_mode=mode)
     if session.turn_active or session.run_handle.is_active:
         raise RuntimeError("Change permissions after the active turn has finished")
@@ -468,7 +468,9 @@ def validate_permission_mode(session: Any, mode: str) -> str:
     return mode
 
 
-async def set_permission_mode(session: Any, mode: str) -> dict[str, Any]:
+async def set_permission_mode(
+    session: Any, mode: str, *, interactive_terminal: bool = False,
+) -> dict[str, Any]:
     """Rebind native permission checks and restart REPL workers at an idle boundary."""
     from .agent_runtime import build_permission_engine
     from .session_assembly import build_session_permission_policy
@@ -478,6 +480,7 @@ async def set_permission_mode(session: Any, mode: str) -> dict[str, Any]:
 
     mode = validate_permission_mode(session, mode)
     full = mode == "full"
+    confirm_workspace_edits = interactive_terminal and mode in ("default", "plan")
     grant_store = session.grant_store or GrantStore()
     engine = None
     if not full:
@@ -491,6 +494,10 @@ async def set_permission_mode(session: Any, mode: str) -> dict[str, Any]:
             await runtime.reset(key)
 
     def commit() -> None:
+        if session.turn_active or session.run_handle.is_active:
+            raise RuntimeError("Change permissions after the active turn has finished")
+        if session.agent.session_log is not None:
+            SessionService.record_metadata(session.agent.session_log, {"permission_mode": mode})
         for runtime in runtimes.values():
             runtime.sandboxed = not full
         for tool in tools.values():
@@ -518,14 +525,15 @@ async def set_permission_mode(session: Any, mode: str) -> dict[str, Any]:
         if plugin_session is not None:
             resources = plugin_session.resources
             resources.context.config = session.config
-            resources.state.update(permission_engine=engine, grant_store=grant_store)
+            resources.state.update(permission_engine=engine, grant_store=grant_store,
+                                   confirm_workspace_edits=confirm_workspace_edits)
             resources.context.options.allow_full_access = full
             resources.context.options.permission_mode = "full_access" if full else "default"
-        if session.agent.session_log is not None:
-            SessionService.record_metadata(session.agent.session_log, {"permission_mode": mode})
+            resources.context.options.state["confirm_workspace_edits"] = confirm_workspace_edits
 
     await run_session_write(session.agent.session_log, commit)
-    return {"permission_mode": mode, "allow_full_access": full, "plan_approval": mode == "plan"}
+    return {"permission_mode": mode, "allow_full_access": full, "plan_approval": mode == "plan",
+            "confirm_workspace_edits": confirm_workspace_edits}
 
 
 async def apply_agent_profile(

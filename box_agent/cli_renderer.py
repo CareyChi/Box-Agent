@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
+from box_agent import cli_theme
+from box_agent.cli_theme import Colors
 from box_agent.events import (
     AgentEvent,
     ArtifactEvent,
@@ -59,34 +60,6 @@ async def render_agent_events(agent: Agent, events: AsyncIterator[AgentEvent]) -
     return final_content
 
 
-class Colors:
-    """ANSI color definitions shared by CLI-facing renderers."""
-
-    RESET = "\033[0m"
-    BOLD = "\033[1m"
-    DIM = "\033[2m"
-    BLACK = "\033[30m"
-    RED = "\033[31m"
-    GREEN = "\033[32m"
-    YELLOW = "\033[33m"
-    BLUE = "\033[34m"
-    MAGENTA = "\033[35m"
-    CYAN = "\033[36m"
-    WHITE = "\033[37m"
-    BRIGHT_BLACK = "\033[90m"
-    BRIGHT_RED = "\033[91m"
-    BRIGHT_GREEN = "\033[92m"
-    BRIGHT_YELLOW = "\033[93m"
-    BRIGHT_BLUE = "\033[94m"
-    BRIGHT_MAGENTA = "\033[95m"
-    BRIGHT_CYAN = "\033[96m"
-    BRIGHT_WHITE = "\033[97m"
-    BG_RED = "\033[41m"
-    BG_GREEN = "\033[42m"
-    BG_YELLOW = "\033[43m"
-    BG_BLUE = "\033[44m"
-
-
 def _format_size(n: int) -> str:
     """Render a byte count as a short human label (``12.4KB``)."""
 
@@ -102,9 +75,13 @@ def _format_size(n: int) -> str:
 class CliRenderer:
     """Render structured Agent events to the existing terminal format."""
 
-    def __init__(self) -> None:
+    def __init__(self, theme: cli_theme.Theme | None = None) -> None:
+        self.theme = theme or cli_theme.resolve_theme("auto", color=True)
         self.streaming_active = False
         self._step_content_rendered = False
+
+    def _style(self, value: str, token: str, *, bold: bool = False) -> str:
+        return self.theme.ansi(value, token, bold=bold)
 
     def render(self, event: AgentEvent) -> None:  # noqa: C901 — legacy flat mapping
         """Translate one ``AgentEvent`` into terminal output."""
@@ -119,54 +96,51 @@ class CliRenderer:
 
         match event:
             case LogFileEvent(path=p):
-                print(f"{Colors.DIM}📝 Log file: {p}{Colors.RESET}")
+                print(self._style(f"📝 Log file: {p}", "inactive"))
 
             case SummarizationEvent(estimated_tokens=est, api_tokens=api, token_limit=limit):
-                print(
-                    f"\n{Colors.BRIGHT_YELLOW}📊 Token usage - Local estimate: {est}, "
-                    f"API reported: {api}, Limit: {limit}{Colors.RESET}"
-                )
+                print("\n" + self._style(
+                    f"📊 Token usage - Local estimate: {est}, "
+                    f"API reported: {api}, Limit: {limit}", "warning"))
                 if event.mode == "fallback":
-                    print(
-                        f"{Colors.BRIGHT_YELLOW}⚠️ Summary provider failed; "
-                        "using a bounded deterministic history record."
-                        f"{Colors.RESET}"
-                    )
+                    print(self._style(
+                        "⚠️ Summary provider failed; "
+                        "using a bounded deterministic history record.", "warning"))
                 elif event.mode == "blocked":
-                    print(
-                        f"{Colors.BRIGHT_RED}⛔ Context remains above the safe limit "
-                        f"after compaction ({event.estimated_after} tokens).{Colors.RESET}"
-                    )
+                    print(self._style(
+                        "⛔ Context remains above the safe limit "
+                        f"after compaction ({event.estimated_after} tokens).", "error"))
                 else:
-                    print(
-                        f"{Colors.BRIGHT_YELLOW}🔄 Message history compacted to "
-                        f"approximately {event.estimated_after} tokens.{Colors.RESET}"
-                    )
+                    print(self._style(
+                        "🔄 Message history compacted to "
+                        f"approximately {event.estimated_after} tokens.", "warning"))
 
             case StepStart(step=s, max_steps=mx):
                 self._step_content_rendered = False
                 box_width = 58
-                step_text = f"{Colors.BOLD}{Colors.BRIGHT_CYAN}💭 Step {s}/{mx}{Colors.RESET}"
-                step_display_width = calculate_display_width(step_text)
+                step_label = f"💭 Step {s}/{mx}"
+                step_display_width = calculate_display_width(step_label)
                 padding = max(0, box_width - 1 - step_display_width)
-                print(f"\n{Colors.DIM}╭{'─' * box_width}╮{Colors.RESET}")
-                print(f"{Colors.DIM}│{Colors.RESET} {step_text}{' ' * padding}{Colors.DIM}│{Colors.RESET}")
-                print(f"{Colors.DIM}╰{'─' * box_width}╯{Colors.RESET}")
+                print("\n" + self._style(f"╭{'─' * box_width}╮", "subtle"))
+                print(self._style("│", "subtle") + " "
+                      + self._style(step_label, "text", bold=True)
+                      + " " * padding + self._style("│", "subtle"))
+                print(self._style(f"╰{'─' * box_width}╯", "subtle"))
 
             case ThinkingEvent() if event._streaming:
                 if event._header:
-                    print(f"\n{Colors.BOLD}{Colors.MAGENTA}🧠 Thinking:{Colors.RESET}")
+                    print("\n" + self._style("🧠 Thinking:", "text", bold=True))
                 else:
-                    print(f"{Colors.DIM}{event.content}{Colors.RESET}", end="", flush=True)
+                    print(self._style(event.content, "inactive"), end="", flush=True)
                     self.streaming_active = True
 
             case ThinkingEvent(content=text):
-                print(f"\n{Colors.BOLD}{Colors.MAGENTA}🧠 Thinking:{Colors.RESET}")
-                print(f"{Colors.DIM}{text}{Colors.RESET}")
+                print("\n" + self._style("🧠 Thinking:", "text", bold=True))
+                print(self._style(text, "inactive"))
 
             case ContentEvent() if event._streaming:
                 if event._header:
-                    print(f"\n{Colors.BOLD}{Colors.BRIGHT_BLUE}🤖 Assistant:{Colors.RESET}")
+                    print("\n" + self._style("🤖 Assistant:", "text", bold=True))
                 else:
                     print(f"{event.content}", end="", flush=True)
                     self.streaming_active = True
@@ -174,17 +148,17 @@ class CliRenderer:
 
             case ContentEvent(content=text):
                 self._step_content_rendered |= bool(text.strip())
-                print(f"\n{Colors.BOLD}{Colors.BRIGHT_BLUE}🤖 Assistant:{Colors.RESET}")
+                print("\n" + self._style("🤖 Assistant:", "text", bold=True))
                 print(f"{text}")
 
             case ToolCallStart(tool_name=name, arguments=args, user_visible=user_visible):
                 if not user_visible:
                     return
                 print(
-                    f"\n{Colors.BRIGHT_YELLOW}🔧 Tool Call:{Colors.RESET} "
-                    f"{Colors.BOLD}{Colors.CYAN}{name}{Colors.RESET}"
+                    "\n" + self._style("🔧 Tool Call:", "warning") + " "
+                    + self._style(name, "text", bold=True)
                 )
-                print(f"{Colors.DIM}   Arguments:{Colors.RESET}")
+                print(self._style("   Arguments:", "inactive"))
                 truncated = {}
                 for key, value in args.items():
                     value_string = str(value)
@@ -192,7 +166,7 @@ class CliRenderer:
                         value_string[:200] + "..." if len(value_string) > 200 else value
                     )
                 for line in json.dumps(truncated, indent=2, ensure_ascii=False).split("\n"):
-                    print(f"   {Colors.DIM}{line}{Colors.RESET}")
+                    print("   " + self._style(line, "inactive"))
 
             case ToolCallResult(
                 success=ok,
@@ -205,45 +179,47 @@ class CliRenderer:
                     return
                 if ok:
                     display = (
-                        text[:300] + f"{Colors.DIM}...{Colors.RESET}"
+                        text[:300] + self._style("...", "inactive")
                         if len(text) > 300
                         else text
                     )
-                    print(f"{Colors.BRIGHT_GREEN}✓ Result:{Colors.RESET} {display}")
+                    print(self._style("✓ Result:", "success") + " " + display)
                     if raw_output and raw_output.get("type") == "memory_search":
                         self.render_memory_search(raw_output)
                 else:
-                    print(f"{Colors.BRIGHT_RED}✗ Error:{Colors.RESET} {Colors.RED}{err}{Colors.RESET}")
+                    print(self._style("✗ Error:", "error") + " "
+                          + self._style(str(err), "error"))
 
             case ArtifactEvent(kind=kind, filename=fname, rel_path=rel, size=sz):
                 size_label = _format_size(sz)
                 print(
-                    f"{Colors.BRIGHT_CYAN}📎 {kind}{Colors.RESET} {fname} · "
-                    f"{size_label} · {Colors.DIM}{rel}{Colors.RESET}"
+                    self._style(f"📎 {kind}", "text", bold=True) + f" {fname} · "
+                    + f"{size_label} · " + self._style(rel, "inactive")
                 )
 
             case SubAgentEvent(task_preview=preview, event=inner, sub_agent_id=_, title=sub_title):
                 raw_label = sub_title or preview
                 label = raw_label[:40] + "..." if len(raw_label) > 40 else raw_label
-                prefix = f"{Colors.DIM}  ┊ [{label}]{Colors.RESET}"
+                prefix = self._style(f"  ┊ [{label}]", "inactive")
                 match inner:
                     case StepStart(step=s, max_steps=mx):
-                        print(f"{prefix}{Colors.DIM} Step {s}/{mx}{Colors.RESET}")
+                        print(prefix + self._style(f" Step {s}/{mx}", "inactive"))
                     case ToolCallStart(tool_name=name, user_visible=True):
-                        print(f"{prefix}{Colors.DIM} 🔧 {name}{Colors.RESET}")
+                        print(prefix + self._style(f" 🔧 {name}", "inactive"))
                     case ToolCallResult(tool_name=name, success=ok, user_visible=True):
                         mark = "✓" if ok else "✗"
-                        print(f"{prefix}{Colors.DIM} {mark} {name}{Colors.RESET}")
+                        print(prefix + self._style(f" {mark} {name}", "inactive"))
                     case ArtifactEvent(filename=fname):
-                        print(f"{prefix}{Colors.DIM} 📎 {fname}{Colors.RESET}")
+                        print(prefix + self._style(f" 📎 {fname}", "inactive"))
                     case ErrorEvent(message=msg):
-                        print(f"{prefix}{Colors.DIM} ❌ {msg}{Colors.RESET}")
+                        print(prefix + self._style(f" ❌ {msg}", "inactive"))
 
             case ErrorEvent(message=msg):
-                print(f"\n{Colors.BRIGHT_RED}❌ Error:{Colors.RESET} {msg}")
+                print("\n" + self._style("❌ Error:", "error") + f" {msg}")
 
             case PermissionRequestEvent(scope=scope, requested_scope=req_scope, path=path, reason=reason):
-                print(f"\n{Colors.BRIGHT_YELLOW}🔒 Permission required: {scope} → {req_scope}{Colors.RESET}")
+                print("\n" + self._style(
+                    f"🔒 Permission required: {scope} → {req_scope}", "warning"))
                 if path:
                     print(f"   Path: {path}")
                 print(f"   Reason: {reason}")
@@ -253,27 +229,26 @@ class CliRenderer:
                     return
                 preview = text[:80] + "..." if len(text) > 80 else text
                 print(
-                    f"\n{Colors.DIM}💉 Injected:{Colors.RESET} "
-                    f"{Colors.BRIGHT_WHITE}{preview}{Colors.RESET}"
+                    "\n" + self._style("💉 Injected:", "inactive") + " "
+                    + self._style(preview, "text")
                 )
                 if status == "injected" and local_reply is not None:
                     print(local_reply)
 
             case StepEnd(step=s, elapsed_seconds=el, total_elapsed_seconds=tot):
-                print(
-                    f"\n{Colors.DIM}⏱️  Step {s} completed in {el:.2f}s "
-                    f"(total: {tot:.2f}s){Colors.RESET}"
-                )
+                print("\n" + self._style(
+                    f"⏱️  Step {s} completed in {el:.2f}s "
+                    f"(total: {tot:.2f}s)", "inactive"))
 
             case DoneEvent(stop_reason=reason, final_content=_):
                 if reason == StopReason.CANCELLED:
-                    print(f"\n{Colors.BRIGHT_YELLOW}⚠️  Task cancelled by user.{Colors.RESET}")
+                    print("\n" + self._style("⚠️  Task cancelled by user.", "warning"))
                 elif reason == StopReason.MAX_STEPS:
                     notice = (
                         "Step limit reached; see the output above for partial results."
                         if self._step_content_rendered else event.final_content
                     )
-                    print(f"\n{Colors.BRIGHT_YELLOW}⚠️  {notice}{Colors.RESET}")
+                    print("\n" + self._style(f"⚠️  {notice}", "warning"))
                 self._step_content_rendered = False
 
             case _:
@@ -288,15 +263,15 @@ class CliRenderer:
 
         query = raw_output.get("query", "")
         if matches:
-            print(f"{Colors.BRIGHT_CYAN}🧠 Matched memories:{Colors.RESET} {query}")
+            print(self._style("🧠 Matched memories:", "text", bold=True) + f" {query}")
             for item in matches:
                 if not isinstance(item, dict):
                     continue
                 text = str(item.get("text", "")).strip()
                 if text:
-                    print(f"  {Colors.DIM}{text}{Colors.RESET}")
+                    print("  " + self._style(text, "inactive"))
         else:
-            print(f"{Colors.DIM}🧠 Matched memories: none for {query}{Colors.RESET}")
+            print(self._style(f"🧠 Matched memories: none for {query}", "inactive"))
 
 
 class TerminalRenderer:
@@ -304,7 +279,8 @@ class TerminalRenderer:
 
     def __init__(self, *, verbose: bool = False, color: bool | None = None) -> None:
         self.verbose = verbose
-        self.color = (sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb") if color is None else color
+        self.theme = cli_theme.resolve_theme("auto", stream=sys.stdout, color=color)
+        self.color = self.theme.enabled
         self.streaming_active = False
         self.activity = "ready"
         self.usage: dict[str, Any] = {}
@@ -315,15 +291,15 @@ class TerminalRenderer:
         self._rendered = False
         self._thinking = False
 
-    def _style(self, value: str, color: str) -> str:
-        return f"{color}{value}{Colors.RESET}" if self.color else value
+    def _style(self, value: str, token: str, *, bold: bool = False) -> str:
+        return self.theme.ansi(value, token, bold=bold)
 
     def _markdown(self, line: str) -> None:
         if line.startswith("```"):
             if self._code is None:
                 self._code = []
                 self._language = line[3:].strip()
-                print(self._style(f"  ┌ {self._language or 'code'}", Colors.DIM))
+                print(self._style(f"  ┌ {self._language or 'code'}", "subtle"))
             else:
                 self._finish_code()
             return
@@ -331,9 +307,9 @@ class TerminalRenderer:
             self._code.append(line)
             return
         if self.color:
-            line = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: self._style(m[2], Colors.BOLD + Colors.CYAN), line)
-            line = re.sub(r"\*\*(.+?)\*\*", lambda m: self._style(m[1], Colors.BOLD), line)
-            line = re.sub(r"`([^`]+)`", lambda m: self._style(m[1], Colors.GREEN), line)
+            line = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: self._style(m[2], "text", bold=True), line)
+            line = re.sub(r"\*\*(.+?)\*\*", lambda m: self._style(m[1], "text", bold=True), line)
+            line = re.sub(r"`([^`]+)`", lambda m: self._style(m[1], "permission"), line)
         print(line)
 
     def _finish_code(self) -> None:
@@ -350,10 +326,10 @@ class TerminalRenderer:
                 lexer = get_lexer_by_name(self._language)
             except ClassNotFound:
                 lexer = TextLexer()
-            code = highlight(code, lexer, Terminal256Formatter(style="monokai")).rstrip("\n")
+            code = highlight(code, lexer, Terminal256Formatter(style=self.theme.pygments_style())).rstrip("\n")
         for line in code.splitlines():
             print("  │ " + line)
-        print(self._style("  └", Colors.DIM))
+        print(self._style("  └", "subtle"))
         self._code = None
 
     def _flush(self) -> None:
@@ -373,7 +349,7 @@ class TerminalRenderer:
 
     def toggle_details(self) -> None:
         self.verbose = not self.verbose
-        print(self._style(f"Tool details {'on' if self.verbose else 'off'}", Colors.DIM))
+        print(self._style(f"Tool details {'on' if self.verbose else 'off'}", "inactive"))
         if self.verbose and self.last_tool is not None:
             print(self.last_tool.content if self.last_tool.success else self.last_tool.error)
 
@@ -388,19 +364,19 @@ class TerminalRenderer:
             case ThinkingEvent(content=text):
                 self.activity = "thinking"
                 if self.verbose and text:
-                    print(self._style(text, Colors.DIM), end="" if event._streaming else "\n", flush=True)
+                    print(self._style(text, "inactive"), end="" if event._streaming else "\n", flush=True)
                     self._thinking = True
             case ContentEvent(content=text):
                 self.activity = "responding"
                 if event._header:
                     if self._thinking:
                         print()
-                    print(self._style("● Box Agent", Colors.BOLD + Colors.CYAN))
+                    print(self._style("● Box Agent", "text", bold=True))
                 elif event._streaming:
                     self._content(text)
                 else:
                     if not self._rendered:
-                        print(self._style("● Box Agent", Colors.BOLD + Colors.CYAN))
+                        print(self._style("● Box Agent", "text", bold=True))
                     self._content(text)
                     self._flush()
             case ToolCallStart(tool_name=name, arguments=arguments, user_visible=True):
@@ -411,7 +387,7 @@ class TerminalRenderer:
                 label = detail.replace("\n", " ")
                 if len(label) > 96:
                     label = label[:93] + "…"
-                print(self._style(f"● {name}", Colors.YELLOW) + (f"  {label}" if label else ""))
+                print(self._style(f"● {name}", "warning") + (f"  {label}" if label else ""))
                 if self.verbose:
                     print(json.dumps(arguments, indent=2, ensure_ascii=False))
             case ToolCallResult(success=ok, content=content, error=error, user_visible=True):
@@ -420,48 +396,48 @@ class TerminalRenderer:
                 lines = text.splitlines()
                 visible = lines if self.verbose else lines[:3]
                 for line in visible:
-                    print(self._style("  ⎿ " + line, Colors.DIM if ok else Colors.RED))
+                    print(self._style("  ⎿ " + line, "inactive" if ok else "error"))
                 if not self.verbose and len(lines) > 3:
-                    print(self._style(f"    … {len(lines) - 3} more lines · Ctrl+O to expand", Colors.DIM))
+                    print(self._style(f"    … {len(lines) - 3} more lines · Ctrl+O to expand", "inactive"))
             case LLMOutputEvent(usage=usage):
                 if usage:
                     self.usage = dict(usage)
             case SummarizationEvent(estimated_tokens=before, estimated_after=after, mode=mode):
                 self.activity = "compacting"
-                print(self._style(f"◌ Context compacted · {before:,} → {after:,} tokens · {mode}", Colors.YELLOW))
+                print(self._style(f"◌ Context compacted · {before:,} → {after:,} tokens · {mode}", "warning"))
             case PlanSnapshotEvent(payload=payload):
                 self.activity = "plan updated"
                 plan = payload.get("plan") or {}
                 if plan:
-                    print(self._style(f"◇ Plan: {plan.get('title', '')}", Colors.BOLD + Colors.CYAN))
+                    print(self._style(f"◇ Plan: {plan.get('title', '')}", "text", bold=True))
                     for index, step in enumerate(plan.get("steps", ()), 1):
                         print(f"  {index}. {step.get('title', '')} · {step.get('status', 'pending')}")
                     for check in plan.get("verification", ()):
                         print(f"  Verify: {check}")
                 if (payload.get("approval") or {}).get("state") == "pending":
-                    print(self._style("  Waiting for approval · /approve to execute · /deny to reject", Colors.YELLOW))
+                    print(self._style("  Waiting for approval · /approve to execute · /deny to reject", "warning"))
             case ArtifactEvent(filename=name, rel_path=path, size=size):
-                print(self._style(f"↳ {name} · {_format_size(size)} · {path}", Colors.CYAN))
+                print(self._style(f"↳ {name} · {_format_size(size)} · {path}", "text"))
             case SubAgentEvent(event=inner, title=title, task_preview=preview):
                 label = (title or preview)[:48]
                 if isinstance(inner, ToolCallStart) and inner.user_visible:
-                    print(self._style(f"  ┊ {label} · {inner.tool_name}", Colors.DIM))
+                    print(self._style(f"  ┊ {label} · {inner.tool_name}", "inactive"))
                 elif isinstance(inner, DoneEvent):
-                    print(self._style(f"  ┊ {label} · {inner.stop_reason.value}", Colors.DIM))
+                    print(self._style(f"  ┊ {label} · {inner.stop_reason.value}", "inactive"))
             case PermissionRequestEvent(reason=reason):
                 self.activity = "approval required"
-                print(self._style(f"◇ {reason}", Colors.YELLOW))
+                print(self._style(f"◇ {reason}", "warning"))
             case InjectedMessageEvent(content=text, user_visible=True):
-                print(self._style(f"↪ Steering accepted: {text[:120]}", Colors.DIM))
+                print(self._style(f"↪ Steering accepted: {text[:120]}", "inactive"))
             case ErrorEvent(message=message):
-                print(self._style(f"✗ {message}", Colors.RED))
+                print(self._style(f"✗ {message}", "error"))
             case DoneEvent(stop_reason=reason, final_content=content):
                 self.activity = "ready"
                 if not self._rendered and content:
                     self._content(content)
                     self._flush()
                 if reason in {StopReason.CANCELLED, StopReason.MAX_STEPS, StopReason.WAITING_FOR_USER}:
-                    print(self._style(f"◌ {reason.value.replace('_', ' ')}", Colors.YELLOW))
+                    print(self._style(f"◌ {reason.value.replace('_', ' ')}", "warning"))
             case _:
                 pass
 

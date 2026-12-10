@@ -1,0 +1,173 @@
+"""终端主题令牌的取值、开关与输出形式。"""
+
+from __future__ import annotations
+
+import io
+
+import pytest
+from prompt_toolkit.styles import Style
+
+from box_agent import cli_theme
+
+
+class FakeTty(io.StringIO):
+    """表现得像终端的输出流。"""
+
+    def isatty(self) -> bool:
+        return True
+
+
+DARK_SAMPLE = {
+    "claude": (215, 119, 87),
+    "text": (255, 255, 255),
+    "inactive": (153, 153, 153),
+    "subtle": (80, 80, 80),
+    "suggestion": (177, 185, 249),
+    "error": (255, 107, 128),
+}
+
+LIGHT_SAMPLE = {
+    "claude": (215, 119, 87),
+    "text": (0, 0, 0),
+    "inactive": (102, 102, 102),
+    "subtle": (175, 175, 175),
+    "suggestion": (87, 105, 247),
+    "error": (171, 43, 63),
+}
+
+
+def test_token_values_match_ui_md_4_1():
+    dark = cli_theme.resolve_theme("dark", env={}, stream=FakeTty())
+    light = cli_theme.resolve_theme("light", env={}, stream=FakeTty())
+
+    assert {name: dark.token(name) for name in DARK_SAMPLE} == DARK_SAMPLE
+    assert {name: light.token(name) for name in LIGHT_SAMPLE} == LIGHT_SAMPLE
+
+
+def test_every_token_has_a_dark_and_a_light_value():
+    assert set(cli_theme.DARK_TOKENS) == set(cli_theme.TOKEN_NAMES)
+    assert set(cli_theme.LIGHT_TOKENS) == set(cli_theme.TOKEN_NAMES)
+    for name in cli_theme.TOKEN_NAMES:
+        assert len(cli_theme.DARK_TOKENS[name]) == 3
+        assert len(cli_theme.LIGHT_TOKENS[name]) == 3
+
+
+@pytest.mark.parametrize("theme_name", ["plain"])
+def test_plain_theme_emits_no_escape(theme_name):
+    theme = cli_theme.resolve_theme(theme_name, env={}, stream=FakeTty())
+
+    assert theme.enabled is False
+    assert theme.ansi("hello", "error") == "hello"
+    assert theme.ansi("hello", "text", bold=True) == "hello"
+    assert theme.style_rules() == {}
+
+
+def test_no_color_environment_emits_no_escape():
+    theme = cli_theme.resolve_theme(
+        "dark", env={"NO_COLOR": "1"}, stream=FakeTty())
+
+    assert theme.enabled is False
+    assert theme.ansi("hello", "error") == "hello"
+    assert theme.style_rules() == {}
+
+
+def test_dumb_terminal_emits_no_escape():
+    theme = cli_theme.resolve_theme(
+        "dark", env={"TERM": "dumb"}, stream=FakeTty())
+
+    assert theme.enabled is False
+    assert theme.ansi("hello", "error") == "hello"
+
+
+def test_non_tty_stream_emits_no_escape():
+    theme = cli_theme.resolve_theme("dark", env={}, stream=io.StringIO())
+
+    assert theme.enabled is False
+    assert theme.ansi("hello", "error") == "hello"
+    assert theme.style_rules() == {}
+
+
+def test_truecolor_sequence_uses_24_bit_values():
+    theme = cli_theme.resolve_theme(
+        "dark", env={"COLORTERM": "truecolor"}, stream=FakeTty())
+
+    assert theme.ansi("x", "claude") == "\033[38;2;215;119;87mx\033[0m"
+    assert theme.ansi("x", "error", background=True) == "\033[48;2;255;107;128mx\033[0m"
+    assert theme.ansi("x", "text", bold=True) == (
+        "\033[1m\033[38;2;255;255;255mx\033[0m")
+    assert theme.ansi("x", "text", italic=True, underline=True,
+                      strikethrough=True) == (
+        "\033[3m\033[4m\033[9m\033[38;2;255;255;255mx\033[0m")
+
+
+def test_windows_terminal_session_enables_24_bit():
+    theme = cli_theme.resolve_theme(
+        "dark", env={"WT_SESSION": "abc"}, stream=FakeTty())
+
+    assert theme.ansi("x", "claude") == "\033[38;2;215;119;87mx\033[0m"
+
+
+def test_fallback_sequence_uses_nearest_256_color():
+    theme = cli_theme.resolve_theme("dark", env={}, stream=FakeTty())
+
+    assert theme.ansi("x", "claude") == "\033[38;5;174mx\033[0m"
+    assert theme.ansi("x", "error", background=True) == "\033[48;5;211mx\033[0m"
+    assert cli_theme.nearest_256((215, 119, 87)) == 174
+    assert cli_theme.nearest_256((255, 107, 128)) == 211
+
+
+@pytest.mark.parametrize("colorfgbg,expected", [
+    ("15;0", "dark"),
+    ("0;6", "dark"),
+    ("15;8", "dark"),
+    ("0;7", "light"),
+    ("0;15", "light"),
+    ("15;14", "light"),
+])
+def test_auto_theme_reads_terminal_background(colorfgbg, expected):
+    theme = cli_theme.resolve_theme(
+        "auto", env={"COLORFGBG": colorfgbg}, stream=FakeTty())
+    assert theme.name == expected
+
+
+def test_auto_theme_falls_back_to_dark_without_background_hint():
+    assert cli_theme.resolve_theme("auto", env={}, stream=FakeTty()).name == "dark"
+    assert cli_theme.resolve_theme(
+        "auto", env={"COLORFGBG": "15"}, stream=FakeTty()).name == "dark"
+    assert cli_theme.resolve_theme(
+        "auto", env={"COLORFGBG": "15;x"}, stream=FakeTty()).name == "dark"
+
+
+def test_style_contains_every_token_class():
+    theme = cli_theme.resolve_theme("dark", env={}, stream=FakeTty())
+    style = theme.style()
+
+    assert isinstance(style, Style)
+    for name in cli_theme.TOKEN_NAMES:
+        assert name.lower() in dict(style.style_rules)
+    attrs = style.get_attrs_for_style_str("class:suggestion")
+    assert attrs.color == "b1b9f9"
+    assert attrs.bgcolor == ""
+    current = style.get_attrs_for_style_str("class:completion-menu.completion.current")
+    assert current.color == "b1b9f9"
+    assert current.bgcolor == "default"
+    assert current.reverse is False
+
+
+def test_light_theme_style_uses_light_token_values():
+    theme = cli_theme.resolve_theme("light", env={}, stream=FakeTty())
+    style = theme.style()
+
+    assert style.get_attrs_for_style_str("class:text").color == "000000"
+    assert style.get_attrs_for_style_str("class:suggestion").color == "5769f7"
+
+
+def test_pygments_style_follows_theme():
+    assert cli_theme.resolve_theme("dark", env={}).pygments_style() == "monokai"
+    assert cli_theme.resolve_theme("light", env={}).pygments_style() == "default"
+
+
+def test_color_flag_overrides_environment_detection():
+    forced = cli_theme.resolve_theme("dark", env={}, stream=io.StringIO(), color=True)
+    assert forced.enabled is True
+    assert forced.ansi("x", "claude").startswith("\033[")

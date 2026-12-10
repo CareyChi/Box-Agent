@@ -13,6 +13,7 @@ from typing import Any, Mapping
 from .user_paths import box_agent_home
 
 AGENT_ALIASES = {"claudecode": "clawcode"}
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "full")
 
 
 @dataclass(frozen=True)
@@ -33,8 +34,8 @@ class CLISettings:
         if not isinstance(self.agent, str) or not self.agent.strip():
             raise ValueError("agent must be a nonempty name")
         object.__setattr__(self, "agent", AGENT_ALIASES.get(self.agent, self.agent))
-        if self.permission_mode not in ("default", "full", "plan"):
-            raise ValueError("permission_mode must be default, full or plan")
+        if self.permission_mode not in PERMISSION_MODES:
+            raise ValueError("permission_mode must be default, acceptEdits, plan or full")
         if type(self.auto_compact) is not bool or type(self.verbose) is not bool:
             raise ValueError("auto_compact and verbose must be booleans")
         if self.compact_threshold is not None and (
@@ -97,6 +98,19 @@ def _read(path: Path) -> dict[str, Any]:
     if "agent" in value:
         value["agent"] = validated.agent
     return value
+
+
+def cyclable_permission_modes(session: Any, *, home: Path | None = None) -> list[str]:
+    if getattr(session, "_terminal_started_with_full_permissions", False):
+        return list(PERMISSION_MODES)
+    user = _read(settings_path(session.agent.workspace_dir, home=home))
+    return list(PERMISSION_MODES if user.get("permission_mode") == "full" else PERMISSION_MODES[:-1])
+
+
+async def switch_permission_mode(session: Any, mode: str) -> dict[str, Any]:
+    from .agent_profiles import set_permission_mode
+
+    return await set_permission_mode(session, mode, interactive_terminal=True)
 
 
 def load_settings(

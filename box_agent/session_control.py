@@ -420,3 +420,26 @@ class SessionService:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text("\n".join(lines), encoding="utf-8")
         return destination
+
+
+async def append_shell_message(session: Any, content: str) -> None:
+    """把 shell 结果作为普通用户消息写入会话历史。"""
+    from .schema import Message
+
+    agent = session.agent
+    message = Message(role="user", content=content)
+
+    def append() -> None:
+        agent._restore_session_surface_after_replay_failure()
+        original_messages = list(agent.messages)
+        agent.messages.append(message)
+        if agent.session_log is not None:
+            try:
+                agent._persist_unlogged_messages(turn=agent._next_session_turn(), step=None)
+                agent.session_log.flush()
+            except BaseException:
+                agent.messages[:] = original_messages
+                agent._session_surface_replay_failed = True
+                raise
+
+    await run_session_write(agent.session_log, append)
