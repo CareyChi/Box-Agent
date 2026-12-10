@@ -223,8 +223,14 @@ class TerminalInput:
 
         return bindings
 
-    async def read(self, *, busy: bool = False) -> str:
+    def set_busy(self, busy: bool) -> None:
+        """Change turn state without restarting the active input prompt."""
         self._busy = busy
+        self.session.app.invalidate()
+
+    async def read(self, *, busy: bool | None = False) -> str:
+        if busy is not None:
+            self.set_busy(busy)
         while True:
             await self._ready.wait()
             draft, self._draft = self._draft, ""

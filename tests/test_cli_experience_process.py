@@ -270,6 +270,7 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
         child.expect(r"╰─ (cli-[0-9a-f]+)")
         original_id = child.match.group(1)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         child.send("original-workspace-only-marker\r")
         child.expect("Hello from fixture")
         time.sleep(0.3)
@@ -279,6 +280,7 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
         new_id = child.match.group(1)
         assert new_id != original_id
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         released = SessionLog.open(terminal_process["home"] / "sessions", session_id=original_id,
                                    cwd=terminal_process["workspace"])
         released.close()
@@ -297,6 +299,7 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
         child.expect("original · fixture-model")
         child.expect("╰─ " + original_id)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         child.send("restore-old-session-marker\r")
         child.expect("Hello from fixture")
         restored = json.dumps(terminal_process["requests"][-1]["messages"])
@@ -328,6 +331,7 @@ def test_real_pty_draft_workflows_execute_file_tool(terminal_process, command):
                          encoding="utf-8", timeout=25, dimensions=(36, 120))
     try:
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         child.send(command + " describe the parser change\r")
         child.expect("Hello from fixture")
         assert draft.read_text() == "# Draft title\n\nVerified fixture evidence.\n"
@@ -401,20 +405,24 @@ def descriptors():
         child.expect(r"╰─ (cli-[0-9a-f]+)")
         session_id = child.match.group(1)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         assert marker.read_text().splitlines() == ["opened"]
         child.send("/tools\r")
         child.expect('"name": "fixture_echo"')
         child.send("/plugins disable example.echo\r")
         child.expect("╰─ " + session_id)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         assert marker.read_text().splitlines() == ["opened", "closed"]
         child.send("/plugins enable example.echo\r")
         child.expect("╰─ " + session_id)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         assert marker.read_text().splitlines() == ["opened", "closed", "opened"]
         child.send("/plugins uninstall example.echo\r")
         child.expect("╰─ " + session_id)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         assert marker.read_text().splitlines() == ["opened", "closed", "opened", "closed"]
         child.send("/exit\r")
         child.expect(pexpect.EOF)
@@ -428,6 +436,7 @@ def descriptors():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY exercises installed Skill selection and session reopening")
 def test_real_project_skill_install_select_uninstall_and_resume(terminal_process):
+    import io
     import pexpect
 
     workspace = terminal_process["workspace"]
@@ -451,16 +460,20 @@ def test_real_project_skill_install_select_uninstall_and_resume(terminal_process
     child = pexpect.spawn(terminal_process["base"][0], terminal_process["base"][1:] + ["--agent", "original"],
                          cwd=terminal_process["cwd"], env=terminal_process["env"],
                          encoding="utf-8", timeout=25, dimensions=(36, 120))
+    transcript = io.StringIO()
+    child.logfile_read = transcript
     try:
         child.expect(r"╰─ (cli-[0-9a-f]+)")
         session_id = child.match.group(1)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         child.send("/skills use fixture-guide follow installed guidance\r")
         child.expect("Hello from fixture")
         assert "FOLLOW_FIXTURE_SKILL_INSTRUCTIONS" in json.dumps(terminal_process["requests"][-1]["messages"])
         child.send("/skills uninstall fixture-guide --scope project\r")
         child.expect("╰─ " + session_id)
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         assert not installation.exists()
         assert (source / "SKILL.md").is_file()
         child.send("continue-after-skill-removal\r")
@@ -472,6 +485,9 @@ def test_real_project_skill_install_select_uninstall_and_resume(terminal_process
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
+    except Exception:
+        print("PTY transcript:\n" + re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", transcript.getvalue())[-18000:])
+        raise
     finally:
         if child.isalive():
             child.close(force=True)
@@ -499,6 +515,7 @@ def test_real_pty_picker_stream_queue_and_escape(terminal_process):
 
     try:
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         submit("/model")
         child.expect("Model")
         child.send("\x1b")
@@ -546,6 +563,7 @@ def test_real_pty_permission_picker_retains_busy_draft(terminal_process, tmp_pat
     child.logfile_read = transcript
     try:
         child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
         child.send("read requested outside file\r")
         child.expect("Preparing tool request")
         child.send("unfinished draft")

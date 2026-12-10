@@ -3261,10 +3261,17 @@ async def _run_interactive_terminal(
     if agent._proposal_negotiator is not None:
         agent.set_memory_proposal_negotiator(PausingNegotiator(terminal, agent._proposal_negotiator))
 
+    idle_input_task = None
     with patch_stdout(raw=True):
         while True:
             try:
-                user_text = controller.queued.pop(0) if controller.queued else await terminal.read()
+                if controller.queued:
+                    user_text = controller.queued.pop(0)
+                elif idle_input_task is not None:
+                    pending, idle_input_task = idle_input_task, None
+                    user_text = await pending
+                else:
+                    user_text = await terminal.read()
                 user_text = user_text.strip()
                 if not user_text:
                     continue
@@ -3367,7 +3374,8 @@ async def _run_interactive_terminal(
                                 current_turn_text=user_text,
                             ))
                             session.force_plan_start = False
-                            input_task = asyncio.create_task(terminal.read(busy=True))
+                            terminal.set_busy(True)
+                            input_task = asyncio.create_task(terminal.read(busy=None))
                             while True:
                                 done, _ = await asyncio.wait({agent_task, input_task}, return_when=asyncio.FIRST_COMPLETED)
                                 if input_task in done:
@@ -3382,27 +3390,35 @@ async def _run_interactive_terminal(
                                         await controller.during_run(next_input)
                                     except (ValueError, RuntimeError) as exc:
                                         print(f"Error: {exc}")
-                                    input_task = asyncio.create_task(terminal.read(busy=True))
+                                    input_task = None
+                                    if agent_task not in done:
+                                        input_task = asyncio.create_task(terminal.read(busy=None))
                                 if agent_task in done:
                                     break
                             traced_turn.content = await agent_task
                             traced_turn.stop_reason = agent.last_stop_reason
                 finally:
-                    await terminal.stop_reading()
-                    if input_task is not None:
-                        if input_task.done() and not input_task.cancelled():
-                            try:
-                                submitted = input_task.result()
-                            except (EOFError, KeyboardInterrupt):
-                                controller.queued.append("/exit")
-                            else:
+                    if (agent_task is not None and agent_task.done()
+                            and input_task is not None and not input_task.done()
+                            and not controller.queued and sys.exc_info()[0] is None):
+                        terminal.set_busy(False)
+                        idle_input_task = input_task
+                    else:
+                        await terminal.stop_reading()
+                        if input_task is not None:
+                            if input_task.done() and not input_task.cancelled():
                                 try:
-                                    await controller.during_run(submitted)
-                                except (ValueError, RuntimeError) as exc:
-                                    print(f"Error: {exc}")
-                        else:
-                            input_task.cancel()
-                            await asyncio.gather(input_task, return_exceptions=True)
+                                    submitted = input_task.result()
+                                except (EOFError, KeyboardInterrupt):
+                                    controller.queued.append("/exit")
+                                else:
+                                    try:
+                                        await controller.during_run(submitted)
+                                    except (ValueError, RuntimeError) as exc:
+                                        print(f"Error: {exc}")
+                            else:
+                                input_task.cancel()
+                                await asyncio.gather(input_task, return_exceptions=True)
                     if agent_task is not None and not agent_task.done():
                         if session.run_handle.is_active:
                             await session.run_handle.cancel()

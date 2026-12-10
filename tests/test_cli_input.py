@@ -71,6 +71,29 @@ def test_multiline_and_interrupt_use_one_prompt(tmp_path):
         asyncio.run(exercise(pipe))
 
 
+def test_turn_completion_keeps_prompt_and_accepts_draft_edits(tmp_path):
+    async def exercise(pipe):
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                                 commands={}, input=pipe, output=DummyOutput())
+        terminal.set_busy(True)
+        pending = asyncio.create_task(terminal.read(busy=None))
+
+        async def wait_for_draft():
+            while terminal.session.default_buffer.text != "unfinished draft":
+                await asyncio.sleep(0.01)
+
+        pipe.send_text("unfinished draft")
+        await asyncio.wait_for(wait_for_draft(), 2)
+        prompt = terminal._prompt_task
+        terminal.set_busy(False)
+        assert terminal._prompt_task is prompt
+        pipe.send_text("\x15/exit\r")
+        assert await asyncio.wait_for(pending, 2) == "/exit"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 def test_permission_pause_releases_stdin_and_retains_draft(tmp_path):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
