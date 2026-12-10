@@ -4,14 +4,14 @@
 
 | Work | Development | Formal review |
 | --- | --- | --- |
-| Baselines, architecture and file ownership | Complete | Four complete rounds; current verdict REQUEST_CHANGES with three P2 findings and one P3 documentation finding |
-| Terminal UI, commands and noninteractive output | Same-session queue/draft/attachment handoff integrated with direct regressions | T4-01 repair passed source acceptance; fifth independent review pending |
-| Agent profiles, settings and permissions | Initial eager MCP snapshots now enter the existing profile sync path | R4-01 repair passed actual CLI/stdio and source acceptance; fifth independent review pending |
-| Context controls and durable session operations | D4-01 current host-restore documentation corrected; native behavior unchanged | R1/R3 and RR1/RR2 original triggers closed; documentation repair awaits the next complete review |
+| Baselines, architecture and file ownership | Complete | Five complete rounds; current verdict REQUEST_CHANGES with two new P2 terminal findings |
+| Terminal UI, commands and noninteractive output | Same-session queue/draft/attachment handoff integrated | T4-01 independently closed; T5-01 initial --attach and T5-02 active steering control remain open |
+| Agent profiles, settings and permissions | Initial eager MCP snapshots enter the existing profile sync path | R4-01 independently closed by ten current CLI/stdio/native cases and wire/log audit |
+| Context controls and durable session operations | D4-01 host-restore documentation corrected; native behavior unchanged | R1/R3 and RR1/RR2 original triggers remain closed; D4-01 independently closed |
 | Office authentication, models and effort | Read-only shared Office view and native credential selections integrated | C02/C03/C2-01 independently closed, including legal catalog and native/shared credential routes |
-| MCP and computer-use integration | Initial eager sync and its no-task no-op share the existing native/profile contract | C01/C04 and R2 original triggers previously closed; new R4-01 fix has actual eager/deferred/restricted evidence |
-| Scoped Skills and plugin package lifecycle | Ordinary native cleanup errors finish close bookkeeping and preserve committed receipts | C4-01 repair passed source/native/PTY acceptance; fifth independent review pending |
-| Integrated acceptance and package verification | Fourth repair passed 162 Python 3.10 integrated checks, new build/install and 16 probes | Published 42286536 passed native/ACP/Linux/macOS but Windows doctor timed out; overall gate failed |
+| MCP and computer-use integration | Initial eager sync and its no-task no-op share the native/profile contract | C01/C04 and R2 remain closed; R4-01 closed with eager/deferred/restricted controls |
+| Scoped Skills and plugin package lifecycle | Ordinary native cleanup errors finish close bookkeeping and preserve committed receipts | C4-01 independently closed by original unconditional disposer PTY, native writer and error controls |
+| Integrated acceptance and package verification | Fourth repair product still matches the independent c7c323f package | Exact ba34dd6 gate passed all five jobs; same-product installation proof reused, two new findings block approval |
 | First implementation push | Published as `fbfaf46272a5631c31f3b7951eceec862bd8e720` | Complete |
 | First review report push | Published as `b459d4de64233df857a926fbb50535922d2cbf0f` | 16 confirmed issues; batch repairs started only after publication |
 | First repair push and subsequent review | Published as `3f121958a6feef09597637920cdc01a54f894700` | Second complete review finished after its exact-head gate succeeded |
@@ -21,8 +21,9 @@
 | Third repair batch | Source and CI frozen at `6dc95e1`; published at `6b4582c`, followed by same-tree `dd1ea05` and receipt `5d260c9` | Complete fourth review followed the receipt Head's successful exact-Head gate |
 | Report CI recovery | Fixed official rg helper delivered; isolated install, 108 search checks and 12 preflight contract checks passed | CI3-01 closed on 5d260c9: Linux 3.10/3.12 and native jobs installed verified rg and completed their tests |
 | Fourth complete review | All 69 original-base changed paths covered by three finished read-only partitions | Three P2 findings and one P3 finding published at `eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e` before repairs |
-| Fourth repair batch | Published at `42286536056b97351cbfeb923476ec9e3fdc06c1`; product tree still matches the independent package | First accurate-Head CI completed with one Windows test failure; fifth review has not started |
-| CI4-01 acceptance correction | One-test env fix integrated at `3924778`; same two cases pass on Python 3.12/3.10 with real npx | Product/build-input equality confirmed; existing install proof reused; new Head full gate required |
+| Fourth repair batch | Published at `42286536056b97351cbfeb923476ec9e3fdc06c1`; product tree still matches the independent package | First Windows failure remains recorded; all four original fourth-round findings closed in the fifth review |
+| CI4-01 acceptance correction | Published at `ba34dd6d535024a968d824299d929485325fd622`; product and build inputs unchanged | Its exact-Head native/ACP and four platform jobs passed; old Windows internal timeout cause still unknown |
+| Fifth complete review | All 74 original-base paths covered by three finished read-only partitions | Two P2 findings, REQUEST_CHANGES; complete report prepared before any fifth-round repair |
 | Final main promotion | Pending | Not started |
 
 ## Baseline verification
@@ -84,6 +85,8 @@ The complete fourth report was published as [`eebe6fb6afc62ca3cacc69ccbeb068a0ab
 That report Head's own [run 48521703400](https://github.com/CareyChi/Box-Agent/actions/runs/48521703400) subsequently completed all five jobs successfully: native passed 15,963 with 486 skips in 810.13 seconds, followed by 243 ACP passes in 11.99 seconds. Its four terminal jobs also succeeded. This is the fourth report checkpoint with the preceding product tree, not the `c7c323f` repair source's future gate.
 
 The fourth repair batch was published as [`42286536056b97351cbfeb923476ec9e3fdc06c1`](https://github.com/CareyChi/Box-Agent/commit/42286536056b97351cbfeb923476ec9e3fdc06c1), with parent `eebe6fb6afc62ca3cacc69ccbeb068a0ab35477e`, corresponding local commit `1a9ae2eeada05530e03599c234d4b785e07d93ae` and full tree `326822dc2e397da73d65868fae7554526f2bef8c`. The product tree is `538286ae5dd7750863265a8ee699372f387cad86`, equal to the frozen build/install source. Its own [run 48525246970](https://github.com/CareyChi/Box-Agent/actions/runs/48525246970) completed with an overall failure: native/ACP, Linux and macOS succeeded; one Windows configuration-isolation test timed out in doctor. This failed gate prevented the fifth complete review from starting.
+
+The CI4-01 correction was subsequently published at [`ba34dd6d535024a968d824299d929485325fd622`](https://github.com/CareyChi/Box-Agent/commit/ba34dd6d535024a968d824299d929485325fd622), full tree `c750eb0b0ed15d887540c6668e161474c0c9cee3`, unchanged product tree `538286ae5dd7750863265a8ee699372f387cad86`. Its own [run 48529265667](https://github.com/CareyChi/Box-Agent/actions/runs/48529265667) completed all five jobs successfully before the fifth review began. The fifth complete report is now prepared for publication; no fifth-round repair or final main promotion has occurred.
 
 ## Final development acceptance
 
@@ -187,4 +190,16 @@ Complete targeted read-only diagnosis reproduced the same timeout on Linux using
 
 Author commit `b47faa9cd9ccbc7438e097357d1fac6af56a2d1e` was integrated as `3924778bef40101b58fb9e4438ad338587330f1d`, full tree `c43296fcaa20101a8961cbe0033ce03d9c3cc2df`. The only test change copies its subprocess environment and sets `NPM_CONFIG_OFFLINE=true`; production doctor, both timeouts, the shared fixture, workflow and global npm configuration remain unchanged. The same two pytest cases passed on Python 3.12.16 in 17.08 seconds and Python 3.10.22 in 17.39 seconds. These are two unique cases, not four. Actual modified-test probes with delayed registry also passed in 7.539/8.446 seconds, with zero registry GETs, one correct local model request each and no offline key added to the original fixture env.
 
-Root verified the unchanged product tree `538286ae5dd7750863265a8ee699372f387cad86` and build inputs against the `c7c323f` package source. The existing 1,342-file/16-process installation evidence is reused; no new build, installation or 162-case run is claimed. This is a CI acceptance correction, not a fifth-round finding or review. Its new Head must pass the complete gate before the fifth review starts; the old Windows failure and its uncertain internal cause remain recorded.
+Root verified the unchanged product tree `538286ae5dd7750863265a8ee699372f387cad86` and build inputs against the `c7c323f` package source. The existing 1,342-file/16-process installation evidence is reused; the local correction did not rebuild, reinstall or repeat the 162-case run. This is a CI acceptance correction, not a fifth-round finding. The subsequently published ba34dd6 Head passed its own complete gate, including Windows, before the fifth review started. The old Windows failure and its uncertain internal cause remain recorded.
+
+## Fifth complete review
+
+[fifth-review.md](../review/fifth-review.md) covers the original `da029d4` base through exact published Head `ba34dd6d535024a968d824299d929485325fd622`: **74 unique paths**, with 19 runtime, 17 terminal and 38 compatibility/delivery paths. All three final reports, findings and evidence manifests were complete before this aggregate was finalized. Runtime and compatibility each approve their partition with no new finding; terminal confirms **two P2 findings**, so the complete verdict is **REQUEST_CHANGES**.
+
+T5-01 is the initial interactive `--attach` list never reaching the pending controller: the first actual request/native adoption omits the selected file, while slash-attach and headless controls work. T5-02 is an OSError from a missing steering reference during an active turn: the UI returns to idle while the native run still executes, `/stop` reports no active run, and the next ordinary input is rejected and lost. Releasing the provider gate lets the original tool complete; it was not cancelled. Defect-probe exit 0 means the failure assertions reproduced, not that the product passed.
+
+R4-01, T4-01, C4-01 and D4-01 are independently closed for their original triggers. Fresh evidence is recorded separately: runtime **10 passed in 44.82 seconds** plus a read-only audit of the same HTTP/stdio/native records; terminal **9 passed in 14.82 seconds** and the original three Hook queue/one attachment probes; compatibility original disposer **2 passed in 21.23 seconds**, error controls **5 passed in 2.14 seconds**, plus a native close/writer probe. Exploratory terminal scripts with wrong waiting premises remain recorded as failures. Historical focused runs and the existing 16 installed probes were not relabeled as fresh runs.
+
+The exact reviewed Head's full CI passed **15,999 native tests with 486 skips in 900.23 seconds**, followed by **243 ACP tests in 12.19 seconds**, and built both distributions. Linux 3.10/3.12 each passed **1,057** tests in **316.88/308.11 seconds**; Windows passed **1,012 with 45 skips in 273.51 seconds**; macOS passed **1,054 with three skips in 378.71 seconds**. The compatibility reviewer verified all five original logs and current product/build-input equality, all 1,342 package manifest entries and existing archive hashes; no new local build/install or 16-probe execution was claimed.
+
+The complete report must be published before either new finding is repaired. Its future publication SHA/CI, fifth repair results and final main promotion remain unclaimed. Real Office accounts, paid providers, production MCP, physical desktop control, native executable packaging and user-host restart/live tasks remain outside the completed evidence.

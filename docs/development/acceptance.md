@@ -536,3 +536,49 @@ D4-01 当前说明已更正：`allow_partial_restore=False` 为严格恢复，`T
 主会话确认从 `c7c323f` 到 `3924778` 的 `box_agent`、pyproject、uv.lock、README 和 MANIFEST 无变化，产品 tree 仍为 `538286ae5dd7750863265a8ee699372f387cad86`。因此复用上述 `package-repair-final-czor2pxr` 的 1,342 文件字节一致、78 个依赖、16 个安装进程及原生任务回执；既有 wheel/sdist hash 和源快照保持原记录。
 
 本次未新构建、未安装、未重跑 16 个安装进程或此前 162 项整合，也不把旧 sdist 说成包含新测试/文档快照。原生身份/API/会话保持与同产品构建证据一致；真实账号、付费 API、物理桌面和用户宿主重启边界不变。本地补正未实测 Windows 新运行，准确新 Head 的完整 native/ACP 和平台矩阵尚待发布后执行，成功后才开始第五轮。
+
+## CI4-01 最终门禁与第五轮完整审查
+
+上述本地补正随后发布为 [`ba34dd6d535024a968d824299d929485325fd622`](https://github.com/CareyChi/Box-Agent/commit/ba34dd6d535024a968d824299d929485325fd622)，完整 tree 为 `c750eb0b0ed15d887540c6668e161474c0c9cee3`，产品 tree 仍为 `538286ae5dd7750863265a8ee699372f387cad86`。[运行 48529265667](https://github.com/CareyChi/Box-Agent/actions/runs/48529265667) attempt 1 于 `2026-12-10T11:07:01Z` 完成，五个 job 全部 **success**；主会话于 `11:08:05Z` 独立核验后才启动第五轮完整只读审查。
+
+| 准确 Reviewed Head 的 job | 实际结果 |
+| --- | --- |
+| `teamwork/local-ci`，`149092094754` | **15,999 native passed / 486 skipped / 0 failed，900.23 秒**；**243 ACP passed / 0 failed，12.19 秒**；锁定安装、编译、测试和 wheel/sdist 构建均成功 |
+| Linux Python 3.10，`149092095198` | **1,057 passed / 0 failed / 0 skipped，316.88 秒** |
+| Linux Python 3.12，`149092095350` | **1,057 passed / 0 failed / 0 skipped，308.11 秒**；分发包构建成功 |
+| Windows Python 3.12，`149092095339` | **1,012 passed / 0 failed / 45 skipped，273.51 秒** |
+| macOS Python 3.12，`149092095370` | **1,054 passed / 0 failed / 3 skipped，378.71 秒** |
+
+兼容 reviewer 另读五份原始日志并确认准确 checkout、结果、rg、跳过与构建；runtime reviewer 另核对 native 四阶段。Windows 45 skip 为 42 个 POSIX PTY 和 3 个 shebang fixture；macOS 三个原生拒绝 fixture 的前提不成立，native 486 个条件 skip 保留。原 `42286536` / `48525246970` 的 failure 未覆盖，旧 Windows 内部超时阶段仍未知；新成功只证明本次门禁通过。CI4-01 验收补正关闭。
+
+### 第五轮结论与发现
+
+[fifth-review.md](../review/fifth-review.md) 完整审查原 `da029d4` base→本 Head 的 **74 个唯一路径**：runtime 19、terminal 17、compatibility 38，分区并集与 Git diff 一致。三份正式 report/findings/evidence-manifest 均完成并获主会话核验后才汇总。runtime、compatibility 无新 finding；terminal 确认两项 P2，整体 **REQUEST_CHANGES**，没有新增 P0/P1/P3。
+
+| 新项 | 实际缺陷与对照 |
+| --- | --- |
+| T5-01 | 交互启动 `--attach` 未进入待发状态，首个 HTTP 和 native adopted files 缺引用；同进程 `/attach` 及独立无头 `-p --attach` 实际采用成功 |
+| T5-02 | 活动 steering 缺失文件的 OSError 穿透并在 finally 重放，UI 回 idle 而 native run 仍活动；`/stop` 错报、下一输入被拒绝丢失，释放事件闸后旧工具仍完成 |
+
+两项原始 HTTP、PTY、输入采用/原生日志均已核对。T5-02 最终 probe exit 0 是缺陷断言成立，不是产品通过；其早期两份探索脚本因等待前提错误 exit 1，原日志与失败状态保留。T5-01 的首场景已完整执行，但包含它的组合脚本整体 exit 1，未误记成功。
+
+### 原触发关闭与本轮新执行
+
+R4-01 初始 eager MCP 在真实生产 CLI、Agent 切换及随后回合保持工具；D4-01 文档与原生 Python/ACP 恢复属性一致。T4-01 的三种 Hook 队列与 pending 附件原触发关闭；C4-01 的原无条件普通 disposer OSError 后 registry 已提交、真实关闭状态、writer 由 host 释放及同 ID 后续任务均成立。前几轮原触发继续关闭；新 T5 与旧关闭边界分开，完整逐项表见正式报告。
+
+| 本轮 reviewer 新执行 | 实际结果 |
+| --- | --- |
+| 生产 CLI 初始 MCP | **10 passed，44.82 秒**；6 交互、2 无头、2 无 profile；同批 wire/native/stdio 审计不另计用例 |
+| 输入/待发/retry/跨目标 pytest | **9 passed，14.82 秒**；另有三种 Hook 队列和一附件原触发过程 probes |
+| 原 disposer update/uninstall PTY | **2 passed，21.23 秒**；同进程后续任务及退出后另进程 resume |
+| 普通/非普通关闭控制 | **5 passed / 35 deselected，2.14 秒**；另一个真实 native 状态/writer probe exit 0 |
+
+这些组与远端 CI、作者测试和旧 focused 结果分别记录，不合计为唯一全库数量。未变运行时、auth/model/MCP 等路径完整重读，并核对源/环境/历史实证来源；以前的 196/83/293/120 等结果未标为本轮新运行。终端过程 probe 使用原 fixture.__wrapped__，未执行其他 pytest autouse；九项 pytest 正常使用完整 fixture 链。
+
+### 安装来源与未完成边界
+
+本 Head 与上述 `c7c323f` / `package-repair-final-czor2pxr` 产品及四个构建输入 blob 一致。兼容 reviewer 本轮重新核对全部 **1,342 文件、1,009 Skills、466 Python 文件、208,816,689 字节**的路径/长度/SHA-256，并重算现有 wheel/sdist hash；与前文记录一致。既有 78 依赖、16 installed CLI 进程、两次本地 native HTTP/SSE 和管理零请求回执按相同产品复用。未本地重建、重装或重跑 16 进程；当前准确 Head CI 的新构建单列，不把旧 sdist 写成包含最新测试/文档。
+
+五固定身份/提示、原 `box_agent/llm` tree、版本 1.0.7、五入口和 native 请求契约保持；140 lock name/version 多重集合不变。没有真实 Office 登录/远端刷新、付费 provider、生产 MCP/marketplace、物理 CUA、native executable runtime 或用户宿主安装/重启/真实任务证据，Linux PTY 不代表用户 Windows/macOS 终端已实测。
+
+当前是完整第五轮报告准备提交发布，尚未进行两项修复或 main 晋升；必须先发布全部报告，再统一修复并验证准确新 Head，不能把当前门禁成功写成两项 P2 已修复或最终交付批准。
