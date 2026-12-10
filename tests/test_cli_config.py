@@ -57,6 +57,51 @@ def test_cmd_config_get_reads_expanded_config_defaults(
     assert capsys.readouterr().out.strip() == "63999"
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_config_and_doctor_share_selected_file_without_touching_other_bindings(tmp_path, monkeypatch, capsys, explicit):
+    default = tmp_path / "config.yaml"
+    terminal = tmp_path / "terminal-config.yaml"
+    selected = tmp_path / "custom.yaml" if explicit else terminal
+    for path, model in [(default, "default-model"), (terminal, "terminal-model")]:
+        _write_config(path)
+        value = yaml.safe_load(path.read_text())
+        value["model"] = model
+        path.write_text(yaml.safe_dump(value))
+    if explicit:
+        _write_config(selected)
+    monkeypatch.setattr(cli.Config, "find_config_file", lambda _: default)
+    untouched = {path: path.read_bytes() for path in (default, terminal) if path != selected}
+    supplied = selected if explicit else None
+    expected_model = "gpt-4o" if explicit else "terminal-model"
+    assert cli.cmd_config(get_key="model", json_output=True, config_file=supplied) == 0
+    assert json.loads(capsys.readouterr().out)["value"] == expected_model
+    assert cli.cmd_config(set_pair=("model", "changed-selection"), json_output=True, config_file=supplied) == 0
+    assert Path(json.loads(capsys.readouterr().out)["config_file"]) == selected
+    check, config = cli._doctor_config_status(supplied)
+    assert Path(check["config_file"]) == selected and config.llm.model == "changed-selection"
+    for path, content in untouched.items():
+        assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("command", ["setup", "config", "doctor"])
+def test_main_early_dispatch_passes_the_explicit_configuration(tmp_path, monkeypatch, command):
+    selected = tmp_path / "custom.yaml"
+    _write_config(selected)
+    monkeypatch.setattr("sys.argv", ["box-agent", "--config", str(selected), command])
+    calls = []
+    if command == "setup":
+        monkeypatch.setattr(cli, "run_setup_wizard", lambda path: calls.append(path) or True)
+    elif command == "config":
+        monkeypatch.setattr(cli, "cmd_config", lambda **kwargs: calls.append(kwargs["config_file"]) or 0)
+    else:
+        async def doctor(**kwargs):
+            calls.append(kwargs["config_file"])
+            return 0
+        monkeypatch.setattr(cli, "cmd_doctor", doctor)
+    assert cli.main() == 0
+    assert calls == [selected]
+
+
 def test_cmd_config_set_bootstraps_and_updates_raw_yaml(
     tmp_path: Path,
     monkeypatch,

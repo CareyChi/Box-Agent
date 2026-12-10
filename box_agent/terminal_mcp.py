@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import shutil
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -14,12 +17,13 @@ from urllib.parse import urlsplit, urlunsplit
 import yaml
 
 from .agent_session import AgentSession
+from .agent_profiles import sync_profile_mcp_tools, sync_profile_native_tools
 from .config import Config
+from .session_log import SessionLogInUseError, _acquire_writer_lock, _release_writer_lock
 from .terminal_auth import _write_private, _yaml
 from .tools import mcp_loader as loader
 from .tools.mcp_config_tool import _ALLOWED_SERVER_FIELDS
 from .tools.mcp_sources import configured_mcp_sources, resolve_mcp_sources
-from .tools.setup import sync_mcp_tools
 from .user_paths import state_path
 
 
@@ -50,6 +54,32 @@ def _read(path: Path) -> dict[str, Any]:
         raise ValueError("MCP configuration must contain an mcpServers object")
     data.setdefault("mcpServers", {})
     return data
+
+
+def _config_transaction(
+    path: Path, mutate: Callable[[dict[str, Any]], Any], *, yaml_format: bool = False,
+) -> Any:
+    """Serialize fresh read/mutate/write across terminals without holding a network lock."""
+    path = path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            lock = _acquire_writer_lock(path.with_name(path.name + ".lock"))
+            break
+        except SessionLogInUseError:
+            if time.monotonic() >= deadline:
+                raise ValueError("Another terminal is still updating this configuration; retry the command")
+            time.sleep(.01)
+    try:
+        data = _yaml(path) if yaml_format else _read(path)
+        result = mutate(data)
+        contents = (yaml.safe_dump(data, allow_unicode=True, sort_keys=False) if yaml_format
+                    else json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        _write_private(path, contents)
+        return result
+    finally:
+        _release_writer_lock(lock)
 
 
 def _redact_error(error: Any, definitions: dict[str, Any]) -> str | None:
@@ -96,8 +126,21 @@ def _idle(session: AgentSession | None) -> None:
 
 
 def _sync(config: Config, session: AgentSession | None) -> None:
-    if session is not None and not config.tools.mcp.deferred_loading_enabled:
-        sync_mcp_tools(session.agent.tools, loader.get_all_mcp_tools(), session.mcp_fallback_tools)
+    if session is None:
+        return
+    if not config.tools.mcp.deferred_loading_enabled:
+        sync_profile_mcp_tools(session, loader.get_all_mcp_tools())
+    if session.plugin_session is not None:
+        from .plugins.cua.tools import NativeCuaTool
+
+        service = loader._cua_service
+        host = _cua_host_runtime()
+        enabled = (config.tools.enable_mcp and service is not None and service.config.enabled
+                   and not service.mcp_disabled and not service.uses_driver_tools
+                   and (host is None or host.enabled))
+        native_tools = [tool for tool in session.plugin_session.resources.tools
+                        if isinstance(tool, NativeCuaTool)] if enabled else []
+        sync_profile_native_tools(session, native_tools, managed_type=NativeCuaTool)
 
 
 async def _ensure_loaded(config: Config, session: AgentSession | None) -> None:
@@ -108,7 +151,7 @@ async def _ensure_loaded(config: Config, session: AgentSession | None) -> None:
     if loader.get_mcp_config_path() is None:
         path = _primary_path(config)
         if not path.exists():
-            _write_private(path, '{"mcpServers": {}}\n')
+            await asyncio.to_thread(_config_transaction, path, lambda data: None)
         await loader.load_mcp_tools_async(str(path), auth_file=config.llm.auth_file)
 
 
@@ -154,26 +197,30 @@ async def manage_mcp(
         raise ValueError("MCP server name must not be empty or contain whitespace")
     _idle(session)
     async with _management_lock:
-        resolved = resolve_mcp_sources(_sources(config))
-        definition = resolved.servers.get(name)
-        if action != "reconnect" and definition is not None and definition.owner != "user":
-            raise ValueError("This MCP server is managed by its host; change its host settings")
         path = _user_path(config)
-        data = _read(path)
-        servers = data["mcpServers"]
-        if action == "add":
-            if name in servers:
-                raise ValueError("An MCP server with this name already exists")
-            servers[name] = _server_config(server_config)
-        elif action != "reconnect":
-            if name not in servers:
-                raise ValueError("This user MCP server is not configured")
-            if action == "remove":
-                del servers[name]
-            else:
-                servers[name]["disabled"] = action == "disable"
-        if action != "reconnect":
-            _write_private(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        if action == "reconnect":
+            resolved = resolve_mcp_sources(_sources(config))
+        else:
+            def mutate(data):
+                resolved = resolve_mcp_sources(_sources(config))
+                definition = resolved.servers.get(name)
+                if definition is not None and definition.owner != "user":
+                    raise ValueError("This MCP server is managed by its host; change its host settings")
+                servers = data["mcpServers"]
+                if action == "add":
+                    if name in servers:
+                        raise ValueError("An MCP server with this name already exists")
+                    servers[name] = _server_config(server_config)
+                else:
+                    if name not in servers:
+                        raise ValueError("This user MCP server is not configured")
+                    if action == "remove":
+                        del servers[name]
+                    else:
+                        servers[name]["disabled"] = action == "disable"
+                return resolved
+
+            resolved = await asyncio.to_thread(_config_transaction, path, mutate)
         if not config.tools.enable_mcp:
             return {"success": True, "action": action, "name": name, "connected": False,
                     "reason": "MCP is disabled in configuration", "servers": mcp_status(config)}
@@ -190,20 +237,33 @@ async def manage_mcp(
                 "error": _redact_error(result.get("error"), resolved.servers), "servers": rows}
 
 
+def _cua_host_runtime():
+    from .plugins.cua.config import CuaRuntimeConfig
+    from .plugins.cua.runtime.connection import HOST_RUNTIME_ENV
+
+    raw = os.environ.get(HOST_RUNTIME_ENV, "").strip()
+    return CuaRuntimeConfig.model_validate(json.loads(raw)) if raw else None
+
+
 def _cua_status(config: Config, service) -> dict[str, Any]:
     from .plugins.cua.driver import installed_driver
     from .plugins.cua.config import CuaConfig
     from .plugins.cua.pinned_release import installed_pinned_driver
     settings = CuaConfig.model_validate(config.plugins.get("cua") or {}) if service is None else service.settings
+    host = _cua_host_runtime()
+    host_allowed = host is None or host.enabled
     enabled = settings.runtime is None or settings.runtime.enabled
     if service is not None:
         enabled = service.config.enabled and not service.mcp_disabled
+    enabled = enabled and host_allowed
     driver = service.config.driver_path if service is not None else (settings.runtime.driver_path if settings.runtime else None) or installed_pinned_driver() or installed_driver()
     driver_installed = bool(driver and (Path(driver).is_file() or shutil.which(driver)))
     health = getattr(service, "_terminal_readiness", None)
     platform_supported = settings.tool_interface == "driver" or sys.platform == "darwin"
     reason = None
-    if not config.tools.enable_mcp:
+    if not host_allowed:
+        reason = "Computer use is disabled by its host; enable it in the host settings first"
+    elif not config.tools.enable_mcp:
         reason = "MCP is disabled in configuration"
     elif not enabled:
         reason = "Computer use is disabled"
@@ -220,6 +280,7 @@ def _cua_status(config: Config, service) -> dict[str, Any]:
         "reason": reason or (health or {}).get("reason"),
         "server_name": service.name if service is not None else settings.server_name,
         "verification": "last_probe" if health else "configuration_only",
+        "host_allowed": host_allowed,
     }
 
 
@@ -240,19 +301,22 @@ async def computer_use(
             return {**_cua_status(config, service), "success": False}
         if service is None:
             service = loader.register_cua_service(create_cua_service(config), str(_primary_path(config)))
+        host = _cua_host_runtime()
+        if action != "disable" and host is not None and not host.enabled:
+            return {**_cua_status(config, service), "success": False}
         if action in {"enable", "disable"}:
             enabled = action == "enable"
-            service.config.enabled = service.settings.runtime.enabled = enabled
-            config.plugins.setdefault("cua", {}).setdefault("runtime", {})["enabled"] = enabled
             if config_path is not None:
                 path = Path(config_path)
-                data = _yaml(path)
-                data.setdefault("plugins", {}).setdefault("cua", {}).setdefault("runtime", {})["enabled"] = enabled
-                _write_private(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+                def preference(data):
+                    data.setdefault("plugins", {}).setdefault("cua", {}).setdefault("runtime", {})["enabled"] = enabled
+                await asyncio.to_thread(_config_transaction, path, preference, yaml_format=True)
             path = _user_path(config)
-            data = _read(path)
-            data["mcpServers"].setdefault(service.name, {})["disabled"] = not enabled
-            _write_private(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            def availability(data):
+                data["mcpServers"].setdefault(service.name, {})["disabled"] = not enabled
+            await asyncio.to_thread(_config_transaction, path, availability)
+            service.config.enabled = service.settings.runtime.enabled = enabled
+            config.plugins.setdefault("cua", {}).setdefault("runtime", {})["enabled"] = enabled
             if enabled and service.manager._closed:
                 service.manager = CuaRuntimeManager(service.config, probe=service.adapter.ready, start=service.adapter.start)
             service.manager.config.enabled = enabled
@@ -285,9 +349,7 @@ async def computer_use(
                     from .plugins.cua.tools import NativeCuaTool, prepare_native_tools
                     resources = session.plugin_session.resources
                     if not any(isinstance(tool, NativeCuaTool) for tool in resources.tools):
-                        before = {tool.name for tool in resources.tools}
                         prepare_native_tools(resources, cua_service=service)
-                        session.agent.tools.update({tool.name: tool for tool in resources.tools if tool.name not in before})
         except (OSError, RuntimeError, ValueError) as error:
             result = {"success": False, "error": str(error)}
         service._terminal_readiness = {

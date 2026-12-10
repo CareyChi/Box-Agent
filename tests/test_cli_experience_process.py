@@ -35,6 +35,15 @@ def terminal_process(tmp_path):
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": {"message": "Fixture provider failure", "type": "server_error"}}).encode())
                 return
+            if not payload.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"id": "fixture", "object": "chat.completion", "created": 1,
+                    "model": payload["model"], "choices": [{"index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "Fixture diagnostic reply"}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 3, "total_tokens": 6}}).encode())
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -232,6 +241,56 @@ def test_real_session_recycle_management_works_without_credentials(terminal_proc
     assert len(terminal_process["requests"]) == 1
 
 
+def test_real_purged_session_id_can_start_a_new_independent_history(terminal_process):
+    case = terminal_process
+    first = case["run"]("--session-id", "reusable-id", "-p", "old-history-before-purge", "--output-format", "json", input="")
+    assert first.returncode == 0, first.stderr
+    assert case["run"]("sessions", "delete", "reusable-id").returncode == 0
+    retained = case["run"]("--session-id", "reusable-id", "-p", "do not overwrite the recycle copy", "--output-format", "json", input="")
+    assert retained.returncode == 1 and "restore" in json.loads(retained.stdout)["error"]
+    assert case["run"]("sessions", "purge", "reusable-id", "--yes").returncode == 0
+    second = case["run"]("--session-id", "reusable-id", "-p", "new-history-after-purge", "--output-format", "json", input="")
+    assert second.returncode == 0, second.stderr
+    assert json.loads(second.stdout)["session_id"] == "reusable-id"
+    messages = json.dumps(case["requests"][-1]["messages"])
+    assert "new-history-after-purge" in messages and "old-history-before-purge" not in messages
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_real_config_setup_and_doctor_keep_the_selected_file_isolated(terminal_process, explicit):
+    case = terminal_process
+    default = case["home"] / "config" / "config.yaml"
+    default.parent.mkdir(parents=True)
+    binding = default.with_name("terminal-config.yaml")
+    template = yaml.safe_load(case["config"].read_text())
+    default.write_text(yaml.safe_dump({**template, "model": "default-model"}))
+    binding.write_text(yaml.safe_dump({**template, "model": "binding-model"}))
+    selected = case["config"] if explicit else binding
+    unchanged = {p: p.read_bytes() for p in (default, binding, case["config"]) if p != selected}
+
+    def run(*args, input=""):
+        base = case["base"] if explicit else [sys.executable, "-m", "box_agent.cli", "--workspace", str(case["workspace"])]
+        return subprocess.run([*base, *args], cwd=case["cwd"], env=case["env"],
+                              input=input, capture_output=True, text=True, timeout=25)
+
+    read = run("config", "--get", "model", "--json")
+    assert read.returncode == 0, read.stderr
+    assert json.loads(read.stdout)["value"] == ("fixture-model" if explicit else "binding-model")
+    written = run("config", "--set", "model", "selected-update", "--json")
+    assert written.returncode == 0, written.stderr
+    assert Path(json.loads(written.stdout)["config_file"]) == selected
+    setup = run("setup", input="3\n" + template["api_base"] + "\nwizard-selection\nfixture-key\n")
+    assert setup.returncode == 0, setup.stderr
+    assert yaml.safe_load(selected.read_text())["model"] == "wizard-selection"
+    diagnosed = run("doctor", "--json")
+    checks = json.loads(diagnosed.stdout)["checks"]
+    assert Path(checks["config"]["config_file"]) == selected
+    assert checks["api"].get("model") == "wizard-selection", checks["api"]
+    assert case["requests"][-1]["model"] == "wizard-selection"
+    for path, content in unchanged.items():
+        assert path.read_bytes() == content
+
+
 def test_real_resume_prefix_preserves_history_and_unknown_resume_fails(terminal_process):
     missing_latest = terminal_process["run"]("--continue", "-p", "never sent", "--output-format", "json", input="")
     assert missing_latest.returncode == 1
@@ -250,6 +309,248 @@ def test_real_resume_prefix_preserves_history_and_unknown_resume_fails(terminal_
     assert missing.returncode == 1
     assert "Unknown session" in json.loads(missing.stdout)["error"]
     assert len(terminal_process["requests"]) == 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives rejected commands; native persistence checks run on all platforms")
+def test_real_invalid_commands_and_rejected_permission_save_keep_terminal_usable(terminal_process):
+    import pexpect
+    case = terminal_process
+    child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original"],
+                         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("/queue remove 1\r")
+        child.expect("Queue position")
+        child.send("/settings set unknown true\r")
+        child.expect("Unknown terminal settings: unknown")
+        child.send("/settings set permission_mode full --project\r")
+        child.expect("Full access can only be saved in user settings")
+        child.send("/status\r")
+        child.expect('"permission_mode": "default"')
+        assert not (case["workspace"] / ".box-agent" / "settings.json").exists()
+        blocked = case["home"] / "config" / "cli-settings.json"
+        blocked.mkdir(parents=True)
+        child.send("/permissions default full\r")
+        child.expect("Is a directory")
+        blocked.rmdir()
+        child.send("/status\r")
+        child.expect('"permission_mode": "default"')
+        child.send("still-usable-after-command-errors\r")
+        child.expect("Hello from fixture")
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    resumed = case["run"]("--resume", session_id, "-p", "verify permissions after resume", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads(resumed.stdout)["completed"]
+    logs = list((case["home"] / "sessions").glob("*/session.jsonl"))
+    terminal_metadata = [json.loads(line)["data"] for line in logs[0].read_text().splitlines()[1:]
+                         if json.loads(line).get("type") == "cli/metadata"]
+    assert terminal_metadata and all(item.get("permission_mode") != "full" for item in terminal_metadata)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives active-turn queue errors")
+def test_real_invalid_queue_position_does_not_cancel_an_active_turn(terminal_process):
+    import pexpect
+    case = terminal_process
+    child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original"],
+                         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
+    try:
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("warm up the session\r")
+        child.expect("Hello from fixture")
+        child.send("slow first\r")
+        child.expect("Started slow turn")
+        child.send("/queue remove 1\r")
+        child.expect("Queue position")
+        child.send("queued-after-validation-error\r")
+        child.expect("Queued message 1")
+        child.expect("Hello from fixture")
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+        assert len(case["requests"]) == 3
+        assert "queued-after-validation-error" in json.dumps(case["requests"][-1]["messages"])
+    finally:
+        if child.isalive():
+            child.close(force=True)
+
+
+@pytest.mark.parametrize("scope,lower,expected", [
+    ("user", "project", "project-model"),
+    ("project", "user", "user-model"),
+    ("user", "profile", "profile-model"),
+    ("user", "yaml", "fixture-model"),
+    ("user", "yaml_with_supported_effort", "fixture-model"),
+    ("user", "yaml_with_old_effort", "gpt-4o"),
+])
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives null reset and same-ID reopening")
+def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(terminal_process, scope, lower, expected):
+    import pexpect
+    from box_agent.agent_profiles import AgentProfile, AgentRegistry
+    case = terminal_process
+    user = case["home"] / "config" / "cli-settings.json"
+    user.parent.mkdir(parents=True)
+    if lower == "yaml_with_old_effort":
+        user.write_text('{"effort":"high"}')
+        config = yaml.safe_load(case["config"].read_text())
+        config["model"] = "gpt-4o"
+        case["config"].write_text(yaml.safe_dump(config))
+    elif lower not in {"yaml", "yaml_with_supported_effort"}:
+        user.write_text('{"model":"user-model"}')
+    if lower in {"project", "user"}:
+        project = case["workspace"] / ".box-agent" / "settings.json"
+        project.parent.mkdir(parents=True)
+        project.write_text('{"model":"project-model"}')
+    agent = "original"
+    if lower == "profile":
+        agent = "model-default"
+        AgentRegistry(case["workspace"], home=case["home"]).save(
+            AgentProfile(agent, instructions="Preserve the task history", model="profile-model"))
+    has_effort = lower in {"yaml_with_supported_effort", "yaml_with_old_effort"}
+    initial_model = "gpt-5" if has_effort else "temporary-model"
+    arguments = ["--agent", agent, "--model", initial_model] + (["--effort", "high"] if has_effort else [])
+    child = pexpect.spawn(case["base"][0], case["base"][1:] + arguments,
+                         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(40, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("history-before-null-model\r")
+        child.expect("Hello from fixture")
+        child.send("/settings set model null" + (" --project" if scope == "project" else "") + "\r")
+        child.expect("reopening the session with inherited model settings")
+        child.expect(agent + " · " + expected)
+        child.expect("╰─ " + session_id)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("continue-after-null-model\r")
+        child.expect("Hello from fixture")
+        request = case["requests"][-1]
+        assert request["model"] == expected
+        assert "history-before-null-model" in json.dumps(request["messages"])
+        if lower == "yaml_with_old_effort":
+            assert "reasoning_effort" not in request
+        elif lower == "yaml_with_supported_effort":
+            assert request["reasoning_effort"] == "high"
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    if has_effort:
+        resumed = case["run"]("--resume", session_id, "-p", "after-reset-resume", "--output-format", "json", input="")
+        assert resumed.returncode == 0, resumed.stderr
+        assert case["requests"][-1]["model"] == expected
+        if lower == "yaml_with_supported_effort":
+            assert case["requests"][-1]["reasoning_effort"] == "high"
+        else:
+            assert "reasoning_effort" not in case["requests"][-1]
+        assert "history-before-null-model" in json.dumps(case["requests"][-1]["messages"])
+    if lower == "yaml_with_old_effort":
+        explicit = case["run"]("--resume", session_id, "--effort", "high", "-p", "reject-invalid-effort",
+                               "--output-format", "json", input="")
+        assert explicit.returncode != 0
+        assert "Effort 'high' is unavailable" in explicit.stderr
+
+
+def test_real_pending_model_reset_survives_failed_startup_before_activation(terminal_process):
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["model"] = "gpt-4o"
+    case["config"].write_text(yaml.safe_dump(config))
+    session_id = "pending-model-reset"
+    first = case["run"]("--session-id", session_id, "--agent", "original", "--model", "gpt-5",
+                        "--effort", "high", "-p", "history-before-pending-reset", "--output-format", "json", input="")
+    assert first.returncode == 0, first.stderr
+    service = SessionService(case["home"] / "sessions")
+    log = service.open(session_id)
+    try:
+        service.record_metadata(log, {"model": None, "model_profile_revision": None,
+                                      "effort": "high", "model_reset_pending": True})
+    finally:
+        log.close()
+    refused = case["run"]("--resume", session_id, "--effort", "high", "-p", "invalid-explicit-effort",
+                          "--output-format", "json", input="")
+    assert refused.returncode != 0 and "Effort 'high' is unavailable" in refused.stderr
+    assert len(case["requests"]) == 1
+    log = service.open(session_id)
+    try:
+        assert service.metadata(log)["model_reset_pending"] is True
+    finally:
+        log.close()
+    resumed = case["run"]("--resume", session_id, "-p", "finish-pending-reset", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    request = case["requests"][-1]
+    assert request["model"] == "gpt-4o" and "reasoning_effort" not in request
+    assert "history-before-pending-reset" in json.dumps(request["messages"])
+    log = service.open(session_id)
+    try:
+        metadata = service.metadata(log)
+        assert metadata["model_reset_pending"] is False and metadata["effort"] is None
+    finally:
+        log.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives profile-only switching and closing/resuming")
+def test_real_profile_only_settings_switch_saves_actual_effort_and_resumes(terminal_process):
+    import pexpect
+    case = terminal_process
+    auth = case["home"] / "profile-auth.json"
+    auth.write_text('{"accessToken":"fixture-shared-token"}')
+    registry = case["home"] / "config" / "terminal-model-profiles.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps({"version": 1, "profiles": {"no-effort-route": {
+        "profileId": "fixture-private-gateway", "profileRevision": "no-effort-route", "provider": "openai",
+        "apiBase": yaml.safe_load(case["config"].read_text())["api_base"],
+        "apiKey": "fixture-key", "authFile": str(auth), "defaultModel": "gpt-5",
+        "contextWindow": 64000, "maxTokens": 8000, "raccoonThinkingModels": {},
+    }}}))
+    child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original", "--model", "gpt-5", "--effort", "high"],
+                         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(40, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("before-profile-only-switch\r")
+        child.expect("Hello from fixture")
+        assert case["requests"][-1]["reasoning_effort"] == "high"
+        child.send("/settings set model_profile_revision no-effort-route\r")
+        child.expect("Saved")
+        child.send("/status\r")
+        child.expect('"effort": null')
+        child.send("after-profile-only-switch\r")
+        child.expect("Hello from fixture")
+        assert "reasoning_effort" not in case["requests"][-1]
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    saved = json.loads((case["home"] / "config" / "cli-settings.json").read_text())
+    assert saved["model"] == "gpt-5" and saved["model_profile_revision"] == "no-effort-route" and saved["effort"] is None
+    resumed = case["run"]("--resume", session_id, "-p", "after-profile-resume", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    request = case["requests"][-1]
+    assert request["model"] == "gpt-5" and "reasoning_effort" not in request
+    assert "before-profile-only-switch" in json.dumps(request["messages"])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY exercises workspace switches; services are cross-platform")

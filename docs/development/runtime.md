@@ -39,6 +39,8 @@ compact_threshold: 0.85
 
 列表字段的 `null` 表示继承可用范围，空列表表示不允许该类能力。工具名称支持其原生 alias；`tool_search` 和 `call_tool` 作为发现与路由入口保留，但其可发现、可调用目标同样受到限制。MCP 限制通过原有 exposure manager 检查，已缓存的 schema 不能绕过后续策略收窄。每轮运行在原生 REPL 绑定完成后重新组合过滤器，避免 REPL 的入口选择覆盖 Agent 范围。
 
+动态工具使用当前完整工具表作为切换基础。`sync_profile_mcp_tools(session, mcp_tools)` 接收 eager MCP 当前全集，沿用原生同步和同名本地 fallback 规则，再应用当前 Agent 的范围；新增、重连替换、禁用和删除不会因后续切换恢复过期对象。`sync_profile_native_tools(session, tools, managed_type=...)` 同步一种原生工具类型的完整集合，空列表撤销该类型；Computer Use app 工具通过这一入口更新。受限 Agent 下同步的工具继续隐藏，切回完整 Agent 后仅恢复当前仍存在且允许的能力。工具名称集合或实例改变时，v2 重新构建原有 direct 工具映射，实际请求不会继续绑定旧对象；没有能力变化时保留已缓存映射。deferred MCP 继续通过原生 catalog 与 profile filter 发现，不把远端全集提前加入请求。
+
 Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。终端的显式 Skill 选择先调用 `assert_profile_skill_allowed`，再进入原有 SkillRuntime。过去已经加载的消息仍属于历史；切换策略不通过删除历史来实现权限变化。
 
 `apply_agent_profile(session, profile, apply_permissions=True, apply_execution=True)` 只在空闲边界执行。新的工作方式作为一条 `source="runtime"` 消息附加到会话，原 system 消息不重写。恢复相同策略快照不会再追加一次。启动或恢复时，终端先用 `apply_execution=False` 绑定 Agent，再通过 `set_execution_profile` 应用合并后的最终设置，保留会话设置高于 Agent 默认值的优先级。切换回 `original` 会附加撤销此前工作策略的说明，保留历史事实。
@@ -87,6 +89,7 @@ Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。
 | `info` | 同步只读返回单个会话的标题、原 cwd、策略和路径；不获取 writer |
 | `exists` | 检查完整 ID 的正常会话，`include_deleted=True` 同时检查回收区 |
 | `open / load` | 原生唯一 writer 与 workspace 校验，不自动改历史 |
+| `open_or_create` | 返回原生 `.log / .resumed` 结果；允许永久清理后的原 ID 创建空白日志 |
 | `metadata / record_metadata` | 从有效 revision 读取、仅追加变化的可忽略事件 |
 | `rename` | 原日志内保存标题 |
 | `fork` | 新 ID、保留 parentSession，复制精确事件序列与图片/Skill 引用资源 |
@@ -101,6 +104,8 @@ Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。
 
 Rewind 包含在 `turn/start` 之前已经持久化的用户输入，避免留下被撤销回合的孤立提示词。传入活动 Session 时使用原生 `revise_agent_history` 恢复 messages、goal、plan、todo、Skill 和图片投影。终端随后读取该 revision 的 metadata 协调模型、Agent 和偏好。它回退对话，不回退磁盘文件或已经完成的外部操作。
 
+历史修订验证沿用当前 `SkillRuntime.allow_partial_restore` 只读策略。终端扩展会话允许恢复现存 Skill，因此已使用的 Skill 卸载后，同 ID 恢复、rewind 和后续执行使用同一策略；旧指令消息与 tool call/result 仍作为历史保留，不重新授予已卸载 Skill。原生、SDK 和 ACP 的默认值仍为 `False`，缺失必要 Skill 的严格恢复继续在写入 revision 前报错。
+
 ### 回收、恢复与永久清理
 
 会话删除采用可恢复回收，补齐参考 Claw Code 的会话存在检查和删除能力，同时满足保留原会话信息的要求。回收位置是 `<sessions>/.trash/<原 ID 的哈希>/`，不改变 SessionLog 格式或增加伪造的运行事件。`delete` 移动所有会话自有内容，包括图片、Skill 引用、分支来源与原生日志恢复副本；原始 JSONL 字节保持不变。普通列表和恢复选择不显示已回收会话。`restore` 和 `purge` 接受回收区中的完整 ID 或唯一前缀；`info(..., deleted=True)` 可只读查询同一条目。
@@ -108,6 +113,8 @@ Rewind 包含在 `turn/start` 之前已经持久化的用户输入，避免留�
 接口 `delete(session_id, active_session_id=None)` 明确拒绝当前会话。三个变更操作都按固定顺序持有正常位置与回收位置的原生 `.writer.lock`，其他进程持有任一 writer 时立即报告占用，不关闭对方会话。内容逐项移动、JSONL 最后公布；普通文件系统移动错误会将已经移动的内容退回原位置。这不是跨文件系统的复制，也不宣称多文件操作具备断电原子性。
 
 锁文件保留在原位置，不随内容移动，也不在操作结束时删除。这保留同一个原生锁对象，并适应 Windows 持锁文件不能删除或重命名的语义；回收或永久清理后的空槽位只剩锁标记，不会被 `exists` 或列表算作会话。恢复时如果原 ID 已被另一条会话占用，拒绝覆盖；永久清理旧归档也不会删除该正常会话的数据。
+
+指定 ID 仍在回收区时，终端要求先 `restore` 或 `purge`，不会隐式恢复旧内容或另建同 ID 会话。完成 `purge` 后，`open_or_create(session_id, cwd=..., origin="cli", prepare_resume=False)` 仅为正常位置和回收位置都只剩原生 `.writer.lock` 的成对槽位新建日志：保留锁 inode，持有回收位置锁，由原生 `SessionLog.create` 获取正常位置 writer 并独占创建文件。其他缺失日志、残留资源或损坏目录继续报告原生错误。新日志返回 `resumed=False`，没有旧消息、附件或 Skill 资源；之后再打开才是正常恢复。原生 `SessionLog.open_or_create` 的目录损坏保护不变。
 
 生命周期操作仅使用会话根目录内由 ID 映射的两个位置，拒绝会话根下的目录链接或 junction 重定向，不跟随资源链接删除工作区或外部文件。没有隐式批量清理、自动过期清理或遍历用户工作区。不可恢复的 `purge` 只接受已回收条目，由终端交互或显式无头参数承担最终确认。
 
@@ -118,6 +125,8 @@ Rewind 包含在 `turn/start` 之前已经持久化的用户输入，避免留�
 执行策略测试另外验证 fast 的 Skill 限制在原生 reader/catalog/selector 生效、返回 standard 保留原有禁止项，以及恢复会话的 fast 选择高于 Agent 自身 standard 默认。这里的固定模型只验证生命周期、持久化和请求内容，不评价真实模型回答质量。
 
 `tests/test_session_control.py` 在真实文件系统验证回收列表、精确字节恢复、同 ID 冲突、当前及另一进程 writer 占用、失败移动回滚和外部资源不删除。附件场景先 Fork 含图片和 Skill 引用的会话，再回收、恢复并完成一个真实 AgentSession 回合，确认图片数据和原任务实际进入模型请求。跨平台测试验证持锁标记始终留在原路径；Windows 原生锁用对应平台测试验证，在 Linux 上不会将 Win32 专用测试跳过解释成 Windows 实机通过。
+
+第一轮运行时修复增加三条回归链：purge 后同 ID 新建、锁占用与损坏目录拒绝；真实 stdio MCP 在工具接口 v1/v2 下新增、重连、禁用、删除和受限 Agent 来回切换；项目 Skill 使用、卸载、物理关闭重开日志、rewind 并继续调用原生工具。Skill 场景验证保留回合的全部消息与 tool call/result 精确恢复，同时对照原生严格策略仍拒绝缺失 Skill 且不追加 revision。MCP 传输使用本地测试进程，不调用真实账号；Computer Use 工具表测试不操作桌面。
 
 ## 参考实现与取舍
 

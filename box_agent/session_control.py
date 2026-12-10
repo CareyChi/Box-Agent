@@ -15,7 +15,8 @@ from uuid import uuid4
 
 from .session_history import effective_events, revise_agent_history
 from .session_log import (
-    SessionLog, SessionLogInUseError, _acquire_writer_lock, _release_writer_lock,
+    SessionLog, SessionLogCorrupted, SessionLogInUseError, SessionOpenResult,
+    _acquire_writer_lock, _release_writer_lock,
     default_session_root, run_session_write,
 )
 from .session_projection import SessionProjection
@@ -237,6 +238,35 @@ class SessionService:
             header, _ = self._snapshot(self._path(session_id))
             cwd = header["cwd"]
         return SessionLog.open(self.root, session_id=session_id, cwd=cwd)
+
+    def open_or_create(
+        self, session_id: str, *, cwd: str | Path, origin: str | None = None,
+        prepare_resume: bool = True,
+    ) -> SessionOpenResult:
+        try:
+            return SessionLog.open_or_create(
+                self.root, session_id=session_id, cwd=cwd, origin=origin,
+                prepare_resume=prepare_resume,
+            )
+        except SessionLogCorrupted:
+            active = self._path(session_id).parent
+            deleted = self._path(session_id, deleted=True).parent
+            self._reject_link(self.trash_root)
+            for directory in (active, deleted):
+                self._reject_link(directory)
+                self._reject_link(directory / ".writer.lock")
+                if not (directory / ".writer.lock").is_file() or self._contents(directory):
+                    raise
+            # Purge leaves both lock inodes in place. Keep the archive slot
+            # locked while native creation obtains the active writer lock.
+            handle = _acquire_writer_lock(deleted / ".writer.lock")
+            try:
+                if self._contents(active) or self._contents(deleted):
+                    raise
+                log = SessionLog.create(self.root, session_id=session_id, cwd=cwd, origin=origin)
+            finally:
+                _release_writer_lock(handle)
+            return SessionOpenResult(log=log, resumed=False)
 
     load = open
 

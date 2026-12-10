@@ -1023,9 +1023,10 @@ def cmd_goal(
     session_id: str | None = None,
 ) -> int:
     """Scriptable CLI goal management with one action policy for both stores."""
+    from box_agent.session_control import SessionService
     logical_session_id = (session_id or "").strip()
-    opened = (SessionLog.open_or_create(
-        default_session_root(), session_id=logical_session_id,
+    opened = (SessionService(default_session_root()).open_or_create(
+        logical_session_id,
         cwd=workspace_dir, origin="cli",
     ) if logical_session_id else None)
     log = opened.log if opened is not None else None
@@ -1433,9 +1434,24 @@ Examples:
     return parser.parse_args()
 
 
-def cmd_setup():
+def _resolve_terminal_config_path(config_file: str | Path | None = None, *, create: bool = False) -> Path:
+    from box_agent.terminal_auth import default_raccoon_config, terminal_config_path
+
+    if config_file is not None:
+        path = Path(config_file).expanduser()
+    else:
+        default = Config.find_config_file("config.yaml")
+        if default is None:
+            default = Config._ensure_user_config() if create else state_path("config/config.yaml")
+        path = terminal_config_path(default)
+    if create and not path.exists():
+        default_raccoon_config(path)
+    return path
+
+
+def cmd_setup(config_file: str | Path | None = None):
     """Run the first-time setup wizard."""
-    config_path = Config._ensure_user_config()
+    config_path = _resolve_terminal_config_path(config_file, create=True)
     print(f"{Colors.DIM}Config file: {config_path}{Colors.RESET}\n")
     run_setup_wizard(config_path)
 
@@ -1447,12 +1463,11 @@ def cmd_config(
     list_all: bool = False,
     json_output: bool = False,
     show_secrets: bool = False,
+    config_file: str | Path | None = None,
 ) -> int:
     """Show, read, edit, or update configuration."""
-    config_path = Config.find_config_file("config.yaml")
-    if not config_path and set_pair is not None:
-        config_path = Config._ensure_user_config()
-    if not config_path:
+    config_path = _resolve_terminal_config_path(config_file, create=set_pair is not None)
+    if not config_path.exists():
         return _config_exit_error("No config.yaml found. Run `box-agent setup` first.", json_output)
 
     if edit:
@@ -1656,10 +1671,10 @@ def _doctor_prompt_status(config: Config | None = None) -> dict[str, Any]:
     return _doctor_check("warning", f"outdated prompt override: {names}", overrides=drifted)
 
 
-def _doctor_config_status() -> tuple[dict[str, Any], Config | None]:
-    config_path = Config.find_config_file("config.yaml")
+def _doctor_config_status(config_file: str | Path | None = None) -> tuple[dict[str, Any], Config | None]:
+    config_path = _resolve_terminal_config_path(config_file)
     config = None
-    if not config_path:
+    if not config_path.exists():
         return _doctor_check("error", "config.yaml not found (run `box-agent setup`)"), None
     try:
         config = Config.from_yaml(config_path)
@@ -1749,13 +1764,13 @@ def _doctor_mcp_status() -> dict[str, Any]:
     return _doctor_check("warning", "mcp.json not found (optional)")
 
 
-async def cmd_doctor(json_output: bool = False) -> int:
+async def cmd_doctor(json_output: bool = False, *, config_file: str | Path | None = None) -> int:
     """Check environment health: config, API, sandbox, MCP."""
     checks: dict[str, dict[str, Any]] = {}
     if not json_output:
         print(f"{Colors.BOLD}Box Agent Doctor{Colors.RESET}\n")
 
-    checks["config"], config = _doctor_config_status()
+    checks["config"], config = _doctor_config_status(config_file) if config_file is not None else _doctor_config_status()
     if not json_output:
         print(_doctor_line("Config", checks["config"]))
 
@@ -2447,8 +2462,9 @@ async def run_agent(
         cli_env_context = build_cli_env_context()
         logical_session_id = (session_id or "").strip() or f"cli-{uuid4().hex}"
         legacy_goal_file = not bool((session_id or "").strip())
-        session_open = SessionLog.open_or_create(
-            default_session_root(), session_id=logical_session_id,
+        from box_agent.session_control import SessionService
+        session_open = SessionService(default_session_root()).open_or_create(
+            logical_session_id,
             cwd=workspace_dir, origin="cli", prepare_resume=False,
         )
         session_log = session_open.log
@@ -2482,7 +2498,7 @@ async def run_agent(
             if terminal_settings is not None:
                 from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile
                 from box_agent.context_control import configure_context
-                from box_agent.terminal_models import set_effort, set_model
+                from box_agent.terminal_models import effort_options, set_effort, set_model
                 from box_agent.cli_renderer import TerminalRenderer
 
                 await extensions.bind_skills(agent_session)
@@ -2507,13 +2523,23 @@ async def run_agent(
                                   token_budget=terminal_settings.token_budget)
                 if terminal_settings.model is not None:
                     set_model(agent_session, terminal_settings.model, profile_revision=terminal_settings.model_profile_revision)
+                model_reset = bool(metadata.get("model_reset_pending"))
+                if model_reset and terminal_settings.effort and not cli_options.get("effort"):
+                    available = {"default", *(choice["id"] for choice in effort_options(agent_session))}
+                    if terminal_settings.effort not in available:
+                        print(f"Effort {terminal_settings.effort!r} is unavailable for the inherited model; using provider default.")
+                        terminal_settings = replace(terminal_settings, effort=None)
                 if terminal_settings.effort:
                     set_effort(agent_session, terminal_settings.effort)
                 if verify_api:
                     print("Verifying the selected model...", end=" ", flush=True)
                     await _probe_llm_api(agent_session.agent.llm)
                     print("OK")
-                session_service.record_metadata(session_log, terminal_settings.to_dict())
+                resolved_metadata = terminal_settings.to_dict()
+                if model_reset:
+                    resolved_metadata["model_reset_pending"] = False
+                session_service.record_metadata(session_log, resolved_metadata)
+                agent_session._terminal_settings = terminal_settings
                 agent_session.agent._cli_renderer = TerminalRenderer(verbose=terminal_settings.verbose,
                     color=False if terminal_settings.theme == "plain" else None)
                 if output is not None:
@@ -3544,6 +3570,7 @@ def main() -> int:
     """Main entry point for CLI"""
     # Parse command line arguments
     args = parse_args()
+    config_path = _resolve_terminal_config_path(getattr(args, "config_file", None))
 
     # Handle log subcommand
     if args.command == "log":
@@ -3555,7 +3582,7 @@ def main() -> int:
 
     # Handle setup subcommand
     if args.command == "setup":
-        cmd_setup()
+        cmd_setup(config_path)
         return 0
 
     # Handle config subcommand
@@ -3568,11 +3595,12 @@ def main() -> int:
             list_all=args.list,
             json_output=args.json,
             show_secrets=args.show_secrets,
+            config_file=config_path,
         )
 
     # Handle doctor subcommand
     if args.command == "doctor":
-        return asyncio.run(cmd_doctor(json_output=args.json))
+        return asyncio.run(cmd_doctor(json_output=args.json, config_file=config_path))
 
     # Handle install-browser subcommand
     if args.command == "install-browser":
@@ -3625,9 +3653,6 @@ def main() -> int:
             session_id=getattr(args, "session_id", None),
         )
 
-    from box_agent.terminal_auth import terminal_config_path
-    config_file = getattr(args, "config_file", None)
-    config_path = Path(config_file).expanduser() if config_file else terminal_config_path()
     try:
         local_status = _local_terminal_command(args, workspace_dir, config_path)
         if local_status is not None:
@@ -3659,7 +3684,7 @@ def main() -> int:
         elif not sys.stdout.isatty() or "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb":
             streams.enter_context(redirect_stdout(PlainTextStream(sys.stdout)))
         try:
-            exit_code = _run_configured_terminal(args, workspace_dir, output)
+            exit_code = _run_configured_terminal(args, workspace_dir, output, config_path=config_path)
         except KeyboardInterrupt:
             exit_code = 130
             summary = {"error": "Interrupted"}
@@ -3675,10 +3700,9 @@ def main() -> int:
     return exit_code
 
 
-def _run_configured_terminal(args, workspace_dir: Path, output) -> int:
+def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: Path | None = None) -> int:
     from box_agent.cli_commands import SessionSwitch
     from box_agent.session_control import SessionService
-    from box_agent.terminal_auth import terminal_config_path
 
     if getattr(args, "default_agent", None):
         from box_agent.agent_profiles import AgentRegistry
@@ -3719,7 +3743,9 @@ def _run_configured_terminal(args, workspace_dir: Path, output) -> int:
 
     # Ensure user config exists; run setup wizard on first launch
     explicit_config = getattr(args, "config_file", None)
-    config_path = Path(explicit_config).expanduser() if explicit_config else terminal_config_path(Config._ensure_user_config())
+    config_path = config_path or _resolve_terminal_config_path(explicit_config)
+    if not config_path.exists() and explicit_config is None:
+        config_path = _resolve_terminal_config_path(create=True)
     try:
         config_check = Config.from_yaml(config_path)
         from box_agent.config import HOSTED_GATEWAY_API_KEY_PLACEHOLDER

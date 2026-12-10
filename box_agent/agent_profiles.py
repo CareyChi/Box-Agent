@@ -15,6 +15,7 @@ from .user_paths import box_agent_home
 
 if TYPE_CHECKING:
     from .agent import AgentRunOptions
+    from .tools.base import Tool
 
 
 @dataclass(frozen=True)
@@ -249,6 +250,53 @@ def _install_profile_filter(session: Any) -> None:
         search.model_tool_filter = allowed
 
 
+def _project_profile_tools(session: Any, previous_tools: dict[str, Tool] | None = None) -> None:
+    agent = session.agent
+    previous = dict(agent.tools) if previous_tools is None else previous_tools
+    profile = getattr(session, "agent_profile", None)
+    if profile is not None:
+        agent.tools.clear()
+        agent.tools.update({
+            name: tool for name, tool in session._profile_base_tools.items()
+            if _profile_allows(profile, tool)
+        })
+        _install_profile_filter(session)
+    manager = getattr(agent, "mcp_tool_exposure", None)
+    if manager is not None and manager.stable_prefix and (
+        len(previous) != len(agent.tools)
+        or any(agent.tools.get(name) is not tool for name, tool in previous.items())
+    ):
+        # A host capability change invalidates v2's frozen direct targets.
+        manager._stable_direct = None
+
+
+def sync_profile_mcp_tools(session: Any, mcp_tools: list[Tool]) -> None:
+    """Replace the live MCP set before projecting the current Agent scope."""
+    from .tools.setup import sync_mcp_tools
+
+    previous = dict(session.agent.tools)
+    tools = getattr(session, "_profile_base_tools", session.agent.tools)
+    sync_mcp_tools(tools, mcp_tools, session.mcp_fallback_tools)
+    _project_profile_tools(session, previous)
+
+
+def sync_profile_native_tools(session: Any, tools: list[Tool], *, managed_type: type[Tool]) -> None:
+    """Replace one native tool family, including tools hidden by an Agent."""
+    previous = dict(session.agent.tools)
+    base = getattr(session, "_profile_base_tools", session.agent.tools)
+    fallbacks = session.mcp_fallback_tools
+    for registry in (base, fallbacks):
+        for name, tool in tuple(registry.items()):
+            if isinstance(tool, managed_type):
+                registry.pop(name)
+    for tool in tools:
+        if getattr(base.get(tool.name), "mcp_tool_id", None) is not None:
+            fallbacks[tool.name] = tool
+        else:
+            base[tool.name] = tool
+    _project_profile_tools(session, previous)
+
+
 class _ProfileRunHook:
     def __init__(self, session: Any) -> None:
         self.session = session
@@ -447,8 +495,6 @@ async def apply_agent_profile(
                 agent.session_log.append_unlogged_messages(agent.messages[1:], turn=agent.session_log.next_turn_number(), step=0)
         if agent.session_log is not None:
             SessionService.record_metadata(agent.session_log, {"agent": profile.name, "agent_profile": profile.to_dict()})
-        agent.tools.clear()
-        agent.tools.update({name: tool for name, tool in session._profile_base_tools.items() if _profile_allows(profile, tool)})
         for tool in session._profile_base_tools.values():
             if hasattr(tool, "allowed_skill_names"):
                 base = session._profile_skill_limits[tool.name]
@@ -465,7 +511,7 @@ async def apply_agent_profile(
         if profile.skills is not None:
             agent.skill_runtime.select(tuple(name for name in agent.skill_runtime.selected_names if name in profile.skills))
         session.agent_profile = profile
-        _install_profile_filter(session)
+        _project_profile_tools(session)
 
     await run_session_write(agent.session_log, commit)
     if apply_execution:

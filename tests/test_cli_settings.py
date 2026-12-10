@@ -85,3 +85,45 @@ def test_new_model_choice_clears_an_inherited_route_revision(tmp_path):
                              session={"model": "old", "model_profile_revision": "old-route"},
                              overrides={"model": "new"})
     assert settings.model == "new" and settings.model_profile_revision is None
+
+
+def test_null_model_removes_only_that_layers_override(tmp_path):
+    profile = {"name": "coding", "model": "profile-model"}
+    save_settings({"model": "user-model", "model_profile_revision": "user-route"}, workspace=tmp_path, home=tmp_path)
+    save_settings({"model": "project-model"}, workspace=tmp_path, home=tmp_path, scope="project")
+    save_settings({"model": None}, workspace=tmp_path, home=tmp_path, scope="project")
+    inherited = load_settings(tmp_path, home=tmp_path, profile=profile,
+                              session={"model": None, "model_profile_revision": None})
+    assert inherited.model == "user-model" and inherited.model_profile_revision == "user-route"
+    save_settings({"model": None}, workspace=tmp_path, home=tmp_path)
+    assert load_settings(tmp_path, home=tmp_path, profile=profile).model == "profile-model"
+    assert load_settings(tmp_path, home=tmp_path).model is None
+
+
+def test_scope_validation_and_disk_rejection_run_before_activation(tmp_path, monkeypatch):
+    import box_agent.cli_settings as settings
+    for values, scope in [({"permission_mode": "full"}, "project"), ({"unknown": True}, "user"), ({"theme": "plain"}, "invalid")]:
+        with pytest.raises(ValueError):
+            with settings.saved_settings(values, workspace=tmp_path, home=tmp_path, scope=scope):
+                pytest.fail("Rejected preferences must not be activated")
+    def reject_write(*args):
+        raise PermissionError("fixture disk rejection")
+    monkeypatch.setattr(settings, "write_json", reject_write)
+    with pytest.raises(PermissionError):
+        with settings.saved_settings({"permission_mode": "full"}, workspace=tmp_path, home=tmp_path):
+            pytest.fail("A failed save must not be activated")
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_activation_rejection_restores_original_preference_bytes(tmp_path, existing):
+    from box_agent.cli_settings import saved_settings
+    path = settings_path(tmp_path, home=tmp_path)
+    original = b'{ "theme" : "plain" }\n'
+    if existing:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(original)
+    with pytest.raises(ValueError, match="activation rejected"):
+        with saved_settings({"effort": "unsupported"}, workspace=tmp_path, home=tmp_path):
+            assert json.loads(path.read_text())["effort"] == "unsupported"
+            raise ValueError("activation rejected")
+    assert path.read_bytes() == original if existing else not path.exists()

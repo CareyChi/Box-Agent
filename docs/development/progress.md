@@ -5,16 +5,16 @@
 | Work | Development | Formal review |
 | --- | --- | --- |
 | Baselines, architecture and file ownership | Complete | First round complete |
-| Terminal UI, commands and noninteractive output | Complete; source and installed-process acceptance passed | T1–T4 recorded |
-| Agent profiles, settings and permissions | Integrated; terminal acceptance passed | R2, T3–T4 recorded |
-| Context controls and durable session operations | Complete; managed-session and lifecycle acceptance passed | R1, R3 recorded |
-| Office authentication, models and effort | Integrated; terminal acceptance passed | C02–C03 recorded |
-| MCP and computer-use integration | Integrated; terminal acceptance passed | C01, C04 recorded |
-| Scoped Skills and plugin package lifecycle | Complete; real CLI/PTY lifecycle acceptance passed | R3 recorded |
-| Integrated acceptance and package verification | Final development snapshot verified | C05–C09 and exact-head gate recorded |
+| Terminal UI, commands and noninteractive output | T1–T4 batch repair integrated; terminal source and process regressions passed | First round complete; second round not started |
+| Agent profiles, settings and permissions | Dynamic-tool and terminal-setting transaction repairs integrated | R2, T3–T4 covered by repair batch |
+| Context controls and durable session operations | Runtime repairs integrated; installed same-ID reuse acceptance passed | R1, R3 covered by repair batch |
+| Office authentication, models and effort | Current Office catalog and native registry repairs integrated | C02–C03 focused regressions passed |
+| MCP and computer-use integration | Host-policy and cross-process update repairs integrated | C01, C04 focused regressions passed |
+| Scoped Skills and plugin package lifecycle | Rewind now follows the session's explicit Skill restore policy | R3 focused regressions passed |
+| Integrated acceptance and package verification | Frozen repair snapshot passed Python 3.10, ACP and independent installation acceptance | C05–C09 incoming CI evidence retained; new preflight gate awaits its own Head |
 | First implementation push | Published as `fbfaf46272a5631c31f3b7951eceec862bd8e720` | Complete |
-| First review report push | Complete review assembled; publication pending | 16 confirmed issues; no repairs started |
-| First repair push and subsequent review | Pending | Not started |
+| First review report push | Published as `b459d4de64233df857a926fbb50535922d2cbf0f` | 16 confirmed issues; batch repairs started only after publication |
+| First repair push and subsequent review | Repair integration and local acceptance complete; checkpoint ready to push | Second complete review not started |
 | Final main promotion | Pending | Not started |
 
 ## Baseline verification
@@ -35,13 +35,13 @@ The full unmodified-source suite completed with **15,653 passed, 460 skipped and
 
 ## Development integration
 
-Runtime services were integrated from local commit `9273df9b6ec01e63ec6a49e25142bc79f3670df0`. Their focused development run passed 188 tests, covering the new services and the native compaction/session contracts they use. Terminal integration and final acceptance remain pending; formal review has not begun.
+Runtime services were integrated from local commit `9273df9b6ec01e63ec6a49e25142bc79f3670df0`. Their focused development run passed 188 tests, covering the new services and the native compaction/session contracts they use. This earlier checkpoint preceded terminal integration, final development acceptance and formal review; their subsequent results are recorded below.
 
 Compatibility services were integrated from local commit `66824ef`. Their focused development run passed 321 tests, including real stdio MCP fixture connections and native HTTP request comparisons. These results do not represent live account authentication or physical desktop operation.
 
 The first integrated product checkpoint is `50f1fe9565186098c20644b27913d53d34addd77` (`box_agent` tree `0475da586ee286375627affab8b9b4e878584310`). Python 3.10 terminal/service/native compatibility acceptance passed **722 tests in 73.67 seconds**; the separate offline ACP harness passed **243 tests in 13.57 seconds**. Python 3.10 package compilation passed.
 
-Its full native run produced **15,759 passed, 460 skipped and 36 failed in 465.88 seconds**. All 27 original environment failures recurred. Three additional checks concerned the new optional compaction port and were addressed in `d5dbe32`, with explicit default-omission and engine-forwarding contracts. Six presentation stderr/JSON checks failed in the full concurrent run but did not reproduce in the targeted two-module run (**45 passed, 4 skipped**); the final full run must recheck them with additional failure-output capture. They are not silently classified as resolved or ignored.
+Its full native run produced **15,759 passed, 460 skipped and 36 failed in 465.88 seconds**. All 27 original environment failures recurred. Three additional checks concerned the new optional compaction port and were addressed in `d5dbe32`, with explicit default-omission and engine-forwarding contracts. Six presentation stderr/JSON checks failed in the full concurrent run but did not reproduce in the targeted two-module run (**45 passed, 4 skipped**). They remained unresolved at that checkpoint and were checked again with additional failure-output capture in the final independent run recorded below.
 
 That checkpoint's wheel and source distribution built from a Git archive and the wheel installed into an independent Python 3.12.16 environment. All 78 runtime dependencies passed the package check. Repository-external import, help, Agent/settings/session commands and a real loopback hosted HTTP/SSE task passed; the installed package retained all five entry points and the fixed identity/prompt snapshots. The wheel SHA-256 is `355ef25ed2d4c30ca5437d59367a8cb6ce777cba06cafe5f010d2efcc3a063ed`. This checkpoint precedes D20's local workflow completion, so it is not represented as the final implementation result.
 
@@ -53,9 +53,11 @@ The implementation was published as `fbfaf46272a5631c31f3b7951eceec862bd8e720`, 
 
 All three first-round review partitions finished before any repair. [first-review.md](../review/first-review.md) contains all 16 confirmed findings (3 P1, 13 P2), the complete source coverage and actual CI evidence. The normal GitHub native suite passed 15,815 tests with 486 skips and no failures, followed by 243 ACP passes. The four terminal matrix jobs failed for the recorded dependency and platform-fixture issues; these are part of the same repair batch.
 
-Before the review report ref update, the expected-SHA check detected an additional remote commit, `308f2636f6a45983780240937fdfc1e302e10825`, containing CI/fixture corrections. It was preserved and integrated locally as `cbb81ea`, with the product tree unchanged. The review report will follow that existing commit; its fixes will be verified without overwriting the concurrent work.
+Before the review report ref update, the expected-SHA check detected an additional remote commit, `308f2636f6a45983780240937fdfc1e302e10825`, containing CI/fixture corrections. It was preserved and integrated locally as `cbb81ea`, with the product tree unchanged. The published report follows the preserved remote history; these corrections do not change the first review's frozen findings.
 
 A subsequent lease check found `bdb6320b52015f795333fe2916c2bc8388b72c92`, containing input-handoff and PTY synchronization changes. This additional remote work was also preserved. Its product changes are outside the first review's frozen SHA and must be included in the next complete review.
+
+The complete first review was published as [`b459d4de64233df857a926fbb50535922d2cbf0f`](https://github.com/CareyChi/Box-Agent/commit/b459d4de64233df857a926fbb50535922d2cbf0f), equivalent to local `f925852349d39c4c6e38a0220b4e42ae969e028e` and full tree `2694cba4df7859ff7de7a594c91d689c850ab00b`. All 16 findings remain in the original report unchanged. Repairs began after this publication.
 
 ## Final development acceptance
 
@@ -68,3 +70,13 @@ The completed development snapshot is `0b63e2de7315b3d8af2ce13f9db768ff3a204ca0`
 - Seven real POSIX PTY flows cover queued input/cancellation, permission/draft handoff, workspace/resume, PR/issue drafts and plugin/Skill lifecycle. Windows/macOS native terminal verification is assigned to the cross-platform CI matrix after publication.
 
 [acceptance.md](acceptance.md) records the exact commands, artifact hashes, preserved identity checks and live-validation boundary. These checks established the implementation freeze before the first publication and formal review; subsequent review results are recorded above.
+
+## First repair batch
+
+The completed repair source is frozen at `f2cb7d3d680c7fa4aab12d7be1078c21bf3a7ce0`, with full tree `2971913c58149fc3ae90c1c67a6e39329c67b091` and `box_agent` tree `264102ba1dce20467b764ce2b4ce3dcc93c86fe7`. It contains runtime commits `1eaf915` and `908976b`, model commit `829b9ff`, MCP/CUA commit `a489877`, workflow commit `f0ef5ad`, and terminal `47dc319` integrated as `f2cb7d3`. The terminal's final null-reset changes passed the eight-module 227-test regression and seven affected real-process cases; the preceding complete nine-module run is recorded separately. The final Python 3.10 CI selection passed **944 tests in 210.61 seconds**, including all 30 real-process cases, with no failures or skips. Package compilation passed, and the separate offline ACP harness passed **243 tests in 12.46 seconds**, also with no failures or skips.
+
+The frozen repair wheel and sdist built from Git archive, and the wheel passed a fresh non-editable Python 3.12.16 installation with 78 compatible packages. All 16 repository-external process checks exited successfully, including explicit configuration isolation and delete/purge followed by a fresh task using the same ID. The two task runs made two local HTTP/SSE requests; all management commands made none. Fixed identity files, entry points, bundled Skills and installed modules matched their recorded sources.
+
+[first-review-fixes.md](../review/first-review-fixes.md) records each finding's actual repair, direct evidence and remaining boundary. [acceptance.md](acceptance.md) separates the repair-lane results from [incoming run 48491128510](https://github.com/CareyChi/Box-Agent/actions/runs/48491128510): that five-job success belongs to `bdb6320`, before this repair batch, and is not the new repair Head's CI.
+
+The workflow now runs the unchanged four-stage `general_review/ci/preflight.sh` as the real `teamwork/local-ci` job, including pushes under `docs/review/**`. Publishing the completed repair checkpoint triggers its CI; the next complete report records the actual result and reviews the repair batch plus preserved external product changes. Final promotion to `main` still waits for the final report Head's actual successful checks.

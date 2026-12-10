@@ -1,5 +1,6 @@
 from contextlib import closing
 import json
+import sys
 
 import pytest
 
@@ -7,6 +8,7 @@ from box_agent.agent import Agent
 from box_agent.agent_profiles import (
     AgentProfile, AgentRegistry, BUILTIN_PROFILES, apply_agent_profile, build_profile_suffix,
     assert_profile_skill_allowed, profile_run_options, set_execution_profile, set_permission_mode,
+    sync_profile_mcp_tools, sync_profile_native_tools,
 )
 from box_agent.agent_session import AgentSession
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
@@ -259,3 +261,148 @@ async def test_execution_switch_blocks_optional_research_and_preserves_existing_
     set_execution_profile(session, "deep")
     assert session.agent.messages[-1].name == "execution_profile"
     assert "failure cases" in session.agent.messages[-1].content
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_live_mcp_registry_survives_profile_switch_reconnect_and_removal(tmp_path, monkeypatch, version):
+    from box_agent.terminal_mcp import manage_mcp
+    from box_agent.tools import mcp_loader as loader
+    from box_agent.tools.engine.preparation import prepare_tools
+    from tests.test_terminal_mcp import server_script
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    for key in ("BOX_AGENT_USER_MCP_CONFIG_PATH", "BOX_AGENT_SYSTEM_MCP_CONFIG_PATH",
+                "BOX_AGENT_CONNECTOR_MCP_CONFIG_PATH", "BOX_AGENT_CUA_RUNTIME_CONFIG"):
+        monkeypatch.delenv(key, raising=False)
+    await loader.cleanup_mcp_connections()
+    monkeypatch.setattr(loader, "_mcp_config_path", None)
+    config = Config(llm=LLMConfig(api_key="offline-fixture"), agent=AgentConfig(),
+                    tools=ToolsConfig(mcp_config_path=str(tmp_path / "mcp.json")))
+    config.tools.mcp.deferred_loading_enabled = False
+    agent = Agent(object(), "Original Box-Agent", [], workspace_dir=str(tmp_path),
+                  deferred_mcp_loading_enabled=False, tool_interface_version=version)
+    session = AgentSession(agent, config=config)
+
+    async def assert_available(tool):
+        assert agent.tools[tool.name] is tool
+        prepared = prepare_tools(agent.tools.values(), tool_exposure=agent.mcp_tool_exposure)
+        if version == 1:
+            assert prepared.targets[tool.name] is tool
+        else:
+            payload = json.loads((await agent.tools["tool_search"].execute(tool_names=[tool.name])).content)
+            assert payload["matched_count"] == 1
+        result = await tool.execute(text="profile-registry")
+        assert result.success and "verified:profile-registry" in result.content
+
+    try:
+        await apply_agent_profile(session, BUILTIN_PROFILES["hybrid"])
+        result = await manage_mcp(config, "add", name="fixture", server_config={
+            "command": sys.executable, "args": [str(server_script(tmp_path))],
+        })
+        assert result["success"], result
+        original, = loader.get_mcp_tools_for_server("fixture")
+        sync_profile_mcp_tools(session, loader.get_all_mcp_tools())
+        await assert_available(original)
+        await apply_agent_profile(session, BUILTIN_PROFILES["codex"])
+        await assert_available(original)
+
+        restricted = AgentProfile("local-only", tools=(), mcp_servers=())
+        await apply_agent_profile(session, restricted)
+        assert original.name not in agent.tools
+        assert (await manage_mcp(config, "reconnect", name="fixture"))["success"]
+        replacement, = loader.get_mcp_tools_for_server("fixture")
+        assert replacement is not original
+        sync_profile_mcp_tools(session, loader.get_all_mcp_tools())
+        assert replacement.name not in agent.tools
+        assert not agent.mcp_tool_exposure.is_model_tool_allowed(replacement)
+        await apply_agent_profile(session, BUILTIN_PROFILES["hybrid"])
+        await assert_available(replacement)
+
+        await apply_agent_profile(session, restricted)
+        assert (await manage_mcp(config, "disable", name="fixture"))["success"]
+        sync_profile_mcp_tools(session, loader.get_all_mcp_tools())
+        await apply_agent_profile(session, BUILTIN_PROFILES["codex"])
+        assert replacement.name not in agent.tools
+        assert (await manage_mcp(config, "enable", name="fixture"))["success"]
+        enabled, = loader.get_mcp_tools_for_server("fixture")
+        assert enabled is not replacement
+        sync_profile_mcp_tools(session, loader.get_all_mcp_tools())
+        await assert_available(enabled)
+        assert (await manage_mcp(config, "remove", name="fixture"))["success"]
+        sync_profile_mcp_tools(session, loader.get_all_mcp_tools())
+        await apply_agent_profile(session, BUILTIN_PROFILES["original"])
+        assert enabled.name not in agent.tools
+        prepared = prepare_tools(agent.tools.values(), tool_exposure=agent.mcp_tool_exposure)
+        assert enabled.name not in prepared.targets and enabled.name not in prepared.routed_targets
+        if version == 2:
+            payload = json.loads((await agent.tools["tool_search"].execute(tool_names=[enabled.name])).content)
+            assert payload["matched_count"] == 0
+    finally:
+        await session.aclose()
+        await loader.cleanup_mcp_connections()
+
+
+async def test_mcp_refresh_keeps_native_fallback_hidden_until_profile_allows_it(tmp_path):
+    local = NamedTool("shared")
+    remote = NamedTool("shared")
+    remote.mcp_tool_id = "mcp:fixture/shared"
+    remote.server_name = "fixture"
+    session = session_at(tmp_path, tools=[local])
+    sync_profile_mcp_tools(session, [remote])
+    assert session.agent.tools["shared"] is remote
+    await apply_agent_profile(session, AgentProfile("restricted", tools=()))
+    sync_profile_mcp_tools(session, [])
+    assert "shared" not in session.agent.tools
+    await apply_agent_profile(session, BUILTIN_PROFILES["original"])
+    assert session.agent.tools["shared"] is local
+    assert not session.mcp_fallback_tools
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_native_tool_refresh_obeys_profiles_and_clears_mcp_fallbacks(tmp_path, version):
+    from box_agent.tools.engine.preparation import prepare_tools
+
+    class DesktopTool(NamedTool):
+        server_name = "computer-use"
+
+    first, second = DesktopTool("desktop_action"), DesktopTool("desktop_action")
+    agent = Agent(object(), "Original Box-Agent", [], workspace_dir=str(tmp_path),
+                  tool_interface_version=version, deferred_mcp_loading_enabled=False)
+    session = AgentSession(agent)
+
+    def targets():
+        return prepare_tools(agent.tools.values(), tool_exposure=agent.mcp_tool_exposure).targets
+
+    assert first.name not in targets()
+    sync_profile_native_tools(session, [first], managed_type=DesktopTool)
+    assert targets()[first.name] is first
+    sync_profile_native_tools(session, [], managed_type=DesktopTool)
+    assert first.name not in targets()
+    await apply_agent_profile(session, AgentProfile("local-only", mcp_servers=()))
+    assert first.name not in targets()
+    sync_profile_native_tools(session, [first], managed_type=DesktopTool)
+    assert first.name not in session.agent.tools
+    await apply_agent_profile(session, BUILTIN_PROFILES["hybrid"])
+    assert session.agent.tools[first.name] is first
+    assert targets()[first.name] is first
+    await apply_agent_profile(session, AgentProfile("reader", tools=("read",)))
+    sync_profile_native_tools(session, [second], managed_type=DesktopTool)
+    assert second.name not in session.agent.tools
+    await apply_agent_profile(session, BUILTIN_PROFILES["codex"])
+    assert session.agent.tools[second.name] is second
+    assert targets()[second.name] is second
+    remote = NamedTool(second.name)
+    remote.mcp_tool_id = "mcp:fixture/desktop_action"
+    remote.server_name = "fixture"
+    sync_profile_mcp_tools(session, [remote])
+    assert session.mcp_fallback_tools[second.name] is second
+    sync_profile_native_tools(session, [first], managed_type=DesktopTool)
+    assert session.mcp_fallback_tools[first.name] is first
+    sync_profile_native_tools(session, [], managed_type=DesktopTool)
+    sync_profile_mcp_tools(session, [])
+    await apply_agent_profile(session, BUILTIN_PROFILES["original"])
+    assert second.name not in session.agent.tools and not session.mcp_fallback_tools
+    assert second.name not in targets()
+    sync_profile_native_tools(session, [second], managed_type=DesktopTool)
+    assert session.agent.tools[second.name] is second
+    assert targets()[second.name] is second

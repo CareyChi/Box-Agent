@@ -1,6 +1,6 @@
-# 开发完成验收记录
+# 开发与首轮修复验收记录
 
-日期：2026-12-10。本文记录首次正式审查之前的开发验收，不代替后续审查报告。
+日期：2026-12-10。首次正式审查前的开发验收保留在前文；首轮批量修复的证据单独记录在后文，不替代完整审查报告。
 
 ## 验收对象
 
@@ -14,7 +14,7 @@
 | 完整测试及安装环境 | Linux、Python 3.12.16、锁定依赖 |
 | 最低版本兼容环境 | Python 3.10、锁定开发依赖 |
 
-接受本文的文档提交不改变上述产品目录。通过 GitHub Git-data API 发布时，远端提交与本地开发历史的提交 SHA 可以不同；发布步骤必须逐个核对 blob SHA，并确认完整 tree 与本地提交完全相同。
+首次验收的文档提交没有改变上述开发快照的产品目录；首轮修复使用后文单独记录的源码。通过 GitHub Git-data API 发布时，远端提交与本地开发历史的提交 SHA 可以不同；发布步骤必须逐个核对 blob SHA，并确认完整 tree 与本地提交完全相同。
 
 ## 验证结果
 
@@ -94,8 +94,107 @@ PYTHONPATH=.:test_workspace/acp_eval/src python -m pytest \
 
 HTTP 探针使用原生显式配置的 private-hosted 路由和合成鉴权，由 `BOX_AGENT_LOCAL_GATEWAY_ORIGIN` 指向本地服务器。验证路径 `/api/web/llm/v2/chat/completions`，字段 `max_tokens`、`messages`、`model`、`stream`、`stream_options`、`tools`，以及原生 `x-client-name: raccoon`、Bearer、组织、platform、session 和 turn header。返回 JSON 为 `completed`、`exit_code: 0`，stdout 无 ANSI 字节。
 
-## 实际达到的验证边界
+## 开发冻结版本的验证边界
 
 已达到：冻结源码、源码测试、wheel/sdist 构建、全新环境安装、仓库外导入、新启动 CLI 的真实 HTTP/SSE 与 POSIX PTY 验证。
 
 尚未通过本地验收证明：真实 Office 账号刷新及付费模型请求、Windows/macOS 原生终端、实体桌面 computer-use、已安装 Office 宿主重启、原生可执行运行时打包。Windows/macOS 测试由新增 CI 执行；其他实际设备和账号边界保留在交付说明中，不把 fixture 或源码测试称为真实账号/实体桌面验证。
+
+## 首轮修复验收
+
+首轮完整报告已发布为 [`b459d4de64233df857a926fbb50535922d2cbf0f`](https://github.com/CareyChi/Box-Agent/commit/b459d4de64233df857a926fbb50535922d2cbf0f)，对应本地 `f925852349d39c4c6e38a0220b4e42ae969e028e`、tree `2694cba4df7859ff7de7a594c91d689c850ab00b`。修复在该报告推送后开始，原报告记录的 16 项问题和修复前失败结果保持不变。各项行为与证据对应见 [first-review-fixes.md](../review/first-review-fixes.md)。
+
+### 修复分区与集成状态
+
+本轮修复源码冻结为 `f2cb7d3d680c7fa4aab12d7be1078c21bf3a7ce0`，完整 tree 为 `2971913c58149fc3ae90c1c67a6e39329c67b091`，产品目录 `box_agent` tree 为 `264102ba1dce20467b764ce2b4ce3dcc93c86fe7`。终端提交 `47dc319b06199e51913266ce86753caf1622369e` 已集成；下述安装从此冻结源码导出，不使用可变工作树。
+
+| 检查 | 结果 | 对象与边界 |
+| --- | --- | --- |
+| 兼容、模型、MCP/CUA 与相关原生回归 | **643 passed，34.37 秒** | 已集成 `829b9ff`、`a489877` 及相关修复；本地协议与真实 stdio fixture，不是实机桌面 |
+| 运行时、原生 ACP 与相关回归 | **255 passed，45.45 秒** | 生命周期、Skill 恢复和动态工具修复分区 |
+| 最新动态工具曝光回归 | **59 passed，5.57 秒** | `908976b`，包括 v2 已冻结目标在能力变化后的重建 |
+| 无 Agent profile 的兼容路径 | **3 passed，0.97 秒** | 原路径不因动态工具同步增加 profile 要求 |
+| 终端九模块完整收尾运行 | **256 passed，158.16 秒** | 末次 null-reset 收束前，包含 29 项真实进程/PTY 用例 |
+| 最终终端八模块回归 | **227 passed，9.75 秒** | 最终 `47dc319` 的源码、原生状态和命令路径 |
+| 最终受影响 null/pending 真实进程 | **7 passed / 23 deselected，30.01 秒** | 末次收束后；其余 23 项沿用未受影响的完整运行证据 |
+| 修复后 Python 3.10 集成 | **944 passed / 0 failed / 0 skipped，210.61 秒** | 冻结 `f2cb7d3` 的完整 CI 选择集合，包含全部 30 项真实进程用例 |
+| 修复后 Python 3.10 包编译 | **通过** | 集成测试前执行 `python -m compileall -q box_agent` |
+| 修复后独立离线 ACP harness | **243 passed / 0 failed / 0 skipped，12.46 秒** | 冻结源码的独立 ACP 测试，不与分区 255 项相加 |
+| 修复后冻结源码 wheel/sdist 与独立安装 | **通过** | 新 Git archive、新环境安装、78 个兼容包、16 项真实进程通过 |
+| 修复检查点的 GitHub 完整 preflight 与平台矩阵 | 待本检查点推送后执行 | 保留原四阶段；不复用下节 incoming Head 的成功 |
+
+上述各分区运行覆盖不同集合，不能相加得到一次完整套件的测试总数。终端分区末次只复跑受影响进程选择集；随后冻结源码的 Python 3.10 集成已执行全部 30 项真实进程用例。
+
+### 终端修复命令与末次变更范围
+
+在终端修复工作树运行，`python` 使用已安装锁定依赖的根仓库虚拟环境；显式设置 `PYTHONPATH=.`，确保加载该工作树源码。九模块完整运行命令为：
+
+```bash
+PYTHONPATH=. python -m pytest -q \
+  tests/test_cli_settings.py tests/test_cli_config.py \
+  tests/test_cli_commands.py tests/test_cli_input.py \
+  tests/test_cli_runtime.py tests/test_cli_session_trace.py \
+  tests/test_cli_output.py tests/test_cli_renderer.py \
+  tests/test_cli_experience_process.py
+```
+
+最后仅收束显式 `model: null` 的 session-only effort 保留、原子 metadata 和受支持 effort 恢复场景。最终源码重跑上述前八个模块，并对真实进程文件执行：
+
+```bash
+PYTHONPATH=. python -m pytest -q tests/test_cli_experience_process.py \
+  -k 'null_model or pending_model_reset'
+```
+
+两次最终结果分别为表中 227 与 7 项；此前完整运行的 256 项不标作最终源码的又一次完整运行。验证使用本地 HTTP、真实子进程/PTY 与原生会话，没有真实账号或该版本的 Windows 实机结果。
+
+### 冻结源码的集成与 ACP 命令
+
+Python 3.10 使用独立锁定环境，先执行 `python -m compileall -q box_agent`，再完整运行前文“最低 Python 版本命令”的相同文件集合，得到 **944 passed**。本次增加 scratch `--junitxml` 输出保存验收结果，没有改变选择集合或跳过测试；全部 30 项 `test_cli_experience_process.py` 用例包含在内。
+
+独立 ACP 使用锁定验证环境，命令沿用：
+
+```bash
+PYTHONPATH=.:test_workspace/acp_eval/src python -m pytest \
+  test_workspace/acp_eval/tests -q --tb=short \
+  -n auto --maxprocesses=2 --dist=load
+```
+
+同样仅额外将 JUnit 写入 scratch，结果 **243 passed**。两次运行均基于冻结 `f2cb7d3`；文档提交不改变产品目录。完整全仓原生 preflight 由修复检查点推送触发，结果将在下一轮完整报告记录。
+
+### 修复后的冻结构建与独立安装
+
+从 `f2cb7d3` 导出 Git archive，在导出的源码构建 wheel 和 sdist，安装到全新非 editable Python 3.12.16 环境。仓库外检查确认导入来自该环境的 `site-packages`；依赖检查为 **78 个包全部兼容**。
+
+| 产物 | 字节数 | SHA-256 | 归档成员 |
+| --- | ---: | --- | ---: |
+| `box_agent-1.0.7-py3-none-any.whl` | 125,141,919 | `4cf21389505ae4d74d5da4d6ce500880d75d5e3e9a9a52488cce56d1e62a2673` | 1,348 |
+| `box_agent-1.0.7.tar.gz` | 126,304,142 | `323787094848b6559c79ea1c2452ad2fe8da1c7968b486bfece3c4bd0124c79d` | 2,163 |
+
+两个产物各自的 1,009 个 Skill 文件和 11 个新增模块与冻结源码匹配，安装后的 11 个模块也逐字节匹配。五个 entrypoint、五个固定 identity/prompt 文件保留原版值，包版本仍为 `1.0.7`。归档没有虚拟环境、Git 数据或 Python 缓存。
+
+**16 项仓库外真实进程检查全部 exit 0**，覆盖导入、帮助、Agent/设置/会话命令、指定配置的 get/set/reget、两次真实 headless JSON 任务，以及删除、回收状态、purge、复用 ID 的存在与导出检查。其中新增的两条修复验证为：
+
+- 显式配置隔离：默认 YAML、`terminal-config.yaml` 和指定配置同时存在；get 读取指定值，set 仅改变指定文件，其他两份文件 hash 不变。
+- purge 后复用 ID：以固定 ID 执行首轮任务，delete/purge 后以同一 ID 执行新任务；第二次 provider 请求和导出均没有旧用户/助手历史，新任务内容同时存在于新请求和导出中。会话管理阶段不发模型请求。
+
+总计只有 **2 次 localhost 模拟 provider 请求**，对应两次真实 CLI 任务；管理命令为 **0 次**。HTTP/SSE 使用合成鉴权，保留 `/api/web/llm/v2/chat/completions`、原生六个请求字段和 `x-client-name: raccoon` 等请求头，JSON stdout 保持可解析。此结果证明新安装进程使用本轮代码，不代表真实账号或外部模型联调。
+
+### 已保留的外部追加提交：独立 CI 证据
+
+远端 `308f2636f6a45983780240937fdfc1e302e10825` 提供 C05–C09 的 CI/fixture 修正，后继 `bdb6320b52015f795333fe2916c2bc8388b72c92` 提供输入交接与 PTY 同步修改；两者均已保留。后继的 [GitHub Actions 运行 48491128510](https://github.com/CareyChi/Box-Agent/actions/runs/48491128510) 五个 job 全部成功：
+
+| Job | 实际结果 |
+| --- | --- |
+| native-suite | **15,816 passed / 486 skipped，744.08 秒**；独立 ACP **243 passed，11.77 秒** |
+| Linux Python 3.12 | **874 passed，100.71 秒** |
+| Linux Python 3.10 | **874 passed，121.81 秒** |
+| macOS | **874 passed，111.18 秒** |
+| Windows | **866 passed / 8 skipped，122.58 秒** |
+
+该运行属于 `bdb6320`，发生在本轮 T/R/C 产品修复及完整 preflight workflow 更新之前。它证明所保留 CI/fixture 修正所在 Head 的实际平台结果，不证明后来的修复 Head 已通过。Windows/macOS 的真实 runner 也不等于真实 Office 登录或实体桌面操作。
+
+### 新检查点门禁与验证边界
+
+`f0ef5ad` 将 native job 改为实际执行原 `general_review/ci/preflight.sh` 的 `teamwork/local-ci`，包含锁定依赖安装、编译、原生和 ACP 测试、构建四阶段。`docs/review/**` 的报告推送也触发精确 Head 检查。最终报告 Head 的结果返回前，不记为门禁通过，也不晋升 `main`。
+
+本轮没有验证真实 Office 账号刷新、付费模型请求、实体 macOS/Windows 桌面控制、已安装 Office 宿主重启或原生可执行分发。修复分区的源码与 fixture 成功、独立 wheel 安装、远端检查和完整复审分别记录，互不替代。

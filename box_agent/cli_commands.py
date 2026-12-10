@@ -11,7 +11,7 @@ import subprocess
 import sys
 import os
 import re
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -323,8 +323,18 @@ class CommandController:
         return self.session.agent.session_log
 
     def remember(self, **values) -> None:
+        from box_agent.cli_settings import validate_settings
+        updated = validate_settings(values, current=self.settings)
         self.sessions.record_metadata(self.log, values)
-        self.settings = replace(self.settings, **values)
+        self.settings = updated
+
+    @staticmethod
+    def model_settings(result: dict[str, Any]) -> dict[str, Any]:
+        return {"model": result["model"], "model_profile_revision": result["profile_revision"],
+                "effort": None if result["effort"] == "default" else result["effort"]}
+
+    def remember_model(self, result: dict[str, Any]) -> None:
+        self.remember(**self.model_settings(result))
 
     def choices(self, command: str):
         if command in {"/agent", "/agents"}:
@@ -375,9 +385,11 @@ class CommandController:
         if key == "agent":
             profile = self.registry.get(value)
             if profile.model is not None:
-                result = set_model(self.session, profile.model)
-                self.remember(model=profile.model, model_profile_revision=result["profile_revision"],
-                              effort=None if result["effort_reset"] else self.settings.effort)
+                def validate_effort(result):
+                    if profile.effort and profile.effort not in result["supported_efforts"]:
+                        raise ValueError(f"Effort '{profile.effort}' is unavailable for {result['model']}")
+                result = set_model(self.session, profile.model, before_bind=validate_effort)
+                self.remember_model(result)
             if profile.effort:
                 set_effort(self.session, profile.effort)
                 self.remember(effort=profile.effort)
@@ -390,12 +402,13 @@ class CommandController:
             return
         if key == "model":
             result = set_model(self.session, value)
-            self.remember(model_profile_revision=result["profile_revision"],
-                          effort=None if result["effort_reset"] else self.settings.effort)
+            self.remember_model(result)
+            return
         elif key == "model_profile_revision":
-            set_model(self.session, self.session.config.llm.model, profile_revision=value)
+            self.remember_model(set_model(self.session, self.session.config.llm.model, profile_revision=value))
+            return
         elif key == "effort":
-            set_effort(self.session, value)
+            set_effort(self.session, value or "default")
         elif key == "permission_mode":
             await set_permission_mode(self.session, value)
         elif key in {"auto_compact", "compact_threshold", "token_budget"}:
@@ -458,7 +471,7 @@ class CommandController:
             return CommandOutcome()
         if command == "/doctor":
             from box_agent.cli import cmd_doctor
-            await cmd_doctor(json_output=False)
+            await cmd_doctor(json_output=False, config_file=self.config_path)
             return CommandOutcome()
         if command == "/sandbox":
             return CommandOutcome(prompt=None, handled=False)
@@ -534,8 +547,7 @@ class CommandController:
             if selected is not None:
                 result = set_model(self.session, selected, profile_revision=revision)
                 print_value(result)
-                self.remember(model=selected, model_profile_revision=result["profile_revision"],
-                              effort=None if result["effort_reset"] else self.settings.effort)
+                self.remember_model(result)
         elif command == "/effort":
             from box_agent.terminal_models import effort_options, set_effort
             options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]
@@ -548,7 +560,7 @@ class CommandController:
         elif command in {"/agent", "/agents"}:
             return await self._agents(command, args)
         elif command in {"/settings", "/config"}:
-            from box_agent.cli_settings import CLISettings, save_settings
+            from box_agent.cli_settings import validate_settings, prepare_settings, save_settings, saved_settings, load_settings
             if not args or args == ["show"]:
                 print_value(asdict(self.settings))
             elif args[0] == "get" and len(args) == 2:
@@ -557,13 +569,38 @@ class CommandController:
                 scope = "project" if args[-1] == "--project" else "user"
                 raw = args[2:-1] if scope == "project" else args[2:]
                 key, value = args[1], parse_setting(" ".join(raw))
-                CLISettings(**{**asdict(self.settings), key: value})
-                await self.apply_setting(key, value)
-                print(f"Saved {save_settings({key: value}, workspace=self.workspace, scope=scope)}")
+                validate_settings({key: value}, current=self.settings)
+                if key == "model_profile_revision" or key == "model" and value is not None:
+                    from box_agent.terminal_models import set_model
+                    path, _ = prepare_settings({key: value}, workspace=self.workspace, scope=scope)
+                    def save_model(result):
+                        save_settings(self.model_settings(result), workspace=self.workspace, scope=scope)
+                    model = value if key == "model" else self.session.config.llm.model
+                    revision = value if key == "model_profile_revision" else None
+                    result = set_model(self.session, model, profile_revision=revision, before_bind=save_model)
+                    self.remember_model(result)
+                    print(f"Saved {path}")
+                    return CommandOutcome()
+                with saved_settings({key: value}, workspace=self.workspace, scope=scope) as path:
+                    if key == "model" and value is None:
+                        metadata = self.sessions.metadata(self.log)
+                        for name in ("model", "model_profile_revision"):
+                            metadata.pop(name, None)
+                        inherited = load_settings(self.workspace, session=metadata,
+                                                  profile=self.session.agent_profile.to_dict())
+                        values = {"model": inherited.model, "model_profile_revision": inherited.model_profile_revision,
+                                  "effort": inherited.effort}
+                        updated = validate_settings(values, current=self.settings)
+                        self.sessions.record_metadata(self.log, {**values, "model_reset_pending": True})
+                        self.settings = updated
+                        print(f"Saved {path}; reopening the session with inherited model settings")
+                        return CommandOutcome(resume=self.session_id)
+                    await self.apply_setting(key, value)
+                print(f"Saved {path}")
             else:
                 raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project]]")
         elif command == "/permissions":
-            from box_agent.cli_settings import save_settings
+            from box_agent.cli_settings import saved_settings
             persist = bool(args and args[0] == "default") and len(args) > 1
             selected = (args[-1] if args else await self._pick("Permissions", [
                 {"id": "default", "label": "Default — workspace permissions and approvals"},
@@ -571,9 +608,11 @@ class CommandController:
                 {"id": "full", "label": "Full — unrestricted local tools and commands"},
             ], self.settings.permission_mode))
             if selected:
-                await self.apply_setting("permission_mode", selected)
                 if persist:
-                    save_settings({"permission_mode": selected}, workspace=self.workspace)
+                    with saved_settings({"permission_mode": selected}, workspace=self.workspace):
+                        await self.apply_setting("permission_mode", selected)
+                else:
+                    await self.apply_setting("permission_mode", selected)
                 print(f"Permissions: {selected}" + (" (saved as default)" if persist else ""))
         elif command in {"/session", "/resume", "/continue", "/rename", "/branch", "/rewind", "/export"}:
             return await self._session(command, args)
@@ -711,7 +750,12 @@ class CommandController:
             if args == ["clear"]:
                 self.queued.clear()
             elif len(args) == 2 and args[0] == "remove":
-                self.queued.pop(int(args[1]) - 1)
+                position = int(args[1])
+                if not 1 <= position <= len(self.queued):
+                    raise ValueError(f"Queue position must be between 1 and {len(self.queued)}; the queue has {len(self.queued)} messages")
+                self.queued.pop(position - 1)
+            elif args:
+                raise ValueError("Usage: /queue [clear | remove POSITION]")
             print_value([{"position": index + 1, "text": item} for index, item in enumerate(self.queued)])
         elif command in {"/stop", "/steer"}:
             print("No active run")

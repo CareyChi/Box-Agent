@@ -109,7 +109,10 @@ async def revise_agent_history(
     except InvalidToolHistory as exc:
         raise ValueError("HISTORY_TOOL_PAIR_INVALID") from exc
     # Validate references before changing the durable or live session.
-    candidate = SkillRuntime(agent.skill_runtime.loader, session_log=log)
+    candidate = SkillRuntime(
+        agent.skill_runtime.loader, session_log=log,
+        allow_partial_restore=agent.skill_runtime.allow_partial_restore,
+    )
     await candidate.arestore_records(projection.skills)
 
     def commit_revision():

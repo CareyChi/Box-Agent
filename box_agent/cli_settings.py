@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from dataclasses import asdict, dataclass, fields
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -62,7 +63,17 @@ class CLISettings:
 SETTING_KEYS = frozenset(field.name for field in fields(CLISettings))
 
 
-def _overlay(values: dict[str, Any], layer: Mapping[str, Any]) -> None:
+def validate_settings(values: Mapping[str, Any], *, current: CLISettings | None = None) -> CLISettings:
+    unknown = values.keys() - SETTING_KEYS
+    if unknown:
+        raise ValueError(f"Unknown terminal settings: {', '.join(sorted(unknown))}")
+    return CLISettings(**{**(asdict(current) if current is not None else {}), **values})
+
+
+def _overlay(values: dict[str, Any], layer: Mapping[str, Any], *, inherit_null_model: bool = False) -> None:
+    if inherit_null_model:
+        layer = {key: value for key, value in layer.items()
+                 if value is not None or key not in {"model", "model_profile_revision"}}
     if "model" in layer and "model_profile_revision" not in layer:
         values.pop("model_profile_revision", None)
     values.update(layer)
@@ -82,10 +93,7 @@ def _read(path: Path) -> dict[str, Any]:
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
         raise ValueError(f"Settings must be a JSON object: {path}")
-    unknown = value.keys() - SETTING_KEYS
-    if unknown:
-        raise ValueError(f"Unknown terminal settings: {', '.join(sorted(unknown))}")
-    validated = CLISettings(**value)
+    validated = validate_settings(value)
     if "agent" in value:
         value["agent"] = validated.agent
     return value
@@ -103,7 +111,7 @@ def load_settings(
     if profile and profile.get("name"):
         values["agent"] = profile["name"]
     user = _read(settings_path(workspace, home=home))
-    _overlay(values, user)
+    _overlay(values, user, inherit_null_model=True)
     project = _read(settings_path(workspace, scope="project", home=home))
     if project.get("permission_mode") == "full":
         raise ValueError("Full access can only be saved in user settings or selected explicitly")
@@ -111,19 +119,18 @@ def load_settings(
     explicit_full = any(layer.get("permission_mode") == "full" for layer in (user, session or {}, overrides or {}))
     if project.get("agent") is not None and not higher_agent and values.get("permission_mode") == "full" and not explicit_full:
         raise ValueError("Project Agent selection cannot enable full access; select the Agent explicitly or save user permissions")
-    _overlay(values, project)
-    _overlay(values, {key: value for key, value in (session or {}).items() if key in SETTING_KEYS})
-    _overlay(values, {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None})
+    _overlay(values, project, inherit_null_model=True)
+    _overlay(values, {key: value for key, value in (session or {}).items() if key in SETTING_KEYS}, inherit_null_model=True)
+    _overlay(values, {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None}, inherit_null_model=True)
     return CLISettings(**values)
 
 
-def write_json(path: Path, value: Any) -> None:
+def _write_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, ensure_ascii=False, indent=2, allow_nan=False)
-            handle.write("\n")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
@@ -132,20 +139,49 @@ def write_json(path: Path, value: Any) -> None:
             os.unlink(temporary)
 
 
-def save_settings(
+def write_json(path: Path, value: Any) -> None:
+    _write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8"))
+
+
+def prepare_settings(
     values: Mapping[str, Any], *, workspace: str | Path,
     scope: str = "user", home: Path | None = None,
-) -> Path:
-    unknown = values.keys() - SETTING_KEYS
-    if unknown:
-        raise ValueError(f"Unknown terminal settings: {', '.join(sorted(unknown))}")
+) -> tuple[Path, dict[str, Any]]:
+    validate_settings(values)
     path = settings_path(workspace, scope=scope, home=home)
     merged = _read(path)
     _overlay(merged, values)
-    validated = CLISettings(**merged)
+    validated = validate_settings(merged)
     if "agent" in merged:
         merged["agent"] = validated.agent
     if scope == "project" and merged.get("permission_mode") == "full":
         raise ValueError("Full access can only be saved in user settings")
+    return path, merged
+
+
+def save_settings(
+    values: Mapping[str, Any], *, workspace: str | Path,
+    scope: str = "user", home: Path | None = None,
+) -> Path:
+    path, merged = prepare_settings(values, workspace=workspace, scope=scope, home=home)
     write_json(path, merged)
     return path
+
+
+@contextmanager
+def saved_settings(values: Mapping[str, Any], *, workspace: str | Path,
+                   scope: str = "user", home: Path | None = None):
+    """Persist before activation; restore the original file if activation refuses."""
+    path, merged = prepare_settings(values, workspace=workspace, scope=scope, home=home)
+    previous = path.read_bytes() if path.exists() else None
+    write_json(path, merged)
+    completed = False
+    try:
+        yield path
+        completed = True
+    finally:
+        if not completed:
+            if previous is None:
+                path.unlink()
+            else:
+                _write_bytes(path, previous)

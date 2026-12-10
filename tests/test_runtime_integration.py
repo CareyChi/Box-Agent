@@ -11,7 +11,7 @@ from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
 from box_agent.context_control import compact_session, configure_context, context_run_options
 from box_agent.events import DoneEvent, ErrorEvent, StopReason, SummarizationEvent
 from box_agent.kernel.tool_messages import validate_tool_history
-from box_agent.schema import StreamEvent
+from box_agent.schema import FunctionCall, StreamEvent, ToolCall
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_control import SessionService
 from box_agent.session_log import SessionLog
@@ -150,4 +150,93 @@ async def test_managed_execution_keeps_profile_and_task_across_compaction_and_re
         assert TASK in [message.content for _, message, _ in log.history_messages()]
     finally:
         await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_removed_skill_can_resume_rewind_and_continue_with_original_history(tmp_path, monkeypatch, version):
+    from box_agent.terminal_extensions import ExtensionRegistry
+    from box_agent.tools.skill_loader import SkillLoader
+    from tests.test_agent_profiles_cli import NamedTool
+    from tests.test_terminal_extensions import config_for, skill_package
+
+    class RewindModel(ScenarioModel):
+        def __init__(self, label):
+            super().__init__()
+            self.label, self.calls = label, 0
+
+        async def generate_stream(self, messages, **kwargs):
+            self.calls += 1
+            if self.calls % 2:
+                yield StreamEvent(type="finish", finish_reason="tool_use", tool_calls=[ToolCall(
+                    id=f"{self.label}-{self.calls}", type="function",
+                    function=FunctionCall(name="rewind_evidence", arguments={}),
+                )])
+            else:
+                yield StreamEvent(type="text", delta="The evidence was checked.")
+                yield StreamEvent(type="finish", finish_reason="stop")
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("BOX_AGENT_PLUGIN_SKILLS_DIR", raising=False)
+    monkeypatch.delenv("BOX_AGENT_BUILTIN_SKILLS_DIR", raising=False)
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    registry = ExtensionRegistry(workspace)
+    await registry.manage_skill("install", source=skill_package(tmp_path / "source"), scope="project")
+    config = config_for(workspace)
+    config.agent.tool_interface_version = version
+    service = SessionService(tmp_path / "logs")
+    log = SessionLog.create(service.root, session_id="removed-skill", cwd=workspace)
+
+    async def open_managed(*, resumed=False):
+        runtime = registry.create_runtime()
+        try:
+            session = await AgentSession.open(
+                config=config, runtime=runtime,
+                options=SessionOptions(profile="cli", workspace_dir=workspace, resume_session_log=resumed),
+                host=HostBindings(
+                    llm_client=RewindModel("restored" if resumed else "initial"),
+                    tools=[NamedTool("rewind_evidence")], system_prompt=BASE_PROMPT, session_log=log,
+                    skill_loader=SkillLoader(sources=[(tmp_path / "state" / "skills", "user")]),
+                ),
+            )
+        except BaseException:
+            await runtime.aclose()
+            raise
+        return session, runtime
+
+    session, runtime = await open_managed()
+    try:
+        assert session.agent.skill_runtime.allow_partial_restore
+        system = session.agent.messages[0].content
+        session.agent.skill_runtime.select(["local-guide"])
+        await complete_turn(session, "Use the installed local guide and check the first evidence.")
+        first = [message.model_dump() for message in session.agent.messages]
+        assert any(message["role"] == "tool" for message in first)
+        assert any("ORIGINAL_SKILL_INSTRUCTIONS" in str(message["content"]) for message in first)
+        await complete_turn(session, "Check the second evidence.")
+        await registry.manage_skill("uninstall", name="local-guide", scope="project", session=session)
+        await session.aclose()
+        await runtime.aclose()
+        log.close()
+        log = service.open("removed-skill", cwd=workspace)
+        session, runtime = await open_managed(resumed=True)
+        assert not session.agent.skill_runtime.current_active_names
+        assert session.agent.skill_runtime.loader.get_skill("local-guide") is None
+        before = log.path.read_bytes()
+        await service.rewind(session)
+        assert [message.model_dump() for message in session.agent.messages] == first
+        assert session.agent.messages[0].content == system
+        assert not session.agent.skill_runtime.current_active_names
+        assert log.path.read_bytes().startswith(before)
+        assert service.info("removed-skill").turns == 1
+        validate_tool_history(log.replay().messages)
+        assert log.replay().skills[0]["name"] == "local-guide"
+        await complete_turn(session, "Continue from the retained first evidence.")
+        assert session.agent.messages[0].content == system
+        assert any("ORIGINAL_SKILL_INSTRUCTIONS" in str(message.content) for message in log.replay().messages)
+        validate_tool_history(log.replay().messages)
+    finally:
+        await session.aclose()
+        await runtime.aclose()
         log.close()

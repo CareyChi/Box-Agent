@@ -48,7 +48,7 @@ def test_model_picker_preserves_provider_revision_and_effort_reset(tmp_path, mon
 
     def select(session, model, *, profile_revision=None):
         calls.append((model, profile_revision))
-        return {"profile_revision": profile_revision, "effort_reset": True}
+        return {"model": model, "profile_revision": profile_revision, "effort": "default", "effort_reset": True}
 
     monkeypatch.setattr(models, "set_model", select)
     asyncio.run(controller.dispatch("/model"))
@@ -100,6 +100,141 @@ def test_current_session_operations_reuse_writer_and_rewind_reopens(tmp_path):
 def test_unknown_command_does_not_claim_handled(tmp_path):
     controller, _ = _controller(tmp_path)
     assert asyncio.run(controller.dispatch("/unknown")) == CommandOutcome(handled=False)
+
+
+@pytest.mark.parametrize("arguments", ["remove 0", "remove -1", "remove 2", "remove invalid", "unexpected"])
+def test_queue_parameter_errors_leave_queued_messages_intact(tmp_path, arguments):
+    controller, _ = _controller(tmp_path)
+    controller.queued = ["keep this next turn"]
+    with pytest.raises(ValueError):
+        asyncio.run(controller.dispatch("/queue " + arguments))
+    assert controller.queued == ["keep this next turn"]
+    controller.queued.clear()
+    with pytest.raises(ValueError, match="Queue position"):
+        asyncio.run(controller.during_run("/queue remove 1"))
+
+
+def test_unknown_settings_are_rejected_before_activation_or_metadata(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    before = controller.settings
+    with pytest.raises(ValueError, match="Unknown terminal settings: unknown"):
+        asyncio.run(controller.dispatch("/settings set unknown true"))
+    assert controller.settings == before and writes == []
+    assert not (tmp_path / "state" / "config" / "cli-settings.json").exists()
+
+
+def test_interactive_doctor_uses_the_current_config_binding(tmp_path, monkeypatch):
+    from box_agent import cli
+    controller, _ = _controller(tmp_path)
+    controller.config_path = tmp_path / "selected.yaml"
+    calls = []
+
+    async def doctor(*, json_output, config_file):
+        calls.append((json_output, config_file))
+        return 0
+
+    monkeypatch.setattr(cli, "cmd_doctor", doctor)
+    asyncio.run(controller.dispatch("/doctor"))
+    assert calls == [(False, controller.config_path)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["project_scope", "disk_write"])
+async def test_rejected_permission_save_keeps_native_session_and_metadata(tmp_path, monkeypatch, failure):
+    from box_agent.agent_profiles import set_permission_mode
+    from box_agent.agent_session import AgentSession
+    from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+    from box_agent.llm import LLMClient, SessionBoundLLM
+    from box_agent.session_context import HostBindings, SessionOptions
+    from box_agent.session_control import SessionService
+    from box_agent.session_log import SessionLog
+    import box_agent.cli_settings as settings
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    raw = LLMClient(api_key="fixture", model="gpt-5")
+    config = Config(llm=LLMConfig(api_key="fixture", model="gpt-5"),
+                    agent=AgentConfig(enable_memory=False, enable_memory_extraction=False),
+                    tools=ToolsConfig(enable_mcp=False, enable_skills=False))
+    log = SessionLog.create(tmp_path / "sessions", session_id="save-boundary", cwd=tmp_path)
+    session = await AgentSession.open(config=config, options=SessionOptions(profile="cli", workspace_dir=tmp_path),
+        host=HostBindings(llm_client=SessionBoundLLM(raw), tools=[], system_prompt="Original Box system", session_log=log))
+    await set_permission_mode(session, "default")
+    controller, _ = _controller(tmp_path)
+    controller.session = session
+    controller.sessions = SessionService(tmp_path / "sessions")
+    before = list(log.events)
+    before_settings = controller.settings
+    before_mode = session.permission_mode
+    if failure == "disk_write":
+        def deny_write(*args):
+            raise PermissionError("fixture write denied")
+        monkeypatch.setattr(settings, "write_json", deny_write)
+    try:
+        with pytest.raises((ValueError, PermissionError)):
+            await controller.dispatch("/settings set permission_mode full" + (" --project" if failure == "project_scope" else ""))
+        assert not session.config.tools.allow_full_access
+        assert session.permission_mode == before_mode
+        assert controller.settings == before_settings
+        assert list(log.events) == before
+    finally:
+        await session.aclose()
+        await raw.aclose()
+        log.close()
+
+
+@pytest.mark.asyncio
+async def test_invalid_agent_effort_restores_saved_file_without_switching_model(tmp_path, monkeypatch):
+    from box_agent.agent_profiles import AgentProfile
+    from box_agent.cli_settings import save_settings
+    from tests.test_terminal_models import make_session
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    path = save_settings({"agent": "original"}, workspace=tmp_path)
+    before_file = path.read_bytes()
+    controller, writes = _controller(tmp_path)
+    session, raw = make_session(tmp_path / "state")
+    controller.session = session
+    controller.registry = SimpleNamespace(get=lambda name: AgentProfile(name, model="gpt-4o", effort="high"))
+    before_client = session.session_llm._delegate
+    try:
+        with pytest.raises(ValueError, match="Effort 'high' is unavailable"):
+            await controller.dispatch("/settings set agent unsupported-agent")
+        assert path.read_bytes() == before_file
+        assert session.session_llm._delegate is before_client
+        assert session.config.llm.model == "gpt-5"
+        assert writes == []
+    finally:
+        await raw.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_setting_save_failure_keeps_native_binding_effort_and_metadata(tmp_path, monkeypatch):
+    import box_agent.cli_settings as settings
+    from box_agent.terminal_models import set_effort
+    from tests.test_terminal_models import make_session
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    controller, writes = _controller(tmp_path)
+    session, raw = make_session(tmp_path)
+    controller.session = session
+    controller.settings = replace(controller.settings, model="gpt-5", effort="high")
+    set_effort(session, "high")
+    before = session.config.model_dump()
+    binding = session.session_llm._delegate
+    before_settings = controller.settings
+    def reject_save(*args, **kwargs):
+        raise PermissionError("fixture settings write denied")
+    monkeypatch.setattr(settings, "save_settings", reject_save)
+    try:
+        with pytest.raises(PermissionError, match="fixture settings write denied"):
+            await controller.dispatch("/settings set model gpt-4o")
+        assert session.session_llm._delegate is binding
+        assert session.reasoning_effort == "high"
+        assert session.config.model_dump() == before
+        assert controller.settings == before_settings and writes == []
+    finally:
+        await raw.aclose()
 
 
 def test_project_init_uses_declared_commands_and_preserves_existing_files(tmp_path):

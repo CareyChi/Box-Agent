@@ -16,6 +16,8 @@ on:
       - 'tests/test_user_paths.py'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'docs/review/**'
+      - 'general_review/ci/**'
       - '.gitattributes'
       - '.github/workflows/terminal-experience.yml'
   pull_request:
@@ -32,8 +34,11 @@ on:
       - 'tests/test_user_paths.py'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'docs/review/**'
+      - 'general_review/ci/**'
       - '.gitattributes'
       - '.github/workflows/terminal-experience.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -52,6 +57,7 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
+      PYTEST_ADDOPTS: -ra
     defaults:
       run:
         shell: bash
@@ -94,12 +100,18 @@ jobs:
         run: uv build
 
   native-suite:
-    if: github.ref == 'refs/heads/feature/claw-experience'
+    name: teamwork/local-ci
     runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      PYTEST_ADDOPTS: -ra
+      BOX_AGENT_TEST_REQUIRE_RG: '1'
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
@@ -107,7 +119,7 @@ jobs:
         run: uv sync --python 3.12 --all-extras --frozen
       - name: Install code-search executable
         run: sudo apt-get update && sudo apt-get install -y ripgrep
-      - name: Verify full native and offline ACP suites
-        env:
-          BOX_AGENT_TEST_REQUIRE_RG: '1'
-        run: bash general_review/ci/test.sh
+      - name: Verify ripgrep
+        run: rg --version
+      - name: Run locked dependency, compile, native, ACP, and build preflight
+        run: bash general_review/ci/preflight.sh

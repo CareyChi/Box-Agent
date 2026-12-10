@@ -23,6 +23,8 @@ Office 文件不存在或登录已失效且无法刷新时，先在 Office 小�
 
 显式 `--config PATH` 的优先级最高。未指定时，CLI 使用已有的独立终端配置（如登录流程生成的 `terminal-config.yaml`），否则使用原默认配置。设置了 `BOX_AGENT_HOME` 时，provider 配置文件仍须位于该 profile 目录内；Office 凭据是允许从外部读取的输入，不受此配置文件位置限制。
 
+启动、`config`、`setup`、`doctor` 使用同一个配置选择结果。交互 `/doctor` 检查当前会话选中的文件；例如 `box-agent --config custom.yaml config --set model MODEL` 只更新 `custom.yaml`，不会改写旁边的默认文件或独立终端绑定。
+
 ## 输入、显示与运行控制
 
 启动后仍显示 **Box Agent** 名字、原版本号、工作目录和逻辑会话 ID。新的输入区、紧凑工具输出和选择器属于终端适配层，固定系统提示词和服务端身份字段沿用 Box-Agent。
@@ -117,6 +119,10 @@ box-agent settings set theme dark --project
 
 交互对应 `/settings`（`/config` 为别名）、`/settings get KEY`、`/settings set KEY VALUE [--project]`。这些持久化命令以及 `agents`、`sessions`、`skills`、`plugins`、`init` 都可在没有 API key 时使用。`config` 命令行子命令仍管理原 provider YAML；`settings` 管理新增终端偏好。
 
+设置先校验合法键、值和保存范围，再完成持久化并激活。项目范围不能保存 full 权限；该请求被拒绝或磁盘保存失败时，当前权限和会话记录保持原值。模型及 provider revision 的持久化使用原生切换结果，同时保存实际 model、revision 和可用 effort；不支持的旧 effort 会清除。
+
+`/settings set model null` 清除用户范围的显式模型覆盖；加 `--project` 则清除项目范围的覆盖。命令释放当前会话的模型选择并按上述优先级重新解析其余项目、用户和 Agent 默认值，再以同一会话 ID 重开，保留历史。没有其他模型默认时使用选中 provider YAML 的模型。继承模型支持当前 effort 时保留，不支持时使用该提供商默认；明确传入的不支持 `--effort` 仍报错。`null` 与空字符串不同：空字符串只用于支持网关默认模型的提供商。
+
 ## 模型、effort、权限与计划
 
 `/model`（`/providers` 为别名）显示真实配置与原生 model profile 目录中的模型。`/model MODEL [PROFILE_REVISION]` 或启动参数 `--model MODEL --model-profile REVISION` 选择相应 provider。选择器即使遇到两个提供商使用同一个模型名，也保留所选 profile revision；恢复会话会使用同一路由。没有目录声明时，不编造远端可用模型列表。
@@ -197,6 +203,8 @@ box-agent sessions export SESSION_ID transcript.md
 ```
 
 `delete` 将已关闭会话移入会话根目录内的回收目录；当前会话或被其他进程持有 writer 的会话不能删除。`restore` 保留原 ID 和原始日志内容，冲突时不覆盖。`purge` 永久清除回收会话，交互中显示具体标题、ID、轮数并等待选择；离线命令必须显式提供 `box-agent sessions purge SESSION_ID --yes`。其他离线操作使用相同的 `sessions exists|delete|trash|restore` 语法，不需要 API 凭据。
+
+回收副本仍存在时，相同 ID 必须先恢复；永久清理后可用 `--session-id ID` 建立独立的新历史。重建保留原生 writer 锁槽位及互斥，不删除锁 inode，也不会把其他无日志或含未知文件的目录当作可复用会话。
 
 ## MCP、computer use、Skills、Hooks 与插件
 

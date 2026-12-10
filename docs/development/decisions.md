@@ -62,6 +62,8 @@ Run native compatibility tests, new service tests, terminal PTY probes, noninter
 
 The Office authentication file does not contain the thinking-level catalog. Discover matching Raccoon-endpoint entries from the adjacent model-profile catalog and preserve unrelated profiles. Select the existing Office model when it matches the endpoint, followed by a valid catalog default; do not invent a model identifier. This supersedes the earlier default-copy design after the owner's explicit shared-file requirement. Any local capability metadata copy remains separate from Office's source catalog. Credential-path resolution must allow the explicitly selected external authentication file without relaxing unrelated owned-state path rules.
 
+For shared Office credentials, current Office capability records take precedence over older terminal-imported snapshots in the picker and implicit matching. An explicit revision continues to select its immutable record; an independent copied login retains its own credential route and imported capabilities. If Office and Box use the same registry file, its native role wins: valid custom providers and their original credentials remain selectable. This keeps refreshable shared capabilities current without silently changing an explicit historical selection.
+
 ## D15 — Minimal rendering dependency
 
 Declare `pygments>=2.17` directly for code highlighting instead of relying on an incidental transitive installation. Generate the lockfile with `uv`; no existing package versions change. Continue using `prompt-toolkit` and native display-width helpers rather than adding a second terminal framework.
@@ -70,7 +72,7 @@ Declare `pexpect>=4.9` in the development extra on non-Windows platforms for rea
 
 ## D16 — Cross-platform verification without artifact uploads
 
-Add a GitHub Actions workflow for Linux, Windows and macOS, using Python 3.12 and locked development dependencies, plus Linux on the declared minimum Python 3.10. It runs terminal/service and native compatibility tests and builds a wheel once on Linux. On the integration branch it also runs the complete native and offline ACP suites on a normal GitHub Linux runner, resolving the kernel/process checks blocked by the local environment before promotion to `main`. The existing full matrix continues to run on `main`. This workflow does not upload build artifacts or modify the upstream monitor. Documentation-only review pushes do not trigger it.
+Add a GitHub Actions workflow for Linux, Windows and macOS, using Python 3.12 and locked development dependencies, plus Linux on the declared minimum Python 3.10. It runs terminal/service and native compatibility tests and builds a wheel once on Linux. The native job runs the complete install, compile, test and build preflight on a normal GitHub Linux runner, including the native and offline ACP suites. The existing full matrix continues to run on `main`. This workflow does not upload build artifacts or modify the upstream monitor. As specified in D21, pushes under `docs/review/**` trigger the real preflight for the report's exact Head, including documentation-only review checkpoints.
 
 ## D17 — Reference quality governs existing features too
 
@@ -92,10 +94,18 @@ Workspace switching closes the old managed session and starts a session bound to
 
 Session deletion first moves an inactive owned session and its resources to a recoverable collection. Restoration preserves its original ID and log; permanent purge is a separate explicit action. Active writers, workspace files and external referenced resources are outside this operation. This retains the requested conversation information while providing the reference's management workflow.
 
+An ID still in the recycle collection requires explicit restore or purge before reuse. After purge, a new CLI session may reuse the ID only when both lifecycle locations contain solely the retained native writer-lock markers. Creation keeps those lock objects and acquires the normal native writer; it does not reuse archived messages or relax corruption checks for unrelated directories. This gives fixed-ID automation a fresh conversation while protecting active writers and recoverable archives.
+
 Plugin packages use Box's native Python descriptor/factory contract. Explicit installation may copy a local package or clone a Git source; activation loads actual native tools/hooks. A repository's mere presence cannot activate arbitrary Python. This is a managed Box plugin lifecycle, not a claim of binary compatibility with Claw's Rust plugin package runtime.
 
 ## D21 — 在 GitHub 执行真实、精确 Head 的完整 preflight
 
 本次是用户直接授权的分支开发与内部完整审查，没有创建 PR，也没有部署原仓库外置的 teamwork/WSL 审查服务。首轮报告准确保留外部 `teamwork/local-ci` missing 和实际 CI 结果，按用户指定的先开发推送、再完整审阅流程执行，不把本地测试映射成虚构的远端状态。
 
-后续由新增 GitHub job 实际运行原仓库 `general_review/ci/preflight.sh`，使用 `teamwork/local-ci` 名称报告真实检查；`docs/review/**` 报告推送也触发精确 Head 验证。原生安装、编译、测试和构建步骤不删减，矩阵测试补齐各平台的真实依赖与 fixture。最终主分支晋升等待最后报告 Head 的完整检查成功。保留现有审查标准、上游监控及原有主分支 CI。
+首轮修复后的 native job 以 `teamwork/local-ci` 名称实际运行原仓库 `general_review/ci/preflight.sh`；`docs/review/**` 报告推送也触发精确 Head 验证。原生安装、编译、测试和构建四阶段不删减，矩阵测试补齐各平台的真实依赖与 fixture。工作流存在、旧 SHA 的成功或本地聚焦结果均不能代替该次运行结果。最终主分支晋升等待最后报告 Head 的完整检查成功。保留现有审查标准、上游监控及原有主分支 CI。
+
+## D22 — 设置持久化与实际激活保持一致
+
+交互保存设置先验证键、作用域和完整候选值，再持久化，最后改变当前会话。项目 full 被拒绝或文件写入失败时，不改变活动权限、模型或会话事实；原生激活拒绝候选时恢复原文件字节。模型绑定使用真实 receipt 同步模型、provider revision 和实际 effort，保存失败发生在绑定之前，不能留下新旧组合。
+
+`model: null` 表示移除该作用域覆盖并重新按项目、用户、Agent、provider 配置解析继承值，不向模型选择接口传递空对象。只有这项显式重置使用跨同 ID 重开的 pending 状态；恢复时按真实模型能力保留可用 effort 或清除不支持值，完成绑定和验证后清除标记。本次明确传入的不受支持 effort 仍报告错误，不借继承重置忽略用户输入。

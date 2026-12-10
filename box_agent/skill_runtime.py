@@ -48,6 +48,10 @@ class SkillRuntime:
         self._reference_validation: SkillValidation | None = None
         self.validation_timeout_seconds = SKILL_VALIDATION_TIMEOUT_SECONDS
 
+    @property
+    def allow_partial_restore(self) -> bool:
+        return self._allow_partial_restore
+
     def catalog_message(self, selector: Any, messages: list[Any], user_input: str,
                         *, refresh: bool = True, reader_description: str = "") -> Any | None:
         """Return a changed trusted catalog snapshot for durable tail insertion."""

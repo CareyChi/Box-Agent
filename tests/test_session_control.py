@@ -13,7 +13,7 @@ from box_agent.events import DoneEvent, ErrorEvent, StopReason
 from box_agent.image_store import SessionImageStore
 from box_agent.schema import FunctionCall, Message, StreamEvent, ToolCall
 from box_agent.session_control import SessionService
-from box_agent.session_log import SessionLog, SessionLogInUseError, SessionLogWorkspaceMismatch
+from box_agent.session_log import SessionLog, SessionLogCorrupted, SessionLogInUseError, SessionLogWorkspaceMismatch
 
 
 def add_turn(log, number, text, *, paired=False):
@@ -404,3 +404,129 @@ def test_lifecycle_keeps_locked_markers_in_place_for_windows_sharing_semantics(t
     service.delete("portable")
     service.purge("portable")
     assert not held and not service.exists("portable", include_deleted=True)
+
+
+def test_open_or_create_reuses_only_purged_id_without_old_history(tmp_path):
+    service = SessionService(tmp_path / "sessions")
+    opened = service.open_or_create("reused", cwd=tmp_path, origin="cli", prepare_resume=False)
+    with closing(opened.log) as log:
+        assert not opened.resumed and log.header["origin"] == "cli"
+        add_turn(log, 1, "Old task must stay archived until purge", paired=True)
+        log.store_skill_reference("# Old skill resource")
+        active = log.path.parent
+    archived = service.delete("reused")
+    original = session_files(archived.path.parent)
+    with pytest.raises(SessionLogCorrupted):
+        service.open_or_create("reused", cwd=tmp_path, origin="cli", prepare_resume=False)
+    assert session_files(archived.path.parent) == original
+    service.purge("reused")
+    markers = [directory / ".writer.lock" for directory in (active, archived.path.parent)]
+    inodes = [marker.stat().st_ino for marker in markers]
+    opened = service.open_or_create("reused", cwd=tmp_path, origin="cli", prepare_resume=False)
+    with closing(opened.log) as log:
+        assert not opened.resumed and not log.events and not log.replay().messages
+        assert log.header["id"] == "reused" and log.header["origin"] == "cli"
+        assert sorted(path.name for path in active.iterdir()) == [".writer.lock", "session.jsonl"]
+        add_turn(log, 1, "New task")
+    assert [marker.stat().st_ino for marker in markers] == inodes
+    reopened = service.open_or_create("reused", cwd=tmp_path, prepare_resume=False)
+    with closing(reopened.log) as log:
+        assert reopened.resumed
+        assert [message.content for message in log.replay().messages if message.role == "user"] == ["New task"]
+    assert not service.deleted()
+
+
+@pytest.mark.parametrize("damage", ["empty", "orphan-lock", "active-data", "deleted-data", "log"])
+def test_open_or_create_does_not_treat_unknown_or_damaged_directories_as_purged(tmp_path, damage):
+    service = SessionService(tmp_path / "sessions")
+    active = service._path("damaged").parent
+    deleted = service._path("damaged", deleted=True).parent
+    active.mkdir(parents=True)
+    if damage != "empty":
+        (active / ".writer.lock").write_bytes(b"\x00")
+    if damage in {"active-data", "deleted-data", "log"}:
+        deleted.mkdir(parents=True)
+        (deleted / ".writer.lock").write_bytes(b"\x00")
+        directory = deleted if damage == "deleted-data" else active
+        (directory / ("session.jsonl" if damage == "log" else "evidence.txt")).write_text("preserve")
+    before = session_files(service.root)
+    with pytest.raises(SessionLogCorrupted):
+        service.open_or_create("damaged", cwd=tmp_path)
+    assert session_files(service.root) == before
+
+
+@pytest.mark.parametrize("slot", ["active", "deleted"])
+def test_recreating_purged_id_obeys_both_native_writer_locks(tmp_path, slot):
+    from box_agent.session_log import _acquire_writer_lock, _release_writer_lock
+
+    service = SessionService(tmp_path / "sessions")
+    with closing(SessionLog.create(service.root, session_id="owned", cwd=tmp_path)):
+        pass
+    service.delete("owned")
+    service.purge("owned")
+    marker = service._path("owned", deleted=slot == "deleted").parent / ".writer.lock"
+    handle = _acquire_writer_lock(marker)
+    try:
+        with pytest.raises(SessionLogInUseError):
+            service.open_or_create("owned", cwd=tmp_path)
+        assert not service.exists("owned", include_deleted=True)
+    finally:
+        _release_writer_lock(handle)
+    opened = service.open_or_create("owned", cwd=tmp_path)
+    opened.log.close()
+    assert not opened.resumed
+
+
+def test_purged_slot_cannot_redirect_creation_through_a_directory_link(tmp_path):
+    service = SessionService(tmp_path / "sessions")
+    with closing(SessionLog.create(service.root, session_id="linked-slot", cwd=tmp_path)):
+        pass
+    service.delete("linked-slot")
+    service.purge("linked-slot")
+    deleted = service._path("linked-slot", deleted=True).parent
+    external = tmp_path / "external-slot"
+    deleted.rename(external)
+    try:
+        deleted.symlink_to(external, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links require permission on this platform")
+    with pytest.raises(ValueError, match="symbolic link or junction"):
+        service.open_or_create("linked-slot", cwd=tmp_path)
+    assert not service.exists("linked-slot")
+    assert [entry.name for entry in external.iterdir()] == [".writer.lock"]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_native_strict_rewind_still_rejects_removed_skill_without_writing_history(tmp_path, version):
+    from box_agent.skill_dependencies import SkillDependencyError
+    from box_agent.skill_runtime import SkillRuntime
+    from box_agent.tools.skill_loader import SkillLoader
+
+    source = tmp_path / "skills" / "method" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("---\nname: method\ndescription: Historical method\n---\nKeep this original method.\n")
+    loader = SkillLoader(str(source.parent.parent))
+    loader.discover_skills()
+    service = SessionService(tmp_path / "sessions")
+    with closing(SessionLog.create(service.root, session_id="strict", cwd=tmp_path)) as log:
+        runtime = SkillRuntime(loader, session_log=log)
+        assert runtime.allow_partial_restore is False
+        assert runtime.read("method").success
+        add_turn(log, 1, "First", paired=True)
+        records = runtime.log_records()
+        assert records[0]["name"] == "method"
+        log.append("skill/change", {"skills": records})
+        add_turn(log, 2, "Second", paired=True)
+        agent = Agent(object(), "Original Box-Agent", [], workspace_dir=str(tmp_path),
+                      session_log=log, skill_runtime=runtime, enable_builtin_tools=False,
+                      tool_interface_version=version)
+        session = AgentSession(agent)
+        source.unlink()
+        loader.discover_skills()
+        before = log.path.read_bytes()
+        history = [message.model_dump() for message in agent.messages]
+        with pytest.raises(SkillDependencyError, match="Required Skill 'method' is not found"):
+            await service.rewind(session)
+        assert log.path.read_bytes() == before
+        assert [message.model_dump() for message in agent.messages] == history
+        assert not any(event["type"] == "history/revise" for event in log.events)

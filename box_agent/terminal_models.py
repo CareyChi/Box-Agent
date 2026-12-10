@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from copy import copy
+from pathlib import Path
 from typing import Any
 
 from .agent_session import AgentSession
@@ -23,7 +25,14 @@ from .terminal_auth import RACCOON_API_BASE, office_auth_path, terminal_model_pr
 def _profiles() -> list[dict[str, Any]]:
     result = []
     office_registry = office_auth_path().with_name("model-profiles.json")
-    for path in dict.fromkeys([default_model_profile_registry_path(), office_registry, terminal_model_profile_path()]):
+    seen = set()
+    sources = [("native", default_model_profile_registry_path()),
+               ("office", office_registry), ("terminal", terminal_model_profile_path())]
+    for source, path in sources:
+        resolved_path = path.resolve()
+        if resolved_path in seen:
+            continue
+        seen.add(resolved_path)
         if not path.exists():
             continue
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -32,14 +41,32 @@ def _profiles() -> list[dict[str, Any]]:
         profiles = payload.get("profiles")
         if not isinstance(profiles, dict):
             raise ModelProfileUnavailable("model profile registry is invalid")
-        for revision, raw in profiles.items():
-            if path == office_registry and (not isinstance(raw, dict) or raw.get("provider") != "openai" or str(raw.get("apiBase") or "").rstrip("/") != RACCOON_API_BASE):
+        for order, (revision, raw) in enumerate(profiles.items()):
+            if source == "office" and (not isinstance(raw, dict) or raw.get("provider") != "openai" or str(raw.get("apiBase") or "").rstrip("/") != RACCOON_API_BASE):
                 continue
             profile = _validate_model_profile(revision, raw)
-            if path == office_registry:
+            if source == "office":
                 profile.update(apiKey=HOSTED_GATEWAY_API_KEY_PLACEHOLDER, authFile=str(office_auth_path()))
+            imported = raw.get("importSource") if isinstance(raw.get("importSource"), dict) else {}
+            shared_import = (
+                source == "terminal" and imported.get("kind") == "office"
+                and Path(str(imported.get("path") or "")).resolve() == office_registry.resolve()
+                and profile["authFile"] and Path(profile["authFile"]).expanduser().resolve() == office_auth_path().resolve()
+            )
+            profile["_catalog_priority"] = -1 if shared_import else {"native": 0, "office": 1, "terminal": 2}[source]
+            profile["_catalog_created_at"] = raw.get("createdAt") if isinstance(raw.get("createdAt"), str) else ""
+            profile["_catalog_order"] = order
             result.append(profile)
     return result
+
+
+def _profile_order(profile: dict[str, Any]) -> tuple[int, str, int]:
+    return profile["_catalog_priority"], profile["_catalog_created_at"], profile["_catalog_order"]
+
+
+def _profile_route(profile: dict[str, Any]) -> tuple[str, ...]:
+    return (profile["profileId"], profile["defaultModel"], profile["provider"],
+            profile["apiBase"], profile["authFile"], profile["apiKey"])
 
 
 def _client(session: AgentSession) -> LLMClient:
@@ -59,9 +86,11 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
         "id": current, "label": current or "Gateway default", "provider": provider,
         "selected": True, "profile_revision": None,
     }]
-    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    latest: dict[tuple[str, ...], dict[str, Any]] = {}
     for profile in _profiles():
-        latest[(profile["profileId"], profile["defaultModel"])] = profile
+        route = _profile_route(profile)
+        if route not in latest or _profile_order(profile) > _profile_order(latest[route]):
+            latest[route] = profile
     for profile in latest.values():
         models = dict.fromkeys([profile["defaultModel"], *profile["raccoonThinkingModels"]])
         for model in models:
@@ -82,7 +111,7 @@ def _matching_profile(client: LLMClient, model: str, *, credentials: bool = True
                if p["apiBase"] == client.api_base.rstrip("/") and p["provider"] == provider
                and (not credentials or (p["authFile"] == client.auth_file and p["apiKey"] == client.api_key))
                and (p["defaultModel"] == model or model in p["raccoonThinkingModels"])]
-    return matches[-1] if matches else None
+    return max(matches, key=_profile_order) if matches else None
 
 
 def _thinking_capability(client: LLMClient) -> dict[str, Any] | None:
@@ -91,7 +120,9 @@ def _thinking_capability(client: LLMClient) -> dict[str, Any] | None:
     )
     if capability is not None:
         return capability
-    profile = _matching_profile(client, client.model, credentials=False)
+    profile = _matching_profile(client, client.model)
+    if profile is None and not client.auth_file:
+        profile = _matching_profile(client, client.model, credentials=False)
     return profile["raccoonThinkingModels"].get(client.model) if profile else None
 
 
@@ -108,8 +139,10 @@ def _native_effect(client: LLMClient, effort: str, tools: list[Any]) -> dict[str
             if key in params}
 
 
-def effort_options(session: AgentSession) -> list[dict[str, Any]]:
-    client = _client(session)
+def _effort_options(
+    client: LLMClient, tools: list[Any], *, reasoning_effort: str | None = None,
+    raccoon_thinking_level: str | None = None,
+) -> list[dict[str, Any]]:
     capability = _thinking_capability(client)
     if is_raccoon_gateway(client._client) and (capability is None or capability.get("managed") is not False):
         if capability is None:
@@ -120,11 +153,10 @@ def effort_options(session: AgentSession) -> list[dict[str, Any]]:
             "id": item["value"], "label": item["label"],
             "effective": {"raccoon_thinking_level": item["value"]},
             "source": "raccoon_catalog",
-            "selected": session.raccoon_thinking_level == item["value"],
+            "selected": raccoon_thinking_level == item["value"],
         } for item in levels]
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
-    tools = list(session.agent.tools.values())[:1]
     for effort in REASONING_EFFORTS:
         try:
             effect = _native_effect(client, effort, tools)
@@ -136,9 +168,15 @@ def effort_options(session: AgentSession) -> list[dict[str, Any]]:
         seen.add(signature)
         rows.append({
             "id": effort, "label": effort, "effective": effect,
-            "source": "native_provider_parameters", "selected": session.reasoning_effort == effort,
+            "source": "native_provider_parameters", "selected": reasoning_effort == effort,
         })
     return rows if len(rows) > 1 else []
+
+
+def effort_options(session: AgentSession) -> list[dict[str, Any]]:
+    return _effort_options(_client(session), list(session.agent.tools.values())[:1],
+                           reasoning_effort=session.reasoning_effort,
+                           raccoon_thinking_level=session.raccoon_thinking_level)
 
 
 def _clean_effort(client: LLMClient) -> LLMClient:
@@ -180,6 +218,7 @@ def _profile_client(profile: dict[str, Any], model: str, previous: LLMClient) ->
 
 def set_model(
     session: AgentSession, model: str, *, profile_revision: str | None = None,
+    before_bind: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Change the next request, keeping transport identity and session history."""
     _require_idle(session)
@@ -215,12 +254,30 @@ def set_model(
         session.plugin_session.resources.cleanup.push_async_callback(client.aclose)
     window = client.context_window
     native_limit = derive_context_token_limit(window, client.max_output_tokens) if window is not None else None
+    previous_effort = session.raccoon_thinking_level or session.reasoning_effort
+    supported_efforts = [choice["id"] for choice in _effort_options(client, list(session.agent.tools.values())[:1])]
+    preserved = bool(previous_effort and previous_effort in supported_efforts)
+    effective_limit = native_limit if native_limit is not None else session.agent.token_limit
+    if native_limit is not None and hasattr(session, "_context_native_limit"):
+        budget = getattr(session, "context_policy", {}).get("token_budget")
+        effective_limit = min(effective_limit, budget) if budget else effective_limit
+    receipt = {
+        "model": model, "provider": client.provider.value,
+        "profile_revision": profile["profileRevision"] if profile else None,
+        "context_window": window, "context_token_limit": effective_limit,
+        "effort": previous_effort if preserved else "default",
+        "effort_reset": bool(previous_effort and not preserved),
+        "supported_efforts": ["default", *supported_efforts],
+        "effective": "next_request",
+        "capability_source": "profile" if window is not None and profile else "existing" if window is not None else "unknown",
+    }
+    if before_bind is not None:
+        before_bind(dict(receipt))
     if session.summary_llm is None or session.summary_llm is session.agent.llm:
         summary = SessionBoundLLM(old)
         if isinstance(session.agent.llm, SessionBoundLLM):
             summary.__dict__.update(session.agent.llm.__dict__)
         session.summary_llm = summary
-    previous_effort = session.raccoon_thinking_level or session.reasoning_effort
     session.reasoning_effort = None
     session.raccoon_thinking_level = None
     _bind(session, client)
@@ -239,21 +296,11 @@ def set_model(
         config.llm.max_output_tokens = client.max_output_tokens
         if window is not None:
             config.llm.context_window = window
-    preserved = False
-    if previous_effort and previous_effort in {choice["id"] for choice in effort_options(session)}:
+    if preserved:
         set_effort(session, previous_effort)
-        preserved = True
     elif previous_effort:
         session.thinking_enabled = session.agent.thinking_enabled = getattr(session, "_terminal_default_thinking", False)
-    return {
-        "model": model, "provider": client.provider.value,
-        "profile_revision": profile["profileRevision"] if profile else None,
-        "context_window": window, "context_token_limit": session.agent.token_limit,
-        "effort": session.raccoon_thinking_level or session.reasoning_effort or "default",
-        "effort_reset": bool(previous_effort and not preserved),
-        "effective": "next_request",
-        "capability_source": "profile" if window is not None and profile else "existing" if window is not None else "unknown",
-    }
+    return receipt
 
 
 def set_effort(session: AgentSession, effort: str) -> dict[str, Any]:
