@@ -1,0 +1,128 @@
+# 终端 Agent、上下文和会话控制
+
+## 功能边界
+
+新终端在没有已保存选择、项目选择、恢复会话选择或本次参数时使用 `hybrid`。`original` 保留原版工作方式。Python SDK 与 ACP 不读取终端设置，不会因为这些模块的存在而更换默认 Agent。
+
+这里的 Agent 是 Box-Agent 的工作策略：模型、effort、工具与 Skill 可见范围、MCP 服务器范围、执行策略和附加工作指令。内置名称用于选择策略；API 身份仍由原有 Box-Agent 实现负责。没有导入其他产品的固定身份提示词，也没有替换 Box-Agent 的系统提示词、启动注入、请求序列化器或请求头。
+
+共享变化是 `agent.py` 的 `AgentRunOptions.compact_engine` 可选端口，以及 `core.py` compatibility facade 的同名可选透传参数。默认 `None` 不向旧 loop 调用或装配参数新增 keyword；只有显式提供引擎实例才原样传递。原公开参数的顺序、种类和默认值保持不变，契约测试在原冻结签名后单独记录这个可选增量端口，并验证默认省略和显式透传。实际策略位于 `agent_profiles.py`、`cli_settings.py`、`context_control.py` 和 `session_control.py`。
+
+## Agent 定义与切换
+
+| 名称 | 工作策略 | 默认模型与 effort |
+| --- | --- | --- |
+| `original` | 原有 Box-Agent 指令；不增加工作方式消息 | 继承现有配置 |
+| `clawcode` | 先了解项目指令和相关代码，展示短计划，精确编辑，完成验证 | 继承现有配置 |
+| `codex` | 自主推进任务，批量独立读取，顺序执行依赖修改，提供验证证据 | 继承现有配置 |
+| `hybrid` | 组合交互式计划与自主推进，约束重复读取，缩小输出范围，明确并行分工和交接内容 | 继承现有配置 |
+
+`claudecode` 是 `clawcode` 的选择别名；注册表和持久化设置统一使用 `clawcode`，不创建第二份内置策略。
+
+这些指令是为本仓库编写的短工作策略。Claw Code 的 Agent 定义、会话命令、可变会话设置提供交互目标；Codex 的独立压缩任务和上下文重建提供连续性设计参考；MiniMax Code 的实际 checkpoint 请求实现提供前缀复用与摘要成本的参考。
+
+`AgentRegistry(workspace, home=None)` 支持用户级 `agents/` 和项目级 `.box-agent/agents/`，格式为 JSON、YAML 或带 YAML frontmatter 的 Markdown。`home` 是 Box-Agent 状态目录。项目级同名自定义 Agent 覆盖用户级定义，内置四个 Agent 不允许覆盖；通过 `extends` 派生新名字。循环继承、未知字段、同一目录同名多格式和非法值均报告明确错误。
+
+示例自定义定义：
+
+```yaml
+name: repository-reader
+extends: hybrid
+description: 只读理解当前代码
+instructions: 保留准确的文件位置和证据，再给出可执行的修改方案。
+tools: [read, search_files, grep, glob, get_skill, list_skills]
+mcp_servers: []
+skills: [code-analysis]
+auto_compact: true
+compact_threshold: 0.85
+```
+
+列表字段的 `null` 表示继承可用范围，空列表表示不允许该类能力。工具名称支持其原生 alias；`tool_search` 和 `call_tool` 作为发现与路由入口保留，但其可发现、可调用目标同样受到限制。MCP 限制通过原有 exposure manager 检查，已缓存的 schema 不能绕过后续策略收窄。每轮运行在原生 REPL 绑定完成后重新组合过滤器，避免 REPL 的入口选择覆盖 Agent 范围。
+
+Skill 范围同时作用于 `get_skill`、`list_skills` 和自动目录推荐。终端的显式 Skill 选择先调用 `assert_profile_skill_allowed`，再进入原有 SkillRuntime。过去已经加载的消息仍属于历史；切换策略不通过删除历史来实现权限变化。
+
+`apply_agent_profile(session, profile, apply_permissions=True, apply_execution=True)` 只在空闲边界执行。新的工作方式作为一条 `source="runtime"` 消息附加到会话，原 system 消息不重写。恢复相同策略快照不会再追加一次。启动或恢复时，终端先用 `apply_execution=False` 绑定 Agent，再通过 `set_execution_profile` 应用合并后的最终设置，保留会话设置高于 Agent 默认值的优先级。切换回 `original` 会附加撤销此前工作策略的说明，保留历史事实。
+
+完整生效的策略快照存入 SessionLog 的 `cli/metadata` 事件。恢复时可用该快照维持原会话策略，而不受同名本地定义后来修改的影响。导出移除来源与继承链，生成可移植的完整定义；导入内置导出件前需赋予新的自定义名字。
+
+## 设置优先级与权限
+
+优先级从低到高为：终端内置默认、选中 Agent 的默认值、用户设置、项目设置、恢复会话已选项、本次 CLI 参数。`load_settings(..., profile=profile.to_dict())` 合并实际存在的字段，因此显式 `permission_mode: default` 不会被 Agent 的 `full` 覆盖。`False`、模型空字符串等有效选择不会被当成缺省。
+
+| 设置位置 | 用途 |
+| --- | --- |
+| `<Box-Agent home>/config/cli-settings.json` | 用户默认 Agent、权限、上下文、模型与界面偏好 |
+| `<workspace>/.box-agent/settings.json` | 项目偏好 |
+| 原 SessionLog 的 `cli/metadata` 事件 | 该会话的选择与实际 Agent 快照 |
+
+模型 `null` 表示继承；空字符串保留小浣熊网关的默认模型语义。`model_profile_revision` 与模型 ID 一起恢复，避免同名模型绑定到另一条 provider 配置。设置文件不存储登录令牌，也不替代原生 provider 配置。
+
+完全权限只能由用户设置、用户明确保存的 Agent 策略或显式命令选择启用。项目文件不能直接保存 `full`，也不能通过选择一个用户级 `full` Agent 间接提升权限，除非已经有用户、恢复会话或本次参数的明确授权。其他值为 `default` 和 `plan`；`full_access` 是动态权限 API 接受的别名。
+
+`await set_permission_mode(session, mode)` 使用原有 PermissionEngine，更新文件、Shell、图片、视频内部 reader 的权限引用，以及输入附件检查。`full` 同时启用原生危险命令豁免。`plan` 使用原生计划启动与审批机制。修改后的配置是该会话的副本，不提升共享同一旧 Config 的其他会话。
+
+已有 REPL realm 在切换前 reset，随后以新的 sandbox 模式重建 worker。无法提供默认模式所需 sandbox 的平台会报告具体不可用原因。该操作不宣称能改变宿主或 MCP 服务端自身的权限。
+
+`set_execution_profile(session, profile)` 在空闲边界应用执行策略。`fast` 为 Skill reader、catalog 和 selector 增加原生 `FAST_OPTIONAL_SKILLS` 限制，保持用户已有 blocked 集合；返回 `standard` 时移除本次 fast 增量。宿主应先以 standard 装配工具，再调用此函数应用最终设置，从而保留每项限制的来源。`fast` 与 `deep` 都通过持久 runtime 消息给出相应的调查和验证方式，`deep` 不代表修改 provider effort。策略消息与 Agent 指令一同跨压缩恢复。
+
+## 上下文生命周期
+
+`configure_context` 设置自动压缩开关、触发比例和 token 上限。`token_budget` 只能收紧原生模型输入上限；`refresh_context_limit` 在模型切换后重算上限，保留用户预算。`compact_threshold` 是相对于安全输入上限的比例。显式设置比例时会重新检查此较低阈值，即使原生请求投影在完整模型预算内也能提前触发。未设置比例时使用原有触发时机；`auto_compact=False` 时到达预算会返回可操作错误，提示手动压缩或重新开启自动压缩，不发送已知超预算请求。
+
+`context_run_options` 是每轮的统一入口，组合 Agent 工具范围与上下文策略。原版且无策略调整时返回原来的 options 对象。压缩仍使用原生工具组配对、输入估算、用户原文保留、引用恢复和持久化计划，但增加一个确定性的恢复步骤：当前 Agent 工作指令若被压缩边界移除，会在压缩后重新附加。该指令在预算拟合阶段计价，不能被摘要模型的遗漏悄悄丢失。切回原版后的撤销说明同样保留。
+
+`await compact_session(session, instructions="...")` 手动触发压缩，可附加本次需要保留的重点。它不伪造用户任务、不调用主任务推理循环。摘要使用原有 summary 路由与请求格式；额外重点附在摘要指令末尾。成功结果通过 `commit_compaction` 写入原 SessionLog，然后从日志回放替换活动 Surface。原 system 消息保持相同对象；失败保留未压缩会话并关闭对应尝试记录。
+
+`context_status` 返回当前估算输入量、安全输入上限、声明的模型窗口、触发值、自动开关、消息数及真实 provider 已报告 usage。估算值不冒充实际计费，未提供缓存计数时也不生成缓存命中率。
+
+提前压缩并不总能节省成本：它增加摘要请求，在短任务上可能更贵。固定离线对比、完整请求成本与测量边界见 [benchmarks.md](benchmarks.md)。没有为获得更好数字而默认降低上下文阈值、丢弃最新用户请求或拆开 tool call/result。
+
+## 会话操作
+
+`SessionService` 使用现有会话根目录和 `session.jsonl`。列表与搜索直接读取已写入的完整记录，不获取会话 writer；加载使用原生 `SessionLog.open`，由终端控制器在恢复任务前调用原生恢复流程。
+
+| API | 行为 |
+| --- | --- |
+| `list / search / latest / resolve` | 工作区筛选、用户消息搜索、最近会话与唯一 ID 前缀解析 |
+| `info` | 同步只读返回单个会话的标题、原 cwd、策略和路径；不获取 writer |
+| `exists` | 检查完整 ID 的正常会话，`include_deleted=True` 同时检查回收区 |
+| `open / load` | 原生唯一 writer 与 workspace 校验，不自动改历史 |
+| `metadata / record_metadata` | 从有效 revision 读取、仅追加变化的可忽略事件 |
+| `rename` | 原日志内保存标题 |
+| `fork` | 新 ID、保留 parentSession，复制精确事件序列与图片/Skill 引用资源 |
+| `rewind` | 追加 `history/revise`，恢复完整回合边界，不截断日志 |
+| `export` | 导出有效原始会话的 Markdown/JSON，不导出 provider request/header |
+| `deleted` | 与 `list` 相同的工作区、搜索词和条数筛选，列出已回收会话 |
+| `delete` | 将非活动会话的原 JSONL 与资源移动到回收区，返回新位置的 `SessionInfo` |
+| `restore` | 保留原 ID 和数据移回正常位置；拒绝覆盖同 ID 的其他数据 |
+| `purge` | 永久清理单个已回收会话的数据，保留用于协调的锁标记 |
+
+当前活动会话的 `rename`、`fork` 和 `export` 直接接收其 SessionLog，不再次打开 writer。Fork 保留压缩记录、事件引用、工具配对和恢复资源；指定 `through_turn` 时只能落在已完成回合。原日志不变。
+
+Rewind 包含在 `turn/start` 之前已经持久化的用户输入，避免留下被撤销回合的孤立提示词。传入活动 Session 时使用原生 `revise_agent_history` 恢复 messages、goal、plan、todo、Skill 和图片投影。终端随后读取该 revision 的 metadata 协调模型、Agent 和偏好。它回退对话，不回退磁盘文件或已经完成的外部操作。
+
+### 回收、恢复与永久清理
+
+会话删除采用可恢复回收，补齐参考 Claw Code 的会话存在检查和删除能力，同时满足保留原会话信息的要求。回收位置是 `<sessions>/.trash/<原 ID 的哈希>/`，不改变 SessionLog 格式或增加伪造的运行事件。`delete` 移动所有会话自有内容，包括图片、Skill 引用、分支来源与原生日志恢复副本；原始 JSONL 字节保持不变。普通列表和恢复选择不显示已回收会话。`restore` 和 `purge` 接受回收区中的完整 ID 或唯一前缀；`info(..., deleted=True)` 可只读查询同一条目。
+
+接口 `delete(session_id, active_session_id=None)` 明确拒绝当前会话。三个变更操作都按固定顺序持有正常位置与回收位置的原生 `.writer.lock`，其他进程持有任一 writer 时立即报告占用，不关闭对方会话。内容逐项移动、JSONL 最后公布；普通文件系统移动错误会将已经移动的内容退回原位置。这不是跨文件系统的复制，也不宣称多文件操作具备断电原子性。
+
+锁文件保留在原位置，不随内容移动，也不在操作结束时删除。这保留同一个原生锁对象，并适应 Windows 持锁文件不能删除或重命名的语义；回收或永久清理后的空槽位只剩锁标记，不会被 `exists` 或列表算作会话。恢复时如果原 ID 已被另一条会话占用，拒绝覆盖；永久清理旧归档也不会删除该正常会话的数据。
+
+生命周期操作仅使用会话根目录内由 ID 映射的两个位置，拒绝会话根下的目录链接或 junction 重定向，不跟随资源链接删除工作区或外部文件。没有隐式批量清理、自动过期清理或遍历用户工作区。不可恢复的 `purge` 只接受已回收条目，由终端交互或显式无头参数承担最终确认。
+
+## 实际运行验证
+
+`tests/test_runtime_integration.py` 使用真实 `AgentSession.open`、PluginRuntime 装配、运行循环和 SessionLog，摘要与主请求使用固定离线模型。每个场景先完成 12 轮调查，再分别手动压缩或在下一真实回合触发自动压缩，然后关闭并重新打开同一日志继续执行。摘要故意不复述任务标记和策略标记，验证原任务验收条件、决策文件位置、Agent 指令与 `deep` 工作策略仍进入恢复后的实际请求；system 内容不变、工具范围生效、tool call/result 配对通过原生校验，恢复不重复追加策略消息。该测试覆盖运行循环对压缩端口的实际调用，不以直接调用压缩模块替代。
+
+执行策略测试另外验证 fast 的 Skill 限制在原生 reader/catalog/selector 生效、返回 standard 保留原有禁止项，以及恢复会话的 fast 选择高于 Agent 自身 standard 默认。这里的固定模型只验证生命周期、持久化和请求内容，不评价真实模型回答质量。
+
+`tests/test_session_control.py` 在真实文件系统验证回收列表、精确字节恢复、同 ID 冲突、当前及另一进程 writer 占用、失败移动回滚和外部资源不删除。附件场景先 Fork 含图片和 Skill 引用的会话，再回收、恢复并完成一个真实 AgentSession 回合，确认图片数据和原任务实际进入模型请求。跨平台测试验证持锁标记始终留在原路径；Windows 原生锁用对应平台测试验证，在 Linux 上不会将 Win32 专用测试跳过解释成 Windows 实机通过。
+
+## 参考实现与取舍
+
+- [Claw Code Agent definitions](https://github.com/CareyChi/claw-code/blob/45e18d33340ea5ee70644b9df695d6ccf2199979/rust/crates/commands/src/lib.rs)、[session control](https://github.com/CareyChi/claw-code/blob/45e18d33340ea5ee70644b9df695d6ccf2199979/rust/crates/runtime/src/session_control.rs) 和 [compaction](https://github.com/CareyChi/claw-code/blob/45e18d33340ea5ee70644b9df695d6ccf2199979/rust/crates/runtime/src/compact.rs)：参考显式配置、自定义 Agent、上下文预算和会话操作的用户语义。保留 Box 原有日志格式，避免迁移原会话。
+- [Codex compaction](https://github.com/openai/codex/blob/bd7e23d85fa559dd5f9d0017dd03bc2a5f639d1b/codex-rs/core/src/compact.rs)：参考自动压缩开关和压缩后重建当前上下文的设计。此处确定性恢复工作策略，同时保持 Box 固定 system 内容。
+- [MiniMax Code checkpoint request](https://github.com/MiniMax-AI/minimax-code/blob/328e8f73de9aa993a94533d7f387b953cd0d0456/packages/local-runtime-v2/src/service/turn-system/compaction/segment/checkpoint-request.ts)：其实现会根据 checkpoint 是否降低 effort 选择 shared-prefix 或 isolated 请求；保留共享系统与工具前缀不等于保证缓存命中。本实现不照搬隔离身份 prompt 或未经本 provider 验证的 effort 改写，记录并验证真正保持不变的前缀。
+
+以上文件是功能与工程取舍的参考，短工作指令及 Python 实现为本次编写。MCP 服务连通性、登录凭据、真实模型输出质量和平台 Computer Use 由各自原生能力决定，需要对应运行环境完成联调；离线测试不代表这些外部条件已经验证。

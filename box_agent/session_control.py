@@ -1,0 +1,392 @@
+"""Terminal navigation over the canonical append-only SessionLog."""
+
+from __future__ import annotations
+
+from contextlib import ExitStack, contextmanager
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+from typing import Any, Iterator
+from uuid import uuid4
+
+from .session_history import effective_events, revise_agent_history
+from .session_log import (
+    SessionLog, SessionLogInUseError, _acquire_writer_lock, _release_writer_lock,
+    default_session_root, run_session_write,
+)
+from .session_projection import SessionProjection
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    session_id: str
+    title: str
+    cwd: str
+    created_at: int
+    updated_at: int
+    turns: int
+    agent: str
+    model: str | None
+    path: Path
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "path": str(self.path)}
+
+
+def _metadata(events: list[dict[str, Any]]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for event in effective_events(events):
+        if event["type"] == "cli/metadata":
+            values.update(event["data"])
+    return values
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(block.get("text", "") for block in content if isinstance(block, dict))
+    return ""
+
+
+class SessionService:
+    def __init__(self, root: str | Path | None = None) -> None:
+        self.root = Path(root) if root is not None else default_session_root()
+        self.trash_root = self.root / ".trash"
+
+    def _path(self, session_id: str, *, deleted: bool = False) -> Path:
+        root = self.trash_root if deleted else self.root
+        return root / sha256(session_id.encode("utf-8")).hexdigest() / "session.jsonl"
+
+    @staticmethod
+    def _snapshot(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        with path.open("rb") as handle:
+            header = json.loads(handle.readline())
+            if header.get("type") != "session" or not isinstance(header.get("id"), str):
+                raise ValueError(f"Invalid session header: {path}")
+            events = []
+            for line in handle:
+                if not line.endswith(b"\n"):
+                    break
+                events.append(json.loads(line))
+        return header, events
+
+    @staticmethod
+    def _info(path: Path, header: dict[str, Any], events: list[dict[str, Any]]) -> SessionInfo:
+        active = effective_events(events)
+        metadata = _metadata(events)
+        user_texts = [_text(event["data"].get("content")) for event in active
+                      if event["type"] == "user/message" and event["data"].get("source") != "runtime"]
+        title = metadata.get("title") or next((text[:80] for text in user_texts if text), header["id"])
+        return SessionInfo(
+            session_id=header["id"], title=title, cwd=header["cwd"],
+            created_at=header["createdAt"],
+            updated_at=events[-1]["time"] if events else header["createdAt"],
+            turns=sum(event["type"] == "turn/start" for event in active),
+            agent=metadata.get("agent", "original"), model=metadata.get("model"), path=path,
+        )
+
+    def _list(
+        self, root: Path, *, workspace: str | Path | None, query: str, limit: int,
+    ) -> list[SessionInfo]:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("Session list limit must be positive")
+        cwd = os.path.normcase(os.path.abspath(workspace)) if workspace is not None else None
+        matches = []
+        needle = query.casefold()
+        for path in root.glob("*/session.jsonl"):
+            try:
+                header, events = self._snapshot(path)
+            except FileNotFoundError:
+                continue
+            if cwd is not None and header["cwd"] != cwd:
+                continue
+            active = effective_events(events)
+            info = self._info(path, header, events)
+            user_texts = [_text(event["data"].get("content")) for event in active
+                          if event["type"] == "user/message" and event["data"].get("source") != "runtime"]
+            if needle and needle not in "\n".join((info.session_id, info.title, *user_texts)).casefold():
+                continue
+            matches.append(info)
+        return sorted(matches, key=lambda info: (info.updated_at, info.session_id), reverse=True)[:limit]
+
+    def list(
+        self, *, workspace: str | Path | None = None, query: str = "", limit: int = 50,
+    ) -> list[SessionInfo]:
+        return self._list(self.root, workspace=workspace, query=query, limit=limit)
+
+    def deleted(
+        self, *, workspace: str | Path | None = None, query: str = "", limit: int = 50,
+    ) -> list[SessionInfo]:
+        return self._list(self.trash_root, workspace=workspace, query=query, limit=limit)
+
+    def exists(self, session_id: str, *, include_deleted: bool = False) -> bool:
+        return self._path(session_id).is_file() or include_deleted and self._path(session_id, deleted=True).is_file()
+
+    def search(self, query: str, *, workspace: str | Path | None = None, limit: int = 50) -> list[SessionInfo]:
+        return self.list(workspace=workspace, query=query, limit=limit)
+
+    def latest(self, workspace: str | Path | None = None) -> str | None:
+        sessions = self.list(workspace=workspace, limit=1)
+        return sessions[0].session_id if sessions else None
+
+    def resolve(self, value: str, *, workspace: str | Path | None = None) -> str:
+        if self._path(value).is_file():
+            return value
+        matches = [info.session_id for info in self.list(workspace=workspace, limit=10000)
+                   if info.session_id.startswith(value)]
+        if len(matches) != 1:
+            raise ValueError("Session prefix is ambiguous" if matches else f"Unknown session: {value}")
+        return matches[0]
+
+    def _resolve_deleted(self, value: str) -> str:
+        if self._path(value, deleted=True).is_file():
+            return value
+        matches = [info.session_id for info in self.deleted(limit=10000) if info.session_id.startswith(value)]
+        if len(matches) != 1:
+            raise ValueError("Deleted session prefix is ambiguous" if matches else f"Unknown deleted session: {value}")
+        return matches[0]
+
+    def info(self, session_id: str, *, deleted: bool = False) -> SessionInfo:
+        session_id = self._resolve_deleted(session_id) if deleted else self.resolve(session_id)
+        path = self._path(session_id, deleted=deleted)
+        header, events = self._snapshot(path)
+        if header["id"] != session_id:
+            raise ValueError("Session log id does not match requested session")
+        return self._info(path, header, events)
+
+    @staticmethod
+    def _reject_link(path: Path) -> None:
+        try:
+            attributes = path.lstat()
+        except FileNotFoundError:
+            return
+        if (stat.S_ISLNK(attributes.st_mode)
+                or getattr(attributes, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError(f"Session lifecycle cannot traverse a symbolic link or junction: {path}")
+
+    @contextmanager
+    def _lifecycle_locks(self, session_id: str) -> Iterator[tuple[Path, Path]]:
+        self._reject_link(self.trash_root)
+        directories = (self._path(session_id).parent, self._path(session_id, deleted=True).parent)
+        with ExitStack() as locks:
+            for directory in directories:
+                self._reject_link(directory)
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                self._reject_link(directory / ".writer.lock")
+                handle = _acquire_writer_lock(directory / ".writer.lock")
+                locks.callback(_release_writer_lock, handle)
+            yield directories
+
+    @staticmethod
+    def _contents(directory: Path) -> list[Path]:
+        return sorted((entry for entry in directory.iterdir() if entry.name != ".writer.lock"),
+                      key=lambda entry: (entry.name == "session.jsonl", entry.name))
+
+    def _move_session(self, source: Path, target: Path, session_id: str) -> SessionInfo:
+        path = source / "session.jsonl"
+        self._reject_link(path)
+        header, events = self._snapshot(path)
+        if header["id"] != session_id:
+            raise ValueError("Session log id does not match requested session")
+        if self._contents(target):
+            raise FileExistsError(f"The target already contains session data: {session_id}")
+        moved: list[Path] = []
+        try:
+            for entry in self._contents(source):
+                entry.rename(target / entry.name)
+                moved.append(entry)
+        except BaseException:
+            for entry in reversed(moved):
+                (target / entry.name).rename(entry)
+            raise
+        return replace(self._info(path, header, events), path=target / "session.jsonl")
+
+    def delete(self, session_id: str, *, active_session_id: str | None = None) -> SessionInfo:
+        session_id = self.resolve(session_id)
+        if session_id == active_session_id:
+            raise SessionLogInUseError("Cannot delete the current session; open a new session first")
+        with self._lifecycle_locks(session_id) as (active, deleted):
+            return self._move_session(active, deleted, session_id)
+
+    def restore(self, session_id: str) -> SessionInfo:
+        session_id = self._resolve_deleted(session_id)
+        with self._lifecycle_locks(session_id) as (active, deleted):
+            return self._move_session(deleted, active, session_id)
+
+    def purge(self, session_id: str) -> None:
+        session_id = self._resolve_deleted(session_id)
+        with self._lifecycle_locks(session_id) as (_, deleted):
+            self._reject_link(deleted / "session.jsonl")
+            header, _ = self._snapshot(deleted / "session.jsonl")
+            if header["id"] != session_id:
+                raise ValueError("Session log id does not match requested session")
+            for entry in self._contents(deleted):
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+
+    def open(self, session_id: str, *, cwd: str | Path | None = None) -> SessionLog:
+        session_id = self.resolve(session_id)
+        if cwd is None:
+            header, _ = self._snapshot(self._path(session_id))
+            cwd = header["cwd"]
+        return SessionLog.open(self.root, session_id=session_id, cwd=cwd)
+
+    load = open
+
+    @contextmanager
+    def _opened(self, value: str | SessionLog) -> Iterator[SessionLog]:
+        if isinstance(value, SessionLog):
+            yield value
+        else:
+            log = self.open(value)
+            try:
+                yield log
+            finally:
+                log.close()
+
+    @staticmethod
+    def metadata(log: SessionLog) -> dict[str, Any]:
+        return _metadata(list(log.events))
+
+    @staticmethod
+    def record_metadata(log: SessionLog, values: dict[str, Any]) -> None:
+        current = SessionService.metadata(log)
+        changed = {key: value for key, value in values.items() if current.get(key) != value}
+        if changed:
+            log.append("cli/metadata", changed, ignorable=True)
+            log.flush()
+
+    def rename(self, session_id: str | SessionLog, title: str) -> None:
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("Session title cannot be empty")
+        with self._opened(session_id) as log:
+            self.record_metadata(log, {"title": title.strip()})
+
+    def fork(
+        self, session_id: str | SessionLog, *, new_id: str | None = None,
+        through_turn: int | None = None,
+    ) -> str:
+        with self._opened(session_id) as source:
+            source.flush()
+            events = list(source.events)
+            active = effective_events(events)
+            starts = [event for event in active if event["type"] == "turn/start"]
+            if through_turn is not None:
+                if type(through_turn) is not int or through_turn < 0:
+                    raise ValueError("through_turn must be a nonnegative turn number")
+                if through_turn == 0:
+                    end = starts[0]["seq"] if starts else len(events)
+                else:
+                    ended = [event for event in active if event["type"] == "turn/end"
+                             and event["data"].get("turn") == through_turn]
+                    if not ended:
+                        raise ValueError(f"No completed turn {through_turn}")
+                    end = ended[-1]["seq"] + 1
+                events = events[:end]
+            elif starts and not any(event["type"] == "turn/end"
+                                    and event["data"].get("turn") == starts[-1]["data"].get("turn")
+                                    for event in active):
+                raise RuntimeError("Finish or resume the active turn before forking")
+            target_id = new_id or uuid4().hex
+            target = SessionLog.create(
+                self.root, session_id=target_id, cwd=source.header["cwd"],
+                parent_session=source.header["id"], origin="cli-fork",
+            )
+            try:
+                for event in events:
+                    target.append(
+                        event["type"], event["data"], surface_op=event.get("surfaceOp"),
+                        source_event_seqs=event.get("sourceEventSeqs"),
+                        ignorable=event.get("ignorable", False), timestamp_ms=event["time"],
+                    )
+                for directory in ("images", "skill-references"):
+                    original = source.path.parent / directory
+                    if original.is_dir():
+                        shutil.copytree(original, target.path.parent / directory)
+                target.replay()
+                self.record_metadata(target, {"forked_from": source.header["id"]})
+                target.flush()
+            finally:
+                target.close()
+        return target_id
+
+    async def rewind(self, log_or_session: Any, turns: int = 1) -> SessionProjection:
+        if type(turns) is not int or turns < 1:
+            raise ValueError("Rewind turns must be positive")
+        session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
+        if session is not None and (session.turn_active or session.run_handle.is_active):
+            raise RuntimeError("Finish the active turn before rewinding")
+        value = session.agent.session_log if session is not None else log_or_session
+        with self._opened(value) as log:
+            active = effective_events(list(log.events))
+            starts = [event for event in active if event["type"] == "turn/start"]
+            if turns > len(starts):
+                raise ValueError(f"Only {len(starts)} turns are available to rewind")
+            target = starts[-turns]
+            target_index = active.index(target)
+            previous_end = next((index for index in reversed(range(target_index))
+                                 if active[index]["type"] == "turn/end"), -1)
+            target_index = next((index for index in range(previous_end + 1, target_index)
+                                 if active[index]["type"] == "turn/binding"
+                                 or active[index]["type"] == "user/message"
+                                 and active[index]["data"].get("source", "user") == "user"), target_index)
+            cutoff = active[target_index - 1]["seq"] if target_index else -1
+            revision_id = uuid4().hex
+            revision = {
+                "revision_id": revision_id, "previous_revision_id": log.current_revision(),
+                "restore_through_seq": cutoff, "target_turn_id": str(target["data"].get("turn", "")),
+                "turn_id": revision_id, "prompt_fingerprint": "", "reason": "cli-rewind",
+            }
+            if session is not None:
+                await revise_agent_history(session.agent, revision)
+            else:
+                from .kernel.tool_messages import validate_tool_history
+
+                projection = log.replay(through_seq=cutoff)
+                validate_tool_history(projection.messages)
+
+                def commit() -> None:
+                    log.append("history/revise", revision)
+                    log.flush()
+
+                await run_session_write(log, commit)
+            projection = log.replay()
+        return projection
+
+    def export(
+        self, session_id: str | SessionLog, destination: str | Path, *, format: str = "markdown",
+    ) -> Path:
+        if format not in ("markdown", "json"):
+            raise ValueError("Session export format must be markdown or json")
+        with self._opened(session_id) as log:
+            metadata = self.metadata(log)
+            messages = [message for _, message, _ in log.history_messages()]
+            document = {
+                "session_id": log.header["id"], "cwd": log.header["cwd"],
+                "metadata": metadata,
+                "messages": [message.model_dump(mode="json", exclude_none=True) for message in messages],
+            }
+        destination = Path(destination)
+        if format == "json":
+            from .cli_settings import write_json
+
+            write_json(destination, document)
+        else:
+            lines = [f"# {metadata.get('title') or document['session_id']}", "",
+                     f"Session: `{document['session_id']}`", f"Workspace: `{document['cwd']}`", ""]
+            for message in messages:
+                label = f"{message.role}: {message.name}" if message.name else message.role
+                lines.extend((f"## {label}", "", _text(message.content), ""))
+                if message.tool_calls:
+                    calls = [call.model_dump(mode="json") for call in message.tool_calls]
+                    lines.extend(("```json", json.dumps(calls, ensure_ascii=False, indent=2), "```", ""))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text("\n".join(lines), encoding="utf-8")
+        return destination

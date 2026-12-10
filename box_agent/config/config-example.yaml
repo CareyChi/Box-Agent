@@ -5,7 +5,7 @@
 # 2) ~/.box-agent/config/config.yaml - User config directory
 # 3) <package>/box_agent/config/config.yaml - Package installation directory
 #
-# Fill in your API key and customize settings as needed
+# Uses the existing local Office Raccoon login. Other providers may use an API key.
 
 # ===== LLM Configuration =====
 # Supported providers:
@@ -17,10 +17,10 @@
 #   OpenAI      : https://api.openai.com/v1
 #   DeepSeek    : https://api.deepseek.com
 #   SiliconFlow : https://api.siliconflow.cn/v1
-api_key: "YOUR_API_KEY_HERE"
-api_base: "https://api.anthropic.com"
-model: "claude-sonnet-4-20250514"
-provider: "anthropic"
+api_base: "https://xiaohuanxiong.com/api/web/llm/v2"
+model: ""
+provider: "openai"
+auth_file: '%USERPROFILE%\.office-raccoon\agent\config\auth.json'
 # Optional explicit capability declaration. Set this only when the selected
 # model accepts image input. Leave it absent when capability is unknown; CUA
 # then stays text-only unless another adapter declares vision support.

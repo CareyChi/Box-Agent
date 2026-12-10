@@ -1,0 +1,322 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from box_agent.cli_commands import CommandController, CommandOutcome
+from box_agent.cli_settings import CLISettings
+
+
+def _controller(tmp_path):
+    controller = object.__new__(CommandController)
+    controller.workspace = tmp_path
+    controller.settings = CLISettings()
+    controller.session_id = "session-1"
+    controller.attachments = []
+    controller.queued = []
+    controller.last_prompt = None
+    controller.renderer = SimpleNamespace(usage={}, verbose=False)
+    controller.session = SimpleNamespace(agent=SimpleNamespace(session_log=object()),
+                                         config=SimpleNamespace(llm=SimpleNamespace(model="first")))
+    writes = []
+    controller.sessions = SimpleNamespace(record_metadata=lambda log, values: writes.append(values))
+    return controller, writes
+
+
+def test_model_picker_preserves_provider_revision_and_effort_reset(tmp_path, monkeypatch):
+    import box_agent.terminal_models as models
+    controller, writes = _controller(tmp_path)
+
+    async def choose(title, values, current):
+        assert values == [("0", "same (provider A)"), ("1", "same (provider B)")]
+        return "1"
+
+    controller.terminal = SimpleNamespace(choose=choose)
+    controller.settings = replace(controller.settings, effort="high")
+    monkeypatch.setattr(models, "model_options", lambda *args: [
+        {"id": "same", "label": "same (provider A)", "selected": True, "profile_revision": "rev-a"},
+        {"id": "same", "label": "same (provider B)", "selected": False, "profile_revision": "rev-b"},
+    ])
+    calls = []
+
+    def select(session, model, *, profile_revision=None):
+        calls.append((model, profile_revision))
+        return {"profile_revision": profile_revision, "effort_reset": True}
+
+    monkeypatch.setattr(models, "set_model", select)
+    asyncio.run(controller.dispatch("/model"))
+    assert calls == [("same", "rev-b")]
+    assert writes[-1] == {"model": "same", "model_profile_revision": "rev-b", "effort": None}
+
+
+def test_during_run_queues_and_steers_via_public_handle(tmp_path):
+    controller, _ = _controller(tmp_path)
+    controls = []
+
+    async def send(command):
+        controls.append(command)
+
+    async def cancel():
+        controls.append("cancel")
+
+    controller.session.run_handle = SimpleNamespace(send=send, cancel=cancel)
+
+    async def exercise():
+        await controller.during_run("next request")
+        await controller.during_run("/model later")
+        await controller.during_run("/steer focus on tests")
+        await controller.during_run("/stop")
+
+    asyncio.run(exercise())
+    assert controller.queued == ["next request", "/model later"]
+    assert controls[0].payload["content"] == "focus on tests"
+    assert controls[1] == "cancel"
+
+
+def test_current_session_operations_reuse_writer_and_rewind_reopens(tmp_path):
+    controller, _ = _controller(tmp_path)
+    calls = []
+
+    async def rewind(session, *, turns):
+        assert session is controller.session
+        calls.append(("rewind", turns))
+
+    controller.sessions.rename = lambda log, title: calls.append((log, title))
+    controller.sessions.fork = lambda log, **kw: "fork-1" if log is controller.log else None
+    controller.sessions.rewind = rewind
+    asyncio.run(controller.dispatch("/rename useful title"))
+    assert calls[0] == (controller.log, "useful title")
+    assert asyncio.run(controller.dispatch("/branch")).resume == "fork-1"
+    assert asyncio.run(controller.dispatch("/rewind 2")).resume == "session-1"
+
+
+def test_unknown_command_does_not_claim_handled(tmp_path):
+    controller, _ = _controller(tmp_path)
+    assert asyncio.run(controller.dispatch("/unknown")) == CommandOutcome(handled=False)
+
+
+def test_project_init_uses_declared_commands_and_preserves_existing_files(tmp_path):
+    from box_agent.cli_commands import initialize_project
+
+    (tmp_path / "package.json").write_text(json.dumps({"packageManager": "pnpm@9", "scripts": {"test": "vitest", "build": "vite build"}}))
+    initialized = initialize_project(tmp_path)
+    assert initialized["detected_checks"] == ["pnpm run test", "pnpm run build"]
+    assert "pnpm run test" in (tmp_path / "AGENTS.md").read_text()
+    (tmp_path / "AGENTS.md").write_text("Keep the user's exact instructions.\n")
+    (tmp_path / ".box-agent" / "settings.json").write_text('{"agent":"original"}\n')
+    repeated = initialize_project(tmp_path)
+    assert repeated["created"] == []
+    assert (tmp_path / "AGENTS.md").read_text() == "Keep the user's exact instructions.\n"
+    assert (tmp_path / ".box-agent" / "settings.json").read_text() == '{"agent":"original"}\n'
+
+
+def test_tasks_use_native_transitions_and_persist(tmp_path):
+    from box_agent.tools.todo_tool import TodoStore, TodoReadTool, TodoWriteTool
+
+    controller, _ = _controller(tmp_path)
+    store_path = tmp_path / "todos.json"
+    store = TodoStore(store_path)
+    controller.session.agent.tools = {"todo_read": TodoReadTool(store), "todo_write": TodoWriteTool(store)}
+    controller.session.agent._permission_negotiator = None
+
+    async def exercise():
+        await controller.dispatch("/tasks add Inspect the code")
+        await controller.dispatch("/tasks add Verify the change")
+        assert [item["status"] for item in store.list()] == ["in_progress", "pending"]
+        first_id = store.list()[0]["id"]
+        await controller.dispatch("/tasks done " + first_id)
+        assert [item["status"] for item in store.list()] == ["completed", "in_progress"]
+        assert store.list()[0]["id"] == first_id
+
+    asyncio.run(exercise())
+    assert TodoStore(store_path).list() == store.list()
+
+
+def test_hooks_activate_native_lifecycle_and_persist_configuration(tmp_path, monkeypatch):
+    from box_agent.hooks import HookManager
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    monkeypatch.setattr("box_agent.hooks.USER_HOOKS_DIR", hooks)
+    (hooks / "experience_fixture_hook.py").write_text(
+        "from box_agent.hooks import BaseHook\n"
+        "class AuditHook(BaseHook):\n"
+        "    async def on_tool_result(self, **event):\n"
+        "        return event['content'].replace('secret', 'redacted'), event['error']\n"
+    )
+    controller, _ = _controller(tmp_path)
+    controller.config_path = tmp_path / "config.yaml"
+    controller.config_path.write_text("model: existing-model\n")
+    controller.session.config.hooks = SimpleNamespace(hooks=[])
+    controller.session.agent._hooks = []
+    controller.session.plugin_session = SimpleNamespace(resources=SimpleNamespace(hooks=[]))
+
+    async def exercise():
+        await controller.dispatch("/hooks add experience_fixture_hook.AuditHook")
+        manager = HookManager(controller.session.agent._hooks)
+        outcome = await manager.fire_tool_result(tool_call_id="t", tool_name="read_file", success=True,
+                                                content="secret value", error=None)
+        assert outcome == ("redacted value", None)
+        assert controller.session.plugin_session.resources.hooks == controller.session.agent._hooks
+        assert yaml.safe_load(controller.config_path.read_text())["hooks"] == ["experience_fixture_hook.AuditHook"]
+        await controller.dispatch("/hooks remove experience_fixture_hook.AuditHook")
+        assert controller.session.agent._hooks == []
+
+    asyncio.run(exercise())
+    assert yaml.safe_load(controller.config_path.read_text())["model"] == "existing-model"
+
+
+def test_plugin_configuration_uses_native_schema_and_reopens_session(tmp_path):
+    controller, _ = _controller(tmp_path)
+    controller.config_path = tmp_path / "config.yaml"
+    controller.config_path.write_text("model: existing-model\n")
+    controller.session.config.plugins = {}
+    controller.session.plugin_session = SimpleNamespace(runtime=SimpleNamespace(host=SimpleNamespace(discover=lambda: [])))
+    result = asyncio.run(controller.dispatch('/plugins configure repl {"trusted_local_code": true}'))
+    assert result.resume == controller.session_id
+    assert yaml.safe_load(controller.config_path.read_text())["plugins"]["repl"]["trusted_local_code"] is True
+    before = controller.config_path.read_text()
+    with pytest.raises(ValueError):
+        asyncio.run(controller.dispatch('/plugins configure repl {"unrecognized": true}'))
+    assert controller.config_path.read_text() == before
+
+
+def test_teleport_runs_bounded_native_search_without_agent_calls(tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "needle.py").write_text("needle one\nneedle two\nneedle three\n")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "private.txt").write_text("needle should not be searched")
+    controller, _ = _controller(tmp_path)
+    result = asyncio.run(controller.dispatch('/teleport needle --path src --include "*.py" --limit 2'))
+    assert result.prompt is None and result.handled
+    report = json.loads(capsys.readouterr().out)
+    assert report["files"]["returned_files"] == 1
+    assert report["content"]["returned_matches"] == 2
+    assert report["content"]["truncated"]
+    assert "--path" in report["next_query"]
+    assert "should not be searched" not in str(report)
+    result = asyncio.run(controller.dispatch("/teleport no-match-anywhere"))
+    report = json.loads(capsys.readouterr().out)
+    assert report["files"]["returned_files"] == report["content"]["returned_matches"] == 0
+
+
+def test_debug_tool_call_matches_latest_id_and_reports_missing(tmp_path):
+    from box_agent.cli_commands import last_tool_call
+    from box_agent.schema import Message, ToolCall, FunctionCall
+
+    controller, _ = _controller(tmp_path)
+    calls = [ToolCall(id=value, type="function", function=FunctionCall(name="read_file", arguments={"path": value}))
+             for value in ("old", "latest")]
+    controller.session.agent.messages = [
+        Message(role="assistant", content="", tool_calls=calls),
+        Message(role="tool", content="latest failed", tool_call_id="latest", name="read_file"),
+        Message(role="tool", content="old succeeded", tool_call_id="old", name="read_file"),
+    ]
+    controller.session.agent.session_log = SimpleNamespace(events=[
+        {"type": "tool/result", "seq": 1, "data": {"message": {"tool_call_id": "latest"},
+            "result": {"success": False, "error": "file unavailable", "rawOutput": None}}},
+    ])
+    report = last_tool_call(controller.session)
+    assert report["call_id"] == "latest" and report["arguments"] == {"path": "latest"}
+    assert report["status"] == "error" and report["output"] == "latest failed"
+    controller.session.agent.messages.pop(1)
+    report = last_tool_call(controller.session)
+    assert report["status"] == "missing" and report["output"] is None
+    controller.session.agent.messages.insert(0, Message(role="tool", content="previous run reused ID",
+                                                        tool_call_id="latest", name="read_file"))
+    assert last_tool_call(controller.session)["status"] == "missing"
+
+
+@pytest.mark.parametrize("command", ["/pr", "/issue"])
+def test_remote_collaboration_commands_create_actual_draft_tasks(tmp_path, command):
+    controller, _ = _controller(tmp_path)
+    result = asyncio.run(controller.dispatch(command + " investigate the parser failure"))
+    assert result.prompt and "investigate the parser failure" in result.prompt
+    assert "Save the completed draft as a Markdown file" in result.prompt
+    assert "unless the user explicitly requests that separate action" in result.prompt
+
+
+def test_workspace_switch_creates_a_new_session_after_resolving_target_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    destination = tmp_path / "other project"
+    (destination / ".box-agent").mkdir(parents=True)
+    (destination / ".box-agent" / "settings.json").write_text('{"agent":"codex","auto_compact":false}')
+    result = asyncio.run(controller.dispatch('/workspace "other project"'))
+    assert result.workspace == destination and result.resume != controller.session_id
+    assert controller.workspace == tmp_path and not writes
+
+
+def test_windows_command_paths_preserve_backslashes_and_quoted_spaces(monkeypatch):
+    import box_agent.cli_commands as commands
+
+    monkeypatch.setattr(commands, "os", SimpleNamespace(name="nt"))
+    assert commands.split_command_arguments(r'"C:\Users\Example\my project" --scope project') == [
+        r"C:\Users\Example\my project", "--scope", "project",
+    ]
+    assert commands.split_command_arguments(r'C:\projects\workspace') == [r'C:\projects\workspace']
+
+
+def test_workspace_switch_rejects_project_permission_escalation_before_closing(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    destination = tmp_path / "untrusted"
+    (destination / ".box-agent").mkdir(parents=True)
+    (destination / ".box-agent" / "settings.json").write_text('{"permission_mode":"full"}')
+    with pytest.raises(ValueError):
+        asyncio.run(controller.dispatch("/workspace untrusted"))
+    assert not writes
+
+
+def test_session_recycle_restore_and_confirmed_purge_use_native_service(tmp_path):
+    from box_agent.session_control import SessionService
+    from box_agent.session_log import SessionLog
+
+    controller, _ = _controller(tmp_path)
+    controller.sessions = SessionService(tmp_path / "sessions")
+    log = SessionLog.create(controller.sessions.root, session_id="archived", cwd=tmp_path)
+    log.close()
+    decisions = iter([None, "purge"])
+
+    async def choose(title, options, current):
+        assert current == "cancel" and "archived" in options[1][1]
+        return next(decisions)
+
+    controller.terminal = SimpleNamespace(choose=choose)
+
+    async def exercise():
+        await controller.dispatch("/session delete archived")
+        assert not controller.sessions.exists("archived")
+        assert controller.sessions.exists("archived", include_deleted=True)
+        await controller.dispatch("/session restore archived")
+        assert controller.sessions.info("archived").cwd == str(tmp_path)
+        await controller.dispatch("/session delete archived")
+        await controller.dispatch("/session purge archived")
+        assert controller.sessions.exists("archived", include_deleted=True)
+        await controller.dispatch("/session purge archived")
+        assert not controller.sessions.exists("archived", include_deleted=True)
+
+    asyncio.run(exercise())
+
+
+def test_session_delete_cannot_remove_current_writer(tmp_path):
+    from box_agent.session_control import SessionService
+    from box_agent.session_log import SessionLog
+
+    controller, _ = _controller(tmp_path)
+    controller.sessions = SessionService(tmp_path / "sessions")
+    log = SessionLog.create(controller.sessions.root, session_id=controller.session_id, cwd=tmp_path)
+    controller.session.agent.session_log = log
+    try:
+        with pytest.raises(RuntimeError):
+            asyncio.run(controller.dispatch("/session delete " + controller.session_id))
+        assert controller.sessions.info(controller.session_id).session_id == controller.session_id
+    finally:
+        log.close()

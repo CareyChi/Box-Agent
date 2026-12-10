@@ -1,0 +1,917 @@
+"""Terminal commands that call the existing session and capability services."""
+
+from __future__ import annotations
+
+import getpass
+import asyncio
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+import os
+import re
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+from urllib.parse import urlsplit
+
+import yaml
+
+from box_agent.api import ControlCommand
+from box_agent.cli_input import KEYBINDINGS, file_reference, prepare_input
+from box_agent.runtime import invoke_tool_with_permissions
+
+
+COMMANDS = {
+    "/help": "Commands and keyboard shortcuts", "/status": "Live session, model and context",
+    "/model": "Choose model or /model ID [REVISION]", "/effort": "Choose supported reasoning effort",
+    "/agent": "Choose the main-session agent", "/agents": "List, create, import, export, or set default agent",
+    "/settings": "Show, get, or set terminal defaults", "/config": "Terminal settings (alias for /settings)",
+    "/permissions": "Choose default, plan, or full permissions",
+    "/compact": "Compact context, optionally with focus instructions",
+    "/context": "Context usage; auto on/off, threshold or budget",
+    "/cost": "Reported usage and cache tokens", "/usage": "Reported usage and cache tokens",
+    "/tokens": "Context and API token counts", "/cache": "Provider-reported cache usage",
+    "/resume": "Choose a saved session or resume ID", "/continue": "Resume most recent workspace session",
+    "/session": "List, new, use, rename, fork, rewind, or export sessions",
+    "/rename": "Rename the current session", "/branch": "Fork the current session",
+    "/rewind": "Rewind conversation turns (files are unchanged)", "/export": "Export markdown or JSON transcript",
+    "/mcp": "List, add, remove, enable, disable, reconnect MCP servers",
+    "/computer-use": "Computer use status, enable, disable, start, probe", "/cua": "Computer use controls",
+    "/skills": "List, show, install, uninstall, reload or invoke local/project skills",
+    "/hooks": "List, add, remove or reload lifecycle hooks",
+    "/plugins": "Manage native Python plugin packages and bundled capabilities", "/plugin": "Plugin controls",
+    "/tasks": "Read tasks; add TEXT, done ID, or set JSON",
+    "/plan": "Read plan; on/off or plan a task with approval",
+    "/approve": "Approve the pending plan and continue execution",
+    "/deny": "Reject the pending plan",
+    "/tools": "List tools currently exposed in this session",
+    "/login": "Use local Office login, import credentials, or enter a token privately",
+    "/logout": "Remove terminal login credentials", "/auth": "Login status or refresh",
+    "/attach": "Attach a workspace file to the next message", "/image": "Attach a workspace image",
+    "/files": "List pending file/image attachments", "/detach": "Clear pending attachments",
+    "/theme": "Set auto, dark, light or plain theme", "/tool-details": "Toggle full tool output",
+    "/keybindings": "Keyboard shortcuts", "/diff": "Show the workspace git diff",
+    "/git": "Read git status, diff, log, or branch", "/workspace": "Show workspace or open PATH as a new session",
+    "/stop": "Cancel the active run", "/steer": "Deliver new instructions to the active run",
+    "/queue": "Show, clear, or remove queued messages", "/retry": "Repeat the last user request",
+    "/clear": "Clear conversation, preserving the original system prompt",
+    "/clear_all": "Clear conversation and sandbox state", "/history": "Show conversation history",
+    "/stats": "Session statistics", "/sandbox_status": "Inspect the Python sandbox",
+    "/log": "Open diagnostic logs", "/goal": "Manage the durable workspace goal",
+    "/memory": "Review local memory proposals", "/exit": "Save and exit", "/quit": "Save and exit",
+    "/version": "Show the Box Agent version", "/info": "Show session status",
+    "/doctor": "Run environment and connectivity diagnostics", "/sandbox": "Inspect the Python sandbox",
+    "/init": "Inspect the project and write tailored AGENTS.md guidance",
+    "/review": "Review the current changes through the agent",
+    "/security-review": "Review security-sensitive changes through the agent",
+    "/commit": "Ask the agent to prepare and commit the requested changes",
+    "/test": "Run the project-relevant tests", "/lint": "Run the project linter",
+    "/build": "Build the project", "/explain": "Explain selected code",
+    "/fix": "Investigate and fix an issue", "/refactor": "Refactor with focused verification",
+    "/docs": "Create or update project documentation",
+    "/pr": "Prepare a pull request draft from the actual changes",
+    "/issue": "Investigate and prepare an issue draft with evidence",
+    "/teleport": "Search local workspace paths and contents without a model call",
+    "/debug-tool-call": "Inspect the latest effective tool call and its matching result",
+    "/providers": "Show configured provider profiles through the model controls",
+    "/setup": "Configure Office login or an API provider",
+    "/fast": "Toggle the fast execution profile",
+    "/reasoning": "Reasoning effort (alias for /effort)", "/profile": "Main-session agent (alias for /agent)",
+    "/color": "Terminal theme (alias for /theme)", "/summary": "Compact context (alias for /compact)",
+    "/budget": "Set a context token budget", "/output-style": "Choose compact or verbose tool output",
+}
+
+WORKFLOWS = {
+    "/review": "Review the current workspace changes. Identify concrete correctness, behavior, security and maintainability issues with file references and reproducible evidence. Report findings without editing files unless asked.",
+    "/security-review": "Review the selected code or current changes for exploitable security issues. Trace trust boundaries, permissions and data flow, and report concrete evidence and impact without editing files unless asked.",
+    "/commit": "Inspect git status and the relevant diff, verify the requested changes, stage only the task's files, and create a descriptive local commit. Preserve unrelated work. Do not push unless the user explicitly requests it.",
+    "/test": "Identify and run the relevant tests for this project and report actual commands, results and failures.",
+    "/lint": "Identify and run the project's configured linter. Report concrete output and fix issues only when requested.",
+    "/build": "Identify and run the project's documented build command. Report the resulting artifacts and any failures.",
+    "/explain": "Read the selected code and explain its behavior, design and important tradeoffs with precise source references.",
+    "/fix": "Investigate and fix the described issue. Reproduce it where practical, implement a focused correction and verify the resulting behavior.",
+    "/refactor": "Read the relevant code and refactor the requested area while preserving observable behavior. Run the relevant verification and explain the changes.",
+    "/docs": "Inspect the project and create or update the requested documentation. Keep commands and descriptions consistent with the actual implementation.",
+    "/pr": "Prepare a reviewable pull request draft for the current changes. Inspect repository guidance, git status, branch and the relevant base diff. Draft a clear title and Markdown body covering the concrete problem, changes, actual verification, and remaining limitations with source evidence. Follow an existing PR template where present. Save the completed draft as a Markdown file in the workspace and report its path. Do not create, submit or publish a remote pull request or push commits unless the user explicitly requests that separate action.",
+    "/issue": "Investigate the described issue and prepare a reviewable issue draft. Inspect relevant code, existing issue templates and reproducible evidence. Write a clear title, environment, minimal reproduction, expected and observed behavior, impact, and supporting logs or source references. State which claims were reproduced and which remain unverified. Save the completed draft as a Markdown file in the workspace and report its path. Do not submit or publish a remote issue unless the user explicitly requests that separate action.",
+}
+
+
+@dataclass(frozen=True)
+class CommandOutcome:
+    handled: bool = True
+    prompt: str | None = None
+    resume: str | None = None
+    config_file: Path | None = None
+    workspace: Path | None = None
+    exit: bool = False
+
+
+class SessionSwitch(Exception):
+    def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None) -> None:
+        self.session_id = session_id
+        self.config_file = config_file
+        self.workspace = workspace
+        super().__init__(session_id)
+
+
+def print_value(value: Any) -> None:
+    print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
+
+
+def parse_setting(value: str) -> Any:
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return value
+
+
+def split_command_arguments(value: str) -> list[str]:
+    lexer = shlex.shlex(value, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""
+    return list(lexer)
+
+
+class _CommandParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message + "\n" + self.format_usage().strip())
+
+
+async def search_workspace(workspace: Path, args: list[str]) -> dict[str, Any]:
+    from box_agent.tools.ripgrep_tool import GlobTool, GrepTool, resolve_ripgrep_executable
+
+    parser = _CommandParser(prog="/teleport", add_help=False)
+    parser.add_argument("pattern")
+    parser.add_argument("--path", default=".")
+    parser.add_argument("--include")
+    parser.add_argument("--limit", type=int, default=20)
+    selected = parser.parse_args(args)
+    if not 1 <= selected.limit <= 200:
+        raise ValueError("--limit must be between 1 and 200")
+    executable = resolve_ripgrep_executable()
+    if executable is None:
+        raise ValueError("ripgrep is unavailable; install rg or configure BOX_AGENT_RG")
+    configuration = dict(workspace_dir=str(workspace), executable=executable,
+                         allow_full_access=False, timeout_seconds=15)
+    literal = re.sub(r"([\\*?{}\[\],])", r"\\\1", selected.pattern)
+    paths, content = await asyncio.gather(
+        GlobTool(**configuration).execute(pattern="{*" + literal + "*,**/*" + literal + "*/**}",
+                                          path=selected.path, limit=selected.limit),
+        GrepTool(**configuration).execute(pattern=selected.pattern, path=selected.path,
+                                          include=selected.include, limit=selected.limit),
+    )
+    return {"pattern": selected.pattern, "workspace": str(workspace), "path": selected.path,
+            "limit": selected.limit,
+            "files": paths.raw_output if paths.success else {"error": paths.error},
+            "content": content.raw_output if content.success else {"error": content.error},
+            "next_query": "Narrow --path DIR or --include GLOB; refine PATTERN, or raise --limit up to 200."}
+
+
+def last_tool_call(session) -> dict[str, Any]:
+    from box_agent.session_history import effective_events
+
+    latest = next(((index, call) for index, message in reversed(list(enumerate(session.agent.messages)))
+                   for call in reversed(message.tool_calls or [])), None)
+    if latest is None:
+        raise ValueError("No tool call remains in the active conversation")
+    index, call = latest
+    message = next((message for message in reversed(session.agent.messages[index + 1:])
+                    if message.role == "tool" and message.tool_call_id == call.id), None)
+    result = None
+    log = session.agent.session_log
+    if message is not None and log is not None:
+        result = next((event["data"].get("result") for event in reversed(effective_events(log.events))
+                       if event["type"] == "tool/result"
+                       and event["data"].get("message", {}).get("tool_call_id") == call.id), None)
+    status = ("missing" if message is None else "error" if result and result.get("success") is False
+              else "success" if result and result.get("success") is True else "recorded")
+    return {"call_id": call.id, "name": call.function.name, "arguments": call.function.arguments,
+            "status": status, "result_name": message.name if message is not None else None,
+            "output": message.content if message is not None else None,
+            "error": result.get("error") if result else None,
+            "raw_output": result.get("rawOutput") if result else None}
+
+
+def extension_arguments(kind: str, args: list[str]):
+    parser = _CommandParser(prog="/" + kind, add_help=False)
+    parser.add_argument("action", nargs="?", default="list")
+    parser.add_argument("target", nargs="?")
+    parser.add_argument("--scope", choices=("user", "project"), default="user")
+    if kind == "plugins":
+        parser.add_argument("--ref")
+    return parser.parse_args(args)
+
+
+async def manage_extension(workspace: Path, kind: str, args: list[str], *, session=None) -> dict[str, Any]:
+    from box_agent.terminal_extensions import ExtensionRegistry
+
+    registry = ExtensionRegistry(workspace)
+    selected = extension_arguments(kind, args)
+    source = selected.target if selected.action == "install" else None
+    if source is not None:
+        prefix = "git+" if kind == "plugins" and source.startswith("git+") else ""
+        location = source[len(prefix):]
+        remote = (urlsplit(location).scheme in {"https", "http", "ssh", "git", "file"}
+                  or location.startswith("git@")) if kind == "plugins" else False
+        if not remote:
+            path = Path(location).expanduser()
+            source = prefix + str((path if path.is_absolute() else workspace / path).resolve())
+    if kind == "plugins":
+        if selected.action == "list" and selected.target is None:
+            return {"packages": registry.list_plugins()}
+        if selected.action == "show" and selected.target:
+            return registry.show_plugin(selected.target, scope=selected.scope)
+        if selected.action not in {"install", "enable", "disable", "update", "uninstall"} or not selected.target:
+            raise ValueError("plugins: list | show NAME | install SOURCE | enable NAME | disable NAME | update NAME | uninstall NAME [--scope user|project] [--ref REF]")
+        return await registry.manage_plugin(selected.action, name=selected.target if selected.action != "install" else "",
+                                            source=source,
+                                            scope=selected.scope, ref=selected.ref, session=session)
+    if selected.action not in {"list", "show", "install", "uninstall", "reload"}:
+        raise ValueError("skills: list | show NAME | install DIRECTORY | uninstall NAME | reload [--scope user|project]")
+    if selected.action in {"show", "install", "uninstall"} and not selected.target:
+        raise ValueError("This skill operation requires a name or local directory")
+    return await registry.manage_skill(selected.action, name=selected.target if selected.action != "install" else "",
+                                       source=source,
+                                       scope=selected.scope, session=session)
+
+
+def _write_yaml_value(path: Path, key: str, value: Any) -> None:
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data[key] = value
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def initialize_project(workspace: Path) -> dict[str, Any]:
+    """Create local guidance from declared project scripts without replacing existing files."""
+    from box_agent.cli_settings import write_json
+    workspace.mkdir(parents=True, exist_ok=True)
+    commands = []
+    package = workspace / "package.json"
+    if package.is_file():
+        manifest = json.loads(package.read_text(encoding="utf-8"))
+        manager = str(manifest.get("packageManager", "npm")).split("@", 1)[0]
+        if manager not in {"npm", "pnpm", "yarn", "bun"}:
+            manager = "npm"
+        commands.extend(f"{manager} run {name}" for name in ("test", "lint", "build", "typecheck")
+                        if name in manifest.get("scripts", {}))
+    if (workspace / "Cargo.toml").is_file():
+        commands.extend(("cargo test", "cargo check"))
+    if (workspace / "go.mod").is_file():
+        commands.append("go test ./...")
+    if (workspace / "pytest.ini").is_file() or (workspace / "pyproject.toml").is_file():
+        declared_pytest = (workspace / "pytest.ini").is_file()
+        if (workspace / "pyproject.toml").is_file():
+            pyproject = (workspace / "pyproject.toml").read_text(encoding="utf-8")
+            declared_pytest |= bool(re.search(r"(?m)^\s*\[tool\.pytest(?:\.ini_options)?\]\s*(?:#.*)?$", pyproject))
+        if declared_pytest:
+            commands.append("uv run pytest" if (workspace / "uv.lock").is_file() else "python -m pytest")
+    settings = workspace / ".box-agent" / "settings.json"
+    instructions = workspace / "AGENTS.md"
+    created, preserved = [], []
+    if settings.exists():
+        preserved.append(str(settings.relative_to(workspace)))
+    else:
+        write_json(settings, {})
+        created.append(str(settings.relative_to(workspace)))
+    if instructions.exists():
+        preserved.append("AGENTS.md")
+    else:
+        checks = "\n".join(f"- `{command}`" for command in commands)
+        body = ("# Project instructions\n\n"
+                "Read the relevant project files before changing them. Preserve unrelated work.\n\n"
+                "## Verification\n\n" + (checks or "Identify the project-specific verification commands before making changes.")
+                + "\n\nRecord the commands actually run and their results. Keep changes focused on the requested task.\n")
+        with instructions.open("x", encoding="utf-8") as handle:
+            handle.write(body)
+        created.append("AGENTS.md")
+    return {"workspace": str(workspace), "created": created, "preserved": preserved,
+            "detected_checks": commands}
+
+
+class CommandController:
+    def __init__(self, *, session, workspace: Path, settings, terminal,
+                 renderer, config_path: Path, session_id: str) -> None:
+        from box_agent.agent_profiles import AgentRegistry
+        from box_agent.session_control import SessionService
+
+        self.session = session
+        self.workspace = workspace
+        self.settings = settings
+        self.terminal = terminal
+        self.renderer = renderer
+        self.config_path = config_path
+        self.session_id = session_id
+        self.registry = AgentRegistry(workspace)
+        self.sessions = SessionService()
+        self.attachments: list[str] = []
+        self.queued: list[str] = []
+        self.last_prompt: str | None = None
+        self.last_attachments: tuple[str, ...] = ()
+        self._context_cache_key = None
+        self._context_cache = None
+
+    @property
+    def log(self):
+        return self.session.agent.session_log
+
+    def remember(self, **values) -> None:
+        self.sessions.record_metadata(self.log, values)
+        self.settings = replace(self.settings, **values)
+
+    def choices(self, command: str):
+        if command in {"/agent", "/agents"}:
+            return [profile.name for profile in self.registry.list()]
+        if command == "/model":
+            from box_agent.terminal_models import model_options
+            return [entry["id"] for entry in model_options(self.session.config, self.session)]
+        if command == "/effort":
+            from box_agent.terminal_models import effort_options
+            return [entry["id"] for entry in effort_options(self.session)]
+        return {
+            "/permissions": ["default", "plan", "full", "default full", "default default"],
+            "/context": ["auto on", "auto off", "threshold ", "budget "],
+            "/mcp": ["list", "status", "add ", "remove ", "enable ", "disable ", "reconnect "],
+            "/session": ["list", "new", "use ", "rename ", "fork", "rewind", "export ", "exists ", "delete ", "trash", "restore ", "purge "],
+            "/skills": ["list", "show ", "reload", "install ", "uninstall ", "use "],
+            "/hooks": ["list", "add ", "remove ", "reload"],
+            "/plugins": ["list", "show ", "configure ", "install ", "enable ", "disable ", "update ", "uninstall "],
+            "/plan": ["on", "off"], "/theme": ["auto", "dark", "light", "plain"],
+            "/auth": ["status", "refresh"], "/queue": ["clear", "remove "],
+        }.get(command, ())
+
+    def footer(self) -> str:
+        from box_agent.context_control import context_status
+
+        agent = self.session.agent
+        cache_key = (len(agent.messages), agent.api_total_tokens, agent.token_limit,
+                     self.settings.auto_compact, self.settings.compact_threshold, self.settings.token_budget)
+        if cache_key != self._context_cache_key:
+            self._context_cache = context_status(self.session)
+            self._context_cache_key = cache_key
+        context = self._context_cache
+        queue = f" · {len(self.queued)} queued" if self.queued else ""
+        mode = self.settings.permission_mode
+        model = self.session.config.llm.model or "provider default"
+        return (f" {self.settings.agent} · {model} · {self.settings.effort or 'default effort'}"
+                f" · {mode} · context {context['utilization']:.0%}{queue}\n"
+                f" {self.renderer.activity} · {'Esc interrupt · Enter queue' if self.session.run_handle.is_active else '? /help · Tab complete · Ctrl+J newline'}")
+
+    async def _pick(self, title: str, options: list[dict], current: str | None = None) -> str | None:
+        return await self.terminal.choose(title, [(item["id"], item.get("label", item["id"])) for item in options], current)
+
+    async def apply_setting(self, key: str, value: Any) -> None:
+        from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile
+        from box_agent.context_control import configure_context
+        from box_agent.terminal_models import set_effort, set_model
+
+        if key == "agent":
+            profile = self.registry.get(value)
+            if profile.model is not None:
+                result = set_model(self.session, profile.model)
+                self.remember(model=profile.model, model_profile_revision=result["profile_revision"],
+                              effort=None if result["effort_reset"] else self.settings.effort)
+            if profile.effort:
+                set_effort(self.session, profile.effort)
+                self.remember(effort=profile.effort)
+            if profile.permission_mode:
+                await set_permission_mode(self.session, profile.permission_mode)
+                self.remember(permission_mode=profile.permission_mode)
+            await apply_agent_profile(self.session, profile, apply_permissions=False)
+            self.remember(agent=profile.name, execution_profile=profile.execution_profile,
+                          **self.session.context_policy)
+            return
+        if key == "model":
+            result = set_model(self.session, value)
+            self.remember(model_profile_revision=result["profile_revision"],
+                          effort=None if result["effort_reset"] else self.settings.effort)
+        elif key == "model_profile_revision":
+            set_model(self.session, self.session.config.llm.model, profile_revision=value)
+        elif key == "effort":
+            set_effort(self.session, value)
+        elif key == "permission_mode":
+            await set_permission_mode(self.session, value)
+        elif key in {"auto_compact", "compact_threshold", "token_budget"}:
+            context = {name: getattr(self.settings, name)
+                       for name in ("auto_compact", "compact_threshold", "token_budget")}
+            context[key] = value
+            configure_context(self.session, **context)
+        elif key == "execution_profile":
+            set_execution_profile(self.session, value)
+        elif key == "theme":
+            self.terminal.set_theme(value)
+            self.renderer.color = (value != "plain" and sys.stdout.isatty() and "NO_COLOR" not in os.environ
+                                   and os.environ.get("TERM") != "dumb")
+        elif key == "verbose":
+            self.renderer.verbose = value
+        else:
+            raise ValueError(f"Unknown setting: {key}")
+        self.remember(**{key: value})
+
+    async def _tool(self, name: str, arguments: dict, *, display: bool = True) -> Any:
+        tool = self.session.agent.tools.get(name)
+        if tool is None:
+            raise ValueError(f"{name} is not enabled in this session")
+        result, _ = await invoke_tool_with_permissions(tool, arguments,
+                                                       permission_negotiator=self.session.agent._permission_negotiator)
+        if not result.success:
+            raise ValueError(result.error or result.content)
+        if display:
+            print(result.content)
+        return result
+
+    async def dispatch(self, text: str) -> CommandOutcome:
+        head, _, tail = text.strip().partition(" ")
+        command = head.lower()
+        tail = tail.strip()
+        if command not in COMMANDS:
+            return CommandOutcome(handled=False)
+        command = {"/reasoning": "/effort", "/profile": "/agent", "/color": "/theme", "/summary": "/compact", "/providers": "/model"}.get(command, command)
+        if command == "/init":
+            if tail:
+                raise ValueError("/init initializes the current workspace and takes no arguments")
+            print_value(initialize_project(self.workspace))
+            return CommandOutcome()
+        if command == "/setup":
+            from box_agent.cli import run_setup_wizard
+            from box_agent.terminal_auth import terminal_config_path
+            async with self.terminal.pause():
+                successful = await asyncio.to_thread(run_setup_wizard, self.config_path)
+            if successful:
+                self.remember(model=None, model_profile_revision=None, effort=None)
+                return CommandOutcome(resume=self.session_id, config_file=terminal_config_path(self.config_path))
+            return CommandOutcome()
+        if command in WORKFLOWS:
+            return CommandOutcome(prompt=WORKFLOWS[command] + (f"\n\nUser details:\n{tail}" if tail else ""))
+        if command == "/info":
+            command = "/status"
+        if command == "/version":
+            from box_agent import __version__
+            print(f"Box Agent {__version__}")
+            return CommandOutcome()
+        if command == "/doctor":
+            from box_agent.cli import cmd_doctor
+            await cmd_doctor(json_output=False)
+            return CommandOutcome()
+        if command == "/sandbox":
+            return CommandOutcome(prompt=None, handled=False)
+        if command in {"/clear", "/clear_all", "/history", "/stats", "/sandbox_status", "/log", "/goal", "/memory", "/exit", "/quit"}:
+            return CommandOutcome(handled=False)
+        args = split_command_arguments(tail)
+        if command == "/teleport":
+            print_value(await search_workspace(self.workspace, args))
+        elif command == "/debug-tool-call":
+            if args:
+                raise ValueError("/debug-tool-call takes no arguments and only inspects the latest tool call")
+            print_value(last_tool_call(self.session))
+        elif command == "/help":
+            print("\nBox Agent commands")
+            for name, description in COMMANDS.items():
+                print(f"  {name:18} {description}")
+            print("\nInput: @file or @\"path with spaces\" · Ctrl+J newline · Esc interrupt · Ctrl+O details")
+        elif command == "/keybindings":
+            for key, action in KEYBINDINGS.items():
+                print(f"  {key:30} {action}")
+        elif command in {"/status", "/context", "/tokens", "/cost", "/usage", "/cache"}:
+            from box_agent.context_control import context_status
+
+            if command == "/context" and args:
+                if len(args) != 2:
+                    raise ValueError("Usage: /context auto on|off, threshold 0.8, or budget TOKENS")
+                if args[0] == "auto" and args[1] in {"on", "off"}:
+                    await self.apply_setting("auto_compact", args[1] == "on")
+                elif args[0] == "threshold":
+                    await self.apply_setting("compact_threshold", float(args[1]))
+                elif args[0] == "budget":
+                    await self.apply_setting("token_budget", int(args[1]))
+                else:
+                    raise ValueError("Usage: /context auto on|off, threshold 0.8, or budget TOKENS")
+            status = context_status(self.session)
+            if command == "/status":
+                status.update(session_id=self.session_id, workspace=str(self.workspace),
+                              settings=asdict(self.settings), model=self.session.config.llm.model,
+                              tools=len(self.session.agent.tools))
+            if command in {"/cost", "/usage", "/cache"}:
+                status = {"usage": status.get("usage", {}), "last_response": self.renderer.usage,
+                          "cost": None, "cost_note": "The configured provider has not supplied a price catalog."}
+            print_value(status)
+        elif command == "/compact":
+            from box_agent.context_control import compact_session
+            print_value(await compact_session(self.session, instructions=tail))
+        elif command == "/budget":
+            if len(args) != 1:
+                raise ValueError("Usage: /budget TOKENS")
+            await self.apply_setting("token_budget", int(args[0]))
+            print(f"Context token budget: {self.settings.token_budget}")
+        elif command == "/fast":
+            selected = "standard" if self.settings.execution_profile == "fast" else "fast"
+            await self.apply_setting("execution_profile", selected)
+            print(f"Execution profile: {selected}")
+        elif command == "/output-style":
+            if len(args) != 1 or args[0] not in {"compact", "verbose"}:
+                raise ValueError("Usage: /output-style compact|verbose")
+            await self.apply_setting("verbose", args[0] == "verbose")
+            print(f"Output style: {args[0]}")
+        elif command == "/model":
+            from box_agent.terminal_models import model_options, set_model
+            revision = args[1] if len(args) > 1 else None
+            if args:
+                selected = args[0]
+            else:
+                options = model_options(self.session.config, self.session)
+                current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
+                selection = await self.terminal.choose("Model", [(str(index), item["label"])
+                    for index, item in enumerate(options)], current)
+                selected = None if selection is None else options[int(selection)]["id"]
+                revision = None if selection is None else options[int(selection)].get("profile_revision")
+            if selected is not None:
+                result = set_model(self.session, selected, profile_revision=revision)
+                print_value(result)
+                self.remember(model=selected, model_profile_revision=result["profile_revision"],
+                              effort=None if result["effort_reset"] else self.settings.effort)
+        elif command == "/effort":
+            from box_agent.terminal_models import effort_options, set_effort
+            options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]
+            if len(options) == 1:
+                print("This model has no declared adjustable effort controls; provider default remains available.")
+            selected = args[0] if args else await self._pick("Reasoning effort", options, self.settings.effort or "default")
+            if selected:
+                print_value(set_effort(self.session, selected))
+                self.remember(effort=selected)
+        elif command in {"/agent", "/agents"}:
+            return await self._agents(command, args)
+        elif command in {"/settings", "/config"}:
+            from box_agent.cli_settings import CLISettings, save_settings
+            if not args or args == ["show"]:
+                print_value(asdict(self.settings))
+            elif args[0] == "get" and len(args) == 2:
+                print_value(asdict(self.settings)[args[1]])
+            elif args[0] == "set" and len(args) >= 3:
+                scope = "project" if args[-1] == "--project" else "user"
+                raw = args[2:-1] if scope == "project" else args[2:]
+                key, value = args[1], parse_setting(" ".join(raw))
+                CLISettings(**{**asdict(self.settings), key: value})
+                await self.apply_setting(key, value)
+                print(f"Saved {save_settings({key: value}, workspace=self.workspace, scope=scope)}")
+            else:
+                raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project]]")
+        elif command == "/permissions":
+            from box_agent.cli_settings import save_settings
+            persist = bool(args and args[0] == "default") and len(args) > 1
+            selected = (args[-1] if args else await self._pick("Permissions", [
+                {"id": "default", "label": "Default — workspace permissions and approvals"},
+                {"id": "plan", "label": "Plan — require plan approval before execution"},
+                {"id": "full", "label": "Full — unrestricted local tools and commands"},
+            ], self.settings.permission_mode))
+            if selected:
+                await self.apply_setting("permission_mode", selected)
+                if persist:
+                    save_settings({"permission_mode": selected}, workspace=self.workspace)
+                print(f"Permissions: {selected}" + (" (saved as default)" if persist else ""))
+        elif command in {"/session", "/resume", "/continue", "/rename", "/branch", "/rewind", "/export"}:
+            return await self._session(command, args)
+        elif command == "/mcp":
+            from box_agent.terminal_mcp import manage_mcp
+            action = args[0] if args else "status"
+            name = args[1] if len(args) > 1 else ""
+            server_config = None
+            if action == "add":
+                parts = tail.split(maxsplit=2)
+                if len(parts) != 3:
+                    raise ValueError('Usage: /mcp add NAME {"command":"...","args":[]}')
+                server_config = json.loads(parts[2])
+            print_value(await manage_mcp(self.session.config, action, name=name,
+                                        server_config=server_config, session=self.session))
+        elif command in {"/computer-use", "/cua"}:
+            from box_agent.terminal_mcp import computer_use
+            print_value(await computer_use(self.session.config, args[0] if args else "status", session=self.session, config_path=self.config_path))
+        elif command == "/tools":
+            print_value([{"name": tool.name, "description": tool.description}
+                         for tool in self.session.agent.tools.values()])
+        elif command == "/skills":
+            return await self._skills(args)
+        elif command == "/hooks":
+            await self._hooks(args)
+        elif command in {"/plugins", "/plugin"}:
+            return await self._plugins(args, tail)
+        elif command == "/tasks":
+            if not args or args[0] in {"list", "show"}:
+                await self._tool("todo_read", {"todo_id": args[1]} if len(args) > 1 else {})
+            elif args[0] == "add" and len(args) > 1:
+                current = await self._tool("todo_read", {}, display=False)
+                items = [{key: value for key, value in item.items() if key in {"id", "task", "status", "priority"}}
+                         for item in current.raw_output["items"]]
+                status = "pending" if any(item["status"] != "completed" for item in items) else "in_progress"
+                await self._tool("todo_write", {"action": "set", "todos": [*items, {"task": " ".join(args[1:]), "status": status}]})
+            elif args[0] == "done" and len(args) == 2:
+                await self._tool("todo_write", {"action": "transition", "todo_id": args[1]})
+            elif args[0] == "set":
+                await self._tool("todo_write", {"action": "set", "todos": json.loads(tail.split(maxsplit=1)[1])})
+            else:
+                raise ValueError("Usage: /tasks [list | add TEXT | done ID | set JSON]")
+        elif command == "/plan":
+            if not args:
+                await self._tool("plan_read", {})
+            elif args[0] in {"on", "off"}:
+                await self.apply_setting("permission_mode", "plan" if args[0] == "on" else "default")
+                print(f"Plan approval {'enabled' if args[0] == 'on' else 'disabled'}")
+            else:
+                await self.apply_setting("permission_mode", "plan")
+                return CommandOutcome(prompt=tail)
+        elif command in {"/approve", "/deny"}:
+            pending = self.session.pending_plan_approval
+            if pending is None:
+                raise ValueError("There is no pending plan approval")
+            if command == "/approve":
+                self.session._terminal_plan_response = {
+                    "decision": "approved", "request_id": pending.get("request_id"),
+                    "plan_id": pending.get("plan_id"), "source": "terminal",
+                }
+                return CommandOutcome(prompt="Execute the approved plan." + (f"\n{tail}" if tail else ""))
+            self.session.pending_plan_approval = None
+            self.session._terminal_plan_response = None
+            self.sessions.record_metadata(self.log, {"pending_plan_approval": None})
+            print("Plan rejected. Provide revised instructions or use /plan to start a new plan.")
+        elif command in {"/login", "/logout", "/auth"}:
+            async with self.terminal.pause():
+                result = await auth_command(self.config_path, command[1:], args)
+                print_value(result)
+            if command == "/login" and args != ["discover"]:
+                self.remember(model=None, model_profile_revision=None, effort=None)
+                return CommandOutcome(resume=self.session_id, config_file=Path(result.get("config_path", self.config_path)))
+            if command == "/logout":
+                from box_agent.cli_settings import save_settings
+                cleared = {"model": None, "model_profile_revision": None, "effort": None}
+                self.remember(**cleared)
+                save_settings(cleared, workspace=self.workspace)
+                return CommandOutcome(exit=True)
+        elif command in {"/attach", "/image"}:
+            if not args:
+                raise ValueError(f"Usage: {command} PATH")
+            for path in args:
+                reference = file_reference(path, self.workspace)
+                if command == "/image" and not reference["mimeType"].startswith("image/"):
+                    raise ValueError(f"Not an image: {path}")
+                if path not in self.attachments:
+                    self.attachments.append(path)
+            print_value({"attachments": self.attachments})
+        elif command == "/files":
+            print_value({"attachments": self.attachments})
+        elif command == "/detach":
+            self.attachments.clear()
+            print("Attachments cleared")
+        elif command == "/theme":
+            if len(args) != 1 or args[0] not in {"auto", "dark", "light", "plain"}:
+                raise ValueError("Usage: /theme auto|dark|light|plain")
+            await self.apply_setting("theme", args[0])
+        elif command == "/tool-details":
+            self.renderer.toggle_details()
+            self.remember(verbose=self.renderer.verbose)
+        elif command in {"/workspace", "/diff", "/git"}:
+            if command == "/workspace":
+                if args:
+                    if len(args) != 1:
+                        raise ValueError('/workspace PATH accepts one directory; quote paths containing spaces')
+                    destination = Path(args[0]).expanduser()
+                    if not destination.is_absolute():
+                        destination = self.workspace / destination
+                    destination = destination.resolve(strict=True)
+                    if not destination.is_dir():
+                        raise ValueError(f"Workspace is not a directory: {destination}")
+                    if destination != self.workspace.resolve():
+                        from box_agent.agent_profiles import AgentRegistry
+                        from box_agent.cli_settings import load_settings
+                        selected = load_settings(destination)
+                        profile = AgentRegistry(destination).get(selected.agent)
+                        load_settings(destination, profile=profile.to_dict())
+                        return CommandOutcome(resume=f"cli-{uuid4().hex}", workspace=destination)
+                print(str(self.workspace))
+                git_args = ["status", "--short", "--branch"]
+            else:
+                git_args = (["diff"] + args) if command == "/diff" else (args or ["status", "--short", "--branch"])
+            if git_args[0] not in {"status", "diff", "log", "branch", "show"}:
+                raise ValueError("/git supports read commands: status, diff, log, branch, show")
+            if git_args[0] == "branch" and any(item not in {"--list", "-a", "-r", "-v", "--show-current"} for item in git_args[1:]):
+                raise ValueError("Use /git branch --list to inspect branches")
+            result = await asyncio.to_thread(subprocess.run, ["git", "--no-pager", *git_args], cwd=self.workspace, capture_output=True, text=True)
+            print(result.stdout or result.stderr, end="")
+        elif command == "/retry":
+            if self.last_prompt is None:
+                raise ValueError("No previous user request")
+            self.attachments = list(self.last_attachments)
+            return CommandOutcome(prompt=self.last_prompt)
+        elif command == "/queue":
+            if args == ["clear"]:
+                self.queued.clear()
+            elif len(args) == 2 and args[0] == "remove":
+                self.queued.pop(int(args[1]) - 1)
+            print_value([{"position": index + 1, "text": item} for index, item in enumerate(self.queued)])
+        elif command in {"/stop", "/steer"}:
+            print("No active run")
+        return CommandOutcome()
+
+    async def during_run(self, text: str) -> None:
+        if text.strip() == "/stop":
+            await self.session.run_handle.cancel()
+        elif text.startswith("/steer "):
+            value = prepare_input(text.partition(" ")[2], self.workspace)
+            await self.session.run_handle.send(ControlCommand.inject_message(value))
+        elif text.startswith("/queue"):
+            await self.dispatch(text)
+        elif text.strip():
+            self.queued.append(text)
+            print(f"Queued message {len(self.queued)} · /steer TEXT to update the active run")
+
+    async def _agents(self, command, args):
+        from box_agent.agent_profiles import AgentProfile
+        from box_agent.cli_settings import save_settings
+
+        if command == "/agents" and (not args or args == ["list"]):
+            print_value([asdict(profile) for profile in self.registry.list()])
+        elif args and args[0] == "show" and len(args) == 2:
+            print_value(asdict(self.registry.get(args[1])))
+        elif args and args[0] == "default" and len(args) == 2:
+            profile = self.registry.get(args[1])
+            print(f"Saved {save_settings({'agent': profile.name}, workspace=self.workspace)}")
+        elif args and args[0] == "create" and len(args) == 3:
+            instructions = (self.workspace / args[2]).read_text(encoding="utf-8")
+            print(self.registry.save(AgentProfile(name=args[1], description=args[1], instructions=instructions)))
+        elif args and args[0] == "import" and len(args) == 2:
+            print_value(asdict(self.registry.import_file(self.workspace / args[1])))
+        elif args and args[0] == "export" and len(args) == 3:
+            print(self.registry.export(args[1], self.workspace / args[2]))
+        else:
+            if args and len(args) != 1:
+                raise ValueError("Usage: /agents list|show NAME|default NAME|create NAME FILE|import FILE|export NAME FILE")
+            selected = args[0] if args else await self._pick("Main-session agent", [
+                {"id": profile.name, "label": f"{profile.name} — {profile.description}"}
+                for profile in self.registry.list()], self.settings.agent)
+            if selected:
+                await self.apply_setting("agent", selected)
+                print(f"Agent: {self.settings.agent}")
+        return CommandOutcome()
+
+    async def _session(self, command, args):
+        action = {"/resume": "use", "/continue": "latest", "/rename": "rename", "/branch": "fork", "/rewind": "rewind", "/export": "export"}.get(command)
+        if action is None:
+            action, args = (args[0], args[1:]) if args else ("list", [])
+        if action == "list":
+            print_value([asdict(item) for item in self.sessions.list(workspace=self.workspace, query=" ".join(args))])
+        elif action == "new":
+            return CommandOutcome(resume=f"cli-{uuid4().hex}")
+        elif action in {"use", "latest"}:
+            if action == "latest":
+                selected = self.sessions.latest(self.workspace)
+            elif args:
+                selected = args[0]
+            else:
+                choices = [{"id": item.session_id, "label": f"{item.title or item.session_id} · {item.turns} turns · {item.updated_at}"}
+                           for item in self.sessions.list(workspace=self.workspace)]
+                selected = await self._pick("Resume session", choices, self.session_id)
+            if selected:
+                info = self.sessions.info(selected)
+                return CommandOutcome(resume=info.session_id, workspace=Path(info.cwd))
+            print("No saved session selected")
+        elif action == "rename" and args:
+            self.sessions.rename(self.log, " ".join(args))
+            print("Session renamed")
+        elif action == "fork":
+            selected = self.sessions.fork(self.log, new_id=args[0] if args else None)
+            return CommandOutcome(resume=selected)
+        elif action == "rewind":
+            await self.sessions.rewind(self.session, turns=int(args[0]) if args else 1)
+            print("Conversation rewound; workspace files are unchanged")
+            return CommandOutcome(resume=self.session_id)
+        elif action == "export" and args:
+            path = self.workspace / args[0]
+            format = args[1] if len(args) > 1 else ("json" if path.suffix == ".json" else "markdown")
+            print(self.sessions.export(self.log, path, format=format))
+        elif action == "exists" and len(args) == 1:
+            print_value({"session_id": args[0], "exists": self.sessions.exists(args[0]),
+                         "exists_including_deleted": self.sessions.exists(args[0], include_deleted=True)})
+        elif action == "delete" and len(args) == 1:
+            print_value(asdict(self.sessions.delete(args[0], active_session_id=self.session_id)))
+        elif action in {"trash", "deleted"}:
+            print_value([asdict(item) for item in self.sessions.deleted(workspace=self.workspace, query=" ".join(args))])
+        elif action == "restore" and len(args) == 1:
+            print_value(asdict(self.sessions.restore(args[0])))
+        elif action == "purge" and len(args) == 1:
+            info = self.sessions.info(args[0], deleted=True)
+            decision = await self.terminal.choose("Permanently remove recycled session", [
+                ("cancel", "Keep the recycled session"),
+                ("purge", f"Delete {info.title} · {info.session_id} · {info.turns} turns and session artifacts"),
+            ], "cancel")
+            if decision == "purge":
+                self.sessions.purge(info.session_id)
+                print(f"Purged session: {info.session_id}")
+            else:
+                print("Session retained")
+        else:
+            raise ValueError("Usage: /session list|new|use ID|rename TITLE|fork [ID]|rewind [TURNS]|export PATH [FORMAT]|exists ID|delete ID|trash|restore ID|purge ID")
+        return CommandOutcome()
+
+    async def _skills(self, args):
+        loader = self.session.skill_loader
+        action = args[0] if args else "list"
+        if action == "use" and len(args) >= 2:
+            if loader is None or loader.get_skill(args[1]) is None:
+                raise ValueError(f"Unavailable skill: {args[1]}")
+            return CommandOutcome(prompt="/" + " ".join(args[1:]))
+        result = await manage_extension(self.workspace, "skills", args, session=self.session)
+        print_value(result)
+        if action in {"install", "uninstall", "reload"}:
+            return CommandOutcome(resume=self.session_id)
+        return CommandOutcome()
+
+    async def _hooks(self, args):
+        from box_agent.hooks import load_hooks
+        configured = list(self.session.config.hooks.hooks)
+        action = args[0] if args else "list"
+        if action == "list":
+            print_value({"configured": configured, "loaded": [f"{type(hook).__module__}.{type(hook).__qualname__}" for hook in (self.session.agent._hooks or [])]})
+            return
+        if action == "add" and len(args) == 2:
+            if args[1] not in configured:
+                configured.append(args[1])
+        elif action == "remove" and len(args) == 2:
+            configured.remove(args[1])
+        elif action != "reload":
+            raise ValueError("Usage: /hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload")
+        if action == "reload":
+            import importlib
+            importlib.invalidate_caches()
+            for class_path in configured:
+                module_name = class_path.rsplit(".", 1)[0]
+                if module_name in sys.modules:
+                    importlib.reload(sys.modules[module_name])
+        hooks = load_hooks(configured)
+        if len(hooks) != len(configured):
+            raise ValueError("At least one hook could not be imported; configuration was not saved")
+        self.session.config.hooks.hooks = configured
+        self.session.agent._hooks = hooks
+        self.session.plugin_session.resources.hooks = hooks
+        _write_yaml_value(self.config_path, "hooks", configured)
+        print(f"Loaded {len(hooks)} lifecycle hooks")
+
+    async def _plugins(self, args, tail):
+        action = args[0] if args else "list"
+        plugins = self.session.plugin_session.runtime.host.discover()
+        if action == "list":
+            print_value([{"id": item.plugin_id, "version": item.version, "scope": item.scope.value,
+                          "active": item.plugin_id in self.session.plugin_session.plan.plugin_ids}
+                         for item in plugins])
+            print_value(await manage_extension(self.workspace, "plugins", args, session=self.session))
+        elif action == "show" and len(args) == 2 and args[1] in {"cua", "repl"}:
+            print_value(self.session.config.plugins.get(args[1], {}))
+        elif action == "configure" and len(args) >= 3:
+            name = args[1]
+            value = json.loads(tail.split(maxsplit=2)[2])
+            if name == "cua":
+                from box_agent.plugins.cua.config import CuaConfig
+                value = CuaConfig.model_validate(value).model_dump(exclude_none=True)
+            elif name == "repl":
+                from box_agent.plugins.repl.config import ReplConfig
+                value = ReplConfig.model_validate(value).model_dump(exclude_none=True)
+            else:
+                raise ValueError("Configurable bundled plugins: cua, repl")
+            plugins_config = {**self.session.config.plugins, name: value}
+            _write_yaml_value(self.config_path, "plugins", plugins_config)
+            print(f"Saved {name}; reopening the session to activate it")
+            return CommandOutcome(resume=self.session_id)
+        else:
+            result = await manage_extension(self.workspace, "plugins", args, session=self.session)
+            print_value(result)
+            if result.get("restart_required"):
+                return CommandOutcome(resume=self.session_id)
+        return CommandOutcome()
+
+
+async def auth_command(config_path: Path, command: str, args: list[str]) -> dict:
+    from box_agent.terminal_auth import (
+        auth_status, discover_office_auth, load_login_config, login, login_office_default, logout, refresh_login,
+    )
+    config = load_login_config(config_path)
+    if command == "logout":
+        return logout(config, config_path=config_path)
+    if command == "auth":
+        return await refresh_login(config) if args == ["refresh"] else auth_status(config)
+    if not args or args == ["office"]:
+        return login_office_default(config, config_path=config_path)
+    if args == ["discover"]:
+        return {"office_auth": discover_office_auth()}
+    if args and args[0] in {"office", "--office-auth"}:
+        if len(args) != 2:
+            raise ValueError("Usage: login --office-auth PATH")
+        return login(config, office_auth=args[1], config_path=config_path)
+    if args and args[0] not in {"token", "--token"}:
+        raise ValueError("Usage: login [discover | --office-auth PATH | --token]")
+    token = getpass.getpass("Access token: ").strip()
+    refresh = getpass.getpass("Refresh token (optional): ").strip() or None
+    return login(config, access_token=token, refresh_token=refresh, config_path=config_path)

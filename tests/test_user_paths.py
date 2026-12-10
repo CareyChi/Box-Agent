@@ -182,17 +182,18 @@ def test_only_bundled_prompt_resources_may_fall_back(tmp_path, monkeypatch):
         assert Config.find_config_file(name) is None
 
 
-def test_explicit_config_and_memory_auth_paths_cannot_read_old_profile(tmp_path, monkeypatch):
+def test_owned_config_and_memory_stay_isolated_while_auth_is_an_explicit_input(tmp_path, monkeypatch):
     root = tmp_path / "profile"
     outside = tmp_path / "outside.yaml"
     write_config(outside)
     monkeypatch.setenv("BOX_AGENT_HOME", str(root))
     with pytest.raises(ValueError, match="outside BOX_AGENT_HOME"):
         Config.from_yaml(outside)
-    for key in ["auth_file", "memory_dir"]:
-        write_config(root / "config/config.yaml", **{key: str(tmp_path / "old")})
-        with pytest.raises(ValueError, match="outside BOX_AGENT_HOME"):
-            Config.load()
+    write_config(root / "config/config.yaml", auth_file=str(tmp_path / "old/auth.json"))
+    assert Config.load().llm.auth_file == str(tmp_path / "old/auth.json")
+    write_config(root / "config/config.yaml", memory_dir=str(tmp_path / "old"))
+    with pytest.raises(ValueError, match="outside BOX_AGENT_HOME"):
+        Config.load()
 
 
 @pytest.mark.asyncio

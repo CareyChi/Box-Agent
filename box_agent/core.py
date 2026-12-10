@@ -223,7 +223,7 @@ from .kernel.tool_result_pipeline import (
     process_tool_result,
 )
 from .logger import AgentLogger
-from .kernel.ports import KernelServices
+from .kernel.ports import CompactEnginePort, KernelServices
 from .llm.debug_logging import reset_llm_debug_sink, set_llm_debug_sink
 from .loop_guards import (
     EMPTY_ARGS_LIMIT,
@@ -348,9 +348,12 @@ async def run_agent_loop(
     kernel_services: KernelServices | None = None,
     run_control: Any | None = None,
     completion_checks_enabled: bool = True,
+    compact_engine: CompactEnginePort | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """Delegate one run while honoring monkeypatched core timing defaults."""
     run_arguments = dict(locals())
+    if compact_engine is None:
+        run_arguments.pop("compact_engine")
     runtime_defaults = _LoopRuntimeDefaults(
         parallel_tool_cancel_grace_seconds=PARALLEL_TOOL_CANCEL_GRACE_SECONDS,
         llm_activity_interval_seconds=LLM_ACTIVITY_INTERVAL_SECONDS,

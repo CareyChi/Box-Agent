@@ -17,13 +17,30 @@
 
 ---
 
-**Get started in 30 seconds:**
+## Enhanced terminal in this repository
+
+This repository develops the Claw Code style terminal on the original Box-Agent runtime, with selectable main Agent profiles, context controls, session operations, model/effort switching, MCP and computer-use controls. The Box-Agent identity and native provider protocol remain in place. See the [CLI guide](docs/CLI_GUIDE.md), [feature inventory](docs/development/feature-parity.md) and [development decisions](docs/development/decisions.md).
+
+Install this repository's version:
+
+```bash
+uv tool install --force "git+https://github.com/CareyChi/Box-Agent.git@main"
+box-agent
+```
+
+A new configuration uses `provider: openai`, `https://xiaohuanxiong.com/api/web/llm/v2` and the existing local Office Raccoon credentials at `%USERPROFILE%\.office-raccoon\agent\config\auth.json` on Windows, or `~/.office-raccoon/agent/config/auth.json` on macOS/Linux. Sign in through Office Raccoon first. Existing explicit provider configuration takes precedence. `box-agent setup` puts this local login first and also offers other providers.
+
+New terminal sessions use the `hybrid` main Agent unless another choice is configured. `original`, `clawcode` (alias `claudecode`), `codex` and custom Agents are selectable. Native SDK and ACP defaults are independent of terminal preferences.
+
+**Upstream PyPI installation:**
 
 ```bash
 uv tool install box-agent   # or: pip install box-agent (Python 3.10+)
 box-agent setup              # interactive config wizard
 box-agent                    # start chatting
 ```
+
+The PyPI package is published by upstream and does not automatically include this repository's changes.
 
 Or run a one-shot task:
 

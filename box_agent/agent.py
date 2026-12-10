@@ -45,7 +45,7 @@ from .logger import AgentLogger
 from .project_context import WORKSPACE_STATEMENT_PREFIX
 from .kernel.context_engine import ContextTokenCalibration
 from .kernel.context_types import ContextCompactionState, InitialContextTransition
-from .kernel.ports import KernelServices
+from .kernel.ports import CompactEnginePort, KernelServices
 from .injections import InjectionManager
 from .runtime import run_agent_loop
 from .schema import Message
@@ -130,6 +130,7 @@ class AgentRunOptions:
     # Non-task turns leave capability gates and pending checkpoints untouched.
     completion_checks_enabled: bool = True
     user_stop_requested: Callable[[], bool] | None = None
+    compact_engine: CompactEnginePort | None = None
 
 
 @dataclass
@@ -1539,6 +1540,8 @@ class Agent:
         )
         if effective_options.kernel_services is not None:
             run_arguments["kernel_services"] = effective_options.kernel_services
+        if effective_options.compact_engine is not None:
+            run_arguments["compact_engine"] = effective_options.compact_engine
         own_injections = (
             self.inject_queue
             if effective_options.inject_queue is self.inject_queue

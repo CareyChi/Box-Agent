@@ -4,6 +4,7 @@ Provides unified configuration loading and management functionality
 """
 
 import re
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
-from .auth import should_attach_auth_header
+from .auth import resolve_auth_file_path, should_attach_auth_header
 from .user_paths import (
     box_agent_home,
     configured_box_agent_home,
@@ -484,15 +485,18 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def _resolve_profile_paths(self) -> "Config":
+        if self.llm.auth_file:
+            self.llm.auth_file = str(resolve_auth_file_path(self.llm.auth_file))
+        if self.lite_llm.auth_file:
+            self.lite_llm.auth_file = str(resolve_auth_file_path(self.lite_llm.auth_file))
+        if self.image_generation.auth_file:
+            self.image_generation.auth_file = str(resolve_auth_file_path(self.image_generation.auth_file))
         if configured_box_agent_home() is None:
             return self
-        self.llm.auth_file = str(state_path("config/auth.json", self.llm.auth_file or None))
-        if self.lite_llm.auth_file:
-            self.lite_llm.auth_file = str(
-                state_path("config/auth.json", self.lite_llm.auth_file)
-            )
+        if not self.llm.auth_file:
+            self.llm.auth_file = str(state_path("config/auth.json"))
         self.image_generation.auth_file = str(
-            state_path("config/auth.json", self.image_generation.auth_file or self.llm.auth_file)
+            resolve_auth_file_path(self.image_generation.auth_file or self.llm.auth_file)
         )
         self.agent.memory_dir = str(state_path("memory", self.agent.memory_dir))
         self.agent.workspace_dir = str(state_path("workspace", self.agent.workspace_dir))
@@ -894,13 +898,19 @@ class Config(BaseModel):
             # Fallback: write a minimal config
             target.write_text(
                 '# Box Agent Configuration\n'
-                '# Edit this file to add your API key and base URL\n'
-                'api_key: "YOUR_API_KEY_HERE"\n'
-                'api_base: "https://api.anthropic.com"\n'
-                'model: "claude-sonnet-4-20250514"\n'
-                'provider: "anthropic"\n',
+                '# Uses the current local Office Raccoon login.\n'
+                'api_base: "https://xiaohuanxiong.com/api/web/llm/v2"\n'
+                'model: ""\n'
+                'provider: "openai"\n'
+                "auth_file: '%USERPROFILE%\\.office-raccoon\\agent\\config\\auth.json'\n",
                 encoding="utf-8",
             )
+
+        from .terminal_auth import _office_model, office_auth_path
+        model, _ = _office_model(office_auth_path())
+        if model:
+            contents = target.read_text(encoding="utf-8")
+            target.write_text(re.sub(r'^model: ""$', lambda _: "model: " + json.dumps(model), contents, count=1, flags=re.MULTILINE), encoding="utf-8")
 
         return target
 

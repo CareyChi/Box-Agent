@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import time
 import weakref
 from collections.abc import Mapping
@@ -30,6 +31,12 @@ AUTH_TOKEN_FILE_KEYS = ("token", "access_token", "auth_token")
 AUTH_HEADER_HOST_SUFFIXES = ("xiaohuanxiong.com", "10.158.136.99")
 AUTH_REFRESH_WINDOW_SECONDS = 300
 AUTH_REFRESH_TIMEOUT_SECONDS = 15.0
+OFFICE_AUTH_FILE_TEMPLATE = r"%USERPROFILE%\.office-raccoon\agent\config\auth.json"
+
+
+def default_office_auth_file() -> Path:
+    home = Path(os.environ.get("USERPROFILE") or Path.home()) if os.name == "nt" else Path.home()
+    return home / ".office-raccoon" / "agent" / "config" / "auth.json"
 
 
 def is_private_service_url(url: str) -> bool:
@@ -84,11 +91,27 @@ def _coerce_token(raw: Any) -> str:
     return ""
 
 
+def resolve_auth_file_path(auth_file: str | Path) -> Path:
+    """Resolve a credential input independently of Box-Agent-owned state."""
+    raw = str(auth_file)
+    if raw == OFFICE_AUTH_FILE_TEMPLATE:
+        return default_office_auth_file()
+    expanded = re.sub(
+        r"%([^%]+)%",
+        lambda match: os.environ.get(match[1], str(Path.home()) if match[1].upper() == "USERPROFILE" else match[0]),
+        raw,
+    )
+    if expanded != raw:
+        expanded = expanded.replace("\\", os.sep)
+    path = Path(os.path.expandvars(expanded)).expanduser()
+    return path if path.is_absolute() else state_path("config/auth.json", path)
+
+
 def _read_auth_state(auth_file: str | Path | None) -> tuple[Path | None, dict[str, Any]]:
     if not auth_file:
         return None, {}
 
-    path = state_path("config/auth.json", auth_file)
+    path = resolve_auth_file_path(auth_file)
     if not path.exists():
         return path, {}
 

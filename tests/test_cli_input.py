@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.document import Document
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
+from box_agent.api import UserInput
+from box_agent.cli_input import (
+    TerminalCompleter, TerminalInput, TerminalPermissionNegotiator, prepare_input,
+)
+from box_agent.tools.permissions import GrantStore
+
+
+def test_native_references_preserve_text_and_never_load_file_body(tmp_path):
+    (tmp_path / "space name.py").write_text("private file body", encoding="utf-8")
+    text = 'Read @"space name.py" and explain it'
+    prepared = prepare_input(text, tmp_path, ["space name.py"])
+    assert isinstance(prepared, UserInput)
+    assert prepared.user_text == text
+    assert len(prepared.blocks) == 2
+    assert prepared.blocks[1]["uri"] == (tmp_path / "space name.py").as_uri()
+    assert "private file body" not in str(prepared.to_dict())
+    assert prepare_input("ordinary message", tmp_path) == "ordinary message"
+
+
+def test_reference_outside_workspace_is_rejected_before_run(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside")
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    with pytest.raises(ValueError, match="workspace"):
+        prepare_input("@../outside.txt", workspace)
+
+
+def test_command_option_and_quoted_path_completion(tmp_path):
+    (tmp_path / "space name.py").touch()
+    completer = TerminalCompleter(tmp_path, {"/model": "Choose model", "/mcp": "MCP"}, lambda name: ["model-a"])
+    names = [item.text for item in completer.get_completions(Document("/mo"), CompleteEvent())]
+    assert names == ["/model"]
+    choices = [item.text for item in completer.get_completions(Document("/model mo"), CompleteEvent())]
+    assert choices == ["model-a"]
+    paths = [item.text for item in completer.get_completions(Document("read @spa"), CompleteEvent())]
+    assert paths == ['"space name.py"']
+
+
+def test_multiline_and_interrupt_use_one_prompt(tmp_path):
+    async def exercise(pipe):
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                                 commands={}, input=pipe, output=DummyOutput())
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("first\nsecond\r")
+        assert await asyncio.wait_for(pending, 2) == "first\nsecond"
+        pending = asyncio.create_task(terminal.read(busy=True))
+        await asyncio.sleep(0.05)
+        pipe.send_text("draft\x03")
+        assert await asyncio.wait_for(pending, 2) == "/stop"
+        assert terminal._draft == "draft"
+        pending = asyncio.create_task(terminal.read(busy=True))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x03")
+        with pytest.raises(EOFError):
+            await asyncio.wait_for(pending, 2)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_permission_pause_releases_stdin_and_retains_draft(tmp_path):
+    async def exercise(pipe):
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                                 commands={}, input=pipe, output=DummyOutput())
+        pending = asyncio.create_task(terminal.read(busy=True))
+        await asyncio.sleep(0.05)
+        pipe.send_text("queued draft")
+        await asyncio.sleep(0.05)
+        async with terminal.pause():
+            assert terminal._prompt_task is None
+            assert terminal._draft == "queued draft"
+            assert not pending.done()
+        await asyncio.sleep(0.05)
+        pipe.send_text("!\r")
+        assert await asyncio.wait_for(pending, 2) == "queued draft!"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+@pytest.mark.parametrize("transition", ["turn_finished", "permission_request"])
+def test_prompt_transition_keeps_input_submitted_during_teardown(tmp_path, transition):
+    async def exercise(pipe):
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                                 commands={}, input=pipe, output=DummyOutput())
+        pending = asyncio.create_task(terminal.read(busy=True))
+        await asyncio.sleep(0.05)
+        terminal.session.default_buffer.text = "next submitted turn"
+        terminal.session.app.exit(result="next submitted turn")
+        if transition == "turn_finished":
+            await terminal.stop_reading()
+        else:
+            async with terminal.pause():
+                pass
+        assert await asyncio.wait_for(pending, 2) == "next submitted turn"
+        assert terminal._draft == ""
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_picker_filters_confirms_and_cancels_with_one_keypress(tmp_path):
+    async def exercise(pipe):
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
+                                 commands={}, input=pipe, output=DummyOutput())
+        choices = [("a", "Alpha provider"), ("b", "Beta provider")]
+        pending = asyncio.create_task(terminal.choose("Model", choices, "a"))
+        await asyncio.sleep(0.05)
+        pipe.send_text("bet\r")
+        assert await asyncio.wait_for(pending, 2) == "b"
+        pending = asyncio.create_task(terminal.choose("Model", choices))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b")
+        assert await asyncio.wait_for(pending, 2) is None
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_permission_picker_uses_native_directory_grants(tmp_path):
+    class Picker:
+        async def choose(self, *args):
+            return "session"
+
+    store = GrantStore()
+    cancelled = []
+
+    async def cancel():
+        cancelled.append(True)
+
+    negotiator = TerminalPermissionNegotiator(Picker(), store, cancel)
+    target = tmp_path / "folder" / "file.txt"
+    granted = asyncio.run(negotiator.negotiate({"scope": "filesystem", "path": str(target), "requested_scope": "read"}))
+    assert granted
+    assert store.has_filesystem_dir_grant(target)
+    assert not store.has_filesystem_dir_grant(tmp_path / "other" / "file.txt")
+    assert not cancelled
+
+
+def test_escape_from_permission_picker_cancels_without_grant(tmp_path):
+    class Picker:
+        async def choose(self, *args):
+            return None
+
+    store = GrantStore()
+    cancelled = []
+
+    async def cancel():
+        cancelled.append(True)
+
+    assert not asyncio.run(TerminalPermissionNegotiator(Picker(), store, cancel).negotiate({"scope": "safety"}))
+    assert cancelled == [True]

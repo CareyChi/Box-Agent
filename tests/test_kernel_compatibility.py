@@ -190,6 +190,8 @@ LOOP_SIGNATURE = (
     ("completion_checks_enabled", inspect.Parameter.KEYWORD_ONLY, True),
 )
 
+OPTIONAL_LOOP_EXTENSIONS = (("compact_engine", inspect.Parameter.KEYWORD_ONLY, None),)
+
 INVOKE_TOOL_SIGNATURE = (
     ("tool", inspect.Parameter.POSITIONAL_OR_KEYWORD, REQUIRED_PARAMETER),
     ("arguments", inspect.Parameter.POSITIONAL_OR_KEYWORD, REQUIRED_PARAMETER),
@@ -206,8 +208,8 @@ def test_stable_public_execution_signatures_and_defaults() -> None:
 
     assert _signature_snapshot(Agent.run_events) == AGENT_RUN_EVENTS_SIGNATURE
     assert _signature_snapshot(Agent.run) == AGENT_RUN_SIGNATURE
-    assert _signature_snapshot(core.run_agent_loop) == LOOP_SIGNATURE
-    assert _signature_snapshot(runtime.run_agent_loop) == LOOP_SIGNATURE
+    assert _signature_snapshot(core.run_agent_loop) == LOOP_SIGNATURE + OPTIONAL_LOOP_EXTENSIONS
+    assert _signature_snapshot(runtime.run_agent_loop) == LOOP_SIGNATURE + OPTIONAL_LOOP_EXTENSIONS
     assert inspect.isasyncgenfunction(core.run_agent_loop)
     assert (
         _signature_snapshot(runtime.invoke_tool_with_permissions)
@@ -219,6 +221,30 @@ def test_stable_public_execution_signatures_and_defaults() -> None:
         "KernelServices",
         "_services",
     }.isdisjoint(inspect.signature(core.run_agent_loop).parameters)
+
+
+@pytest.mark.parametrize("explicit_compact_engine", [False, True])
+async def test_core_facade_forwards_only_an_explicit_compact_engine(monkeypatch, explicit_compact_engine):
+    import box_agent.core as core
+    from box_agent.events import DoneEvent, StopReason
+    from box_agent.kernel.compact_engine import DefaultCompactEngine
+
+    captured = {}
+
+    async def capture_services(*, run_arguments, runtime_defaults):
+        captured.update(run_arguments)
+        yield DoneEvent(stop_reason=StopReason.END_TURN, final_content="done")
+
+    monkeypatch.setattr(core, "run_agent_loop_with_default_services", capture_services)
+    engine = DefaultCompactEngine() if explicit_compact_engine else None
+    events = [event async for event in core.run_agent_loop(
+        llm=object(), messages=[Message(role="user", content="continue")], tools={}, compact_engine=engine,
+    )]
+    assert events[-1].stop_reason == StopReason.END_TURN
+    if engine is None:
+        assert "compact_engine" not in captured
+    else:
+        assert captured["compact_engine"] is engine
 
 
 @pytest.mark.asyncio
@@ -333,6 +359,7 @@ def test_kernel_exports_agent_loop_implementation_entrypoints() -> None:
             "kernel_services",
             "run_control",
             "completion_checks_enabled",
+            "compact_engine",
         )
     kernel_services = inspect.signature(kernel.run_agent_loop).parameters["_services"]
     assert kernel_services.kind is inspect.Parameter.KEYWORD_ONLY

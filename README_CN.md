@@ -17,13 +17,30 @@
 
 ---
 
-**30 秒快速上手：**
+## 本仓库增强终端
+
+以 Box-Agent 原有运行时为基础，完善 Claw Code 风格终端交互、主 Agent 切换、上下文控制、会话操作、模型与 effort 切换、MCP 和 computer use 控制。Box-Agent 的身份信息和原生 provider 协议继续保留。具体操作见 [CLI 使用指南](docs/CLI_GUIDE.md)，功能完成情况见 [功能清单](docs/development/feature-parity.md)，技术选择见 [开发决策](docs/development/decisions.md)。
+
+安装本仓库版本：
+
+```bash
+uv tool install --force "git+https://github.com/CareyChi/Box-Agent.git@main"
+box-agent
+```
+
+新配置默认使用 `provider: openai`、`https://xiaohuanxiong.com/api/web/llm/v2`，并直接读取已登录的商汤小浣熊 Office 鉴权文件：Windows 为 `%USERPROFILE%\.office-raccoon\agent\config\auth.json`，macOS/Linux 为 `~/.office-raccoon/agent/config/auth.json`。先在小浣熊 Office 中完成登录即可。已有明确 provider 配置继续优先；`box-agent setup` 的第一项也是使用本机 Office 登录，另外保留其他 provider 的配置入口。
+
+没有其他选择时，新终端使用综合版 `hybrid` 主 Agent；可选择 `original`、`clawcode`（别名 `claudecode`）、`codex` 或自定义 Agent。Python SDK、ACP 的默认策略独立于终端偏好。
+
+**上游 PyPI 版本安装：**
 
 ```bash
 uv tool install box-agent   # 或: pip install box-agent (需 Python 3.10+)
 box-agent setup              # 交互式配置向导
 box-agent                    # 开始对话
 ```
+
+PyPI 包由上游发布，不会自动包含本仓库的修改。
 
 或执行单次任务：
 

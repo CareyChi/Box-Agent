@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import sys
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +27,8 @@ from box_agent.events import (
     ThinkingEvent,
     ToolCallResult,
     ToolCallStart,
+    LLMOutputEvent,
+    PlanSnapshotEvent,
 )
 from box_agent.utils import calculate_display_width
 
@@ -294,4 +299,171 @@ class CliRenderer:
             print(f"{Colors.DIM}🧠 Matched memories: none for {query}{Colors.RESET}")
 
 
-__all__ = ["CliRenderer", "Colors", "_format_size", "render_agent_events"]
+class TerminalRenderer:
+    """Compact terminal presentation without changing the agent event stream."""
+
+    def __init__(self, *, verbose: bool = False, color: bool | None = None) -> None:
+        self.verbose = verbose
+        self.color = (sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb") if color is None else color
+        self.streaming_active = False
+        self.activity = "ready"
+        self.usage: dict[str, Any] = {}
+        self.last_tool: ToolCallResult | None = None
+        self._line = ""
+        self._code: list[str] | None = None
+        self._language = ""
+        self._rendered = False
+        self._thinking = False
+
+    def _style(self, value: str, color: str) -> str:
+        return f"{color}{value}{Colors.RESET}" if self.color else value
+
+    def _markdown(self, line: str) -> None:
+        if line.startswith("```"):
+            if self._code is None:
+                self._code = []
+                self._language = line[3:].strip()
+                print(self._style(f"  ┌ {self._language or 'code'}", Colors.DIM))
+            else:
+                self._finish_code()
+            return
+        if self._code is not None:
+            self._code.append(line)
+            return
+        if self.color:
+            line = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: self._style(m[2], Colors.BOLD + Colors.CYAN), line)
+            line = re.sub(r"\*\*(.+?)\*\*", lambda m: self._style(m[1], Colors.BOLD), line)
+            line = re.sub(r"`([^`]+)`", lambda m: self._style(m[1], Colors.GREEN), line)
+        print(line)
+
+    def _finish_code(self) -> None:
+        if self._code is None:
+            return
+        code = "\n".join(self._code)
+        if self.color and code:
+            from pygments import highlight
+            from pygments.formatters import Terminal256Formatter
+            from pygments.lexers import get_lexer_by_name, TextLexer
+            from pygments.util import ClassNotFound
+
+            try:
+                lexer = get_lexer_by_name(self._language)
+            except ClassNotFound:
+                lexer = TextLexer()
+            code = highlight(code, lexer, Terminal256Formatter(style="monokai")).rstrip("\n")
+        for line in code.splitlines():
+            print("  │ " + line)
+        print(self._style("  └", Colors.DIM))
+        self._code = None
+
+    def _flush(self) -> None:
+        if self._line:
+            self._markdown(self._line)
+            self._line = ""
+        self._finish_code()
+        self.streaming_active = False
+
+    def _content(self, text: str) -> None:
+        self._rendered |= bool(text.strip())
+        self._line += text
+        while "\n" in self._line:
+            line, self._line = self._line.split("\n", 1)
+            self._markdown(line)
+        self.streaming_active = True
+
+    def toggle_details(self) -> None:
+        self.verbose = not self.verbose
+        print(self._style(f"Tool details {'on' if self.verbose else 'off'}", Colors.DIM))
+        if self.verbose and self.last_tool is not None:
+            print(self.last_tool.content if self.last_tool.success else self.last_tool.error)
+
+    def render(self, event: AgentEvent) -> None:
+        if not isinstance(event, ContentEvent):
+            self._flush()
+        match event:
+            case StepStart(step=step):
+                self.activity = f"thinking · step {step}"
+                self._thinking = False
+                self._rendered = False
+            case ThinkingEvent(content=text):
+                self.activity = "thinking"
+                if self.verbose and text:
+                    print(self._style(text, Colors.DIM), end="" if event._streaming else "\n", flush=True)
+                    self._thinking = True
+            case ContentEvent(content=text):
+                self.activity = "responding"
+                if event._header:
+                    if self._thinking:
+                        print()
+                    print(self._style("● Box Agent", Colors.BOLD + Colors.CYAN))
+                elif event._streaming:
+                    self._content(text)
+                else:
+                    if not self._rendered:
+                        print(self._style("● Box Agent", Colors.BOLD + Colors.CYAN))
+                    self._content(text)
+                    self._flush()
+            case ToolCallStart(tool_name=name, arguments=arguments, user_visible=True):
+                self.activity = name
+                detail = next((str(arguments[key]) for key in
+                               ("command", "path", "file_path", "query", "url", "task")
+                               if key in arguments), "")
+                label = detail.replace("\n", " ")
+                if len(label) > 96:
+                    label = label[:93] + "…"
+                print(self._style(f"● {name}", Colors.YELLOW) + (f"  {label}" if label else ""))
+                if self.verbose:
+                    print(json.dumps(arguments, indent=2, ensure_ascii=False))
+            case ToolCallResult(success=ok, content=content, error=error, user_visible=True):
+                self.last_tool = event
+                text = content if ok else str(error or content)
+                lines = text.splitlines()
+                visible = lines if self.verbose else lines[:3]
+                for line in visible:
+                    print(self._style("  ⎿ " + line, Colors.DIM if ok else Colors.RED))
+                if not self.verbose and len(lines) > 3:
+                    print(self._style(f"    … {len(lines) - 3} more lines · Ctrl+O to expand", Colors.DIM))
+            case LLMOutputEvent(usage=usage):
+                if usage:
+                    self.usage = dict(usage)
+            case SummarizationEvent(estimated_tokens=before, estimated_after=after, mode=mode):
+                self.activity = "compacting"
+                print(self._style(f"◌ Context compacted · {before:,} → {after:,} tokens · {mode}", Colors.YELLOW))
+            case PlanSnapshotEvent(payload=payload):
+                self.activity = "plan updated"
+                plan = payload.get("plan") or {}
+                if plan:
+                    print(self._style(f"◇ Plan: {plan.get('title', '')}", Colors.BOLD + Colors.CYAN))
+                    for index, step in enumerate(plan.get("steps", ()), 1):
+                        print(f"  {index}. {step.get('title', '')} · {step.get('status', 'pending')}")
+                    for check in plan.get("verification", ()):
+                        print(f"  Verify: {check}")
+                if (payload.get("approval") or {}).get("state") == "pending":
+                    print(self._style("  Waiting for approval · /approve to execute · /deny to reject", Colors.YELLOW))
+            case ArtifactEvent(filename=name, rel_path=path, size=size):
+                print(self._style(f"↳ {name} · {_format_size(size)} · {path}", Colors.CYAN))
+            case SubAgentEvent(event=inner, title=title, task_preview=preview):
+                label = (title or preview)[:48]
+                if isinstance(inner, ToolCallStart) and inner.user_visible:
+                    print(self._style(f"  ┊ {label} · {inner.tool_name}", Colors.DIM))
+                elif isinstance(inner, DoneEvent):
+                    print(self._style(f"  ┊ {label} · {inner.stop_reason.value}", Colors.DIM))
+            case PermissionRequestEvent(reason=reason):
+                self.activity = "approval required"
+                print(self._style(f"◇ {reason}", Colors.YELLOW))
+            case InjectedMessageEvent(content=text, user_visible=True):
+                print(self._style(f"↪ Steering accepted: {text[:120]}", Colors.DIM))
+            case ErrorEvent(message=message):
+                print(self._style(f"✗ {message}", Colors.RED))
+            case DoneEvent(stop_reason=reason, final_content=content):
+                self.activity = "ready"
+                if not self._rendered and content:
+                    self._content(content)
+                    self._flush()
+                if reason in {StopReason.CANCELLED, StopReason.MAX_STEPS, StopReason.WAITING_FOR_USER}:
+                    print(self._style(f"◌ {reason.value.replace('_', ' ')}", Colors.YELLOW))
+            case _:
+                pass
+
+
+__all__ = ["CliRenderer", "TerminalRenderer", "Colors", "_format_size", "render_agent_events"]

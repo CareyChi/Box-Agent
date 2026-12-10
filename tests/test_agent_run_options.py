@@ -85,10 +85,14 @@ async def test_agent_run_forwards_core_execution_options(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_compact_engine", [False, True])
 async def test_agent_run_events_forwards_host_run_options(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    explicit_compact_engine: bool,
 ) -> None:
+    from box_agent.kernel.compact_engine import DefaultCompactEngine
+
     captured = {}
 
     async def fake_run_agent_loop(**kwargs):
@@ -155,6 +159,7 @@ async def test_agent_run_events_forwards_host_run_options(
         current_turn_text="host current turn",
         initial_context_transition=transition,
         user_stop_requested=lambda: False,
+        compact_engine=DefaultCompactEngine() if explicit_compact_engine else None,
     )
 
     events = [event async for event in agent.run_events(options=options)]
@@ -173,13 +178,14 @@ async def test_agent_run_events_forwards_host_run_options(
         "plan_approval",
         "cache_fingerprint_context",
         "cache_fingerprint_sink",
+        "compact_engine",
     }
     for option_field in fields(AgentRunOptions):
         if option_field.name == "artifact_root_dir":
             assert option_field.name not in captured
             continue
-        if option_field.name == "kernel_services" and options.kernel_services is None:
-            assert "kernel_services" not in captured
+        if option_field.name in {"kernel_services", "compact_engine"} and getattr(options, option_field.name) is None:
+            assert option_field.name not in captured
             continue
         if option_field.name == "initial_context_transition":
             assert captured["context_engine"].initial_context_transition is transition

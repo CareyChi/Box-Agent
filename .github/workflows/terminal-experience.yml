@@ -1,0 +1,96 @@
+name: terminal-experience
+
+on:
+  push:
+    branches: [main, feature/claw-experience]
+    paths:
+      - 'box_agent/**'
+      - 'tests/test_cli*.py'
+      - 'tests/test_terminal_*.py'
+      - 'tests/test_agent_profiles_cli.py'
+      - 'tests/test_context_control.py'
+      - 'tests/test_session_control.py'
+      - 'tests/test_runtime_integration.py'
+      - 'tests/test_agent_run_options.py'
+      - 'tests/test_kernel_compatibility.py'
+      - 'tests/test_user_paths.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/terminal-experience.yml'
+  pull_request:
+    paths:
+      - 'box_agent/**'
+      - 'tests/test_cli*.py'
+      - 'tests/test_terminal_*.py'
+      - 'tests/test_agent_profiles_cli.py'
+      - 'tests/test_context_control.py'
+      - 'tests/test_session_control.py'
+      - 'tests/test_runtime_integration.py'
+      - 'tests/test_agent_run_options.py'
+      - 'tests/test_kernel_compatibility.py'
+      - 'tests/test_user_paths.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/terminal-experience.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  terminal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.12']
+        include:
+          - os: ubuntu-latest
+            python: '3.10'
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Install Python
+        run: uv python install "${{ matrix.python }}"
+      - name: Install locked development dependencies
+        run: uv sync --python "${{ matrix.python }}" --extra dev --frozen
+      - name: Verify terminal and native compatibility
+        run: >-
+          uv run --frozen pytest -q --tb=short
+          tests/test_cli*.py tests/test_terminal_*.py
+          tests/test_agent_profiles_cli.py tests/test_context_control.py
+          tests/test_session_control.py tests/test_runtime_integration.py tests/test_auth*.py
+          tests/test_reasoning_effort.py tests/test_model_profiles.py
+          tests/test_session_log.py tests/test_agent_session.py
+          tests/test_agent_run_options.py tests/test_kernel_compatibility.py tests/test_user_paths.py
+          tests/test_system_prompt_contract.py tests/test_stable_request_prefix.py
+      - name: Build distributable
+        if: runner.os == 'Linux' && matrix.python == '3.12'
+        run: uv build
+
+  native-suite:
+    if: github.ref == 'refs/heads/feature/claw-experience'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Install locked full test environment
+        run: uv sync --python 3.12 --all-extras --frozen
+      - name: Install code-search executable
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Verify full native and offline ACP suites
+        env:
+          BOX_AGENT_TEST_REQUIRE_RG: '1'
+        run: bash general_review/ci/test.sh
