@@ -4,16 +4,16 @@
 
 | Work | Development | Formal review |
 | --- | --- | --- |
-| Baselines, architecture and file ownership | Complete | Not started |
-| Terminal UI, commands and noninteractive output | Complete; source and installed-process acceptance passed | Not started |
-| Agent profiles, settings and permissions | Integrated; terminal acceptance passed | Not started |
-| Context controls and durable session operations | Complete; managed-session and lifecycle acceptance passed | Not started |
-| Office authentication, models and effort | Integrated; terminal acceptance passed | Not started |
-| MCP and computer-use integration | Integrated; terminal acceptance passed | Not started |
-| Scoped Skills and plugin package lifecycle | Complete; real CLI/PTY lifecycle acceptance passed | Not started |
-| Integrated acceptance and package verification | Final development snapshot verified | Not started |
-| First implementation push | Pending | Not started |
-| First review report push | Pending | Not started |
+| Baselines, architecture and file ownership | Complete | First round complete |
+| Terminal UI, commands and noninteractive output | Complete; source and installed-process acceptance passed | T1–T4 recorded |
+| Agent profiles, settings and permissions | Integrated; terminal acceptance passed | R2, T3–T4 recorded |
+| Context controls and durable session operations | Complete; managed-session and lifecycle acceptance passed | R1, R3 recorded |
+| Office authentication, models and effort | Integrated; terminal acceptance passed | C02–C03 recorded |
+| MCP and computer-use integration | Integrated; terminal acceptance passed | C01, C04 recorded |
+| Scoped Skills and plugin package lifecycle | Complete; real CLI/PTY lifecycle acceptance passed | R3 recorded |
+| Integrated acceptance and package verification | Final development snapshot verified | C05–C09 and exact-head gate recorded |
+| First implementation push | Published as `fbfaf46272a5631c31f3b7951eceec862bd8e720` | Complete |
+| First review report push | Complete review assembled; publication pending | 16 confirmed issues; no repairs started |
 | First repair push and subsequent review | Pending | Not started |
 | Final main promotion | Pending | Not started |
 
@@ -49,6 +49,14 @@ That checkpoint's wheel and source distribution built from a Git archive and the
 
 All remote changes use `CareyChi/Box-Agent`. Implementation and review checkpoints use `feature/claw-experience`; promotion to `main` follows final acceptance. Published commit identifiers and corresponding tested trees will be recorded as each checkpoint completes.
 
+The implementation was published as `fbfaf46272a5631c31f3b7951eceec862bd8e720`, equivalent to local documentation checkpoint `7c809765fcbbc37af3067ce0e2f4e0507871cdba`. Every uploaded blob and the full tree `b86cefba9f3ae421228ff995571e363a91a34086` matched the local objects; a public fetch confirmed the same tree.
+
+All three first-round review partitions finished before any repair. [first-review.md](../review/first-review.md) contains all 16 confirmed findings (3 P1, 13 P2), the complete source coverage and actual CI evidence. The normal GitHub native suite passed 15,815 tests with 486 skips and no failures, followed by 243 ACP passes. The four terminal matrix jobs failed for the recorded dependency and platform-fixture issues; these are part of the same repair batch.
+
+Before the review report ref update, the expected-SHA check detected an additional remote commit, `308f2636f6a45983780240937fdfc1e302e10825`, containing CI/fixture corrections. It was preserved and integrated locally as `cbb81ea`, with the product tree unchanged. The review report will follow that existing commit; its fixes will be verified without overwriting the concurrent work.
+
+A subsequent lease check found `bdb6320b52015f795333fe2916c2bc8388b72c92`, containing input-handoff and PTY synchronization changes. This additional remote work was also preserved. Its product changes are outside the first review's frozen SHA and must be included in the next complete review.
+
 ## Final development acceptance
 
 The completed development snapshot is `0b63e2de7315b3d8af2ce13f9db768ff3a204ca0`, with `box_agent` tree `15d30670d32ae75008eb4182b9ba84f21ea526ad`. Subsequent acceptance-document commits do not alter this product tree.
@@ -59,4 +67,4 @@ The completed development snapshot is `0b63e2de7315b3d8af2ce13f9db768ff3a204ca0`
 - The final Git-archive wheel and sdist built successfully; the wheel installed in a fresh non-editable environment. Six repository-external process probes passed, including the real hosted HTTP/SSE request. All 78 installed packages passed dependency checks.
 - Seven real POSIX PTY flows cover queued input/cancellation, permission/draft handoff, workspace/resume, PR/issue drafts and plugin/Skill lifecycle. Windows/macOS native terminal verification is assigned to the cross-platform CI matrix after publication.
 
-[acceptance.md](acceptance.md) records the exact commands, artifact hashes, preserved identity checks and live-validation boundary. Formal review has not started; publication of this completed development checkpoint precedes it.
+[acceptance.md](acceptance.md) records the exact commands, artifact hashes, preserved identity checks and live-validation boundary. These checks established the implementation freeze before the first publication and formal review; subsequent review results are recorded above.

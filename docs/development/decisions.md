@@ -93,3 +93,9 @@ Workspace switching closes the old managed session and starts a session bound to
 Session deletion first moves an inactive owned session and its resources to a recoverable collection. Restoration preserves its original ID and log; permanent purge is a separate explicit action. Active writers, workspace files and external referenced resources are outside this operation. This retains the requested conversation information while providing the reference's management workflow.
 
 Plugin packages use Box's native Python descriptor/factory contract. Explicit installation may copy a local package or clone a Git source; activation loads actual native tools/hooks. A repository's mere presence cannot activate arbitrary Python. This is a managed Box plugin lifecycle, not a claim of binary compatibility with Claw's Rust plugin package runtime.
+
+## D21 — 在 GitHub 执行真实、精确 Head 的完整 preflight
+
+本次是用户直接授权的分支开发与内部完整审查，没有创建 PR，也没有部署原仓库外置的 teamwork/WSL 审查服务。首轮报告准确保留外部 `teamwork/local-ci` missing 和实际 CI 结果，按用户指定的先开发推送、再完整审阅流程执行，不把本地测试映射成虚构的远端状态。
+
+后续由新增 GitHub job 实际运行原仓库 `general_review/ci/preflight.sh`，使用 `teamwork/local-ci` 名称报告真实检查；`docs/review/**` 报告推送也触发精确 Head 验证。原生安装、编译、测试和构建步骤不删减，矩阵测试补齐各平台的真实依赖与 fixture。最终主分支晋升等待最后报告 Head 的完整检查成功。保留现有审查标准、上游监控及原有主分支 CI。
