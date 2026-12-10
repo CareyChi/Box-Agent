@@ -60,9 +60,9 @@ box_agent/
 | U06 | 工具调用、diff 与任务列表 | [ui.md](ui.md) §4.6、§4.7（diff、任务列表）、§4.9 压缩提示；显示名映射按 `tools/` 注册名逐项列出 | 渲染单测：各类工具的调用行与结果摘要、折叠与展开、diff 行号与背景、MCP 连续调用折叠、任务列表三种状态 | 未开始 |
 | U07 | 权限对话、计划批准与选择器 | [ui.md](ui.md) §4.8、§4.7 计划批准、§3.1 选择器 | pipe-input 测试：数字键直选、↑/↓、Esc 等同拒绝、会话授权项的显隐、计划批准三选项的结果、选择器筛选 | 未开始 |
 | U08 | 欢迎框与退出提示 | [ui.md](ui.md) §4.2 欢迎框、§4.9 退出提示 | 进程测试断言欢迎框各行与退出行；窄终端下欢迎框宽度 | 未开始 |
-| U09 | shell 模式 | [ui.md](ui.md) §3.1 的 `!`：输入框模式切换与显示；执行与写入上下文经终端宿主服务（[dev-core.md](dev-core.md) L04） | pipe-input 测试：进入与退出、执行结果显示、模型随后回应 | 未开始 |
+| U09 | shell 模式 | [ui.md](ui.md) §3.1 的 `!`：输入框模式切换与显示；执行与写入上下文经终端宿主服务（[dev-core.md](dev-core.md) L04） | pipe-input 测试：进入与退出（空输入时 Esc、Backspace、Ctrl+U）、`! <命令>` 回显与输出折叠、不启动模型运行 | 未开始 |
 
-- 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 `acceptEdits` 循环项依赖 [dev-core.md](dev-core.md) L03，U09 依赖 L04。
+- 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。
 
 ## 4. 网页界面（W）
 

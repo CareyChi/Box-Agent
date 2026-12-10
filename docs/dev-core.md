@@ -101,6 +101,8 @@
 | --- | --- | --- | --- | --- |
 | L01 | 交互模式启动附件 | 修复 [bugs.md](bugs.md) B01：交互模式下 `--attach` 的文件作为首条消息的待发附件进入终端会话，与 `/attach` 行为一致 | 进程测试：`box-agent --attach FILE` 启动后首条消息携带该附件；`/files` 显示该附件 | ✔ 完成 |
 | L02 | 运行中引导文件缺失 | 修复 [bugs.md](bugs.md) B02：运行中引导文件缺失时不抛出到外层；运行状态、`/stop` 与后续输入的归属保持正确 | 单测：构造运行中引导文件缺失，界面不提前回到空闲，`/stop` 能取消该运行，下一条输入按队列送达 | ✔ 完成 |
+| L03 | 权限模式 `acceptEdits` 与运行中切换 | `acceptEdits` 由 `default` 的别名改为独立模式，`--permission-mode`、`/permissions`、用户默认设置与 Agent 定义的 `permission_mode` 均接受该值；终端宿主服务提供“当前可循环的模式列表”（`default`、`acceptEdits`、`plan`，会话允许 `full` 时追加 `full`）与“切换当前会话模式”两个接口，切换与 `/permissions` 走同一生效路径；交互终端在 `default` 与 `plan` 下为运行设置 `confirm_workspace_edits`，`acceptEdits`、`full`、无头与 ACP 不设置 | 单测：四种模式的解析与别名、可循环列表在有无 `full` 时的取值、切换后工具权限与 `confirm_workspace_edits` 随之更新；`--permission-mode acceptEdits` 进程测试 | 未开始 |
+| L04 | shell 模式执行 | 终端宿主服务提供“执行 shell 命令”接口：在工作区用会话的 shell 环境执行（2 分钟超时，可取消），返回退出码与合并输出；输出超过 30000 字符时保留首尾各 15000 字符；命令与输出按 `$ <命令>` + 输出 + `(exit code N)` 写成一条用户消息追加到会话历史并持久化，不启动模型运行；运行中拒绝执行并提示等待 | 单测：成功、非零退出、超时、取消、超长截断、写入历史后下一轮请求包含该消息、运行中拒绝 | 未开始 |
 
 ## 4. ACP（A）
 
@@ -122,6 +124,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| T01 | 工作区编辑确认 | 运行设置 `confirm_workspace_edits` 时，`write_file`、`append_file`、`edit_file` 与 `staged_file_write` 的提交在写入工作区前返回权限请求，携带操作类型（创建或编辑）、路径与统一 diff（新建文件为全部新增行）；批准后按原路径写入，拒绝时不写入并返回拒绝结果；CLI 权限协商提供“本会话允许全部编辑”选项，选择后经 L03 接口切换到 `acceptEdits`；未设置时行为不变 | 单测：设置与未设置两种情况下四个工具的行为、diff 内容、拒绝不写文件、选择会话允许后后续编辑不再请求 | 未开始 |
 
 ## 7. Skill 与插件（P）
 
