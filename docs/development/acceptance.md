@@ -1,6 +1,6 @@
-# 开发与首轮修复验收记录
+# 开发与审查验收记录
 
-日期：2026-12-10。首次正式审查前的开发验收保留在前文；首轮批量修复的证据单独记录在后文，不替代完整审查报告。
+日期：2026-12-10。首次正式审查前的开发验收、首轮修复验证和第二轮审查所用精确 Head 的门禁分别记录，不替代完整审查报告。
 
 ## 验收对象
 
@@ -121,7 +121,7 @@ HTTP 探针使用原生显式配置的 private-hosted 路由和合成鉴权，�
 | 修复后 Python 3.10 包编译 | **通过** | 集成测试前执行 `python -m compileall -q box_agent` |
 | 修复后独立离线 ACP harness | **243 passed / 0 failed / 0 skipped，12.46 秒** | 冻结源码的独立 ACP 测试，不与分区 255 项相加 |
 | 修复后冻结源码 wheel/sdist 与独立安装 | **通过** | 新 Git archive、新环境安装、78 个兼容包、16 项真实进程通过 |
-| 修复检查点的 GitHub 完整 preflight 与平台矩阵 | 待本检查点推送后执行 | 保留原四阶段；不复用下节 incoming Head 的成功 |
+| 修复检查点的 GitHub 完整 preflight 与平台矩阵 | **全部成功** | `3f12195` 的运行 `48495661068`，精确结果见后文 |
 
 上述各分区运行覆盖不同集合，不能相加得到一次完整套件的测试总数。终端分区末次只复跑受影响进程选择集；随后冻结源码的 Python 3.10 集成已执行全部 30 项真实进程用例。
 
@@ -159,7 +159,7 @@ PYTHONPATH=.:test_workspace/acp_eval/src python -m pytest \
   -n auto --maxprocesses=2 --dist=load
 ```
 
-同样仅额外将 JUnit 写入 scratch，结果 **243 passed**。两次运行均基于冻结 `f2cb7d3`；文档提交不改变产品目录。完整全仓原生 preflight 由修复检查点推送触发，结果将在下一轮完整报告记录。
+同样仅额外将 JUnit 写入 scratch，结果 **243 passed**。两次运行均基于冻结 `f2cb7d3`；文档提交不改变产品目录。完整全仓原生 preflight 已由发布后的修复检查点触发，实际结果单独记录在后文。
 
 ### 修复后的冻结构建与独立安装
 
@@ -198,3 +198,36 @@ PYTHONPATH=.:test_workspace/acp_eval/src python -m pytest \
 `f0ef5ad` 将 native job 改为实际执行原 `general_review/ci/preflight.sh` 的 `teamwork/local-ci`，包含锁定依赖安装、编译、原生和 ACP 测试、构建四阶段。`docs/review/**` 的报告推送也触发精确 Head 检查。最终报告 Head 的结果返回前，不记为门禁通过，也不晋升 `main`。
 
 本轮没有验证真实 Office 账号刷新、付费模型请求、实体 macOS/Windows 桌面控制、已安装 Office 宿主重启或原生可执行分发。修复分区的源码与 fixture 成功、独立 wheel 安装、远端检查和完整复审分别记录，互不替代。
+
+## 第二轮完整审查的冻结对象与门禁
+
+首轮修复及其记录已发布为 [`3f121958a6feef09597637920cdc01a54f894700`](https://github.com/CareyChi/Box-Agent/commit/3f121958a6feef09597637920cdc01a54f894700)，对应本地 `f24613fd518b4f28827a19c292ca72914c9940b6`，完整 tree 为 `0fbd111878e9da07107d2b3f19044ab5cc2dacdf`。产品 tree `264102ba1dce20467b764ce2b4ce3dcc93c86fe7` 与前述构建、安装来源一致。
+
+[GitHub Actions 运行 48495661068](https://github.com/CareyChi/Box-Agent/actions/runs/48495661068) 对应该远端 Head。`teamwork/local-ci` job `148977177552` 实际执行原 `bash general_review/ci/preflight.sh`，安装锁定依赖、Python 编译、原生及 ACP 测试、wheel/sdist 构建四阶段全部成功；这次成功后才启动第二轮完整审查。
+
+| Job | 实际结果 |
+| --- | --- |
+| `teamwork/local-ci` / `148977177552` | **15,886 passed / 486 skipped / 0 failed，812.66 秒**；独立 ACP **243 passed，12.20 秒**；wheel/sdist 构建成功 |
+| Linux Python 3.10 / `148977177359` | **944 passed，158.45 秒** |
+| Linux Python 3.12 / `148977177466` | **944 passed，176.80 秒**；wheel/sdist 构建成功 |
+| macOS Python 3.12 / `148977177039` | **944 passed，225.97 秒** |
+| Windows Python 3.12 / `148977177398` | **925 passed / 19 skipped，182.00 秒** |
+
+Windows 的 19 项跳过为 16 项 POSIX PTY 用例和 3 项依赖 shebang 的 POSIX 可执行 fixture，保留实际原因，不记为 Windows 已执行。原生 486 项 skip 也保留原样。上述结果来自真实 GitHub runner，独立于本地的 944/243 项验收和此前 incoming `bdb6320` 的运行。
+
+### 第二轮审查证据边界
+
+三组审查均已完成原版 `da029d484c86eb83d5af1f55f372170c4fb7df1c` 至本次冻结 Head 的完整相关差异，覆盖全部 58 个变更路径及必要调用上下文，包括保留的外部输入交接和 CI 修正；没有只检查首轮修复 diff。
+
+| 审查分区额外运行 | 实际结果 |
+| --- | --- |
+| 运行时七组聚焦模块 | **162 passed，9.00 秒**；R1–R3 原触发独立复验通过，另确认 RR1/RR2 |
+| 终端五组聚焦模块 | **141 passed，4.27 秒** |
+| 终端真实进程/PTY 选择集 | **16 passed / 14 deselected，133.67 秒**；另以独立边界探针确认六项问题 |
+| 兼容、鉴权、模型、MCP/CUA、扩展与路径 | **96 passed，19.93 秒，无失败、无 skip**；另完成共目录和注册表写入失败复验 |
+
+各分区通过数不相加冒充一次完整套件。三组源码工作树结束时均干净；原生基线与固定身份字节、完整 provider 序列化对照通过。兼容分区直接核对当前 wheel 的 1,342 个产品文件（含 1,009 个 Skill）全部匹配本轮产品 tree，lock 的 package/version 集合未变。它没有重新构建或安装 wheel，已提供的独立安装证据仍按原来源记录。
+
+本轮完整结论为 **REQUEST_CHANGES：10 项 P2**。原 R1–R3 已关闭；T1/T4 的原触发通过但相关配置与事务契约重新打开；C02 在共目录非 placeholder key 条件下仍复现，不能称首轮 16 项全部关闭。审查没有修改产品修复这些问题。
+
+门禁成功证明其确定性步骤通过，不能代替新边界的行为审查；完整问题、首轮关闭映射与复现见 [second-review.md](../review/second-review.md)。本轮源码在报告推送前保持冻结，没有边审边修。审查新增探针均使用离线模型、合成凭据或本地协议 fixture，没有真实账号、付费模型、实体桌面或 Office 宿主重启验证。
