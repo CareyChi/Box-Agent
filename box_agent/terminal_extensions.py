@@ -51,6 +51,14 @@ def _copy_package(source: Path, target: Path) -> None:
     shutil.copytree(source, target, ignore=_COPY_IGNORE)
 
 
+async def _cleanup_committed_directory(path: Path) -> list[dict[str, str]]:
+    try:
+        await asyncio.to_thread(shutil.rmtree, path)
+    except OSError as error:
+        return [{"path": str(path), "error": str(error)}]
+    return []
+
+
 def _manifest(package: Path) -> dict[str, Any]:
     value = json.loads((package / _MANIFEST).read_text(encoding="utf-8"))
     if not isinstance(value, dict) or value.get("manifestVersion") != 1:
@@ -369,13 +377,15 @@ class ExtensionRegistry:
                     await asyncio.to_thread(shutil.rmtree, Path(staged["path"]), ignore_errors=True)
                 raise
             session_closed = await self._close_session(session)
+            cleanup_errors = []
             if previous is not None and action in ("update", "uninstall"):
                 _forget_module(previous)
-                await asyncio.to_thread(shutil.rmtree, Path(previous["path"]))
+                cleanup_errors = await _cleanup_committed_directory(Path(previous["path"]))
             row = self._plugin_rows(candidate if action != "uninstall" else [changed])
             plugin = next(item for item in row if item["name"] == changed["name"] and item["scope"] == scope)
             return {"action": action, "plugin": plugin, "restart_required": session is not None,
-                    "session_closed": session_closed, "effective": "reopen_session" if session is not None else "next_session"}
+                    "session_closed": session_closed, "effective": "reopen_session" if session is not None else "next_session",
+                    "committed": True, "cleanup_errors": cleanup_errors}
 
     def _skill_root(self, scope: str) -> Path:
         self._workspace(scope)
@@ -449,6 +459,7 @@ class ExtensionRegistry:
             raise ValueError("Skill action must be list, show, install, uninstall, or reload")
         if session is not None and (session.turn_active or session.run_handle.is_active):
             raise RuntimeError("Finish the current turn before changing Skills")
+        cleanup_errors = []
         with self._mutation() as data:
             if action == "install":
                 if source is None:
@@ -467,6 +478,9 @@ class ExtensionRegistry:
                 target = self._skill_root(scope) / name
                 if target.exists():
                     raise ValueError("Skill already exists in this scope; existing files are preserved")
+                if any(row["name"] == name and row["scope"] == scope
+                       and row["workspace"] == self._workspace(scope) for row in data["skills"]):
+                    raise ValueError("Skill is already registered in this scope; uninstall it before reinstalling")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 record = {"name": name, "scope": scope, "workspace": self._workspace(scope),
                           "path": str(target), "source": str(path)}
@@ -482,9 +496,26 @@ class ExtensionRegistry:
                 target = Path(record["path"])
                 if target != self._skill_root(scope) / name or target.is_symlink():
                     raise ValueError("Skill installation no longer belongs to this scope")
-                await asyncio.to_thread(shutil.rmtree, target)
-                data["skills"].remove(record)
-                await asyncio.to_thread(write_json, self.path, data)
+                retired = target.parent.parent / "terminal-skill-removals" / uuid4().hex
+                retired.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    await asyncio.to_thread(target.rename, retired)
+                except FileNotFoundError:
+                    if target.exists():
+                        raise
+                    retired = None
+                try:
+                    data["skills"] = [row for row in data["skills"] if not (
+                        row["name"] == name and row["scope"] == scope
+                        and row["workspace"] == record["workspace"]
+                    )]
+                    await asyncio.to_thread(write_json, self.path, data)
+                except BaseException:
+                    if retired is not None:
+                        await asyncio.to_thread(retired.rename, target)
+                    raise
+                if retired is not None:
+                    cleanup_errors = await _cleanup_committed_directory(retired)
         runtime = await self.bind_skills(session) if session is not None else {"available": False, "reason": "Reloads on next session"}
         if action == "uninstall" and session is not None:
             from .skill_dependencies import SkillDependencyError
@@ -498,7 +529,8 @@ class ExtensionRegistry:
             for removed_name in sorted(removed):
                 await asyncio.to_thread(session.agent.deactivate_skill_instructions, removed_name)
         return {"action": action, "name": name, "scope": scope, "path": str(target),
-                "restart_required": False, "runtime": runtime}
+                "restart_required": False, "runtime": runtime,
+                "committed": True, "cleanup_errors": cleanup_errors}
 
 
 __all__ = ["ExtensionRegistry"]

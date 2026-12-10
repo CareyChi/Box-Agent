@@ -5,19 +5,21 @@
 | Work | Development | Formal review |
 | --- | --- | --- |
 | Baselines, architecture and file ownership | Complete | Three complete rounds; current verdict REQUEST_CHANGES with five P2 findings |
-| Terminal UI, commands and noninteractive output | TR2-01–TR2-06 repairs integrated and independently verified | Original triggers closed; new startup/Hook findings T3-01–T3-03 |
-| Agent profiles, settings and permissions | Current-policy restoration and prepared composite activation integrated | Runtime and interactive original triggers closed; headless startup ordering is T3-01 |
+| Terminal UI, commands and noninteractive output | T3-01–T3-03 startup and Hook repairs integrated with direct regressions | Prior triggers independently closed; new repairs await fourth review |
+| Agent profiles, settings and permissions | Prepared startup activation now precedes policy persistence | Runtime and interactive original triggers closed; T3-01 direct acceptance passed |
 | Context controls and durable session operations | Required policies enter both compaction paths; soft trigger separated from hard budget | R1–R3 and RR1–RR2 independently closed; runtime partition approved with no new findings |
 | Office authentication, models and effort | Read-only shared Office view and native credential selections integrated | C02/C03/C2-01 independently closed, including legal catalog and native/shared credential routes |
 | MCP and computer-use integration | Host-policy and cross-process update repairs integrated | C01 and C04 closed after independent revalidation |
-| Scoped Skills and plugin package lifecycle | Original plugin-save and Skill-rewind repairs independently verified | New Skill save-failure and post-commit plugin cleanup findings C3-01/C3-02 |
-| Integrated acceptance and package verification | Second repair passed 997 Python 3.10 checks, 243 ACP checks, new build/install and 16 probes | Exact second-repair Head passed full preflight and all four terminal matrix jobs |
+| Scoped Skills and plugin package lifecycle | C3-01/C3-02 save-failure recovery and committed cleanup receipts integrated | Direct native/PTY acceptance passed; independent fourth review pending |
+| Integrated acceptance and package verification | Third repair passed 197 Python 3.10 integrated checks, new build/install and 16 probes | New exact-Head full preflight and terminal matrix remain required |
 | First implementation push | Published as `fbfaf46272a5631c31f3b7951eceec862bd8e720` | Complete |
 | First review report push | Published as `b459d4de64233df857a926fbb50535922d2cbf0f` | 16 confirmed issues; batch repairs started only after publication |
 | First repair push and subsequent review | Published as `3f121958a6feef09597637920cdc01a54f894700` | Second complete review finished after its exact-head gate succeeded |
 | Second review report push | Published as `8e4992c99332a43e2d6a8f1c8758e345745598dd` before repairs | Ten confirmed P2 findings; its five CI jobs succeeded |
 | Second repair push and subsequent review | Published as `c4c9d0e0eb7d4231d5496b97ed083faf41029718` | Third complete review finished after its exact-head gate succeeded |
-| Third review report push | Complete report assembled; ready for publication | Five confirmed P2 findings; no third-round repairs started |
+| Third review report push | Published as `6b210f03c5ee70a62841e3ac87d2409f44e81d2a` before repairs | Five P2 findings; overall CI failed on Linux 3.10 rg installation, while native and other three terminal jobs succeeded |
+| Third repair batch | Source and CI frozen at `6dc95e1`; separate author runs passed 293 and 152 checks | Integrated and installed acceptance passed; fourth review has not started |
+| Report CI recovery | Fixed official rg helper delivered; isolated install, 108 search checks and 12 preflight contract checks passed | New Head gate pending; delivery incident remains separate from five review findings |
 | Final main promotion | Pending | Not started |
 
 ## Baseline verification
@@ -68,6 +70,8 @@ The complete second report was published as [`8e4992c99332a43e2d6a8f1c8758e34574
 
 The complete second repair batch and its record were published as [`c4c9d0e0eb7d4231d5496b97ed083faf41029718`](https://github.com/CareyChi/Box-Agent/commit/c4c9d0e0eb7d4231d5496b97ed083faf41029718), equivalent to local `81a6573d50ee64dadcceac8b4e9be1f59f6eacc4`, full tree `84deff51c4bba245e2354542bcb0367714fc2d7c`. Product tree `ab1731d777bffbb0ef76cbb9eb9fcc05aadd890f` still matches the frozen `2f78449` build/install source. [Run 48504874980](https://github.com/CareyChi/Box-Agent/actions/runs/48504874980) completed the actual preflight and all four terminal matrix jobs successfully before the third complete review started.
 
+The complete third report was published as [`6b210f03c5ee70a62841e3ac87d2409f44e81d2a`](https://github.com/CareyChi/Box-Agent/commit/6b210f03c5ee70a62841e3ac87d2409f44e81d2a), equivalent to local `79b626fc2a07e184f8ee078c6d53c93399792543`, full tree `24e7330a0cad71b106a438373d3f7f1388cffab0`. The report retains the second repair's product tree. Its [run 48510130644](https://github.com/CareyChi/Box-Agent/actions/runs/48510130644) finished with an overall failure: Linux 3.10 failed during rg installation before tests, while native and the other three terminal jobs succeeded. These are that report Head's actual results, separate from the preceding source Head. Third-round repairs started only after the report publication.
+
 ## Final development acceptance
 
 The completed development snapshot is `0b63e2de7315b3d8af2ce13f9db768ff3a204ca0`, with `box_agent` tree `15d30670d32ae75008eb4182b9ba84f21ea526ad`. Subsequent acceptance-document commits do not alter this product tree.
@@ -114,4 +118,22 @@ The previous findings' original triggers are independently closed. The new failu
 
 Reviewer executions passed 196 runtime/identity cases, 83 native compaction/persistence cases, 280 CLI cases including 49 process tests, and 109 compatibility cases. Seven independent/replayed terminal probes and the runtime/extension probes established the closures and the five new findings. Two additional PTY cases deliberately assert the plugin cleanup failure; their passing probe status is not a product acceptance result. The runtime report also retains two initial probe-assertion mistakes and their corrected reruns, without changing the frozen product or overwriting original logs.
 
-All review source trees remained clean and fixed. The complete report is ready to publish before any third repair batch begins. Final main promotion remains pending and requires the last report Head's actual successful checks.
+All review source trees remained clean and fixed. The complete report was published before any third repair batch began. Final main promotion remains pending and requires the last report Head's actual successful checks.
+
+## Third repair batch
+
+The terminal lane owns T3-01–T3-03 startup and Hook command changes; the extension lane owns C3-01/C3-02 Skill and post-commit plugin lifecycle changes. Their product files are exclusive, and any service receipt shared with the CLI is coordinated before integration. [third-review-fixes.md](../review/third-review-fixes.md) tracks all five boundaries and their required observable outcomes.
+
+Extension commit `5a93672eb05673a01a24370666ff2ef4f22b0d12` was integrated as `6d539ba7c1534152670bdabe448daff5af2f32a3`, with a complete focused regression of **152 passed in 20.33 seconds**. Skill rollback/retry/reinstall and committed plugin update/uninstall cleanup receipts have native and real-process evidence. The latter cases reopen the same ID, retain each old instance's single disposal and continue actual Tool/Hook requests.
+
+Terminal commit `a2a46d0e3071086ccc72fb4275092ceacf61a290` was integrated as `80e2e1a7c4cea241b74662958d7b3807e383ad9b`. Its complete nine-module run passed **293 tests with no failures or skips in 278.23 seconds**, including 56 real HTTP/PTY cases; 25 forkpty deprecation warnings were reported. Four startup rejection cases preserve the prior effective messages and metadata, while started-task failures and explicit default saves retain their intended records. Hook save rejection leaves live behavior unchanged; successful reload/add/remove use native same-ID reassembly, preserve plugin contributions and dispose each old instance once.
+
+The combined product tree is `7ffa15a562b053d20b68ed7374ae84dd97e84c80`. The two author suites are separate focused results and are not added together as a single integrated or full-repository run.
+
+Report-head CI3-01 is tracked separately: job `149025968548` stopped with apt exit 100 because ripgrep could not be located; no Python tests ran in that job. The observed Ubuntu 26.04 update log listed only the Microsoft feed, without establishing a platform-wide cause. The third source-review report and its five-finding count remain unchanged.
+
+CI commit `ea48d83c04a77378235d017553e9f0364f44ba54` supplies a shared official ripgrep 15.1.0 installer with a fixed SHA-256 digest to the three Linux workflow installation points. Isolated download, verification, installation and execution passed without changing the shared environment. Python 3.10.22 using that executable passed 108 ripgrep cases in 8.66 seconds and 12 preflight contract cases in 1.30 seconds. Other workflow fields, platform installers and original preflight/test scripts remain unchanged; the new remote Head still needs its actual gate.
+
+All product and CI changes are frozen at `6dc95e1f29de48157ad7d58e3377fc9cea73455a`, full tree `49094b95054d52f0b7f406947e14501f7f53a1bf`, with product tree `7ffa15a562b053d20b68ed7374ae84dd97e84c80`. Python 3.10 compilation succeeded, followed by targeted integrated acceptance of **197 passed with no failures or skips in 70.10 seconds**. A new Git-archive wheel/sdist build, fresh non-editable installation and all 16 repository-external probes passed. All 1,342 package paths and bytes match the Git source, snapshot, both archives and installed package.
+
+The old report run has now finished: native passed 15,939 cases with 486 skips, followed by 243 ACP passes and successful builds; the other three terminal jobs also succeeded. Its Linux 3.10 installation failure leaves the overall run failed. Those results belong to `6b210f0`, not this repair's source. This local batch does not repeat the full native/ACP suites; the newly published exact Head must run the unchanged complete preflight before the fourth formal review begins.

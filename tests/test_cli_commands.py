@@ -383,9 +383,12 @@ def test_tasks_use_native_transitions_and_persist(tmp_path):
     assert TodoStore(store_path).list() == store.list()
 
 
-def test_hooks_activate_native_lifecycle_and_persist_configuration(tmp_path, monkeypatch):
-    from box_agent.hooks import HookManager
-
+@pytest.mark.parametrize("action,initial,expected", [
+    ("add experience_fixture_hook.AuditHook", [], ["experience_fixture_hook.AuditHook"]),
+    ("remove experience_fixture_hook.AuditHook", ["experience_fixture_hook.AuditHook"], []),
+    ("reload", ["experience_fixture_hook.AuditHook"], ["experience_fixture_hook.AuditHook"]),
+])
+def test_hooks_save_before_requesting_native_session_reassembly(tmp_path, monkeypatch, action, initial, expected):
     monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
     hooks = tmp_path / "hooks"
     hooks.mkdir()
@@ -398,24 +401,90 @@ def test_hooks_activate_native_lifecycle_and_persist_configuration(tmp_path, mon
     )
     controller, _ = _controller(tmp_path)
     controller.config_path = tmp_path / "config.yaml"
-    controller.config_path.write_text("model: existing-model\n")
-    controller.session.config.hooks = SimpleNamespace(hooks=[])
-    controller.session.agent._hooks = []
-    controller.session.plugin_session = SimpleNamespace(resources=SimpleNamespace(hooks=[]))
-
-    async def exercise():
-        await controller.dispatch("/hooks add experience_fixture_hook.AuditHook")
-        manager = HookManager(controller.session.agent._hooks)
-        outcome = await manager.fire_tool_result(tool_call_id="t", tool_name="read_file", success=True,
-                                                content="secret value", error=None)
-        assert outcome == ("redacted value", None)
-        assert controller.session.plugin_session.resources.hooks == controller.session.agent._hooks
-        assert yaml.safe_load(controller.config_path.read_text())["hooks"] == ["experience_fixture_hook.AuditHook"]
-        await controller.dispatch("/hooks remove experience_fixture_hook.AuditHook")
-        assert controller.session.agent._hooks == []
-
-    asyncio.run(exercise())
+    controller.config_path.write_text(yaml.safe_dump({"model": "existing-model", "hooks": initial}))
+    controller.session.config.hooks = SimpleNamespace(hooks=initial)
+    active_hooks = [object()]
+    controller.session.agent._hooks = active_hooks
+    controller.session.plugin_session = SimpleNamespace(resources=SimpleNamespace(hooks=active_hooks))
+    controller.session.turn_active = False
+    controller.session.run_handle = SimpleNamespace(is_active=False)
+    result = asyncio.run(controller.dispatch("/hooks " + action))
+    assert result.resume == controller.session_id
+    assert controller.session.config.hooks.hooks == initial
+    assert controller.session.agent._hooks is active_hooks
+    assert controller.session.plugin_session.resources.hooks is active_hooks
+    assert yaml.safe_load(controller.config_path.read_text())["hooks"] == expected
     assert yaml.safe_load(controller.config_path.read_text())["model"] == "existing-model"
+
+
+@pytest.mark.parametrize("busy", ["turn_active", "run_handle"])
+def test_hook_changes_refuse_an_active_session_before_import_or_save(tmp_path, busy):
+    controller, _ = _controller(tmp_path)
+    controller.config_path = tmp_path / "config.yaml"
+    controller.config_path.write_text("hooks: []\n")
+    controller.session.config.hooks = SimpleNamespace(hooks=[])
+    controller.session.turn_active = busy == "turn_active"
+    controller.session.run_handle = SimpleNamespace(is_active=busy == "run_handle")
+    with pytest.raises(RuntimeError, match="after the active turn"):
+        asyncio.run(controller.dispatch("/hooks add nonexistent_hook.NotImported"))
+    assert controller.config_path.read_text() == "hooks: []\n"
+
+
+def test_hook_save_directory_failure_keeps_all_active_hook_references(tmp_path):
+    from box_agent.hooks import BaseHook
+
+    controller, _ = _controller(tmp_path)
+    controller.config_path = tmp_path / "config.yaml"
+    controller.config_path.write_text("hooks: []\n")
+    controller.config_path.with_name("config.yaml.tmp").mkdir()
+    configured = []
+    active_hooks = [BaseHook()]
+    controller.session.config.hooks = SimpleNamespace(hooks=configured)
+    controller.session.agent._hooks = active_hooks
+    controller.session.plugin_session = SimpleNamespace(resources=SimpleNamespace(hooks=active_hooks))
+    controller.session.turn_active = False
+    controller.session.run_handle = SimpleNamespace(is_active=False)
+    with pytest.raises(OSError):
+        asyncio.run(controller.dispatch("/hooks add box_agent.hooks.BaseHook"))
+    assert controller.config_path.read_text() == "hooks: []\n"
+    assert controller.session.config.hooks.hooks is configured
+    assert controller.session.agent._hooks is active_hooks
+    assert controller.session.plugin_session.resources.hooks is active_hooks
+
+
+def test_hook_reload_write_failure_keeps_the_running_modules_behavior(tmp_path, monkeypatch):
+    from box_agent.hooks import HookManager, load_hooks
+
+    hooks_dir = tmp_path / "hooks"
+    hooks_dir.mkdir()
+    monkeypatch.setattr("box_agent.hooks.USER_HOOKS_DIR", hooks_dir)
+    module = hooks_dir / "reload_transaction_hook.py"
+    module.write_text(
+        "from box_agent.hooks import BaseHook\nLABEL = 'old'\n"
+        "class MarkerHook(BaseHook):\n"
+        "    async def on_tool_result(self, **event):\n"
+        "        return event['content'] + LABEL, event['error']\n")
+    configured = ["reload_transaction_hook.MarkerHook"]
+    active_hooks = load_hooks(configured)
+    controller, _ = _controller(tmp_path)
+    controller.config_path = tmp_path / "config.yaml"
+    controller.config_path.write_text(yaml.safe_dump({"hooks": configured}))
+    original = controller.config_path.read_bytes()
+    controller.config_path.with_name("config.yaml.tmp").mkdir()
+    controller.session.config.hooks = SimpleNamespace(hooks=configured)
+    controller.session.agent._hooks = active_hooks
+    controller.session.plugin_session = SimpleNamespace(resources=SimpleNamespace(hooks=active_hooks))
+    controller.session.turn_active = False
+    controller.session.run_handle = SimpleNamespace(is_active=False)
+    module.write_text(module.read_text().replace("LABEL = 'old'", "LABEL = 'new-module-value'"))
+    with pytest.raises(OSError):
+        asyncio.run(controller.dispatch("/hooks reload"))
+    result = asyncio.run(HookManager(active_hooks).fire_tool_result(
+        tool_call_id="original", tool_name="read_file", success=True, content="file-result:", error=None))
+    assert result == ("file-result:old", None)
+    assert controller.config_path.read_bytes() == original
+    assert controller.session.agent._hooks is active_hooks
+    assert controller.session.plugin_session.resources.hooks is active_hooks
 
 
 def test_plugin_configuration_uses_native_schema_and_reopens_session(tmp_path):

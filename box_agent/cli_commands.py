@@ -660,7 +660,7 @@ class CommandController:
         elif command == "/skills":
             return await self._skills(args)
         elif command == "/hooks":
-            await self._hooks(args)
+            return await self._hooks(args)
         elif command in {"/plugins", "/plugin"}:
             return await self._plugins(args, tail)
         elif command == "/tasks":
@@ -903,7 +903,9 @@ class CommandController:
         action = args[0] if args else "list"
         if action == "list":
             print_value({"configured": configured, "loaded": [f"{type(hook).__module__}.{type(hook).__qualname__}" for hook in (self.session.agent._hooks or [])]})
-            return
+            return CommandOutcome()
+        if self.session.turn_active or self.session.run_handle.is_active:
+            raise RuntimeError("Change hooks after the active turn has finished")
         if action == "add" and len(args) == 2:
             if args[1] not in configured:
                 configured.append(args[1])
@@ -911,6 +913,10 @@ class CommandController:
             configured.remove(args[1])
         elif action != "reload":
             raise ValueError("Usage: /hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload")
+        hooks = load_hooks(configured)
+        if len(hooks) != len(configured):
+            raise ValueError("At least one hook could not be imported; configuration was not saved")
+        _write_yaml_value(self.config_path, "hooks", configured)
         if action == "reload":
             import importlib
             importlib.invalidate_caches()
@@ -918,14 +924,8 @@ class CommandController:
                 module_name = class_path.rsplit(".", 1)[0]
                 if module_name in sys.modules:
                     importlib.reload(sys.modules[module_name])
-        hooks = load_hooks(configured)
-        if len(hooks) != len(configured):
-            raise ValueError("At least one hook could not be imported; configuration was not saved")
-        self.session.config.hooks.hooks = configured
-        self.session.agent._hooks = hooks
-        self.session.plugin_session.resources.hooks = hooks
-        _write_yaml_value(self.config_path, "hooks", configured)
-        print(f"Loaded {len(hooks)} lifecycle hooks")
+        print(f"Saved {len(hooks)} configured lifecycle hooks; reopening the session to activate them")
+        return CommandOutcome(resume=self.session_id)
 
     async def _plugins(self, args, tail):
         action = args[0] if args else "list"

@@ -11,7 +11,7 @@
 | 操作 | 结果 |
 | --- | --- |
 | Skill install | 解析原生 `SKILL.md`，复制本地 Skill 目录与资源，记录明确安装的作用域 |
-| Skill uninstall | 仅删除该作用域由本终端安装的副本，保留源目录和原包 builtin |
+| Skill uninstall | 隔离本作用域安装副本并保存注册表；保存失败恢复原位置，成功后清理副本，保留源目录和原包 builtin |
 | Skill reload | 在原来的 loader 对象上调用原生异步刷新；工具与 SkillRuntime 继续共享这个对象 |
 | Skill show | 返回完整正文、来源和原生可用性 metadata；查看不会激活 Skill 或修改会话历史 |
 | Plugin install | 从本地目录或 Git 克隆创建 Box 管理的安装副本，校验原生描述符并启用 |
@@ -62,6 +62,7 @@ Git 使用现有凭据助手或 SSH 登录。HTTPS URL 中的用户名、密码�
 | 插件安装副本 | `BOX_AGENT_HOME/plugins/terminal-packages/<installation_id>` |
 | user Skill | `BOX_AGENT_HOME/skills/<name>/SKILL.md` |
 | project Skill | `<workspace>/.box-agent/skills/<name>/SKILL.md` |
+| Skill 卸载暂存 | 对应 `skills` 目录旁的 `terminal-skill-removals/<id>`，不在 Skill 扫描范围内 |
 
 未设置 `BOX_AGENT_HOME` 时沿原生路径使用 `~/.box-agent`。project 插件的副本同样位于 Box 状态目录，注册表保存其 workspace 的绝对路径；不从项目目录读取 Python 启用清单。其他 workspace 不能自动取得这个 project 插件。
 
@@ -70,6 +71,8 @@ Git 使用现有凭据助手或 SSH 登录。HTTPS URL 中的用户名、密码�
 Skill 的 project 源优先于 user 源；原有 trusted plugin/expert 源的优先级保持在它们前面，原生 reserved builtin 规则继续生效。普通 builtin 可以被用户 Skill 以原生方式覆盖，但卸载只移除安装副本，随后 builtin 重新可见。`roadmap` 等原生保留名字不能安装为替代品。
 
 现存的手工安装目录不会被 install 覆盖，也不会被 uninstall 删除。只有注册表中明确记录的本作用域 Skill 可以卸载。复制会排除 `.git`、`.venv`、`__pycache__` 和 `.pyc`；包内符号链接与包含目标安装目录的源路径不能作为安装快照。注册表原子写入并复用原生跨进程 writer lock，避免同时发起的扩展命令覆盖对方状态。
+
+Skill 卸载在同一 writer lock 内将安装目录重命名到同文件系统的暂存位置，再保存删除记录后的注册表。保存失败会把目录移回原位置，原生发现、已加载指令和注册记录继续有效；恢复写入后可正常重试卸载、重新安装。旧版本已留下的缺失副本记录可以通过卸载清理，随后重新安装只产生一条本作用域记录；安装不会给已有注册记录追加副本，其他作用域记录保持。重命名被拒绝会直接报告错误，不改注册表，也不会把其他文件错误当作“目录已不存在”。
 
 ## Python 插件格式
 
@@ -151,6 +154,8 @@ def descriptors():
 
 ```json
 {
+  "committed": true,
+  "cleanup_errors": [],
   "restart_required": true,
   "session_closed": true,
   "effective": "reopen_session"
@@ -159,7 +164,13 @@ def descriptors():
 
 CLI 随后使用同一个 Session Log ID 重开。离线调用没有当前 session，其回执是 `effective: "next_session"`。另一个仍运行中的终端持有自己的旧 runtime，需要重开才能取得变更；服务不宣称跨进程实时卸载。共享 runtime 还有其他活动会话或当前 turn 尚未结束时，不会关闭它们来完成命令。
 
+Plugin update/uninstall 在注册表成功提交并完成 disposer 后，旧安装目录的删除若出现 `OSError`，仍返回 `committed: true` 及必要的重开字段，并在 `cleanup_errors` 中列出 `{ "path": "残留目录", "error": "实际错误" }`。CLI 显示诊断后按已经提交的注册表重开：update 使用新版本的 Tool/Hook，uninstall 不再加载旧插件。残留旧目录不在注册表中，不会被自动加载；回执列出的目录可在文件占用解除后清理。这里不回滚已提交动作，也不会将清理问题报告成保存失败。
+
+Skill 卸载也返回 `committed` 和 `cleanup_errors`。提交后的清理失败只会在扫描根之外留下暂存副本；user/project 原生目录发现和新的安装不再读取它。注册表保存失败则继续抛出原错误并恢复原安装，没有已提交回执。
+
 注册表保存失败的回归覆盖 install、update、enable、disable、uninstall 五种操作，使用真实 `AgentSession`、插件 Tool、Hook 与 disposer，验证失败后仍可继续任务和调用原工具。POSIX PTY 测试还从实际 CLI 注入保存错误，继续完成插件工具调用及后续任务，再解除错误、成功禁用并重开同一 Session Log ID；原有历史保留，禁用后的请求不再提供该工具。
+
+提交后的清理失败分别覆盖 Plugin update/uninstall 的原生服务及真实 POSIX PTY。测试核对同 ID 重开、更新后实际 v2 Tool/Hook 结果、卸载后的工具列表、连续后续请求、用户源文件字节及每个实例恰好一次的 disposer。Skill 回归覆盖 user/project 保存拒绝后的文件和注册表还原、原生 discovery、重试/重装、清理残留不可见，以及已有缺失副本与重复记录的清理。
 
 Skill 的目录更新不要求替换 loader。`bind_skills(session)` 对同一 native loader 刷新。CLI 为更新目录显示和选择器，也可在命令后重开同一 session。
 

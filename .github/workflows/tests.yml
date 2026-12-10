@@ -30,7 +30,7 @@ jobs:
 
       - name: Install ripgrep
         # Code-search tool tests exercise the real rg binary instead of skipping.
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+        run: bash general_review/ci/install-ripgrep.sh
 
       - name: Run pytest
         env:

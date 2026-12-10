@@ -79,6 +79,8 @@ Office 文件不存在或登录已失效且无法刷新时，先在 Office 小�
 
 Agent 同时指定模型、effort、权限和执行策略时，先验证完整模型候选与原生权限条件，再保存、激活。权限环境拒绝切换时，当前模型、effort、Agent、权限、会话记录和设置文件保持原值；例如需要 REPL 沙箱而本机不可用时，不会先切换一半配置。
 
+启动或恢复会话同样先完成模型/revision、effort、权限及启用时的 API 验证，再保存本次 Agent 和执行策略。启动被拒绝且任务尚未开始时，原会话继续保留此前的 Agent 快照、工作指令和选择；原生日志的恢复生命周期事件仍正常记录。任务实际开始后的失败保留该任务的记录和已选策略。显式 `--default-agent` 仍按下述规则先保存用户默认值。
+
 ```bash
 box-agent --agent original
 box-agent --agent codex -p "修复测试并验证"
@@ -236,7 +238,7 @@ MCP 操作保存配置并使用原生连接、工具发现和重连流程更新�
 | `/skills reload` | 重新加载实际目录 |
 | `/skills install DIRECTORY [--scope user\|project]`、`uninstall NAME [--scope user\|project]` | 校验并安装本地 Skill，或卸载对应范围的安装副本；遵守内置名称保留规则 |
 | `/skills use NAME [TASK]` 或 `/NAME TASK` | 通过显式 Skill 选择进入真实 run |
-| `/hooks list`、`add MODULE.CLASS`、`remove MODULE.CLASS`、`reload` | 加载 Python lifecycle hook、更新当前后续 run 并持久化 YAML；reload 重新导入模块 |
+| `/hooks list`、`add MODULE.CLASS`、`remove MODULE.CLASS`、`reload` | 查看实际 Hook；变更验证并保存 YAML 后，同 ID 重开并通过原生装配加载配置及插件 Hook；reload 重新导入配置模块 |
 | `/plugins list`、`show NAME [--scope user\|project]` | 显示原生插件与已安装包、启用状态、来源和实际 revision |
 | `/plugins install SOURCE [--scope user\|project] [--ref REF]` | 安装明确选择的本地目录或 Git 包，默认启用 |
 | `/plugins enable NAME`、`disable NAME`、`update NAME`、`uninstall NAME` | 对安装记录执行实际生命周期操作；支持 `--scope`，Git 更新可指定 `--ref` |
@@ -253,6 +255,8 @@ MCP 操作保存配置并使用原生连接、工具发现和重连流程更新�
 原生插件目录在启动时固定。交互修改插件后，先执行旧插件 disposer 并关闭旧会话/runtime，再恢复同一会话 ID 激活新目录；卸载时不会先删除 disposer 仍需使用的安装文件。Skill 的用户与项目安装、卸载、reload 也通过同 ID 重开刷新，其历史会话内容保留。禁用的 Skill 功能不会因安装命令被自动打开。
 
 Python hooks 和插件协议保留原生格式。Claw 的 JavaScript 插件或 marketplace 包不能直接当作 Python 描述符加载；本版本提供的是实际的 Box-Agent 原生包生命周期，不宣称跨项目包格式兼容或远程市场检索服务。
+
+Hook 变更在当前任务结束后处理。配置保存失败时，活动会话及其 Hook 集合继续保留；保存成功后先关闭旧会话及其插件资源，再以同一 ID 读取原历史并装配新的 Hook。配置 Hook 的 add/remove/reload 不移除仍启用的原生插件贡献，每个旧插件实例由原生 runtime 清理一次。
 
 ## 项目工作流
 

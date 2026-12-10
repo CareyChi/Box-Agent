@@ -331,3 +331,72 @@ macOS 的两项跳过要求 REPL sandbox 不可用，但该 runner 的真实 san
 五个固定身份/提示文件对照通过。兼容审查重新确认 Reviewed Head 与 `2f78449` 的产品 tree 相同，并读取前述完整 1,342 文件、16 安装进程及产物 hash 回执；这属于独立核对已有安装证据，不是重新执行安装。离线成本 benchmark 再测与已记录口径一致，仍不代表真实账单或缓存命中率。
 
 完整报告先提交推送，随后才分派第三批修复；报告产生的新 Head 需运行自身门禁，最终 main 晋升仍待最后报告 Head 的真实检查成功。本轮使用离线模型、合成凭据、本地协议与 Linux PTY，没有真实 Office 登录/刷新、付费模型、实体桌面或 Office 宿主重启证据。
+
+## 第三轮修复验收
+
+第三轮完整报告已发布为 [`6b210f03c5ee70a62841e3ac87d2409f44e81d2a`](https://github.com/CareyChi/Box-Agent/commit/6b210f03c5ee70a62841e3ac87d2409f44e81d2a)，本地对应 `79b626fc2a07e184f8ee078c6d53c93399792543`，完整 tree 为 `24e7330a0cad71b106a438373d3f7f1388cffab0`，产品 tree 仍是 `ab1731d777bffbb0ef76cbb9eb9fcc05aadd890f`。本批修复在这个完整报告推送后开始。
+
+报告 Head 的 [运行 48510130644](https://github.com/CareyChi/Box-Agent/actions/runs/48510130644) 已结束，整体 **failure**：Linux 3.10 job 在安装 rg 阶段失败、测试未执行，native 与其他三个终端 job 成功，详见后文 CI3-01。它与被审 `c4c9d0e` 的成功运行 `48504874980` 是两个检查点，两者都不能证明本批新修改。
+
+本批终端、扩展与 CI 已统一冻结为 `6dc95e1f29de48157ad7d58e3377fc9cea73455a`，完整 tree `49094b95054d52f0b7f406947e14501f7f53a1bf`，产品 tree `7ffa15a562b053d20b68ed7374ae84dd97e84c80`。Python 3.10 编译、定向整合、新构建与独立安装均已通过。验收按 [third-review-fixes.md](../review/third-review-fixes.md) 的五项映射核对失败阶段和后续实际行为，不把保存后的清理故障回退为“未提交”，也不以 YAML/registry 未变替代实际 Tool/Hook 或会话继续执行的证明。
+
+本批本地不重复完整 native/ACP；分区验证和本次交叉边界整合分别计数，推送后准确 Head 的原生完整 preflight 仍必须实际执行 native 与 ACP，成功后才进行第四轮审查。
+
+### 已交付分区证据
+
+终端提交为 `a2a46d0e3071086ccc72fb4275092ceacf61a290`，根树集成为 `80e2e1a7c4cea241b74662958d7b3807e383ad9b`。完整九模块回归 **293 passed / 0 failed / 0 skipped，278.23 秒**，包含 56 个真实 HTTP/PTY 用例，报告 25 个 forkpty DeprecationWarning。
+
+未知 revision、非法 effort、实际原生 REPL 沙箱拒绝和本地 API 401 四种启动失败均保持此前有效 messages 与 metadata，无新 CLI 策略写入，旧 events 前缀保留；普通恢复仍使用原 Agent。前三种零 HTTP，401 仅执行 API 验证。正常原生生命周期追加保留，任务已经开始后的失败不撤销策略和记录，显式 default-agent 保存仍独立成立。
+
+实际 YAML 临时路径目录错误使 Hook add 保存失败后，config/Agent/resources 保持原引用，后续原生 read_file 不带未保存变换，reload 写入失败也不改变原模块行为。空 YAML reload→add→模块源更新 reload→remove→resume 的六轮工具输出持续包含插件 Hook，配置 Hook 变化与源一致；六个原生实例各关闭一次，registry 字节及旧历史保持。忙时事件闸确认 Hook 变更排队至回合结束后保存和重开。
+
+扩展分区提交为 `5a93672eb05673a01a24370666ff2ef4f22b0d12`，根树集成为 `6d539ba7c1534152670bdabe448daff5af2f32a3`。六模块组合（terminal extensions、真实扩展进程、PluginRuntime lifecycle、PluginHost、Host context、Skill composition）为 **152 passed，3 warnings，20.33 秒**。早期两个 owned 文件的 31 项检查包含在该组合中，不累加。
+
+user/project Skill 保存拒绝后，原 registry、安装文件、活动引用和历史保持；解除故障后正常重试成功，重装只有一条登记，再卸载为零条。原缺失副本/重复记录的恢复只影响当前 scope/name/workspace，提交后隔离副本的清理残留在原生扫描根外。
+
+插件 update/uninstall 的提交后清理故障各有 native 和真实 PTY 验证，receipt 保留 committed 与重开字段，并明确返回 cleanup_errors。CLI 同 ID 重开后两轮任务分别新增 3/2 次 HTTP；update 的实际 v2 Tool/Hook 生效，uninstall 后工具撤销。旧实例 disposer 一次，update 的新实例最终退出另一次；原 source 字节与 journal 前缀保持，后续历史正常追加。原触发的三份修复期望 probe 另运行 exit 0，旧审查文件未改。
+
+本节各作者组合分别记录，不相加为统一源码或全库计数；统一测试和本批构建安装分别记录，不沿用旧批次的包或 CI 成功。
+
+### CI3-01：报告检查点的依赖安装失败
+
+`6b210f0` / run `48510130644` / Linux 3.10 job `149025968548` 在安装 ripgrep 阶段 exit 100，错误为 `E: Unable to locate package ripgrep`；测试步骤没有执行。原始日志显示镜像 Ubuntu 26.04，本次 apt update 只列 Microsoft feed。这是实际观察，未据此推断全平台原因。
+
+该交付验收事件在第三轮完整报告发布后发生，由独立 CI owner 修复安装路径，不回写旧报告，也不将源代码 finding 数从五改成六。全部五个 job 的最终结果如下，均属于旧报告 Head `6b210f0`，不代表本批修复。
+
+| 报告 Head 的 job | 实际结果 |
+| --- | --- |
+| `teamwork/local-ci`，`149025968049` | **success**；native 15,939 passed / 486 skipped / 0 failed，881.21 秒；ACP 243 passed，12.14 秒；准确 checkout、G1.1–G1.4 与 wheel/sdist 构建成功 |
+| Linux Python 3.10，`149025968548` | **failure**；apt 安装 rg exit 100；pytest 未开始，后续验证步骤 skipped |
+| Linux Python 3.12，`149025968529` | **success**；997 passed，194.88 秒，分发包构建成功 |
+| macOS Python 3.12，`149025968776` | **success**；995 passed / 2 skipped，316.74 秒 |
+| Windows Python 3.12，`149025968821` | **success**；970 passed / 27 skipped，196.80 秒 |
+
+macOS 两项要求不可用 REPL 沙箱的拒绝 fixture 因本机条件不符而跳过；Windows 跳过 24 个 POSIX PTY 和 3 个 shebang fixture。原失败 job 未重跑覆盖，已有结果与新修复 Head 的后续运行分别留证。
+
+CI 修复提交为 `ea48d83c04a77378235d017553e9f0364f44ba54`，根树集成为本批冻结 `6dc95e1f29de48157ad7d58e3377fc9cea73455a`。官方 ripgrep 15.1.0 Linux x86_64-musl 固定包沿用前次成功 runner 实际版本，digest 与官方发布元数据一致。终端 Linux、native preflight 和 main 矩阵使用同一 CI-only 下载/校验入口；隔离 RUNNER_TEMP 的实际下载、校验、安装和 `rg --version` 均成功，PCRE2 可用，共享环境未改。
+
+Python 3.10.22 将该 binary 加入 PATH 并设置 `BOX_AGENT_TEST_REQUIRE_RG=1`，真实搜索模块 **108 passed / 0 skipped，8.66 秒**，原 preflight 契约模块 **12 passed，1.30 秒**。YAML 结构核对确认除三个安装 run 外字段一致，bash 语法和 diff 检查通过，原 preflight/test 脚本未改。这些是 CI 依赖修复的本地实证，后续统一源码与远端完整门禁仍须分别记录，详见 [third-review-fixes.md](../review/third-review-fixes.md) 与 D31。
+
+### 本批冻结源码的定向整合
+
+主会话在冻结仓库根目录使用 Python 3.10，先执行 `PYTHONPATH=. python -m compileall -q box_agent`，成功后执行定向 pytest。完整命令 exit 0，结果为 **197 passed / 0 failed / 0 skipped，70.10 秒**；JUnit 197 tests、0 errors/failures/skips，time 70.090。
+
+选择包含完整 CLI commands/config、terminal extensions 和扩展进程、模型、Agent profile、原生身份兼容七模块，以及启动拒绝、已开始任务失败、Hook 保存拒绝和 Hook 重载组合四个 test node 的七个真实进程用例。完整命令见 [third-review-fixes.md](../review/third-review-fixes.md)。该运行覆盖本批交叉风险，与上述作者分区测试有重叠，不相加为一次全库结果。
+
+### 本批冻结源码的构建与独立安装
+
+本批直接从 `6dc95e1f29de48157ad7d58e3377fc9cea73455a` 的 Git archive 构建，没有复用前一批产物。新建非 editable Python 3.12.16 环境安装 wheel，78 个依赖通过兼容性检查；仓库外 16 个真实 CLI 进程探针全部 exit 0。本次构建、安装和探针均一次通过，没有失败或重跑。
+
+| 新产物 | 字节 | 成员数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| `box_agent-1.0.7-py3-none-any.whl` | 125,145,476 | 1,348 | `485a1aa4dbcef3df5d44b9059501ee25e952c545b3df06764e72845cd41396a0` |
+| `box_agent-1.0.7.tar.gz` | 126,323,922 | 2,164 | `20c1a3d40587a8793761a2af54c114d868aa9e2c0c3d75b1eeed09b982241027` |
+
+全部 1,342 个 tracked `box_agent` 文件（1,009 个 bundled Skill 文件、466 个 Python 文件，共 208,812,913 字节）在 Git blob、archive snapshot、wheel、sdist 和安装目录的路径集合及内容一致；只排除安装生成的 `__pycache__`/`.pyc`。分发包没有 Git、虚拟环境或 bytecode 杂项。
+
+清单记录按 `json.dumps(records, sort_keys=True, separators=(",", ":"))` UTF-8、无末尾换行计算的 canonical SHA-256 为 `85fedb188a975da48ae3b35e86f81ad63d7334ca6a201dc4eaeaee8462b9c541`；落盘格式化 `all-package-files-manifest.json` 的文件 SHA-256 为 `fe6c892726e3363e1c91ef3b8727c4398867773b1ec7f3537df0baed8782d75a`。两者口径不同，均已复算。
+
+进程验收包括 import/help、四个 Agent、默认 hybrid、settings/sessions、显式 config 的读写隔离、两轮无头 JSON 任务与 delete/purge 后相同 ID 的新历史。两次原生 loopback HTTP/SSE 请求的 body/headers 与固定身份断言通过，管理阶段零 provider 请求；清理后第二次请求和导出均没有旧历史。Office 默认模板、五份原身份/提示文件、五个 entry points 与版本 1.0.7 保持。
+
+证据为本批 `acceptance.json`、`all-package-files.json`、清单与 `case-private/result.json` 的独立安装回执。这里验证 Python wheel/sdist，不包含 native executable runtime 构建、真实 Office 账户/付费 API、Windows/macOS 原生终端、Office 宿主重启或物理 CUA。

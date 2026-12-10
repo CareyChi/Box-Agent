@@ -131,3 +131,35 @@ Plugin packages use Box's native Python descriptor/factory contract. Explicit in
 ## D26 — 交互重开消费操作结果，不重新猜配置位置
 
 setup 返回实际保存的配置路径，Office 分支直接采用登录回执的 config_path，取消返回 None。会话重开消费该结果，保留明确 provider 选择和共享 Office 源文件。普通命令缺少必要参数在解析边界报告 usage，下一条任务仍可执行；不为维持交互吞掉任意运行异常。
+
+## D27 — 启动先验证完整候选，再持久化本次工作策略
+
+headless startup 先准备 model/revision/effort 候选并检查原生权限，再完成可选 API 验证；验证阶段只临时绑定候选，不提前追加新 Agent 指令或 CLI metadata。候选通过后才持久化当前策略及选择。无效本地 revision 等应在 provider 请求前拒绝；API 验证本身的请求与正式任务请求分别记录。
+
+失败时保留原生会话生命周期事件与既有历史，不用删改 SessionLog 恢复表面字节一致，也不回滚已开始任务的状态。用户显式 `--default-agent` 保存选择的独立契约保留，不能把所有启动相关写入笼统视为应撤销的副作用。
+
+## D28 — 配置 Hook 变更通过原生同 ID 重开完成组合
+
+Hook 命令在空闲边界加载验证候选，配置保存成功后再重开同一 Session Log ID。保存拒绝时保留原配置和完整活动 Hook 集合；验证应继续执行原生工具并检查真实输出。原生装配器负责把配置 Hook 与已启用插件贡献重新组合，不在终端维护另一套 Hook 来源登记，也不把 YAML Hook 列表覆盖到整个资源集合。
+
+reload/add/remove 都按相同资源装配边界处理，明确区分命令候选失败与插件生命周期正常结束。插件的实际工具、Hook 和 disposer 行为由重开后的原生 runtime 验证，不能仅凭列表或 YAML 证明生效。
+
+## D29 — Skill 卸载隔离副本后提交，失败可以正常重试
+
+Skill 移除在既有跨进程锁中，将安装目录 rename 到同一文件系统、原生 Skill 扫描根之外的 Box 自有 `terminal-skill-removals/<UUID>`。registry 保存失败就 rename 回原位置；提交成功后才清理隔离副本。清理 OSError 返回明确诊断，已提交的副本不放回扫描根以免再次自动发现。
+
+对本轮已经复现的缺失副本旧记录，允许通过正常卸载清除登记；安装按 scope/name/workspace 保持唯一，不因目录缺失重复追加记录。该恢复只处理这次已确认的安装状态，不删除用户原 source，也不扫描和清理无关目录。
+
+## D30 — 已提交插件操作的清理失败仍返回重开事实
+
+插件操作继续按候选验证、registry 保存、session/runtime 关闭与 disposer、旧副本清理的顺序执行。提交后的清理失败保留新 registry，不退回“未提交”状态；服务仍返回宿主重开所需的 `restart_required`、`session_closed` 和 `effective`。
+
+回执增加 `committed: true` 和 `cleanup_errors: [{path, error}]`，没有清理错误时为空数组。CLI 使用原有 JSON 展示和同 ID 重开路径消费这些事实，既报告未完成的清理，又继续使用已提交的新运行配置；不靠吞掉异常隐藏问题，也不因旧目录残留关闭后续任务。字段与实际测试证据见 [third-review-fixes.md](../review/third-review-fixes.md)。
+
+## D31 — Linux CI 使用固定官方 rg 发布包
+
+第三轮报告 Head 的 Linux 3.10 job 在 apt 安装 ripgrep 时失败，测试尚未开始。Linux CI 改用此前成功 `c4c9d0e` 的 Linux job 实际使用的 ripgrep 15.1.0（PCRE2），通过共享 CI helper 下载固定官方 Linux x86_64-musl 发布包、校验固定 digest，再安装到 RUNNER_TEMP、写入 GITHUB_PATH 并执行真实 `rg --version`。验证属于构建环境，不在产品运行时增加 hash 门禁。
+
+[官方 15.1.0 发布元数据](https://api.github.com/repos/BurntSushi/ripgrep/releases/tags/15.1.0) 中对应 asset 为 `307306614`，SHA-256 为 `1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599`。终端 Linux 矩阵、native preflight job 和现有 main 的 Python 版本矩阵三处复用相同安装入口；macOS Homebrew、Windows Chocolatey、runner、原 preflight/test 脚本及测试范围保持。
+
+不重跑旧 job 覆盖原失败记录。CI3-01 的失败、新安装路径的隔离验证和后续准确 Head 的完整检查分别留证。已完成的下载校验、真实搜索和 preflight 契约结果见 [third-review-fixes.md](../review/third-review-fixes.md)；它们不替代新 Head 的整轮 CI。

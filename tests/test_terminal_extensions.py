@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -30,6 +31,10 @@ def skill_package(path, name="local-guide", body="ORIGINAL_SKILL_INSTRUCTIONS"):
     (path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Local verification guide\n---\n{body}\n")
     (path / "example.txt").write_text("local companion resource")
     return path
+
+
+def package_bytes(path):
+    return {str(item.relative_to(path)): item.read_bytes() for item in path.rglob("*") if item.is_file()}
 
 
 def plugin_package(path, *, version="1.0.0", name="example.echo", dependency="session.hooks"):
@@ -220,6 +225,147 @@ async def test_skill_install_rejects_reserved_names_and_preserves_unmanaged_file
     with pytest.raises(ValueError, match="No terminal-managed"):
         await registry.manage_skill("uninstall", name="local-guide")
     assert "MANUAL_BODY" in (existing / "SKILL.md").read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["user", "project"])
+async def test_skill_uninstall_save_failure_preserves_discovery_and_can_retry_then_reinstall(tmp_path, monkeypatch, scope):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    registry = ExtensionRegistry(workspace)
+    source = skill_package(tmp_path / "source")
+    source_before = package_bytes(source)
+    installed = await registry.manage_skill("install", source=source, scope=scope)
+    target = Path(installed["path"])
+    installed_before = package_bytes(target)
+    before_registry = registry.path.read_bytes()
+    loader = SkillLoader(sources=[])
+    with closing(SessionLog.create(tmp_path / "logs", session_id="skill-save-failure", cwd=workspace)) as log:
+        session, runtime = await open_session(registry, log, loader=loader)
+        try:
+            session.agent.skill_runtime.select(["local-guide"])
+            await run_turn(session)
+            history_before = log.path.read_bytes()
+
+            def reject_storage(*args):
+                raise OSError("fixture storage unavailable")
+
+            with monkeypatch.context() as blocked:
+                blocked.setattr("box_agent.terminal_extensions.write_json", reject_storage)
+                with pytest.raises(OSError, match="storage unavailable"):
+                    await registry.manage_skill("uninstall", name="local-guide", scope=scope, session=session)
+            assert registry.path.read_bytes() == before_registry
+            assert package_bytes(target) == installed_before and target.is_dir()
+            assert package_bytes(source) == source_before
+            assert log.path.read_bytes() == history_before
+            assert session.agent.skill_runtime.current_active_names == ("local-guide",)
+            await loader.areload()
+            assert loader.get_skill("local-guide").skill_path == target / "SKILL.md"
+            await run_turn(session, "Continue after the rejected Skill uninstall.")
+
+            receipt = await registry.manage_skill("uninstall", name="local-guide", scope=scope, session=session)
+            assert receipt["committed"] and receipt["cleanup_errors"] == []
+            assert not target.exists() and not registry._read()["skills"]
+            assert loader.get_skill("local-guide") is None
+            assert not session.agent.skill_runtime.current_active_names
+            assert history_before in log.path.read_bytes()
+            reinstalled = await registry.manage_skill("install", source=source, scope=scope, session=session)
+            assert len(registry._read()["skills"]) == 1 and reinstalled["path"] == str(target)
+            assert package_bytes(target) == installed_before
+            await registry.manage_skill("uninstall", name="local-guide", scope=scope, session=session)
+            assert registry._read()["skills"] == [] and not target.exists()
+            assert package_bytes(source) == source_before
+        finally:
+            await session.aclose()
+            await runtime.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["user", "project"])
+async def test_skill_cleanup_failure_leaves_only_inactive_residue_outside_discovery(tmp_path, monkeypatch, scope):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    registry = ExtensionRegistry(workspace)
+    source = skill_package(tmp_path / "source")
+    source_before = package_bytes(source)
+    installed = await registry.manage_skill("install", source=source, scope=scope)
+    target = Path(installed["path"])
+    remove = shutil.rmtree
+
+    def reject_retired_directory(path, *args, **kwargs):
+        if Path(path).parent.name == "terminal-skill-removals":
+            raise PermissionError("fixture retired Skill removal unavailable")
+        return remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr("box_agent.terminal_extensions.shutil.rmtree", reject_retired_directory)
+        receipt = await registry.manage_skill("uninstall", name="local-guide", scope=scope)
+    assert receipt["committed"] and not target.exists() and registry._read()["skills"] == []
+    assert len(receipt["cleanup_errors"]) == 1
+    remaining = Path(receipt["cleanup_errors"][0]["path"])
+    assert remaining.parent == target.parent.parent / "terminal-skill-removals"
+    assert (remaining / "SKILL.md").is_file()
+    assert receipt["cleanup_errors"][0]["error"] == "fixture retired Skill removal unavailable"
+    loader = SkillLoader(sources=[(target.parent, "user")])
+    await loader.areload()
+    assert loader.get_skill("local-guide") is None
+    assert not any(row["name"] == "local-guide" for row in (await registry.manage_skill("list"))["skills"])
+    await registry.manage_skill("install", source=source, scope=scope)
+    await loader.areload()
+    assert loader.get_skill("local-guide").skill_path == target / "SKILL.md"
+    assert len(registry._read()["skills"]) == 1
+    assert package_bytes(source) == source_before
+
+
+@pytest.mark.asyncio
+async def test_skill_rename_failure_preserves_files_and_registry(tmp_path, monkeypatch):
+    registry = ExtensionRegistry(tmp_path)
+    source = skill_package(tmp_path / "source")
+    installed = await registry.manage_skill("install", source=source)
+    target = Path(installed["path"])
+    before_registry, before_files = registry.path.read_bytes(), package_bytes(target)
+    rename = Path.rename
+
+    def reject_rename(path, destination):
+        if path == target:
+            raise PermissionError("fixture installed Skill rename unavailable")
+        return rename(path, destination)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Path, "rename", reject_rename)
+        with pytest.raises(PermissionError, match="Skill rename unavailable"):
+            await registry.manage_skill("uninstall", name="local-guide")
+    assert registry.path.read_bytes() == before_registry and package_bytes(target) == before_files
+    await registry.manage_skill("uninstall", name="local-guide")
+    assert not target.exists() and registry._read()["skills"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["user", "project"])
+async def test_missing_skill_installation_cleans_old_duplicate_records_before_reinstall(tmp_path, scope):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    registry = ExtensionRegistry(workspace)
+    source = skill_package(tmp_path / "source")
+    installed = await registry.manage_skill("install", source=source, scope=scope)
+    other_scope = "project" if scope == "user" else "user"
+    other = await registry.manage_skill("install", source=source, scope=other_scope)
+    data = registry._read()
+    data["skills"].append(dict(data["skills"][0]))
+    registry.path.write_text(json.dumps(data))
+    shutil.rmtree(installed["path"])
+    before = registry.path.read_bytes()
+    with pytest.raises(ValueError, match="already registered"):
+        await registry.manage_skill("install", source=source, scope=scope)
+    assert registry.path.read_bytes() == before
+    result = await registry.manage_skill("uninstall", name="local-guide", scope=scope)
+    assert result["committed"] and result["cleanup_errors"] == []
+    assert [row["scope"] for row in registry._read()["skills"]] == [other_scope]
+    assert Path(other["path"]).is_dir()
+    await registry.manage_skill("install", source=source, scope=scope)
+    assert len(registry._read()["skills"]) == 2
+    await registry.manage_skill("uninstall", name="local-guide", scope=scope)
+    assert [row["scope"] for row in registry._read()["skills"]] == [other_scope]
 
 
 @pytest.mark.asyncio
@@ -458,6 +604,69 @@ async def test_registry_save_failure_preserves_running_plugin_tasks_history_and_
         finally:
             await session.aclose()
             await runtime.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["update", "uninstall"])
+async def test_committed_plugin_cleanup_failure_returns_restart_and_uses_new_registry(tmp_path, monkeypatch, action):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    registry = ExtensionRegistry(workspace)
+    source = plugin_package(tmp_path / "source")
+    installed = await registry.manage_plugin("install", source=source)
+    old_path = Path(installed["plugin"]["path"])
+    remove = shutil.rmtree
+    with closing(SessionLog.create(tmp_path / "logs", session_id="plugin-cleanup-failure", cwd=workspace)) as log:
+        session, runtime = await open_session(registry, log, llm=FixtureLLM(tool=True))
+        try:
+            await run_turn(session)
+            history = log.path.read_bytes()
+            assert any(message.content == "1.0.0:actual-call|hook-1.0.0" for message in log.replay().messages)
+            if action == "update":
+                plugin_package(source, version="2.0.0")
+            source_before = package_bytes(source)
+
+            def reject_old_directory(path, *args, **kwargs):
+                if Path(path) == old_path:
+                    raise OSError("fixture installed package removal unavailable")
+                return remove(path, *args, **kwargs)
+
+            with monkeypatch.context() as blocked:
+                blocked.setattr("box_agent.terminal_extensions.shutil.rmtree", reject_old_directory)
+                receipt = await registry.manage_plugin(action, name="example.echo", session=session)
+            assert receipt["committed"] and receipt["restart_required"] and receipt["session_closed"]
+            assert receipt["effective"] == "reopen_session"
+            assert receipt["cleanup_errors"] == [{
+                "path": str(old_path), "error": "fixture installed package removal unavailable",
+            }]
+            assert session._closed and runtime._closed and old_path.is_dir()
+            assert (workspace / "disposals.txt").read_text().splitlines() == ["1.0.0"]
+            versions = [row["version"] for row in registry.list_plugins()]
+            assert versions == (["2.0.0"] if action == "update" else [])
+            assert package_bytes(source) == source_before
+            assert history in log.path.read_bytes()
+
+            llm = FixtureLLM(tool=action == "update")
+            session, runtime = await open_session(registry, log, llm=llm, resumed=True)
+            assert log.header["id"] == "plugin-cleanup-failure"
+            assert ("extension_echo" in session.agent.tools) is (action == "update")
+            await run_turn(session, "Continue after the committed plugin change.")
+            if action == "update":
+                assert any(message.content == "2.0.0:actual-call|hook-2.0.0" for message in log.replay().messages)
+                assert len(llm.requests) == 2
+            else:
+                assert len(llm.requests) == 1
+            await run_turn(session, "A second task after the committed plugin change.")
+            assert len(llm.requests) == (3 if action == "update" else 2)
+            assert (workspace / "disposals.txt").read_text().splitlines() == ["1.0.0"]
+            assert any(message.content == "1.0.0:actual-call|hook-1.0.0" for message in log.replay().messages)
+            assert package_bytes(source) == source_before
+        finally:
+            await session.aclose()
+            await runtime.aclose()
+        assert (workspace / "disposals.txt").read_text().splitlines() == (
+            ["1.0.0", "2.0.0"] if action == "update" else ["1.0.0"]
+        )
 
 
 @pytest.mark.asyncio

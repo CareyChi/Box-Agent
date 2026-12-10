@@ -2507,7 +2507,7 @@ async def run_agent(
         )
         try:
             if terminal_settings is not None:
-                from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile
+                from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile, validate_permission_mode
                 from box_agent.context_control import configure_context
                 from box_agent.terminal_models import effort_options, set_effort, prepare_model_selection
                 from box_agent.cli_renderer import TerminalRenderer
@@ -2525,13 +2525,7 @@ async def run_agent(
                         "request_id": agent_session.pending_plan_approval.get("request_id"),
                         "plan_id": agent_session.pending_plan_approval.get("plan_id"),
                     }
-                await set_permission_mode(agent_session, terminal_settings.permission_mode)
-                agent_session.force_plan_start = agent_session.force_plan_start or force_plan_start
-                await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
-                set_execution_profile(agent_session, terminal_settings.execution_profile)
-                configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
-                                  compact_threshold=terminal_settings.compact_threshold,
-                                  token_budget=terminal_settings.token_budget)
+                validate_permission_mode(agent_session, terminal_settings.permission_mode)
                 model_reset = bool(metadata.get("model_reset_pending"))
                 explicit_effort = cli_options.get("effort") is not None
                 model_selector = cli_options.get("model") is not None
@@ -2566,6 +2560,13 @@ async def run_agent(
                     print("Verifying the selected model...", end=" ", flush=True)
                     await _probe_llm_api(agent_session.agent.llm)
                     print("OK")
+                await set_permission_mode(agent_session, terminal_settings.permission_mode)
+                agent_session.force_plan_start = agent_session.force_plan_start or force_plan_start
+                await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
+                set_execution_profile(agent_session, terminal_settings.execution_profile)
+                configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
+                                  compact_threshold=terminal_settings.compact_threshold,
+                                  token_budget=terminal_settings.token_budget)
                 resolved_metadata = terminal_settings.to_dict()
                 if model_reset:
                     resolved_metadata["model_reset_pending"] = False

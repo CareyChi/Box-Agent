@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+from pathlib import Path
 import sys
 import time
 
 import pytest
 
 from tests.test_cli_experience_process import terminal_process
-from tests.test_terminal_extensions import plugin_package
+from tests.test_terminal_extensions import package_bytes, plugin_package
 
 
 def finished_history(path, turns):
@@ -100,6 +101,91 @@ raise SystemExit(main())
         assert disposer.read_text().splitlines() == ["1.0.0"]
         assert before_history in history.read_bytes()
         assert "pty-after-failure" in history.read_text()
+    finally:
+        if child.isalive():
+            child.close(force=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY; native extension cleanup tests also run on Windows")
+@pytest.mark.parametrize("action", ["update", "uninstall"])
+def test_plugin_committed_cleanup_failure_reopens_terminal_and_runs_tasks(terminal_process, tmp_path, action):
+    import pexpect
+
+    case = terminal_process
+    source = plugin_package(tmp_path / "plugin")
+    installed = case["run"]("plugins", "install", str(source), input="")
+    assert installed.returncode == 0, installed.stderr
+    registry = case["home"] / "config/terminal-extensions.json"
+    old_path = Path(json.loads(registry.read_text())["plugins"][0]["path"])
+    if action == "update":
+        plugin_package(source, version="2.0.0")
+    source_before = package_bytes(source)
+    marker = tmp_path / "reject-old-package-removal"
+    entry = tmp_path / "cleanup-entry.py"
+    entry.write_text('''import os
+from pathlib import Path
+from box_agent import terminal_extensions
+original_remove = terminal_extensions.shutil.rmtree
+def controlled_cleanup_failure(path, *args, **kwargs):
+    if Path(os.environ["BOX_TEST_REMOVE_FAILURE"]).exists() and Path(path) == Path(os.environ["BOX_TEST_OLD_PACKAGE"]):
+        raise OSError("fixture installed package removal unavailable")
+    return original_remove(path, *args, **kwargs)
+terminal_extensions.shutil.rmtree = controlled_cleanup_failure
+from box_agent.cli import main
+raise SystemExit(main())
+''', encoding="utf-8")
+    environment = {**case["env"], "BOX_TEST_REMOVE_FAILURE": str(marker), "BOX_TEST_OLD_PACKAGE": str(old_path)}
+    child = pexpect.spawn(sys.executable, [str(entry), *case["base"][3:], "--agent", "original"],
+                          cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect(r"Ctrl\+J newline")
+        child.expect_exact("❯")
+        child.send("Task before the committed plugin cleanup failure\r")
+        child.expect("Hello from fixture")
+        child.expect_exact("❯")
+        history = case["home"] / "sessions" / hashlib.sha256(session_id.encode()).hexdigest() / "session.jsonl"
+        history_before = finished_history(history, 1)
+        before_requests = len(case["requests"])
+        marker.touch()
+        child.send(f"/plugins {action} example.echo\r")
+        child.expect('"committed": true')
+        child.expect('"cleanup_errors":')
+        child.expect("fixture installed package removal unavailable")
+        child.expect("╰─ " + session_id)
+        child.expect(r"Ctrl\+J newline")
+        child.expect_exact("❯")
+        saved_plugins = json.loads(registry.read_text())["plugins"]
+        assert [row["version"] for row in saved_plugins] == (["2.0.0"] if action == "update" else [])
+        assert old_path.is_dir() and (old_path / "marker.txt").read_text() == "1.0.0"
+        assert package_bytes(source) == source_before
+        disposer = case["workspace"] / "disposals.txt"
+        assert disposer.read_text().splitlines() == ["1.0.0"]
+        assert history.read_bytes().startswith(history_before)
+        if action == "update":
+            assert Path(saved_plugins[0]["path"]).is_dir() and Path(saved_plugins[0]["path"]) != old_path
+            case["behavior"]["tool"] = {"name": "extension_echo", "arguments": {"text": "pty-after-cleanup"}}
+        for number, task in enumerate(("Continue after the committed plugin change", "A second task after cleanup failure"), 2):
+            child.send(task + "\r")
+            child.expect("Hello from fixture")
+            child.expect_exact("❯")
+            finished_history(history, number)
+        assert len(case["requests"]) - before_requests == (3 if action == "update" else 2)
+        if action == "update":
+            assert any(message.get("content") == "2.0.0:pty-after-cleanup|hook-2.0.0"
+                       for request in case["requests"][before_requests:] for message in request["messages"])
+        else:
+            assert all("extension_echo" not in {tool["function"]["name"] for tool in request.get("tools", [])}
+                       for request in case["requests"][before_requests:])
+        assert disposer.read_text().splitlines() == ["1.0.0"]
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+        assert disposer.read_text().splitlines() == (["1.0.0", "2.0.0"] if action == "update" else ["1.0.0"])
+        assert history.read_bytes().startswith(history_before)
+        assert package_bytes(source) == source_before
     finally:
         if child.isalive():
             child.close(force=True)

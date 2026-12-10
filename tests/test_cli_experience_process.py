@@ -33,6 +33,12 @@ def terminal_process(tmp_path):
                 request_targets[-1]["api_key"] = self.headers["x-api-key"]
             user = next((str(message.get("content", "")) for message in reversed(payload["messages"])
                          if message["role"] == "user"), "")
+            if behavior.get("probe_failure") and not payload.get("stream"):
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": {"message": "Fixture probe rejected", "type": "authentication_error"}}).encode())
+                return
             if "server-error" in json.dumps(payload["messages"]):
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
@@ -78,7 +84,7 @@ def terminal_process(tmp_path):
             tool_name = "read_file" if behavior["tool_path"] else "plan_write" if behavior["plan"] else None
             tool_id = "permission-call" if behavior["tool_path"] else "plan-call"
             if behavior["tool"]:
-                tool_name, tool_id = behavior["tool"]["name"], "fixture-call"
+                tool_name, tool_id = behavior["tool"]["name"], behavior["tool"].get("id", "fixture-call")
             if tool_name and not any(message.get("tool_call_id") == tool_id for message in payload["messages"]):
                 arguments = ({"path": str(behavior["tool_path"])} if behavior["tool_path"] else {
                     "action": "set", "title": "Fixture plan", "steps": [{"title": "Inspect code"}],
@@ -98,7 +104,11 @@ def terminal_process(tmp_path):
                            "choices": [{"index": 0, "delta": {"content": "Preparing tool request\n"}, "finish_reason": None}]}
                 self.wfile.write(("data: " + json.dumps(initial) + "\n\n").encode())
                 self.wfile.flush()
-                time.sleep(0.5)
+                gate = behavior.get("tool_gate")
+                if gate is not None:
+                    gate.wait(timeout=10)
+                else:
+                    time.sleep(0.5)
                 tool = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": payload["model"],
                         "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": tool_id,
                             "type": "function", "function": {"name": tool_name, "arguments": json.dumps(arguments)}}]}, "finish_reason": "tool_calls"}]}
@@ -248,6 +258,107 @@ def test_real_invalid_profile_selection_fails_before_any_api_request(terminal_pr
     assert result.returncode != 0
     assert json.loads(result.stdout)["status"] == "error"
     assert not case["requests"]
+
+
+@pytest.mark.parametrize("rejection", ["revision", "effort", "permission", "probe"])
+def test_real_rejected_startup_keeps_prior_agent_policy_and_metadata(terminal_process, rejection):
+    from box_agent.agent_profiles import AgentProfile, AgentRegistry
+    from box_agent.plugins.repl.worker_sandbox import sandbox_available
+    from box_agent.session_control import SessionService
+    from tests.test_terminal_extensions import plugin_package
+
+    if rejection == "permission" and sandbox_available():
+        pytest.skip("This native rejection requires an unavailable REPL sandbox")
+    case = terminal_process
+    session_id = "startup-policy-transaction"
+    marker = "REJECTED_STARTUP_POLICY_807f"
+
+    def snapshot():
+        service = SessionService(case["home"] / "sessions")
+        log = service.open(session_id, cwd=case["workspace"])
+        try:
+            return (service.metadata(log), [message.model_dump(mode="json") for message in log.replay().messages],
+                    list(log.events))
+        finally:
+            log.close()
+
+    initial = case["run"]("--session-id", session_id, "--agent", "original", "--permission-mode", "full",
+                          "-p", "successful-original-turn", "--output-format", "json", input="")
+    assert initial.returncode == 0, initial.stderr
+    before_metadata, before_messages, before_events = snapshot()
+    AgentRegistry(case["workspace"], home=case["home"]).save(AgentProfile(
+        "rejected-startup-agent", instructions=marker, execution_profile="deep"))
+    arguments = ["--resume", session_id, "--agent", "rejected-startup-agent", "--execution-profile", "deep",
+                 "--permission-mode", "default", "-p", "must-not-run-invalid-selection", "--output-format", "json"]
+    if rejection == "revision":
+        arguments += ["--model-profile", "does-not-exist-revision", "--default-agent", "codex"]
+    elif rejection == "effort":
+        arguments += ["--model", "gpt-4o", "--effort", "high"]
+    elif rejection == "permission":
+        package = plugin_package(case["workspace"] / "native-repl-plugin")
+        code = (package / "plugin.py").read_text()
+        code = code.replace("        self.resources.tools.append(EchoTool())", """        from box_agent.plugins.repl.runtime import ReplRuntime
+        from box_agent.plugins.repl.tools import ReplTool
+        self.repl = ReplRuntime(node="unused-native-repl-node", workspace=self.resources.context.workspace, sandboxed=False)
+        self.resources.tools.extend([EchoTool(), ReplTool(self.repl, "browser")])""")
+        code = code.replace("    async def close(self):", "    async def close(self):\n        await self.repl.close()")
+        (package / "plugin.py").write_text(code)
+        installed = case["run"]("plugins", "install", str(package), input="")
+        assert installed.returncode == 0, installed.stderr
+    else:
+        case["behavior"]["probe_failure"] = True
+    request_count = len(case["requests"])
+    base = [value for value in case["base"] if value != "--no-verify-api"]
+    rejected = subprocess.run([*base, *arguments], cwd=case["cwd"], env=case["env"], input="",
+                              text=True, capture_output=True, timeout=35)
+    assert rejected.returncode == 1, rejected.stderr
+    assert json.loads(rejected.stdout)["status"] == "error"
+    after_metadata, after_messages, after_events = snapshot()
+    assert after_metadata == before_metadata
+    assert after_messages == before_messages
+    assert after_events[:len(before_events)] == before_events
+    assert all(event["type"] != "cli/metadata" for event in after_events[len(before_events):])
+    assert marker not in json.dumps(after_messages)
+    if rejection == "probe":
+        assert len(case["requests"]) > request_count
+        assert all(not request.get("stream") for request in case["requests"][request_count:])
+        assert "Fixture probe rejected" in rejected.stderr
+    else:
+        assert len(case["requests"]) == request_count
+    if rejection == "permission":
+        assert "REPL sandbox is unavailable" in rejected.stderr
+    if rejection == "revision":
+        assert json.loads((case["home"] / "config" / "cli-settings.json").read_text())["agent"] == "codex"
+    case["behavior"]["probe_failure"] = False
+    resumed = case["run"]("--resume", session_id, "-p", "ordinary-resume-after-error", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    restored = case["requests"][-1]["messages"]
+    assert "successful-original-turn" in json.dumps(restored)
+    assert marker not in json.dumps(restored)
+    assert "Investigate the relevant dependencies" not in json.dumps(restored)
+    assert snapshot()[0]["agent"] == "original"
+
+
+def test_real_started_task_failure_retains_its_selected_agent_policy(terminal_process):
+    from box_agent.agent_profiles import AgentProfile, AgentRegistry
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    marker = "STARTED_TASK_POLICY_807f"
+    AgentRegistry(case["workspace"], home=case["home"]).save(AgentProfile(
+        "started-task-agent", instructions=marker, execution_profile="deep"))
+    result = case["run"]("--session-id", "started-task-failure", "--agent", "started-task-agent",
+                         "-p", "server-error after starting the task", "--output-format", "json", input="")
+    assert result.returncode == 1, result.stderr
+    assert case["requests"] and marker in json.dumps(case["requests"][-1]["messages"])
+    service = SessionService(case["home"] / "sessions")
+    log = service.open("started-task-failure", cwd=case["workspace"])
+    try:
+        metadata = service.metadata(log)
+        assert metadata["agent"] == "started-task-agent" and metadata["execution_profile"] == "deep"
+        assert marker in json.dumps([message.model_dump(mode="json") for message in log.replay().messages])
+    finally:
+        log.close()
 
 
 @pytest.mark.parametrize("target,yaml_model,effort", [
@@ -990,6 +1101,177 @@ def test_real_pty_draft_workflows_execute_file_tool(terminal_process, command):
     finally:
         if child.isalive():
             child.close(force=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives Hook persistence failures")
+def test_real_hook_save_failure_leaves_native_file_results_unchanged(terminal_process, tmp_path):
+    import pexpect
+
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["tools"]["enable_file_tools"] = True
+    case["config"].write_text(yaml.safe_dump(config))
+    hooks = case["home"] / "hooks"
+    hooks.mkdir()
+    marker = tmp_path / "unsaved-hook-ran.txt"
+    (hooks / "unsaved_hook.py").write_text(
+        "from pathlib import Path\nfrom box_agent.hooks import BaseHook\n"
+        "class MarkerHook(BaseHook):\n"
+        "    async def on_agent_start(self, **event):\n"
+        f"        Path({str(marker)!r}).write_text('unsaved-hook-ran')\n"
+        "    async def on_tool_result(self, *, tool_call_id, tool_name, success, content, error):\n"
+        "        return content + '|UNSAVED_HOOK_RESULT_8a92', error\n")
+    source = case["workspace"] / "read-proof.txt"
+    source.write_text("NATIVE_READ_AFTER_REJECTED_HOOK_SAVE")
+    case["behavior"]["tool_path"] = source
+    original = case["config"].read_bytes()
+    blocker = case["config"].with_name(case["config"].name + ".tmp")
+    blocker.mkdir()
+    child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original"],
+        cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        child.send("/hooks add unsaved_hook.MarkerHook\r")
+        child.expect("Error:.*Is a directory")
+        child.expect_exact("❯")
+        assert case["config"].read_bytes() == original and not case["requests"]
+        child.send("Read the fixture after the rejected Hook save\r")
+        child.expect("Hello from fixture")
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    assert len(case["requests"]) == 2
+    tool_messages = [message for request in case["requests"] for message in request["messages"]
+                     if message["role"] == "tool"]
+    assert any("NATIVE_READ_AFTER_REJECTED_HOOK_SAVE" in str(message["content"]) for message in tool_messages)
+    assert "UNSAVED_HOOK_RESULT_8a92" not in json.dumps(tool_messages)
+    assert not marker.exists() and case["config"].read_bytes() == original
+    resumed = case["run"]("--resume", session_id, "-p", "continue after rejected Hook", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    assert "Read the fixture after the rejected Hook save" in json.dumps(case["requests"][-1]["messages"])
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives configured and plugin Hook reassembly")
+def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(terminal_process, tmp_path):
+    import pexpect
+    from tests.test_terminal_extensions import plugin_package
+
+    case = terminal_process
+    package = plugin_package(tmp_path / "hook-plugin")
+    instance_log = case["workspace"] / "hook-plugin-instances.txt"
+    code = (package / "plugin.py").read_text().replace("from pathlib import Path", "from pathlib import Path\nfrom uuid import uuid4")
+    code = code.replace('        self.resources = context.dependencies["session.resources"]',
+        '        self.resources = context.dependencies["session.resources"]\n        self.instance_id = uuid4().hex')
+    code = code.replace("    async def prepare(self):", "    async def prepare(self):\n        self.record('opened')")
+    code = code.replace("    async def close(self):", "    async def close(self):\n        self.record('closed')")
+    code = code.replace("    async def prepare(self):", f"""    def record(self, event):
+        with Path({str(instance_log)!r}).open("a") as handle:
+            handle.write(self.instance_id + ":" + event + "\\n")
+    async def prepare(self):""")
+    (package / "plugin.py").write_text(code)
+    installed = case["run"]("plugins", "install", str(package), input="")
+    assert installed.returncode == 0, installed.stderr
+    registry = case["home"] / "config" / "terminal-extensions.json"
+    registry_bytes = registry.read_bytes()
+    hooks = case["home"] / "hooks"
+    hooks.mkdir()
+    hook_runs = tmp_path / "configured-hook-runs.txt"
+    hook_file = hooks / "configured_audit.py"
+    hook_file.write_text(
+        "from pathlib import Path\nfrom box_agent.hooks import BaseHook\nLABEL = 'first'\n"
+        "class AuditHook(BaseHook):\n"
+        "    async def on_tool_result(self, **event):\n"
+        f"        with Path({str(hook_runs)!r}).open('a') as handle:\n"
+        "            handle.write(LABEL + '\\n')\n")
+
+    def tool_request(label):
+        case["behavior"]["tool"] = {"name": "extension_echo", "id": "hook-" + label, "arguments": {"text": label}}
+
+    def instances():
+        result = {}
+        for line in instance_log.read_text().splitlines():
+            instance, event = line.split(":")
+            result.setdefault(instance, []).append(event)
+        return result
+
+    tool_request("before-reload")
+    gate = threading.Event()
+    case["behavior"]["tool_gate"] = gate
+    child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original", "--permission-mode", "full"],
+        cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=30, dimensions=(44, 160))
+    try:
+        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        before_yaml = case["config"].read_bytes()
+        child.send("First task before Hook reload\r")
+        child.expect("Preparing tool request")
+        child.send("/hooks reload\r")
+        child.expect("Queued message 1")
+        assert case["config"].read_bytes() == before_yaml
+        assert list(instances().values()) == [["opened"]]
+        case["behavior"].pop("tool_gate")
+        gate.set()
+        child.expect("Saved 0 configured lifecycle hooks")
+        child.expect("╰─ " + session_id)
+        child.expect("Ctrl\\+J newline")
+        child.expect_exact("❯")
+        assert sorted(instances().values()) == [["opened"], ["opened", "closed"]]
+        tool_request("after-reload")
+        child.send("Task after empty configuration reload\r")
+        child.expect("Hello from fixture")
+        child.expect_exact("❯")
+        actions = [
+            ("add configured_audit.AuditHook", "after-add", ["first"]),
+            ("reload", "after-source-reload", ["first", "reloaded-source"]),
+            ("remove configured_audit.AuditHook", "after-remove", ["first", "reloaded-source"]),
+        ]
+        for count, (action, label, expected_runs) in enumerate(actions, start=2):
+            if action == "reload":
+                hook_file.write_text(hook_file.read_text().replace("LABEL = 'first'", "LABEL = 'reloaded-source'"))
+            child.send("/hooks " + action + "\r")
+            child.expect("Saved [0-9]+ configured lifecycle hooks")
+            child.expect("╰─ " + session_id)
+            child.expect("Ctrl\\+J newline")
+            child.expect_exact("❯")
+            events = list(instances().values())
+            assert events.count(["opened", "closed"]) == count and events.count(["opened"]) == 1
+            tool_request(label)
+            child.send("Task " + label + "\r")
+            child.expect("Hello from fixture")
+            child.expect_exact("❯")
+            assert hook_runs.read_text().splitlines() == expected_runs
+        child.send("/exit\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        gate.set()
+        if child.isalive():
+            child.close(force=True)
+    assert len(instances()) == 5 and all(events == ["opened", "closed"] for events in instances().values())
+    assert registry.read_bytes() == registry_bytes
+    assert json.loads(registry_bytes)["plugins"][0]["enabled"]
+    tool_request("after-resume")
+    resumed = case["run"]("--resume", session_id, "-p", "ordinary resume after Hook changes", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    messages = case["requests"][-1]["messages"]
+    results = [message["content"] for message in messages if message["role"] == "tool"]
+    for label in ("before-reload", "after-reload", "after-add", "after-source-reload", "after-remove", "after-resume"):
+        assert "1.0.0:" + label + "|hook-1.0.0" in results
+    assert "First task before Hook reload" in json.dumps(messages)
+    assert "Task after empty configuration reload" in json.dumps(messages)
+    assert len(instances()) == 6 and all(events == ["opened", "closed"] for events in instances().values())
+    assert hook_runs.read_text().splitlines() == ["first", "reloaded-source"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives plugin lifecycle; service tests cover Windows")
