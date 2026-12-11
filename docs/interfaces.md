@@ -38,8 +38,18 @@
 
 ## 3. 无头输出
 
-- 触发：`box-agent -p TEXT`、`-p`（从 stdin 读取）或 `--task TEXT`；管道内容与 `-p` 文本同时存在时按顺序合并。
-- `--output-format text`：stdout 只有最终回答，启动信息与诊断在 stderr。
+- 触发：`box-agent -p TEXT`、`-p`（从 stdin 读取）或 `--task TEXT`。
+- stdin 处理：stdin 非终端时，管道内容在前、TEXT 在后，以空行连接。给出 TEXT 时，3 秒内 stdin 没有任何数据则忽略 stdin 继续运行，收到数据后读到 EOF；省略 TEXT 时读到 EOF 为止。
+- 无头参数：
+  - `--max-turns N`：助理回合数上限，到达后与步数预算耗尽同样结束，退出码 1。
+  - `--allowedTools RULES`、`--disallowedTools RULES`：规则以逗号或空格分隔，可重复；规则为 `Tool` 或 `Tool(specifier)`，如 `Bash(git status:*)`（命令前缀）、`mcp__服务器__工具`。allow 命中的调用免确认执行，不绕过沙箱与 `plan` 的只读限制；deny 命中的调用被拒绝，deny 优先于 allow；整工具名的 deny 同时把该工具从提供给模型的列表中移除。
+  - `--input-format text|stream-json`：`stream-json` 仅与 `-p` 和 `--output-format stream-json` 同用，stdin 每行一个 `{"type":"user","message":{"role":"user","content":<字符串或内容块数组>}}`，每行启动一轮，EOF 结束，每轮输出各有一个 `result`；非法行输出 `error`，退出码 1。
+  - `--append-system-prompt TEXT`：追加到主 Agent 工作指令末尾，不改三份内置提示词模板与固定能力提示。
+  - `--mcp-config PATH_OR_JSON`：可重复，JSON 文件或 JSON 字符串（`mcpServers` 结构），与已配置的 MCP 合并，同名以参数为准。
+  - `--add-dir PATH`：可重复，追加文件工具与命令沙箱可访问的目录；目录不存在时退出码 1。
+  - `--fork-session`：与 `--resume`、`--continue` 同用，新建会话 ID 并复制历史，原会话不变；单独使用报错。
+- `--output-format text`：stdout 只有最终回答。
+- 无头运行的 stderr 默认只输出错误与警告；启动与工具加载提示、模式提示、MCP 连接日志与会话统计框仅在 `--verbose` 时输出（L11）。
 - `--output-format json`：stdout 为一个 `result` 对象。`--json` 在运行任务时等价于 JSON 输出。
 - `--output-format stream-json`：stdout 为逐行独立的 JSON（NDJSON），依次为 `{"type":"system","subtype":"init",…}`、`{"type":"event",…}`（原生 `EventEnvelope` 展开）与最终的 `{"type":"result",…}`；出错时有 `{"type":"error",…}`。初始化失败也输出可解析的 init、error 与 result。
 - 已创建运行的结果保留原生字段 `run_id`、`status`、`stop_reason`、`termination_kind`、`final_content`、`usage`、`artifacts`、`execution_result`，并补充 `session_id`、`task_status`、`completed`、`exit_code`；有待批准计划时含 `pending_plan_approval`。未能创建运行的结果只有错误、退出码与可确定的会话信息。
