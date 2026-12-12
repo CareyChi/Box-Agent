@@ -159,6 +159,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| E02 | 记忆提升批准一致性 | 修复补充批次审查 SUP-X02-E01：提升计划携带核心快照与候选修订，提交边界原子复核；过期计划明确拒绝，不覆盖等待期间的新核心或消费已变更候选。CLI、ACP反向协商与延迟应用共享同一行为，旧计划缺少候选修订时要求重新生成 | 真实批准等待期间的核心追加、同ID候选修改/删除均无写入；无关新增与访问元数据保留；正常批准、拒绝/跳过、取消、旧DTO及ACP载荷兼容失败路径；两个管理实例/线程和真实第二进程的提交边界、busy通知、原有记忆回归 | 本地修复验证完成；补充批次推送/CI待完成 |
 | E01 | 分层项目指令与编辑服务 | 按 interfaces.md §14、data-model.md §3.3 管理用户/祖先/项目/按访问子目录的 AGENTS/CLAUDE 和有限 @ 导入，提供共享宿主 list/read/write 与 /memory 接线；仅动态项目块变更，原生记忆和固定模板不变 | 来源顺序、导入环/深度/大小/越界/符号链接、按摘要刷新不重复、首次写前发现规则及重试、CAS冲突、初始错误保留修复入口、输入接受事实与父子视图；CLI/ACP/SDK接线、指令pin、提示词快照重生成与差异摘要 | ✔ 完成（开发）；审查见 dev-plan1 |
 
 ## 9. 调研与整理（X）
@@ -167,7 +168,7 @@
 | --- | --- | --- | --- | --- |
 | X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | ✔ 完成 |
 | X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | ✔ 完成 |
-| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux已采集；Windows全量两轮均达时限取消，正在增加定位证据以采集完整结果 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux已采集；Windows前两轮达时限、第三轮诊断时钟失败已修，第四轮运行中；审查发现的历史ref/worker输出两项修复已本地验证，待推送 |
 
 ## 10. 构建与 CI
 
@@ -196,6 +197,8 @@
 X03 按需基线的验收：工作流显示实际检出 SHA；日志保留通过、失败、跳过与耗时；脚本失败使作业失败，不使用 `continue-on-error` 或缩减用例。主集失败导致原脚本尚未进入 ACP 离线段时，在 `always()` 条件的独立步骤补跑同一 ACP 命令并分别记录；若脚本已运行 ACP 则不重复。基线模式与普通模式并发组隔离，之后普通推送不能取消基线。Windows Actions 的结果只补齐 X03，不替代 D08 的本机 Office 冒烟（D27）。
 
 Windows terminal矩阵作业与X03基线复用已有windows_baseline_diagnostics插件和120秒dump-only；该观测不改变任何用例、worker数量、退出码和原30分钟时限。普通Linux/macOS不启用。3c旧Windows作业超过配置时限且尚无结束日志时，保留其待收状态，接续推送已验证的修复并从新运行取得节点/线程证据，不把原运行记为通过（D27）。
+
+补充批次审查修复：历史 `baseline_ref` 继续受支持。按需基线从触发 workflow 的固定提交提供独立诊断模块，将其放在被测树之外加载，并分别记录被测 SHA 与诊断 SHA；不向历史树补文件，不改变其原脚本、依赖、测试选择或退出码。Windows worker 在 capture 前保存真实 stderr 流的有效描述符，不能假定 fd 2 仍指向日志。验收覆盖插件引入前的真实 SHA、ACP fallback、Windows execnet 的 NUL 拓扑、阻塞 call/teardown 及原失败退出码（D41）。
 
 ### 10.3 任务
 

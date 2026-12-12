@@ -269,7 +269,10 @@ from box_agent.execution_profile import (
     ExecutionProfile,
     normalize_execution_profile,
 )
-from box_agent.memory import MemoryManager, memory_identity, memory_user_turn, uses_local_memory
+from box_agent.memory import (
+    MemoryManager, MemoryPromotionConflictError, MemoryTransactionBusyError,
+    memory_identity, memory_user_turn, uses_local_memory,
+)
 from box_agent.retry import RetryConfig as RetryConfigBase
 from box_agent.retry import StreamInterrupted
 from box_agent.schema import LLMProvider, Message
@@ -6075,6 +6078,7 @@ class BoxACPAgent:
                         "newCore": plan.new_core,
                         "consumedEntryIds": list(plan.consumed_entry_ids),
                         "rationale": plan.rationale,
+                        "candidateRevisions": dict(plan.candidate_revisions),
                     }
                 else:
                     log.info(
@@ -6107,7 +6111,7 @@ class BoxACPAgent:
 
         **Plan-mode (delayed decision)** —
         ``{sessionId, plan: {currentCore, newCore, consumedEntryIds,
-        rationale}, decision: "apply"|"reject"|"skip"}``.
+        rationale, candidateRevisions}, decision: "apply"|"reject"|"skip"}``.
         Returns ``{applied|rejected|skipped: int, consumed?: int, core}``.
         ``sessionId`` may be an empty string for orphan applies (after
         the originating session has closed) — the server-level memory
@@ -6142,11 +6146,21 @@ class BoxACPAgent:
             if decision == "apply" and not new_core.strip():
                 return {"error": "invalid_plan"}
 
+            raw_revisions = raw_plan.get("candidateRevisions", {})
+            if not isinstance(raw_revisions, dict) or any(
+                not isinstance(entry_id, str)
+                or not isinstance(revision, str)
+                or re.fullmatch(r"[0-9a-f]{64}", revision) is None
+                for entry_id, revision in raw_revisions.items()
+            ):
+                return {"error": "invalid_plan"}
+
             plan = MemoryPromotionPlan(
                 current_core=current_core,
                 new_core=new_core,
                 consumed_entry_ids=consumed,
                 rationale=rationale,
+                candidate_revisions=tuple(raw_revisions.items()),
             )
 
             if decision == "apply":
@@ -6155,7 +6169,10 @@ class BoxACPAgent:
                         counts = memory.apply_promotion_plan(plan)
                         return counts, memory.read_core()
 
-                counts, core = await asyncio.to_thread(_apply_plan)
+                try:
+                    counts, core = await run_session_io(_apply_plan)
+                except (MemoryPromotionConflictError, MemoryTransactionBusyError) as exc:
+                    return {"error": exc.code}
                 log.info(
                     "memory/plan_apply",
                     session_id=session_id,
@@ -6172,7 +6189,10 @@ class BoxACPAgent:
                         counts = memory.reject_promotion_plan(plan)
                         return counts, memory.read_core()
 
-                counts, core = await asyncio.to_thread(_reject_plan)
+                try:
+                    counts, core = await run_session_io(_reject_plan)
+                except (MemoryPromotionConflictError, MemoryTransactionBusyError) as exc:
+                    return {"error": exc.code}
                 log.info(
                     "memory/plan_reject",
                     session_id=session_id,
@@ -7340,6 +7360,7 @@ class BoxACPAgent:
                                     conn=self._conn,
                                     session_id=session_id,
                                     memory_manager=state.memory_manager or self._memory,
+                                    send_update=lambda update: self._send(session_id, update, best_effort=True),
                                 )
                                 try:
                                     await negotiator_mem.negotiate(event)
@@ -7732,10 +7753,12 @@ class _MemoryProposalNegotiator:
         conn: AgentSideConnection,
         session_id: str,
         memory_manager: Any,
+        send_update: Callable[[Any], Awaitable[Any]],
     ) -> None:
         self._conn = conn
         self._session_id = session_id
         self._mgr = memory_manager
+        self._send_update = send_update
 
     async def negotiate(self, event: Any) -> None:
         candidates = getattr(event, "candidates", ()) or ()
@@ -7761,6 +7784,7 @@ class _MemoryProposalNegotiator:
                 "newCore": plan.new_core,
                 "consumedEntryIds": list(plan.consumed_entry_ids),
                 "rationale": plan.rationale,
+                "candidateRevisions": dict(plan.candidate_revisions),
             }
 
         log.info(
@@ -7811,19 +7835,25 @@ class _MemoryProposalNegotiator:
                 return
             try:
                 if decision == "apply":
-                    counts = await asyncio.to_thread(
+                    counts = await run_session_io(
                         self._mgr.apply_promotion_plan,
                         plan,
                     )
                     log.info("memory/plan_applied", consumed=counts.get("consumed", 0))
                 elif decision == "reject":
-                    counts = await asyncio.to_thread(
+                    counts = await run_session_io(
                         self._mgr.reject_promotion_plan,
                         plan,
                     )
                     log.info("memory/plan_rejected", rejected=counts.get("rejected", 0))
                 else:
                     log.info("memory/plan_skipped")
+            except (MemoryPromotionConflictError, MemoryTransactionBusyError) as exc:
+                log.warn("memory/plan_apply_error", error=exc.code)
+                update = update_agent_message(text_block(exc.user_message)).model_copy(update={
+                    "field_meta": {"memoryProposal": {"status": exc.status, "code": exc.code}},
+                })
+                await self._send_update(update)
             except Exception as exc:
                 log.warn("memory/plan_apply_error", error=str(exc))
             return

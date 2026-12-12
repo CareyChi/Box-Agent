@@ -4,6 +4,8 @@
 
 | 编号 | 日期 | 决策 | 理由 | 影响 |
 | --- | --- | --- | --- | --- |
+| D40 | 2026-12-13 | 提升计划冻结核心与候选修订，apply在同一事务内完整复核后写入；reject也复核候选，过期或缺少候选修订的旧计划零写入并明确要求重新提议；不自动合并/批准新内容，访问计数和时间不使内容修订失效。同目录正常核心/上下文写入共用可重入事务与既有跨进程锁机制，等待模型/宿主时不持锁。两项P3目录问题同批修正，ACP历史错误码保留真实分支 | 补充审查稳定复现等待批准期间合法保存的数据被旧计划覆盖并删除；锁住提交不能替代对批准对象的版本校验，实例锁也不能协调同目录的其他合法写入口。修正文档应描述现有协议，不为迁就目录改变旧客户端行为 | E02、memory及CLI/ACP消费、interfaces/data-model、SUP-X02-E01与X01/X02文档项 |
+| D41 | 2026-12-13 | Windows历史基线的诊断代码取触发workflow的固定SHA，独立放到被测树之外加载，同时记录两种SHA；worker观测使用capture前真实stderr描述符，保留原失败状态与范围 | 无条件从历史被测树导入新插件会阻止有效baseline_ref；execnet在Windows将fd 2改为NUL，固定复制2丢失worker诊断。完整历史基线能力与当前可观察性都须保留 | X03、ci.yml、windows_baseline_diagnostics、SUP-X03-01/02 |
 | D01 | 2026-12-11 | 文档体系按 pikatok 的结构建立，不设需求文档；pikatok 的 `plugin-spec.md` 对应本项目的 [interfaces.md](interfaces.md)，`pricing.md`、`sources.md`、`price-notes.md` 无对应内容，不建 | 用户要求开发体感与 pikatok 相同且不要需求文档；本项目的对外契约是 ACP、无头输出、SDK 与扩展包格式 | 全部文档 |
 | D02 | 2026-12-11 | `AGENTS.md`、`CLAUDE.md`、`docs/workflow.md`、`quota.md`、`trae.md`、`directives.md`、`.claude/` 与 `reference/` 只在本机，不入库；`docs/review/` 的审查记录入库 | 与 pikatok 一致；含额度、模型与本机工具信息，不放入公开仓库。审查记录按用户原始要求提交推送 | `.gitignore` |
 | D03 | 2026-12-11 | 第五轮审查未修复的 T5-01、T5-02 重编为 [bugs.md](bugs.md) B01、B02，修复任务为 [dev-core.md](dev-core.md) L01、L02 | 旧审查文档已归档，不再作为依据；缺陷按现行格式登记 | L01、L02 |

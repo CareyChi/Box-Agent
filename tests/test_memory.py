@@ -631,8 +631,7 @@ async def test_plan_promotion_uses_current_locked_candidate_snapshot(
     assert "- stale candidate" not in prompt
 
 
-def test_apply_promotion_plan_overwrites_core_and_consumes_entries(mgr: MemoryManager):
-    from box_agent.events import MemoryPromotionPlan
+async def test_apply_promotion_plan_overwrites_core_and_consumes_entries(mgr: MemoryManager):
     from box_agent.memory import _new_entry, write_context_file
 
     a = _new_entry("- A")
@@ -641,12 +640,11 @@ def test_apply_promotion_plan_overwrites_core_and_consumes_entries(mgr: MemoryMa
     write_context_file(mgr.context_file, [a, b, c])
     mgr.write_core("- old core")
 
-    plan = MemoryPromotionPlan(
-        current_core="- old core",
-        new_core="- new core\n- A folded in",
-        consumed_entry_ids=(a.id, b.id),
-        rationale="test",
-    )
+    plan = await mgr.plan_promotion([a, b], _make_planner_llm({
+        "new_core": "- new core\n- A folded in", "consumed_entry_ids": [a.id, b.id],
+        "rationale": "test",
+    }))
+    assert plan is not None
 
     result = mgr.apply_promotion_plan(plan)
     assert result == {"applied": 1, "consumed": 2}
@@ -655,8 +653,7 @@ def test_apply_promotion_plan_overwrites_core_and_consumes_entries(mgr: MemoryMa
     assert [e.id for e in remaining] == [c.id]
 
 
-def test_reject_promotion_plan_marks_candidates_rejected(mgr: MemoryManager):
-    from box_agent.events import MemoryPromotionPlan
+async def test_reject_promotion_plan_marks_candidates_rejected(mgr: MemoryManager):
     from box_agent.memory import _new_entry, write_context_file
 
     a = _new_entry("- A")
@@ -664,12 +661,10 @@ def test_reject_promotion_plan_marks_candidates_rejected(mgr: MemoryManager):
     write_context_file(mgr.context_file, [a, b])
     mgr.write_core("- core stays")
 
-    plan = MemoryPromotionPlan(
-        current_core="- core stays",
-        new_core="- ignored",
-        consumed_entry_ids=(a.id,),
-        rationale="test",
-    )
+    plan = await mgr.plan_promotion([a], _make_planner_llm({
+        "new_core": "- ignored", "consumed_entry_ids": [a.id], "rationale": "test",
+    }))
+    assert plan is not None
 
     result = mgr.reject_promotion_plan(plan)
     assert result == {"rejected": 1}
