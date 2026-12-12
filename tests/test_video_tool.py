@@ -8,6 +8,8 @@ import json
 import os
 import shutil
 import sys
+import subprocess
+from functools import lru_cache
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +25,18 @@ from box_agent.tools.video_tool import ReadVideoTool, VideoReadError, _executabl
 
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+
+
+@lru_cache(maxsize=1)
+def _ffmpeg_accepts_vsync():
+    return subprocess.run([shutil.which("ffmpeg"), "-hide_banner", "-f", "lavfi", "-i",
+                           "nullsrc=s=16x16:d=0.1", "-frames:v", "1", "-vsync", "0",
+                           "-f", "null", "-"], capture_output=True).returncode == 0
+
+
+def _require_ffmpeg_vsync():
+    if not _ffmpeg_accepts_vsync():
+        pytest.skip("local FFmpeg rejects -vsync (target host plugin is FFmpeg 4.4)")
 
 
 class Vision:
@@ -294,7 +308,12 @@ async def test_invalid_ranges_and_frame_budgets_are_rejected(tmp_path, media, ar
 async def test_outside_path_and_symlink_are_rejected_before_decoding(tmp_path, media):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "linked.mp4").symlink_to(media.source)
+    try:
+        (workspace / "linked.mp4").symlink_to(media.source)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege not held (WinError 1314)")
+        raise
     tool = make_tool(workspace)
     for path in (str(media.source), "linked.mp4"):
         result = await tool.invoke({"path": path, "instruction": "Read"})
@@ -428,6 +447,7 @@ async def test_shared_workspace_video_inherits_desktop_asr_and_media_paths(tmp_p
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe unavailable")
 async def test_real_video_frames_and_clipped_pcm_reach_existing_vision_chain(tmp_path, monkeypatch):
+    _require_ffmpeg_vsync()
     source = tmp_path / "real video.mp4"
     await _run_process([shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
                         "testsrc2=size=160x90:rate=5:duration=4", "-f", "lavfi", "-i",
@@ -596,6 +616,7 @@ async def test_mp4_duration_excludes_timestamp_offset_and_preserves_audio_tail(
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe unavailable")
 @pytest.mark.parametrize("extension", ["mp4", "mkv", "ts"])
 async def test_nonzero_container_timestamps_are_normalized_to_video_start(tmp_path, extension):
+    _require_ffmpeg_vsync()
     source = tmp_path / f"offset.{extension}"
     await _run_process([shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
                         "testsrc2=size=160x90:rate=5:duration=3", "-c:v", "mpeg4",
@@ -611,6 +632,7 @@ async def test_nonzero_container_timestamps_are_normalized_to_video_start(tmp_pa
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe unavailable")
 async def test_variable_frame_rate_reports_decoded_timestamps_instead_of_sample_targets(tmp_path):
+    _require_ffmpeg_vsync()
     source = tmp_path / "vfr.mp4"
     await _run_process([shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
                         "testsrc2=size=160x90:rate=10:duration=3", "-vf",
@@ -626,6 +648,7 @@ async def test_variable_frame_rate_reports_decoded_timestamps_instead_of_sample_
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe unavailable")
 async def test_video_uses_host_plugin_binaries_without_system_path(tmp_path, monkeypatch):
+    _require_ffmpeg_vsync()
     ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     source = tmp_path / "managed.mp4"
     await _run_process([ffmpeg, "-v", "error", "-f", "lavfi", "-i",
@@ -649,6 +672,7 @@ async def test_video_uses_host_plugin_binaries_without_system_path(tmp_path, mon
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe unavailable")
 @pytest.mark.parametrize("rate,start,end,last_pts", [(1, 0, 1, 0), (1, 0.2, 0.8, 0), (5, 0, 1, 0.8)])
 async def test_single_frame_and_tail_reads_retain_frame_still_displayed_at_sample(tmp_path, rate, start, end, last_pts):
+    _require_ffmpeg_vsync()
     source = tmp_path / "short.mp4"
     await _run_process([shutil.which("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
                         f"color=c=red:size=160x90:rate={rate}:duration=1", "-c:v", "mpeg4", str(source)])

@@ -277,7 +277,12 @@ def test_scanner_does_not_follow_replacement_symlink(tmp_path):
     target = tmp_path / "source.csv"
     write_table(target, [row(1)])
     link = tmp_path / "link.csv"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+        raise
     import os
     if not hasattr(os, "O_NOFOLLOW"):
         pytest.skip("Platform has no O_NOFOLLOW")

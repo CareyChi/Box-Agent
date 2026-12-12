@@ -320,7 +320,7 @@ CATALOG_FIXTURE = Path(__file__).parent / "fixtures" / "connector_discovery_cata
 ])
 def test_native_catalog_recalls_multilingual_business_intents(query, expected):
     discovery = ConnectorDiscovery(lambda: set())
-    discovery.update(json.loads(CATALOG_FIXTURE.read_text()))
+    discovery.update(json.loads(CATALOG_FIXTURE.read_text(encoding="utf-8")))
     assert expected & {item["id"] for item in discovery.search([query])}
 
 

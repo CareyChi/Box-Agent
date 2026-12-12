@@ -85,7 +85,7 @@ async def test_all_attached_inputs_require_independent_receipts(tmp_path):
         {"name": path.name, "path": str(path)}, {"path": str(other)},
     ])),), lambda: False))
     await tool.invoke({"path": str(path), "fields": FIELDS}, context=ToolInvocationContext(completion_gate=gate))
-    assert str(other) in (await gate.check()).message
+    assert json.dumps(str(other), ensure_ascii=False)[1:-1] in (await gate.check()).message
 
 
 @pytest.mark.asyncio
@@ -269,7 +269,7 @@ async def test_partial_contract_or_sample_copy_cannot_satisfy_original_input(tmp
     sample = tmp_path / "sample.csv"
     write_table(sample, [row(1)])
     assert (await tool.invoke({"path": str(sample), "fields": FIELDS}, context=context)).success
-    assert str(path) in (await gate.check()).message
+    assert json.dumps(str(path), ensure_ascii=False)[1:-1] in (await gate.check()).message
 
 
 @pytest.mark.asyncio
@@ -306,7 +306,9 @@ def test_explicit_paths_support_spaces_links_structured_content_and_ignore_outpu
     tool = ValidateTableTool(str(tmp_path))
     for content in [f'"{path}"', f"[input]({path})", [{"type": "resource", "resource": {"uri": path.as_uri()}}]]:
         assert _input_paths(content, tool) == {path}
+    assert _input_paths([{"uri": path.as_uri().replace("file:///", "file://localhost/")}], tool) == {path}
     assert _input_paths("save new-output.csv; https://example.com/a.csv", tool) == set()
+    assert _input_paths([{"uri": "file://example.com/other.csv"}], tool) == set()
 
 
 @pytest.mark.parametrize("reference", [
@@ -540,7 +542,12 @@ async def test_reopened_session_retains_planned_file_operations_and_final_schema
     destination = tmp_path / "moved.csv"
     if retarget is not None:
         (tmp_path / "archive").mkdir()
-        (tmp_path / "current").symlink_to(tmp_path / "archive", target_is_directory=True)
+        try:
+            (tmp_path / "current").symlink_to(tmp_path / "archive", target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not held (WinError 1314)")
+            raise
         destination = tmp_path / "current" / "moved.csv"
     tool = ValidateTableTool(str(tmp_path))
     arguments = {"path": str(path), "source_mode": mode}
@@ -569,7 +576,12 @@ async def test_reopened_session_retains_planned_file_operations_and_final_schema
             (tmp_path / "other").mkdir()
             (tmp_path / "other" / "moved.csv").write_text("old\nunvalidated\n")
             destination.parent.unlink()
-            destination.parent.symlink_to(tmp_path / "other", target_is_directory=True)
+            try:
+                destination.parent.symlink_to(tmp_path / "other", target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    pytest.skip("Windows symlink privilege not held (WinError 1314)")
+                raise
     else:
         path.write_text("new\nvalue\n")
     log = SessionLog.open(tmp_path / "logs", session_id="operation", cwd=tmp_path)
@@ -616,8 +628,9 @@ async def test_declared_file_deletion_completes_only_when_the_file_is_actually_g
     if remove:
         responses.append(scripted_call(bash.name, {"command": f"rm -- {shlex.quote(str(path))}"}, "delete"))
     responses += [LLMResponse(content="Done", finish_reason="stop")] * 4
+    request = Message(role="user", content=f"Delete [{path.name}]({path.as_uri()})")
     events = [event async for event in run_agent_loop(
-        llm=ScriptedLLM(responses), messages=[Message(role="user", content=f"Delete {path}")],
+        llm=ScriptedLLM(responses), messages=[request],
         tools={tool.name: tool, bash.name: bash}, workspace_dir=str(tmp_path), max_steps=7,
         permission_negotiator=Approver(),
     )]
@@ -710,12 +723,27 @@ async def test_move_completion_rejects_missing_or_changed_file_state(tmp_path, s
             write_table(destination, [row(1), row(2, amount="99.00")])
         elif state == "target_link":
             destination.rename(tmp_path / "real.csv")
-            destination.symlink_to(tmp_path / "real.csv")
+            try:
+                destination.symlink_to(tmp_path / "real.csv")
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    pytest.skip("Windows symlink privilege not held (WinError 1314)")
+                raise
         elif state == "source_link":
-            path.symlink_to(tmp_path / "missing.csv")
+            try:
+                path.symlink_to(tmp_path / "missing.csv")
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    pytest.skip("Windows symlink privilege not held (WinError 1314)")
+                raise
         elif state == "parent_link":
             destination.parent.rename(tmp_path / "relocated")
-            destination.parent.symlink_to(tmp_path / "relocated", target_is_directory=True)
+            try:
+                destination.parent.symlink_to(tmp_path / "relocated", target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    pytest.skip("Windows symlink privilege not held (WinError 1314)")
+                raise
     assert (await gate.check()).code == code
 
 
@@ -756,7 +784,12 @@ async def test_move_requires_an_absent_distinct_destination(tmp_path, destinatio
     if destination_kind == "existing":
         destination.write_text("do not overwrite")
     elif destination_kind == "dangling_link":
-        destination.symlink_to(tmp_path / "missing.csv")
+        try:
+            destination.symlink_to(tmp_path / "missing.csv")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not held (WinError 1314)")
+            raise
     arguments = {"path": str(path), "fields": FIELDS, "source_mode": "move_target"}
     if destination_kind != "missing_argument":
         arguments["destination_path"] = str(path if destination_kind == "same_path" else destination)
@@ -821,7 +854,12 @@ async def test_move_rejects_retargeted_declared_parent_link(tmp_path, monkeypatc
     (tmp_path / "archive").mkdir()
     (tmp_path / "other").mkdir()
     link = tmp_path / "current"
-    link.symlink_to(tmp_path / "archive", target_is_directory=True)
+    try:
+        link.symlink_to(tmp_path / "archive", target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege not held (WinError 1314)")
+        raise
     destination = link / "moved.csv"
     context = ToolInvocationContext(completion_gate=gate)
     result = await tool.invoke({
@@ -840,7 +878,12 @@ async def test_move_rejects_retargeted_declared_parent_link(tmp_path, monkeypatc
 
     def retarget():
         link.unlink()
-        link.symlink_to(tmp_path / "other", target_is_directory=True)
+        try:
+            link.symlink_to(tmp_path / "other", target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not held (WinError 1314)")
+            raise
 
     if retarget_during_hash:
         original_fingerprint = module.fingerprint
@@ -937,7 +980,12 @@ async def test_deletion_does_not_accept_a_dangling_symlink_or_exempt_other_input
     assert (await gate.check()).code == "TABLE_VALIDATION_MISSING"
     assert (await tool.invoke({"path": str(other), "fields": FIELDS}, context=context)).success
     assert await gate.check() is None
-    path.symlink_to(tmp_path / "missing.csv")
+    try:
+        path.symlink_to(tmp_path / "missing.csv")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege not held (WinError 1314)")
+        raise
     assert (await gate.check()).code == "TABLE_DELETE_PENDING"
 
 
@@ -1069,7 +1117,7 @@ async def test_in_place_table_writes_require_both_versions_and_preserve_write_re
     path = tmp_path / f"orders.{suffix}"
     before = f"id{delimiter}price\n1{delimiter}10\n"
     after = before + f"2{delimiter}20\n" if operation == "append" else before.replace("10", "15")
-    path.write_text(before)
+    path.write_bytes(before.encode("utf-8"))
     tool = ValidateTableTool(str(tmp_path))
     writer = {"write": WriteTool, "edit": EditTool, "append": AppendTool}[operation](workspace_dir=str(tmp_path))
     fields = {"id": {"type": "integer"}, "price": {"type": "decimal"}}
@@ -1103,10 +1151,16 @@ async def test_in_place_table_writes_require_both_versions_and_preserve_write_re
         assert done.stop_reason == (StopReason.END_TURN if validation == "both" else StopReason.ERROR)
         result = next(e for e in events if isinstance(e, ToolCallResult) and e.tool_name == writer.name)
         assert result.success and path.read_text() == after
+        if operation == "edit":
+            after_bytes = after.replace("\n", os.linesep).encode("utf-8")
+        elif operation == "append":
+            after_bytes = before.encode("utf-8") + after[len(before):].replace("\n", os.linesep).encode("utf-8")
+        else:
+            after_bytes = after.encode("utf-8")
         assert result.raw_output["file_changes"] == [{
             "path": path.name,
             "before_sha256": hashlib.sha256(before.encode()).hexdigest(),
-            "after_sha256": hashlib.sha256(after.encode()).hexdigest(),
+            "after_sha256": hashlib.sha256(after_bytes).hexdigest(),
         }]
         if validation == "both":
             scans = [e["data"] for e in log.events if e["type"] == "table.validation"]
@@ -1220,5 +1274,5 @@ def test_shared_tool_setup_registers_validator_only_with_file_capability(tmp_pat
     assert len(validators) == int(enabled)
     if enabled:
         from pathlib import Path
-        snapshot = json.loads((Path(__file__).parent / "fixtures/tool_engine/table_validation_schema.json").read_text())
+        snapshot = json.loads((Path(__file__).parent / "fixtures/tool_engine/table_validation_schema.json").read_text(encoding="utf-8"))
         assert validators[0].to_schema() == snapshot["validate_table"]["schema"]

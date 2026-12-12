@@ -84,7 +84,7 @@ def test_full_original_materials_sources_and_absolute_write_scope(case):
     text = rendered(group)
     for path in [root / "task_pack.json", root / "plan/design-brief.md", root / "base.css", root / "plan/slide_01.md", root / "plan/slide_03.md", skill / "subagents/slide.md", contract]:
         assert path.read_text(encoding="utf-8") in text
-        assert {"path": str(path), "start_line": 1, "end_line": len(path.read_text().splitlines())} in group["sources"]
+        assert {"path": str(path), "start_line": 1, "end_line": len(path.read_text(encoding="utf-8").splitlines())} in group["sources"]
     assert "- boundary_handoff: 完整进入退出约束\n  多行约束\n" in text
     assert "页面 2 全文" not in text
     assert text.count("共同设计原文。") == 1
@@ -111,20 +111,20 @@ def test_global_design_stays_in_brief_without_duplicating_it_in_deck(case):
              "visual_state_range: 证据页克制，首尾聚焦\n"
              "image_opportunity_map: 01,03 使用真实产品图\n"
              "special_page_system: 同一字体角色，不复制首尾几何\n")
-    put(brief, brief.read_text().replace("锁定设计。", style))
+    put(brief, brief.read_text(encoding="utf-8").replace("锁定设计。", style))
     deck = root / "plan/deck.md"
-    put(deck, deck.read_text().replace(
+    put(deck, deck.read_text(encoding="utf-8").replace(
         "Global context", "Style Lock: plan/design-brief.md#Style Lock"))
     original = {p: p.read_bytes() for p in (root / "plan").iterdir()}
     groups = success(run(case))["groups"]
     for group in groups:
         text = rendered(group)
         assert text.count(style) == 1
-        assert brief.read_text() in text
-        assert (root / "base.css").read_text() in text
+        assert brief.read_text(encoding="utf-8") in text
+        assert (root / "base.css").read_text(encoding="utf-8") in text
         for number in group["pages"]:
-            assert (root / f"plan/slide_{number:02d}.md").read_text() in text
-    assert "background_system" not in deck.read_text()
+            assert (root / f"plan/slide_{number:02d}.md").read_text(encoding="utf-8") in text
+    assert "background_system" not in deck.read_text(encoding="utf-8")
     assert {p: p.read_bytes() for p in (root / "plan").iterdir()} == original
 
 
@@ -140,14 +140,14 @@ def test_global_design_stays_in_brief_without_duplicating_it_in_deck(case):
 ])
 def test_complete_group_partition_validated_before_selected_group(case, old, new, reason):
     path = case[0] / "plan/deck.md"
-    put(path, path.read_text().replace(old, new))
+    put(path, path.read_text(encoding="utf-8").replace(old, new))
     reject(run(case, "--group", "bookends"), reason, "deck.md")
     assert not (case[0] / "_trace").exists()
 
 
 def test_other_group_plan_mismatch_is_not_hidden_by_selection(case):
     path = case[0] / "plan/slide_02.md"
-    put(path, path.read_text().replace("production_group：body", "production_group：bookends"))
+    put(path, path.read_text(encoding="utf-8").replace("production_group：body", "production_group：bookends"))
     reject(run(case, "--group", "bookends"), "production_group", "slide_02.md")
 
 
@@ -156,7 +156,7 @@ def test_reference_errors_identify_plan_line_and_source(case, route, reason):
     root, skill, _, _ = case
     put(skill / "references/layout.md", "# Layouts\n## A\n### Duplicate\nOne\n## B\n### Duplicate\nTwo\n")
     path = root / "plan/slide_01.md"
-    put(path, path.read_text().replace("layout.md：Shared", f"layout.md：{route}"))
+    put(path, path.read_text(encoding="utf-8").replace("layout.md：Shared", f"layout.md：{route}"))
     reject(run(case), str(path) + ":7", "layout.md", reason)
 
 
@@ -165,7 +165,7 @@ def test_unique_heading_path_ignores_fenced_headings_and_deduplicates_overlap(ca
     put(skill / "references/layout.md", "# Layouts\n## A\n### Shared\nA content\n```md\n## Fake\n### Shared\n```\n## B\n### Shared\nB content\n")
     for page in [1, 2, 3]:
         path = root / f"plan/slide_{page:02d}.md"
-        put(path, path.read_text().replace("layout.md：Shared", "layout.md：A > Shared\n- layout.md: A"))
+        put(path, path.read_text(encoding="utf-8").replace("layout.md：Shared", "layout.md：A > Shared\n- layout.md: A"))
     group = success(run(case))["groups"][0]
     text = rendered(group)
     assert text.count("A content") == 1
@@ -178,7 +178,7 @@ def test_exact_heading_keeps_literal_trailing_hash(case):
     put(skill / "references/layout.md", "# Rules\n## C#\nExact language heading\n## Next ###\nClosing hashes are syntax\n")
     for page in [1, 2, 3]:
         path = root / f"plan/slide_{page:02d}.md"
-        put(path, path.read_text().replace("layout.md：Shared", "layout.md: C#\n- layout.md: Next"))
+        put(path, path.read_text(encoding="utf-8").replace("layout.md：Shared", "layout.md: C#\n- layout.md: Next"))
     text = rendered(success(run(case))["groups"][0])
     assert "## C#\nExact language heading\n" in text
     assert "## Next ###\nClosing hashes are syntax\n" in text
@@ -211,7 +211,12 @@ def test_task_symlinks_are_rejected_without_outside_reads_or_writes(case, target
         path.rename(root / "saved-plan")
     elif path.exists():
         path.unlink()
-    path.symlink_to(outside, target_is_directory=outside.is_dir())
+    try:
+        path.symlink_to(outside, target_is_directory=outside.is_dir())
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     reject(run(case), "symlink", target)
     assert not (outside / "group-input").exists()
 
@@ -221,15 +226,20 @@ def test_existing_part_symlink_cannot_be_overwritten(case, tmp_path):
     put(outside, "keep me")
     path = case[0] / "_trace/group-input/bookends/part-01.md"
     path.parent.mkdir(parents=True)
-    path.symlink_to(outside)
+    try:
+        path.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     reject(run(case), "symlink", "part-01.md")
-    assert outside.read_text() == "keep me"
+    assert outside.read_text(encoding="utf-8") == "keep me"
 
 
 @pytest.mark.parametrize("route", ["../outside.md", "/outside.md", "references/../../outside.md"])
 def test_reference_traversal_rejected(case, route):
     path = case[0] / "plan/slide_01.md"
-    put(path, path.read_text().replace("layout.md：Shared", route + ": Shared"))
+    put(path, path.read_text(encoding="utf-8").replace("layout.md：Shared", route + ": Shared"))
     reject(run(case), "filename", "slide_01.md")
 
 
@@ -238,14 +248,19 @@ def test_symlink_reference_is_rejected(case, tmp_path):
     ref.unlink()
     outside = tmp_path / "outside.md"
     put(outside, "## Shared\nsecret\n")
-    ref.symlink_to(outside)
+    try:
+        ref.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     reject(run(case), "symlink", "layout.md")
 
 
 def test_related_catalog_is_original_and_asset_paths_are_checked(case):
     root = case[0]
     path = root / "plan/slide_01.md"
-    put(path, path.read_text().replace("## Reference route", "- asset_id: hero_a → assets/hero.png + origin + crop_contract\n## Reference route"))
+    put(path, path.read_text(encoding="utf-8").replace("## Reference route", "- asset_id: hero_a → assets/hero.png + origin + crop_contract\n## Reference route"))
     catalog = {"schema_version": 2, "assets": [{"asset_id": "hero_a", "path": "assets/hero.png", "origin": "generated", "generator_model": "provenance", "status": "ready", "crop_contract": {"protected_parts": ["whole subject"]}}]}
     catalog_text = json.dumps(catalog, ensure_ascii=False, indent=2) + "\n"
     put(root / "assets/catalog.json", catalog_text)
@@ -259,7 +274,7 @@ def test_related_catalog_is_original_and_asset_paths_are_checked(case):
 
 def test_missing_asset_catalog_is_actionable(case):
     path = case[0] / "plan/slide_01.md"
-    put(path, path.read_text().replace("## Reference route", "- asset_id: hero\n## Reference route"))
+    put(path, path.read_text(encoding="utf-8").replace("## Reference route", "- asset_id: hero\n## Reference route"))
     reject(run(case), "assets/catalog.json")
 
 
@@ -312,7 +327,7 @@ def test_regeneration_is_deterministic_includes_changes_and_preserves_old_files(
     assert "new CSS\n" in rendered(latest)
     assert len(latest["inputs"]) < len(snapshots)
     assert all(Path(p).exists() for p in snapshots)
-    assert other.read_text() == "retain"
+    assert other.read_text(encoding="utf-8") == "retain"
 
 
 def test_unknown_group_and_invalid_expected_fail(case):
@@ -324,7 +339,7 @@ def test_real_skill_resources_are_read_relative_to_script_from_another_cwd(case)
     root = case[0]
     for page in [1, 2, 3]:
         path = root / f"plan/slide_{page:02d}.md"
-        put(path, path.read_text().replace("layout.md：Shared", "quality-checklist.md: 一、单页检查"))
+        put(path, path.read_text(encoding="utf-8").replace("layout.md：Shared", "quality-checklist.md: 一、单页检查"))
     result = subprocess.run(
         [sys.executable, str(SCRIPT), str(root), "--expected", "3"],
         cwd=root, text=True, capture_output=True, check=False,

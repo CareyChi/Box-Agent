@@ -234,9 +234,9 @@ async def test_continuation_request_retains_real_tail_on_wire_and_masks_it_in_di
 
     assert len(wire_requests) == 2
     assert wire_requests[1]["messages"][-1]["content"] == truncation_continuation_text(first[-40:])
-    trace = [json.loads(line) for line in writer.file_path.read_text().splitlines()]
+    trace = [json.loads(line) for line in writer.file_path.read_text(encoding="utf-8").splitlines()]
     request = [record["data"] for record in trace if record["event"] == "llm.request"][1]
-    debug = [json.loads(line) for line in provider_log.read_text().splitlines()]
+    debug = [json.loads(line) for line in provider_log.read_text(encoding="utf-8").splitlines()]
     sdk_request = [record["payload"] for record in debug if record["event"] == "llm/request"][1]
     for payload in [request, sdk_request]:
         quote = payload["messages"][-1]["content"]

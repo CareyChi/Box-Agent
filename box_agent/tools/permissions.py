@@ -41,15 +41,11 @@ from box_agent.resource_paths import bundled_resource_dir
 from .safety import _SED_SUBST_RE as _SAFETY_SED_SUBST_RE
 from .safety import builtin_skill_write_error
 from .shell_inspection import (
-    _AWK_BOOL_OPTIONS,
-    _AWK_EXECUTABLES,
-    _AWK_FILE_OPTIONS,
-    _AWK_UNSAFE_PROGRAM_RE,
-    _AWK_VALUE_OPTIONS,
-    _OPENSSL_SUBJ_RE,
     UNRESOLVED_DIRECTORY,
     inspect_shell_command,
     mask_data_heredoc_bodies,
+    mask_openssl_subject_args,
+    mask_readonly_awk_programs,
     mask_readonly_sed_programs,
 )
 from .python_shell_inspection import mask_python_non_path_literals
@@ -965,6 +961,7 @@ def extract_relative_shell_paths(
     workspace_dir: str | Path | None,
     *,
     environment: Mapping[str, str] | None = None,
+    posix: bool,
 ) -> dict[str, bool]:
     """Resolve relative operands and record shell path read/write roles.
 
@@ -975,8 +972,10 @@ def extract_relative_shell_paths(
     """
     initial = Path(workspace_dir or Path.cwd()).resolve()
     environment = {**(os.environ if environment is None else environment), "PWD": str(initial)}
-    inspection = inspect_shell_command(_mask_windows_cmd_switches(command), environment=environment)
-    absolute_paths = set(extract_absolute_paths(command, environment=environment))
+    inspection = inspect_shell_command(
+        _mask_windows_cmd_switches(command), environment=environment, posix=posix,
+    )
+    absolute_paths = set(extract_absolute_paths(command, environment=environment, posix=posix))
     paths: dict[str, bool] = {}
     directories: dict[tuple[str, ...], tuple[Path, ...]] = {(): (initial,)}
     # These builtins cannot create a missing directory. Avoid inventing a
@@ -1142,67 +1141,11 @@ def extract_relative_shell_paths(
     return paths
 
 
-def _mask_posix_awk_and_openssl_literals(command: str) -> str:
-    """按 POSIX shell 语法屏蔽可确认的非路径参数。"""
-    for invocation in inspect_shell_command(command, posix=True).invocations:
-        segment = invocation.raw_segment
-        if invocation.indirect or command.count(segment) != 1:
-            continue
-        name = invocation.executable.rsplit("/", 1)[-1]
-        words = invocation.words
-        index = invocation.executable_index + 1
-        candidates: list[tuple[int, str]] = []
-        if name in _AWK_EXECUTABLES:
-            while index < len(words):
-                word = words[index]
-                if word in _AWK_FILE_OPTIONS or word.startswith(("--file=", "-f")):
-                    break
-                if word in _AWK_VALUE_OPTIONS:
-                    index += 2
-                    continue
-                if word.startswith(("--field-separator=", "--assign=")) or (
-                    len(word) > 2 and word[:2] in {"-F", "-v", "-W"}
-                ) or word in _AWK_BOOL_OPTIONS:
-                    index += 1
-                    continue
-                if word == "--":
-                    index += 1
-                elif word.startswith("-"):
-                    break
-                if index < len(words):
-                    candidates.append((index, "awk"))
-                break
-        elif name == "openssl":
-            while index + 1 < len(words):
-                if words[index] == "-subj":
-                    candidates.append((index + 1, "openssl"))
-                    index += 2
-                else:
-                    index += 1
-        for index, kind in candidates:
-            raw = invocation.raw_words[index] if index < len(invocation.raw_words) else None
-            if not raw or segment.count(raw) != 1:
-                continue
-            quoted = len(raw) > 1 and raw[0] == raw[-1] and (
-                (raw[0] == "'" and "'" not in raw[1:-1])
-                or (raw[0] == '"' and "$" not in raw and "`" not in raw)
-            )
-            if kind == "awk":
-                safe = quoted and not _AWK_UNSAFE_PROGRAM_RE.search(words[index])
-            else:
-                literal = quoted or (raw[0] not in {"'", '"'} and "$" not in raw and "`" not in raw)
-                safe = literal and bool(_OPENSSL_SUBJ_RE.fullmatch(words[index]))
-            if safe:
-                masked = segment.replace(raw, " " * len(raw), 1)
-                command = command.replace(segment, masked, 1)
-                segment = masked
-    return command
-
-
 def extract_absolute_paths(
     command: str,
     *,
     environment: Mapping[str, str] | None = None,
+    posix: bool,
 ) -> list[str]:
     """Extract absolute paths from a shell command (best-effort).
 
@@ -1223,7 +1166,7 @@ def extract_absolute_paths(
     # Strip sed/perl substitution expressions first so the regex bodies don't
     # get mis-parsed as absolute paths (e.g. the `/g` flag at the end of
     # `sed 's|a|b|g'` or the literal `/` delimiters in `s/foo/bar/`).
-    command = mask_data_heredoc_bodies(command)
+    command = mask_data_heredoc_bodies(command, posix=posix)
     command = expand_inline_shell_path_variables(command, environment=environment)
     # Normalize shell tokens such as `"/abs/root"/slide-*.png` into one
     # quoted path before the quote-aware extractor runs. Otherwise consuming
@@ -1237,8 +1180,11 @@ def extract_absolute_paths(
     )
     sanitized = _SED_SUBST_RE.sub(
         " ",
-        _mask_posix_awk_and_openssl_literals(
-            mask_readonly_sed_programs(mask_python_non_path_literals(command))
+        mask_openssl_subject_args(
+            mask_readonly_awk_programs(
+                mask_readonly_sed_programs(mask_python_non_path_literals(command, posix=posix), posix=posix)
+            ),
+            posix=posix,
         ),
     )
 

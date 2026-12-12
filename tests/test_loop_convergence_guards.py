@@ -312,7 +312,7 @@ def test_deliverable_repair_convergence_matches_specific_slides_and_batches_edit
         "inspect_images", {"image_paths": ["renders/slide_01.png"]}, ok, workspace_dir=ws
     )
     assert len(budget.pending_deliverable_guidance) == 1
-    assert "slides/slide_01.html" in budget.pending_deliverable_guidance[0]
+    assert "slides/slide_01.html" in budget.pending_deliverable_guidance[0].replace("\\", "/")
 
 
 @pytest.mark.asyncio
@@ -1202,7 +1202,7 @@ async def test_write_completion_check_blocks_uncommitted_multi_file_deliveries_a
 
     issues_b = await checks_b.check()
     assert len(issues_b) == 1 and issues_b[0].code == "WRITE_FILE_UNCOMMITTED"
-    assert "en/index.html: continue with chunk_index=1" in issues_b[0].message
+    assert "en/index.html: continue with chunk_index=1" in issues_b[0].message.replace("\\", "/")
 
     # Continuing chunk_index=1 live succeeds because check() did not discard _pending.
     res_en = await tool.invoke(

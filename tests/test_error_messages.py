@@ -7,6 +7,7 @@ import errno
 import json
 import socket
 import ssl
+import sys
 
 import httpx
 import pytest
@@ -839,7 +840,13 @@ def test_anyio_multi_address_exception_group_does_not_pick_an_arbitrary_cause(ki
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["dns", "connection_refused"])
+@pytest.mark.parametrize("case", [
+    "dns",
+    pytest.param("connection_refused", marks=pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows Proactor loop connects via ConnectEx, bypassing socket.socket.connect patch",
+    )),
+])
 async def test_real_http_transport_preserves_dns_and_multi_address_refusal_evidence(monkeypatch, case):
     from openai import AsyncOpenAI, APIConnectionError
 

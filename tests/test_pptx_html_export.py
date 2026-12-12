@@ -39,7 +39,7 @@ def _run_node(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
         [str(NODE), str(script), *args],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         check=False,
     )
     skip_unavailable_pptx_runtime(result)
@@ -110,7 +110,7 @@ def test_editable_export_uses_converter_without_manifest_checks(tmp_path: Path, 
     result = subprocess.run(
         [str(NODE), str(scripts / EXPORT_SCRIPT_PATH.name), str(html), str(pptx),
          "--out", str(tmp_path / "slides")],
-        capture_output=True, text=True, check=False, timeout=60,
+        capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
     )
     skip_unavailable_pptx_runtime(result)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -150,7 +150,7 @@ def test_editable_export_reports_actual_converter_errors(tmp_path: Path, failure
     result = subprocess.run(
         [str(NODE), str(scripts / EXPORT_SCRIPT_PATH.name), str(html), str(pptx),
          "--out", str(tmp_path / "slides")],
-        capture_output=True, text=True, check=False, timeout=60,
+        capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
     )
     skip_unavailable_pptx_runtime(result)
     assert result.returncode != 0, result.stdout + result.stderr
@@ -192,7 +192,9 @@ def test_outputs_cannot_overwrite_source_files(tmp_path, script, alias):
             else:
                 os.link(source, target)
         except OSError as error:
-            pytest.skip(f"{alias} is unavailable: {error}")
+            if alias == "symlink" and getattr(error, "winerror", None) == 1314:
+                pytest.skip(f"symlink requires privilege: {error}")
+            raise
     before = source.read_bytes()
     args = ([str(source), str(target), "--out", str(tmp_path / "slides")]
             if script == EXPORT_SCRIPT_PATH else [str(source), "--out", str(target)])
@@ -242,7 +244,9 @@ def test_finalizer_rejects_new_outputs_aliased_through_a_parent_symlink(tmp_path
     try:
         alias_dir.symlink_to(output_dir, target_is_directory=True)
     except OSError as error:
-        pytest.skip(f"Directory symlinks are unavailable: {error}")
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {error}")
+        raise
     html, pptx = output_dir / "index.html", alias_dir / "index.html"
     before = deck_path.read_bytes()
     result = _run_node(FINALIZE_SCRIPT_PATH, str(deck_path), "--out", str(html),
@@ -266,7 +270,9 @@ def test_finalizer_rejects_dangling_output_alias_before_writing_html(tmp_path, c
         else:
             pptx.symlink_to(html.name)
     except OSError as error:
-        pytest.skip(f"File symlinks are unavailable: {error}")
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {error}")
+        raise
     before = deck_path.read_bytes()
     result = _run_node(FINALIZE_SCRIPT_PATH, str(deck_path), "--out", str(html),
                        "--require-pptx", "--pptx", str(pptx))
@@ -283,7 +289,9 @@ def test_renderer_keeps_valid_dangling_output_symlinks(tmp_path):
     try:
         alias.symlink_to(html.name)
     except OSError as error:
-        pytest.skip(f"File symlinks are unavailable: {error}")
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {error}")
+        raise
     before = deck_path.read_bytes()
     result = _run_node(RENDER_SCRIPT_PATH, str(deck_path), "--out", str(alias))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -304,10 +312,12 @@ def test_renderer_rejects_cyclic_output_links_without_hanging(tmp_path, chain):
         else:
             alias.symlink_to(alias.name)
     except OSError as error:
-        pytest.skip(f"File symlinks are unavailable: {error}")
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {error}")
+        raise
     before = deck_path.read_bytes()
     result = subprocess.run([NODE, str(RENDER_SCRIPT_PATH), str(deck_path), "--out", str(alias)],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, text=True, encoding="utf-8", timeout=15)
     assert result.returncode != 0 and "symbolic links" in result.stderr.lower()
     assert alias.is_symlink() and deck_path.read_bytes() == before
 
@@ -454,7 +464,7 @@ def test_right_anchored_card_number_has_font_metric_room(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("require_pptx", [False, True])
 def test_finalizer_delivers_the_requested_format(tmp_path: Path, require_pptx: bool) -> None:
-    deck = json.loads((SCRIPTS_DIR.parent / "examples/controlled-deck/deck.json").read_text())
+    deck = json.loads((SCRIPTS_DIR.parent / "examples/controlled-deck/deck.json").read_text(encoding="utf-8"))
     deck["slides"] = deck["slides"][:2]
     deck_path = tmp_path / "deck.json"
     deck_path.write_text(json.dumps(deck), encoding="utf-8")
@@ -494,7 +504,7 @@ def test_finalizer_delivers_the_requested_format(tmp_path: Path, require_pptx: b
 def test_finalizer_preserves_html_and_previous_pptx_when_export_fails(
     tmp_path: Path, export_failure: str,
 ) -> None:
-    deck = json.loads((SCRIPTS_DIR.parent / "examples/controlled-deck/deck.json").read_text())
+    deck = json.loads((SCRIPTS_DIR.parent / "examples/controlled-deck/deck.json").read_text(encoding="utf-8"))
     deck["slides"] = deck["slides"][:1]
     deck_path = tmp_path / "deck.json"
     deck_path.write_text(json.dumps(deck), encoding="utf-8")
@@ -519,7 +529,7 @@ cp.spawnSync = (command, args, options) => {
     result = subprocess.run(
         [str(NODE), str(FINALIZE_SCRIPT_PATH), str(deck_path), "--out", str(html_path),
          "--require-pptx", "--pptx", str(pptx_path)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
         env={**os.environ, "NODE_OPTIONS": f"--require={preload}", "TEST_EXPORT_FAILURE": export_failure},
     )
     skip_unavailable_pptx_runtime(result)

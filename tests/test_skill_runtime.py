@@ -1270,6 +1270,7 @@ def test_cli_shell_python_is_available_when_sandbox_disabled(tmp_path: Path) -> 
     trusted = trusted_runtime_executable_references(ctx.env())
     assert detect_dangerous_command(
         "${BOX_AGENT_PYTHON:-python3} --version",
+        posix=True,
         trusted_executable_references=trusted,
     ) is None
 

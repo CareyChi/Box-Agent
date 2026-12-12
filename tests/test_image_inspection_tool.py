@@ -292,7 +292,7 @@ async def test_schema_exposes_only_paths_and_question_and_legacy_arguments_work_
     from box_agent.tools.engine.execution import invoke_tool_once
 
     class Guard:
-        async def acheck(self, tool_name, arguments, permission):
+        async def acheck(self, tool_name, arguments, permission=None, *, posix: bool):
             assert arguments == {"image_paths": ["slide.png"], "question": "Describe it.", "strategy": "proxy"}
             return None, frozenset()
 
@@ -1180,11 +1180,21 @@ async def test_cua_screenshot_read_rejects_changed_or_redirected_bytes(tmp_path,
         outside = tmp_path / "outside.png"
         outside.write_bytes(_ONE_PIXEL_PNG)
         image.unlink()
-        image.symlink_to(outside)
+        try:
+            image.symlink_to(outside)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not held (WinError 1314)")
+            raise
     else:
         moved = tmp_path / "moved"
         binding.sidecar.directory.rename(moved)
-        binding.sidecar.directory.symlink_to(moved, target_is_directory=True)
+        try:
+            binding.sidecar.directory.symlink_to(moved, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not held (WinError 1314)")
+            raise
     with bind_mcp_result_adapter(binding):
         result = await _tool(workspace, native_supported=True).invoke({
             "image_paths": [str(image)], "question": "Read screenshot.",

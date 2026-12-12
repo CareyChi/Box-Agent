@@ -62,16 +62,16 @@ def isolated_runtime(modules, monkeypatch):
     def bundle(root, **kwargs):
         events.append("fonts")
         css = root / "base.css"
-        text = css.read_text()
+        text = css.read_text(encoding="utf-8")
         if "/* bundled */" not in text:
             css.write_text(text + "\n/* bundled */\n")
         return manifest
 
     def render_all(root):
         events.append("render")
-        assert "/* bundled */" in (root / "base.css").read_text()
+        assert "/* bundled */" in (root / "base.css").read_text(encoding="utf-8")
         for slide in sorted((root / "slides").glob("slide_*.html")):
-            assert 'src="../assets/vendor/echarts.min.js"' in slide.read_text()
+            assert 'src="../assets/vendor/echarts.min.js"' in slide.read_text(encoding="utf-8")
             number = int(slide.stem.split("_")[1])
             target = root / "renders" / f"slide_{number:02d}.png"
             Image.new("RGB", (160, 90), "white").save(target)
@@ -124,7 +124,12 @@ def test_review_prep_orders_mutations_before_full_render_and_returns_only_paths(
 def test_review_prep_receipt_resolves_deck_from_another_cwd(isolated_runtime, workspace, capsys, monkeypatch):
     deck, _ = isolated_runtime
     linked = workspace.parent / "linked deck"
-    linked.symlink_to(workspace, target_is_directory=True)
+    try:
+        linked.symlink_to(workspace, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     other_cwd = workspace.parent / "another working directory"
     other_cwd.mkdir()
     monkeypatch.chdir(other_cwd)
@@ -143,11 +148,11 @@ def test_review_prep_syncs_revised_speech_before_render_without_separate_prepare
 ):
     deck, events = isolated_runtime
     plan = workspace / "plan/slide_01.md"
-    plan.write_text(plan.read_text().replace("Talk about page 1.", "Revised explanation."))
+    plan.write_text(plan.read_text(encoding="utf-8").replace("Talk about page 1.", "Revised explanation."))
     render = deck["render_all"]
 
     def render_after_speech(root):
-        assert "Revised explanation." in (root / "speech.md").read_text()
+        assert "Revised explanation." in (root / "speech.md").read_text(encoding="utf-8")
         return render(root)
 
     def unexpected_prepare(*args, **kwargs):
@@ -165,7 +170,7 @@ def test_review_prep_always_refreshes_all_pages_without_dependency_cache(isolate
     assert prepare(deck, workspace) == 0
     capsys.readouterr()
     path = workspace / changed
-    path.write_text(path.read_text() + "\n<!-- revised -->" if path.exists() else "new dependency")
+    path.write_text(path.read_text(encoding="utf-8") + "\n<!-- revised -->" if path.exists() else "new dependency")
     assert prepare(deck, workspace) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["rendered_pages"] == [1, 2]
@@ -208,7 +213,7 @@ def test_review_prep_checks_font_links_after_rebuild_and_accepts_fallback(
     deck, _ = isolated_runtime
     font = workspace / "assets/local.woff2"
     css = workspace / "base.css"
-    css.write_text(css.read_text() + '@font-face{font-family: Local;src:url("./assets/local.woff2")}')
+    css.write_text(css.read_text(encoding="utf-8") + '@font-face{font-family: Local;src:url("./assets/local.woff2")}')
     original = deck["bundle_workspace"]
 
     def bundle(root):
@@ -260,7 +265,7 @@ def test_review_prep_reports_upstream_subprocess_timeout(isolated_runtime, works
 def test_review_prep_rebuilds_an_older_player(isolated_runtime, workspace, capsys):
     (workspace / "present.html").write_text('const S=["slides/slide_01.html"];')
     assert prepare(isolated_runtime[0], workspace) == 0
-    assert "slide_02.html" in (workspace / "present.html").read_text()
+    assert "slide_02.html" in (workspace / "present.html").read_text(encoding="utf-8")
     assert json.loads(capsys.readouterr().out)["qa"] == "not-run"
 
 
@@ -270,7 +275,7 @@ def test_review_prep_returns_manifest_after_existing_build_fallback(isolated_run
 
     def css_changed_before_player(root, expected, **kwargs):
         css = root / "base.css"
-        css.write_text(css.read_text() + "\n/* changed after rendering */")
+        css.write_text(css.read_text(encoding="utf-8") + "\n/* changed after rendering */")
         old = css.stat().st_mtime_ns - 1_000_000_000
         for png in (root / "renders").glob("*.png"):
             os.utime(png, ns=(old, old))
@@ -280,7 +285,7 @@ def test_review_prep_returns_manifest_after_existing_build_fallback(isolated_run
     assert prepare(deck, workspace) == 0
     result = json.loads(capsys.readouterr().out)
     assert events.count("render") == 2
-    manifest = json.loads(Path(result["render_manifest"]).read_text())
+    manifest = json.loads(Path(result["render_manifest"]).read_text(encoding="utf-8"))
     for number, image in zip(result["rendered_pages"], result["images"]):
         assert manifest["pages"][f"{number:02d}"]["png_sha256"] == hashlib.sha256(Path(image).read_bytes()).hexdigest()
 
@@ -304,19 +309,19 @@ def test_review_prep_reports_stage_failures_without_success(isolated_runtime, wo
 def test_review_prep_blocks_stale_chart_font_alias_without_rewriting(isolated_runtime, workspace, capsys):
     deck, events = isolated_runtime
     page = workspace / "slides/slide_01.html"
-    page.write_text(page.read_text() + '\n<script>const label = {fontFamily: "Deck-old-noto"};</script>')
+    page.write_text(page.read_text(encoding="utf-8") + '\n<script>const label = {fontFamily: "Deck-old-noto"};</script>')
     assert prepare(deck, workspace) == 1
     failure = json.loads(capsys.readouterr().err)
     assert failure["stage"] == "fonts"
     assert f"{Path('slides/slide_01.html')}:2" in failure["error"]
     assert "Deck-old-noto" in failure["error"]
-    assert "Deck-old-noto" in page.read_text() and "render" not in events
+    assert "Deck-old-noto" in page.read_text(encoding="utf-8") and "render" not in events
 
 
 def test_review_prep_reports_linked_chart_alias_and_accepts_current_alias(isolated_runtime, workspace, capsys):
     deck, _ = isolated_runtime
     page = workspace / "slides/slide_01.html"
-    page.write_text(page.read_text() + '<script src="../assets/chart.js"></script>')
+    page.write_text(page.read_text(encoding="utf-8") + '<script src="../assets/chart.js"></script>')
     chart = workspace / "assets/chart.js"
     chart.write_text('const labels = {fontFamily: "Deck-old-noto"};')
     assert prepare(deck, workspace) == 1
@@ -328,7 +333,7 @@ def test_review_prep_reports_linked_chart_alias_and_accepts_current_alias(isolat
 def test_font_inputs_include_new_html_glyphs_as_well_as_current_plan(modules, workspace):
     inputs = modules[0]["bundle_workspace"].__globals__["_read_inputs"]
     slide = workspace / "slides/slide_01.html"
-    slide.write_text(slide.read_text() + "<p>新增龘</p>")
+    slide.write_text(slide.read_text(encoding="utf-8") + "<p>新增龘</p>", encoding="utf-8")
     _, fragments = inputs(workspace)
     assert "新增龘" in "".join(fragments)
     assert "Page 2" in "".join(fragments)
@@ -343,7 +348,7 @@ def test_render_report_explains_signed_footer_geometry_without_design_advice(mod
         "belowViewport": -60, "bodyOverFooter": 27, "worst": "footnote"
     }}, "boxoverflow": [{"cls": "formula-panel", "ob": 261, "orr": 0}]}
     modules[1]["_record_render_report"](str(workspace), 1, str(page), str(png), report)
-    data = json.loads((workspace / "renders/render.json").read_text())["pages"]["01"]
+    data = json.loads((workspace / "renders/render.json").read_text(encoding="utf-8"))["pages"]["01"]
     geometry = data["diagnostics"]
     footer = next(item for item in geometry if item["type"] == "footerPushed")
     assert footer["severity"] == "hard"
@@ -402,7 +407,7 @@ def test_review_prep_real_fonts_browser_and_combined_box_overlays(workspace, tmp
         (workspace / f"slides/slide_{number:02d}.html").write_text(
             '<!doctype html><html><head><meta charset="utf-8">'
             '<link rel="stylesheet" href="../base.css"></head><body>'
-            f'<section class="slide"><h1>Page {number} 新</h1></section></body></html>'
+            f'<section class="slide"><h1>Page {number} 新</h1></section></body></html>', encoding="utf-8"
         )
     result = subprocess.run([python, str(staged / "scripts/deck.py"), "review-prep", str(workspace),
                              "--expected", "2"], capture_output=True, text=True, env=env, timeout=180)
@@ -410,7 +415,7 @@ def test_review_prep_real_fonts_browser_and_combined_box_overlays(workspace, tmp
     payload = json.loads(result.stdout)
     assert payload["status"] == "prepared" and payload["qa"] == "not-run"
     assert payload["rendered_pages"] == [1, 2]
-    manifest = json.loads(Path(payload["render_manifest"]).read_text())
+    manifest = json.loads(Path(payload["render_manifest"]).read_text(encoding="utf-8"))
     for number, path in zip(payload["rendered_pages"], payload["images"]):
         record = manifest["pages"][f"{number:02d}"]
         assert not record["hard_issues"]
@@ -418,9 +423,9 @@ def test_review_prep_real_fonts_browser_and_combined_box_overlays(workspace, tmp
         assert Path(path).stat().st_mtime_ns >= (workspace / "base.css").stat().st_mtime_ns
     coverage = subprocess.run([python, "-c", (
         "import json,sys;from pathlib import Path;from fontTools.ttLib import TTFont;"
-        "root=Path(sys.argv[1]);m=json.loads((root/'assets/fonts/manifest.json').read_text());"
+        "root=Path(sys.argv[1]);m=json.loads((root/'assets/fonts/manifest.json').read_text(encoding='utf-8'));"
         "assert any(ord('新') in TTFont(root/f['path']).getBestCmap() for f in m['faces'])"
     ), str(workspace)], capture_output=True, text=True, env=env, timeout=30)
     assert coverage.returncode == 0, coverage.stderr
-    assert json.loads(Path(payload["review_contact"]).read_text())["full"]["pages"] == [1, 2]
+    assert json.loads(Path(payload["review_contact"]).read_text(encoding="utf-8"))["full"]["pages"] == [1, 2]
     assert not (workspace / "_trace/review-issues.md").exists()

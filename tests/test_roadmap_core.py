@@ -46,6 +46,7 @@ def _run(
         [str(NODE), str(SCRIPTS_DIR / script), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         cwd=command_cwd or SKILL_DIR,
         env=env,
@@ -99,6 +100,7 @@ console.log(JSON.stringify(core[process.argv[3]](value)));
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         cwd=SKILL_DIR,
     )
@@ -1126,6 +1128,8 @@ try {
         cwd=output_dir,
     )
 
+    if "EPERM: operation not permitted, symlink" in result.stderr:
+        pytest.skip("Node.js cannot create the directory symlink: EPERM")
     assert result.returncode == 1
     assert "output path must not contain a symlink or reparse point" in result.stderr
     assert not (moved_dir / "roadmap.html").exists()

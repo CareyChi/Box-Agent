@@ -40,7 +40,7 @@ def _run(tmp_path, *extra):
     result = subprocess.run(
         [NODE, str(SCRIPT), "outline.json", "--min-slides", "1",
          "--report", "qa/outline_check.json", "--repair-flow", *extra],
-        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
     return result.returncode, json.loads(result.stdout)
 
@@ -104,7 +104,7 @@ def test_standalone_check_does_not_spend_the_repair_round(tmp_path):
     _run(tmp_path)  # prepare-style run: repair_required, attempt 1
     standalone = subprocess.run(
         [NODE, str(SCRIPT), "outline.json", "--min-slides", "1", "--report", "qa/outline_check.json"],
-        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
     report = json.loads(standalone.stdout)
     assert report["repair_required"] is True and report["attempt"] == 1
@@ -187,7 +187,7 @@ def test_standalone_check_shows_what_is_still_open(tmp_path):
     _write(tmp_path, partly)
     standalone = subprocess.run(
         [NODE, str(SCRIPT), "outline.json", "--min-slides", "1", "--report", "qa/outline_check.json"],
-        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
     report = json.loads(standalone.stdout)
     assert report["repair_required"] is True and report["attempt"] == 1
@@ -202,7 +202,7 @@ def test_prepare_returns_checklist_then_always_proceeds(tmp_path, monkeypatch):
 
     def prepare():
         result = subprocess.run([NODE, str(design_plan), "prepare", "outline.json"],
-                                cwd=tmp_path, capture_output=True, text=True, timeout=120)
+                                cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=120)
         skip_unavailable_pptx_runtime(result)
         assert result.returncode == 0, result.stdout + result.stderr
         return json.loads(result.stdout.strip().splitlines()[-1])
@@ -226,7 +226,7 @@ def test_standalone_check_after_degrade_never_reopens_a_repair_round(tmp_path):
     _write(tmp_path, _outline())  # the model rewrites the unsourced claims back in
     standalone = subprocess.run(
         [NODE, str(SCRIPT), "outline.json", "--min-slides", "1", "--report", "qa/outline_check.json"],
-        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
     assert json.loads(standalone.stdout)["auto_degraded"] is True
     code, after = _run(tmp_path)
@@ -237,7 +237,7 @@ def test_standalone_check_after_degrade_never_reopens_a_repair_round(tmp_path):
 def _prepare(tmp_path):
     from tests.pptx_test_support import skip_unavailable_pptx_runtime
     result = subprocess.run([NODE, str(SCRIPT.parent / "design_plan.js"), "prepare", "outline.json"],
-                            cwd=tmp_path, capture_output=True, text=True, timeout=120)
+                            cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=120)
     skip_unavailable_pptx_runtime(result)
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout.strip().splitlines()[-1])

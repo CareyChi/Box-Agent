@@ -92,7 +92,7 @@ async def test_script_reads_never_adopt_peer_outputs_and_scripts_remain_parallel
     read, write = await asyncio.wait_for(asyncio.gather(
         a.invoke({'command': 'touch ready; while [ ! -f peer.txt ]; do sleep 0.01; done; cat peer.txt', 'timeout': 5}),
         b.invoke({'command': 'while [ ! -f ready ]; do sleep 0.01; done; printf peer > peer.txt', 'timeout': 5}),
-    ), 10)
+    ), 30)
     assert read.success and write.success
     assert not (read.raw_output or {}).get('file_changes')
     assert not (write.raw_output or {}).get('file_changes')
@@ -104,12 +104,12 @@ async def test_bash_can_call_a_nested_sdk_writer(tmp_path, monkeypatch, disjoint
     monkeypatch.setenv('BOX_AGENT_HOME', str(tmp_path / 'profile'))
     inner = tmp_path / 'inner' if disjoint else tmp_path
     inner.mkdir(exist_ok=True)
-    repo = str(Path(__file__).resolve().parent.parent)
+    repo = Path(__file__).resolve().parent.parent.as_posix()
     source = textwrap.dedent(f'''
         import asyncio, sys
         sys.path.insert(0, {repo!r})
         from box_agent.tools.file_tools import WriteTool
-        result = asyncio.run(WriteTool(workspace_dir={str(inner)!r}).invoke(
+        result = asyncio.run(WriteTool(workspace_dir={inner.as_posix()!r}).invoke(
             {{'path': 'nested.txt', 'content': 'nested'}}))
         assert result.success, result.error
         print('nested committed', flush=True)

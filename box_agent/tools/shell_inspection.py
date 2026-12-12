@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import glob
 import os
-import platform
 import re
 import shlex
 from collections.abc import Mapping
@@ -397,7 +396,7 @@ _DATA_HEREDOC_WRITERS = {"cat", "tee"}
 _FILE_OUTPUT_OPERATORS = {">", ">>", ">|"}
 
 
-def mask_data_heredoc_bodies(command: str) -> str:
+def mask_data_heredoc_bodies(command: str, *, posix: bool) -> str:
     """Mask literal heredoc payloads that ``cat``/``tee`` only write to a file.
 
     Such a payload is file content, not something the command runs or reads,
@@ -408,7 +407,7 @@ def mask_data_heredoc_bodies(command: str) -> str:
     """
     if "<<" not in command:
         return command
-    inspection = inspect_shell_command(command)
+    inspection = inspect_shell_command(command, posix=posix)
     if inspection.ambiguous_regions or inspection.substitutions:
         return command
     heredocs = [r for r in inspection.redirections if r.operator in {"<<", "<<-"}]
@@ -1239,7 +1238,7 @@ def _environment_context(
 def inspect_shell_command(
     command: str,
     *,
-    posix: bool | None = None,
+    posix: bool,
     environment: Mapping[str, str] | None = None,
     _depth: int = 0,
     _variables: dict[str, str] | None = None,
@@ -1256,8 +1255,6 @@ def inspect_shell_command(
     policy caller, which can fail closed only when its own capability appears
     in that region.
     """
-    if posix is None:
-        posix = platform.system() != "Windows"
     sequence = [0] if _sequence is None else _sequence
 
     def next_sequence() -> int:
@@ -1534,14 +1531,14 @@ _SED_ADDRESS = r'(?:\d+|\$|/(?:\\.|[^/\\\r\n])*/)'
 _READONLY_SED_PROGRAM = re.compile(rf'{_SED_ADDRESS}(?:,{_SED_ADDRESS})?\s*!?\s*[pPdDqQnNhHgGxl=]')
 
 
-def mask_readonly_sed_programs(command: str) -> str:
+def mask_readonly_sed_programs(command: str, *, posix: bool) -> str:
     """Blank only literal address-only sed programs, keeping path operands intact.
 
     Keep the command length stable for callers that use source positions. Do
     not hide external-file/execute commands, script files, nested shells or
     ambiguous syntax; those retain the existing conservative path checks.
     """
-    for invocation in inspect_shell_command(command).invocations:
+    for invocation in inspect_shell_command(command, posix=posix).invocations:
         segment = invocation.raw_segment
         if (invocation.indirect or invocation.executable.rsplit('/', 1)[-1] != 'sed'
                 or command.count(segment) != 1):
@@ -1612,7 +1609,8 @@ def mask_readonly_awk_programs(command: str) -> str:
     contains external I/O or command execution (``system``, ``getline``,
     ``@include``, ``@load``, ``>``, ``>>``, or single-pipe ``|``).
     """
-    for invocation in inspect_shell_command(command).invocations:
+    # Windows 上的 awk 内联程序也需要按 POSIX 引号规则识别字面量。
+    for invocation in inspect_shell_command(command, posix=True).invocations:
         segment = invocation.raw_segment
         if (
             invocation.indirect
@@ -1677,13 +1675,13 @@ _OPENSSL_SUBJ_RE = re.compile(
 )
 
 
-def mask_openssl_subject_args(command: str) -> str:
+def mask_openssl_subject_args(command: str, *, posix: bool) -> str:
     """Blank literal ``openssl ... -subj "/C=.../O=..."`` DN arguments.
 
     Preserves exact string length and leaves file operands (``-in``, ``-out``,
     ``-key``, ``-config``) intact.
     """
-    for invocation in inspect_shell_command(command).invocations:
+    for invocation in inspect_shell_command(command, posix=posix).invocations:
         segment = invocation.raw_segment
         if (
             invocation.indirect

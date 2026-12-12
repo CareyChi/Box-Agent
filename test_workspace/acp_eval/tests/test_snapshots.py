@@ -2,6 +2,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from acp_eval import SCHEMA_VERSION
 from acp_eval.snapshots import (
     FileRecord,
@@ -22,7 +24,12 @@ def test_snapshot_tree_is_deterministic_and_does_not_follow_symlinks(
     binary = b"\x00\xff\x10binary"
     (root / "binary.bin").write_bytes(binary)
     (root / "target.txt").write_text("target", encoding="utf-8")
-    (root / "link.txt").symlink_to("target.txt")
+    try:
+        (root / "link.txt").symlink_to("target.txt")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+        raise
 
     records = snapshot_tree(root)
 
@@ -141,7 +148,12 @@ def test_artifact_inventory_does_not_follow_external_output_symlink(
     external_output = tmp_path / "external-output"
     external_output.mkdir()
     (external_output / "outside.txt").write_text("outside", encoding="utf-8")
-    (workspace / "output").symlink_to(external_output, target_is_directory=True)
+    try:
+        (workspace / "output").symlink_to(external_output, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+        raise
 
     inventory = build_artifact_inventory(tmp_path / "protocol.jsonl", workspace)
 

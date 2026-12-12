@@ -64,7 +64,7 @@ def test_calculator_discovers_one_native_skill_with_the_repl_manual():
 
 def test_office_skill_uses_public_app_input_methods():
     root = Path(__file__).resolve().parents[1] / "box_agent" / "skills"
-    text = (root / "office-gui-basics" / "SKILL.md").read_text()
+    text = (root / "office-gui-basics" / "SKILL.md").read_text(encoding="utf-8")
     for method in ("setValue", "typeText", "paste", "pressKey", "getAXState"):
         assert f"await app.{method}(" in text
     for retired in ("`set_value`", "`type_text`", "`confirm`", "显式使用前台输入"):
@@ -79,7 +79,7 @@ def test_office_skill_uses_public_app_input_methods():
 
 def test_native_guides_require_a_new_screenshot_after_escape_and_coordinate_rejection():
     root = Path(__file__).resolve().parents[1] / "box_agent" / "skills"
-    skill = (root / "computer-use" / "SKILL.md").read_text()
+    skill = (root / "computer-use" / "SKILL.md").read_text(encoding="utf-8")
     for guide in (skill, manual("cua", None)):
         assert "await app.pressKey('Escape'); await app.getScreenshot();" in guide
         recovery = guide.split("Coordinates require a current screenshot of this window", 1)[1]
@@ -90,7 +90,7 @@ def test_native_guides_require_a_new_screenshot_after_escape_and_coordinate_reje
 
 def test_native_skill_and_dispatched_manual_teach_readback_after_uncertain_axpress():
     root = Path(__file__).resolve().parents[1] / "box_agent" / "skills"
-    skill = (root / "computer-use" / "SKILL.md").read_text()
+    skill = (root / "computer-use" / "SKILL.md").read_text(encoding="utf-8")
     for guide in (skill, manual("cua", None)):
         recovery = guide.split("-25204", 1)[1].split("\n-", 1)[0].split("\n|", 1)[0]
         assert "await app.getAXState({disableDiffing: true})" in recovery
@@ -99,7 +99,7 @@ def test_native_skill_and_dispatched_manual_teach_readback_after_uncertain_axpre
 
 def test_native_guides_show_decodable_call_envelope_and_distinct_recovery_paths():
     root = Path(__file__).resolve().parents[1] / "box_agent" / "skills"
-    for guide in ((root / "computer-use/SKILL.md").read_text(), manual("cua", None)):
+    for guide in ((root / "computer-use/SKILL.md").read_text(encoding="utf-8"), manual("cua", None)):
         example = guide.split("```json\n", 1)[1].split("\n```", 1)[0]
         envelope = json.loads(example)
         assert set(envelope) == {"tool_ref", "arguments_json"}
@@ -115,7 +115,7 @@ def test_native_guides_show_decodable_call_envelope_and_distinct_recovery_paths(
 
 def test_documented_direct_and_routed_cua_calls_carry_the_same_target_input():
     root = Path(__file__).resolve().parents[1] / "box_agent/skills"
-    skill = (root / "computer-use/SKILL.md").read_text()
+    skill = (root / "computer-use/SKILL.md").read_text(encoding="utf-8")
     routed, direct = [
         json.loads(block.split("\n```", 1)[0])
         for block in skill.split("```json\n")[1:3]
@@ -126,7 +126,7 @@ def test_documented_direct_and_routed_cua_calls_carry_the_same_target_input():
 
 def test_native_guides_observe_finder_panel_before_sending_more_input():
     root = Path(__file__).resolve().parents[1] / "box_agent" / "skills"
-    skill = (root / "computer-use/SKILL.md").read_text()
+    skill = (root / "computer-use/SKILL.md").read_text(encoding="utf-8")
     for guide in (skill, manual("cua", None)):
         recovery = guide.split("AttachmentUnverified", 1)[1].split("stop and report the panel", 1)
         assert len(recovery) == 2
@@ -135,7 +135,7 @@ def test_native_guides_observe_finder_panel_before_sending_more_input():
 
 def test_office_guide_advances_from_observed_app_checkpoints():
     root = Path(__file__).resolve().parents[1] / "box_agent" / "skills"
-    text = (root / "office-gui-basics/SKILL.md").read_text()
+    text = (root / "office-gui-basics/SKILL.md").read_text(encoding="utf-8")
     for section, checkpoints in (
         ("WPS 自定义选择器", ("可写字段", "读回完整值", "核对文档标题")),
         ("Word 文本编辑", ("读回新文字", "插入点位于该段", "核对样式名称")),
@@ -149,7 +149,7 @@ def test_office_guide_advances_from_observed_app_checkpoints():
 
 def test_native_guides_rebind_the_requested_app_before_input():
     root = Path(__file__).resolve().parents[1] / "box_agent/skills"
-    skill = (root / "computer-use/SKILL.md").read_text()
+    skill = (root / "computer-use/SKILL.md").read_text(encoding="utf-8")
     for guide, marker in ((skill, "`WindowChanged` during initialization"),
                           (manual("cua", None), "`WindowChanged` during getApp")):
         assert "var app = await cua.getApp(targetApp)" in guide
@@ -163,7 +163,7 @@ def test_native_guides_rebind_the_requested_app_before_input():
 
 def test_native_guides_distinguish_ax_errors_warnings_and_paste_recovery():
     root = Path(__file__).resolve().parents[1] / "box_agent/skills"
-    for guide in ((root / "computer-use/SKILL.md").read_text(), manual("cua", None)):
+    for guide in ((root / "computer-use/SKILL.md").read_text(encoding="utf-8"), manual("cua", None)):
         normalized = " ".join(guide.lower().split())
         assert "the cell stops" in normalized
         assert "the cell continues" in normalized
@@ -187,7 +187,7 @@ def test_desktop_office_request_can_discover_the_gui_guide_and_its_dependency():
 
 def test_office_guide_checks_ambiguous_range_before_return_and_reopens_ambiguous_copy():
     root = Path(__file__).resolve().parents[1] / "box_agent/skills"
-    skill = (root / "office-gui-basics/SKILL.md").read_text()
+    skill = (root / "office-gui-basics/SKILL.md").read_text(encoding="utf-8")
     excel = skill.split("## Excel", 1)[1]
     assert excel.index("名称框中的地址") < excel.index('app.pressKey("Return")') < excel.index("行列高亮")
     save = skill.split("## 保存与另存为", 1)[1].split("## ", 1)[0]

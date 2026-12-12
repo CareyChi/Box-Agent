@@ -75,7 +75,7 @@ def test_history_can_use_a_timeline_without_being_rewritten_as_a_chart(tmp_path,
     outline['slides'][1].update(title='市场内容渠道史', message='传播渠道伴随媒介演进。',
         bullets=['1996 年出现术语', '1998 年设置岗位', '1999 年给出定义'],
         visual=visual, layout='时间线', evidence=[])
-    path.write_text(json.dumps(outline, ensure_ascii=False))
+    path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
     result = subprocess.run([NODE, str(SCRIPT), str(path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -88,8 +88,8 @@ def test_page_ranges_do_not_create_metrics_but_real_values_still_require_display
     outline['slides'][1].update(title='ROI 工作复盘', message='按目标决定如何度量。',
         bullets=(['上期收入 500 万元', '本期收入 800 万元'] if real_values else ['识别客户需求', '保持供给节奏'])
             + ['来源：' + citation], visual='三条行动原则与摘要卡', layout='摘要', evidence=[])
-    path.write_text(json.dumps(outline, ensure_ascii=False))
-    result = subprocess.run([NODE, str(SCRIPT), str(path)], capture_output=True, text=True)
+    path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
+    result = subprocess.run([NODE, str(SCRIPT), str(path)], capture_output=True, text=True, encoding="utf-8")
     report = json.loads(result.stdout)
     flagged = any('appears data-heavy but visual does not name' in issue for issue in report['issues'])
     assert flagged is real_values

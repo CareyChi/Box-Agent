@@ -92,7 +92,7 @@ def test_prepare_keeps_invalid_presentation_error_and_does_not_normalize_plans(
     assert main(["prepare", str(root), "--expected", "2"]) == 1
     output = capsys.readouterr()
     for number in (1, 2):
-        assert f"plan/slide_{number:02d}.md: raster page requires presentation=" in output.err
+        assert f"{Path(f'plan/slide_{number:02d}.md')}: raster page requires presentation=" in output.err
     assert json.loads(output.err.splitlines()[-1])["plan_dir"] == str(root / "plan")
     assert {p: p.read_bytes() for p in (root / "plan").iterdir()} == original
     assert not (root / "speech.md").exists()
@@ -153,7 +153,7 @@ def test_prepare_preserves_referenced_facts_without_rewriting_global_context(
         summary.write_text("既有汇总：2025 全网 1.7 万亿元；不是公司收入。\n", encoding="utf-8")
     for number in (1, 2):
         plan = root / f"plan/slide_{number:02d}.md"
-        plan.write_text(plan.read_text().replace(
+        plan.write_text(plan.read_text(encoding="utf-8").replace(
             "- user-provided", "- research/report.md#Scope：2025 全网销售额 1.7 万亿元，第三方统计。"
         ), encoding="utf-8")
     inputs = {p: p.read_bytes() for p in root.rglob("*.md")}
@@ -207,7 +207,7 @@ def test_prepare_font_failure_is_not_reclassified_as_missing_planning(
 def test_python_skills_prepare_chromium_without_replacing_original_workflow():
     root = Path(__file__).resolve().parents[1] / "box_agent/skills/presentation-suite/skills"
     for name in ("sn-ppt-standard", "sn-ppt-dazzle", "sn-ppt-doctor"):
-        text = (root / name / "SKILL.md").read_text()
+        text = (root / name / "SKILL.md").read_text(encoding="utf-8")
         for rule in ('local_environment(capability="chromium", action="ensure")',
                      "新的子进程", "沿用原渲染流程", "Agent 根据错误和任务需要自主判断",
                      "避免并发安装", "尊重用户取消", "原有验收要求"):

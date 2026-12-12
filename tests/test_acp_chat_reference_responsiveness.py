@@ -120,6 +120,7 @@ async def test_acp_scratch_reference_and_concurrent_goal_survive_log_reopen(tmp_
         assert references[0]["seq"] < goals[0]["seq"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="rm -rf cleanup requires a POSIX shell")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("direct_bash", [False, True])
 async def test_slow_cleanup_check_keeps_other_session_execution_and_updates_responsive(tmp_path, monkeypatch, direct_bash):

@@ -33,7 +33,7 @@ def test_neutral_anonymous_case_heading_is_not_treated_as_a_customer_name(tmp_pa
     result = subprocess.run([
         NODE, "-e", "const truth=require(process.argv[1]); const deck=JSON.parse(process.argv[2]); console.log(JSON.stringify(truth.validateSourceBoundDeck(deck)));",
         str(SCRIPTS / "validate_deck_truth.js"), json.dumps(deck),
-    ], capture_output=True, text=True, check=True, timeout=30)
+    ], capture_output=True, text=True, encoding="utf-8", check=True, timeout=30)
     warnings = json.loads(result.stdout)["warnings"]
     assert any("project name is not source-backed" in warning for warning in warnings) is warns
     assert any("no source_facts or research_facts" in warning for warning in warnings)
@@ -56,7 +56,7 @@ def test_strict_source_cleanup_preserves_anonymous_heading_but_removes_unbacked_
     result = subprocess.run([
         NODE, "-e", "const truth=require(process.argv[1]); const deck=JSON.parse(process.argv[2]); console.log(JSON.stringify(truth.sanitizeStrictSourceDeck(deck)));",
         str(SCRIPTS / "validate_deck_truth.js"), json.dumps(deck),
-    ], capture_output=True, text=True, check=True, timeout=30)
+    ], capture_output=True, text=True, encoding="utf-8", check=True, timeout=30)
     cleaned = json.loads(result.stdout)["deck"]["slides"][0]["props"]
     assert cleaned["title"] == title
     assert cleaned["positioning"] == "待补充"
@@ -84,7 +84,7 @@ def handoff_case(tmp_path):
             "evidence_ids": ["fact-launch"], "evidence": [], "notes": "",
         }],
     }
-    (tmp_path / "outline.json").write_text(json.dumps(outline, ensure_ascii=False))
+    (tmp_path / "outline.json").write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
     return tmp_path, outline, fact
 
 
@@ -94,7 +94,7 @@ def _check(root, *extra):
     result = subprocess.run([
         NODE, str(SCRIPTS / "validate_outline.js"), "outline.json", "--min-slides", "1",
         "--research-handoff", "research.json", "--report", "qa/check.json", *extra,
-    ], cwd=root, capture_output=True, text=True, timeout=30)
+    ], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=30)
     return result, json.loads(result.stdout)
 
 
@@ -104,7 +104,7 @@ def test_verified_ids_and_declared_alias_preserve_dates_without_degradation(hand
         result, report = _check(root, "--repair-flow")
         assert result.returncode == 0, result.stdout + result.stderr
         assert not report.get("repair_required") and not report.get("auto_degraded")
-        saved = json.loads((root / "outline.json").read_text())
+        saved = json.loads((root / "outline.json").read_text(encoding="utf-8"))
         assert saved["slides"][0]["evidence"] == [fact["canonical"]]
         assert saved["slides"][0]["bullets"] == original["slides"][0]["bullets"]
 
@@ -135,7 +135,7 @@ def test_prepare_passes_resolved_evidence_to_the_designer(handoff_case, monkeypa
     result = run("design_plan.js", "prepare", "outline.json",
                  "--research-handoff", "research.json", cwd=root)
     assert result.returncode == 0, result.stdout + result.stderr
-    prepared = json.loads((root / "design_input.json").read_text())
+    prepared = json.loads((root / "design_input.json").read_text(encoding="utf-8"))
     assert all(slide["evidence"] == [fact["canonical"]]
                for slide in prepared["outline"]["slides"])
     assert "暂无可验证公开数据" not in json.dumps(prepared, ensure_ascii=False)
@@ -255,7 +255,7 @@ def test_research_report_workflow_prepares_pptx_without_legacy_handoff(
         ],
         cwd=tmp_path,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         timeout=30,
     )
     assert validate.returncode == 0, validate.stdout + validate.stderr
@@ -387,7 +387,7 @@ def test_research_outline_without_handoff_keeps_numeric_checks_and_flags_missing
         [NODE, str(SCRIPTS / "validate_outline.js"), "outline.json", "--repair-flow"],
         cwd=bad_dir,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         timeout=30,
     )
     payload = json.loads(validate.stdout)

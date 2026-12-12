@@ -1,12 +1,15 @@
 """Desktop source routing, model qualification and final-turn handoff contracts."""
 
 import asyncio
+import getpass
 import hashlib
 import json
 import logging
+import os
 from datetime import date, timedelta
 from pathlib import Path
 import secrets
+import subprocess
 import threading
 from types import SimpleNamespace
 from typing import ClassVar
@@ -18,6 +21,7 @@ import pytest
 from box_agent.agent_session import AgentSession
 from box_agent.config import AgentConfig, DesktopMemoryConfig
 from box_agent.context_input import DefaultContextEngine
+from box_agent.desktop_memory import transport as transport_module
 from box_agent.desktop_memory.backend import DesktopMemoryBackend, model_json
 from box_agent.desktop_memory.transport import MemoryProxyError
 from box_agent.memory import (
@@ -33,6 +37,19 @@ from tests.test_desktop_memory_evidence import CREDENTIAL_SAMPLES
 from tests.test_memory_backends import set_memory_date
 from tests.test_session_plugins import RecordingLLM
 from tests.acp_helpers import acp_params
+
+
+def set_private_acl(path):
+    if os.name == "nt":
+        permissions = "(OI)(CI)F" if path.is_dir() else "F"
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{getpass.getuser()}:{permissions}"],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["icacls", str(path), "/remove:g", "*S-1-3-4"],
+            check=True, capture_output=True,
+        )
 
 
 async def wait_for_context(session):
@@ -52,11 +69,13 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
+    set_private_acl(private)
     path = private / "bootstrap.json"
     bootstrap = {"protocol": 2, "base_url": "http://127.0.0.1:49125/memory/v2", "token": secrets.token_urlsafe(32),
                  "control_token": secrets.token_urlsafe(32), "identity_epoch": str(uuid.uuid4()), "profile_id": str(uuid.uuid4())}
     path.write_text(json.dumps(bootstrap))
     path.chmod(0o600)
+    set_private_acl(path)
     state = SimpleNamespace(bootstrap=bootstrap, path=path, calls=[], reads={}, active=set(), source="cloud", generation=1,
                             online=True, automatic=True, before=None, qa_release=None,
                             sections={key: {"content": key + "-unique-data", "revision": key + "-v1", "status": "ok"}
@@ -127,7 +146,8 @@ def host(tmp_path, monkeypatch):
         return httpx.Response(200, json={"protocol": 2, "identity_epoch": bootstrap["identity_epoch"], "ok": True, "data": data})
 
     client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    monkeypatch.setattr(transport_module, "httpx", SimpleNamespace(
+        AsyncClient=lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs)))
     return state
 
 
@@ -974,7 +994,7 @@ async def test_hung_preload_is_bounded_and_cancellation_does_not_cancel_main_tas
     try:
         begin = asyncio.get_running_loop().time()
         refresh = asyncio.create_task(runtime.refresh(session, _MemoryTurn("question", "session-1", "turn-1", 123)))
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=5)
         if cancel:
             runtime.request_cancel()
         await asyncio.wait_for(refresh, timeout=5.5)
@@ -1698,8 +1718,8 @@ async def test_desktop_acp_trace_preserves_input_output_and_errors(tmp_path, mon
                 await adapter.prompt(**acp_params(request))
         else:
             await adapter.prompt(**acp_params(request))
-            assert canary in state.agent.session_log.path.read_text()
-        records = [json.loads(line) for line in state.trace_writer.file_path.read_text().splitlines()]
+            assert canary in state.agent.session_log.path.read_text(encoding="utf-8")
+        records = [json.loads(line) for line in state.trace_writer.file_path.read_text(encoding="utf-8").splitlines()]
         input_record = next(row for row in records if row['event'] == 'turn.input')
         assert input_record['data']['content'] == canary
         assert input_record['turn_id'] == 'trace-turn'

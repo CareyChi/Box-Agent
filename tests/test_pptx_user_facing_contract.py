@@ -72,8 +72,8 @@ def test_pptx_qa_reference_uses_localized_labels_and_keeps_artifact_paths():
 
 
 def test_pptx_keeps_intermediate_images_private_and_overview_optional():
-    text = " ".join((PPTX_SKILL_ROOT / "SKILL.md").read_text().split())
-    images = " ".join((PPTX_SKILL_ROOT / "references/image-assets.md").read_text().split())
+    text = " ".join((PPTX_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8").split())
+    images = " ".join((PPTX_SKILL_ROOT / "references/image-assets.md").read_text(encoding="utf-8").split())
     assert "`publish_artifact: false`" in text
     assert "`publish_artifact: false`" in images
     assert "`publish_artifact(path)`" in text
@@ -90,7 +90,7 @@ def test_pptx_keeps_intermediate_images_private_and_overview_optional():
 
 
 def test_pptx_unsupported_vision_is_unverified_and_does_not_gate_delivery():
-    text = " ".join((PPTX_SKILL_ROOT / "SKILL.md").read_text().split())
+    text = " ".join((PPTX_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8").split())
     assert "Model-based image inspection is also optional" in text
     assert "record visual inspection as **unverified** and continue" in text
     assert "A tool-level `success: true` does not turn" in text

@@ -8,7 +8,7 @@ import pytest
 from box_agent.artifact_publication import metadata_path, read_metadata, write_metadata
 
 
-def test_new_metadata_is_internal_and_legacy_metadata_remains_readable(tmp_path, monkeypatch):
+def test_new_metadata_is_internal_and_legacy_metadata_remains_readable(tmp_path, monkeypatch, tmp_workspace):
     monkeypatch.chdir(tmp_path)
     output = tmp_path / 'report.html'
     output.write_text('report')
@@ -42,7 +42,12 @@ def test_storage_symlink_is_rejected_without_writes_outside_workspace(tmp_path, 
     outside.mkdir()
     redirected = tmp_path / redirect
     redirected.parent.mkdir(parents=True, exist_ok=True)
-    redirected.symlink_to(outside, target_is_directory=True)
+    try:
+        redirected.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 1314:
+            pytest.skip(f'symlink requires privilege: {exc}')
+        raise
     with pytest.raises(OSError):
         write_metadata(tmp_path / 'image.png', {'type': 'artifact'})
     assert list(outside.iterdir()) == []
@@ -69,7 +74,7 @@ def test_metadata_is_ignored_in_nested_git_workspace_without_gitignore(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_bash_propagates_own_workspace_without_global_environment_change(tmp_path):
+async def test_bash_propagates_own_workspace_without_global_environment_change(tmp_path, posix_shell):
     import os
     import json
     import sys
@@ -77,13 +82,13 @@ async def test_bash_propagates_own_workspace_without_global_environment_change(t
     from box_agent.tools.bash_tool import BashTool
     original = os.environ.get('BOX_AGENT_WORKSPACE_DIR')
     tool = BashTool(workspace_dir=str(tmp_path), runtime_env={'BOX_AGENT_WORKSPACE_DIR': '/unrelated'})
-    result = await tool.execute(command=shlex.join([sys.executable, '-c', 'import os; print(os.environ["BOX_AGENT_WORKSPACE_DIR"])']))
+    result = await tool.execute(command=shlex.join([Path(sys.executable).as_posix(), '-c', 'import os; print(os.environ["BOX_AGENT_WORKSPACE_DIR"])']))
     assert result.success, result.error
     assert str(tmp_path.resolve()) in result.content
     assert os.environ.get('BOX_AGENT_WORKSPACE_DIR') == original
 
 
-def test_nested_standalone_intermediate_is_hidden_after_copy_and_restart(tmp_path, monkeypatch):
+def test_nested_standalone_intermediate_is_hidden_after_copy_and_restart(tmp_path, monkeypatch, tmp_workspace):
     import shutil
     from box_agent.tools.engine.artifact_results import _detect_regex_artifacts
     monkeypatch.chdir(tmp_path)

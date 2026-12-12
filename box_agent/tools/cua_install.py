@@ -49,7 +49,7 @@ def executable(directory: Path) -> Path:
 
 def shared_driver() -> Path | None:
     try:
-        directory = json.loads((shared_root() / "current.json").read_text())["directory"]
+        directory = json.loads((shared_root() / "current.json").read_text(encoding="utf-8"))["directory"]
         if not isinstance(directory, str) or not DIRECTORY.fullmatch(directory):
             return None
         arch = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x64"

@@ -13,7 +13,7 @@ from box_agent.tools.skill_loader import SkillLoader
 def make_context(tmp_path, body="FIRST_RULE\nSECOND_RULE", extra=""):
     path = tmp_path / "skills" / "demo" / "SKILL.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"---\nname: demo\ndescription: example\n{extra}---\n{body}\n")
+    path.write_text(f"---\nname: demo\ndescription: example\n{extra}---\n{body}\n", encoding="utf-8")
     loader = SkillLoader(sources=[(tmp_path / "skills", "user")])
     loader.discover_skills()
     factory = getattr(skill_runtime, "SkillRuntime", None)

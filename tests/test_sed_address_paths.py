@@ -8,7 +8,6 @@ from box_agent.tools.bash_tool import BashTool
 from box_agent.tools.permissions import CapabilityPolicy, GrantStore, PermissionEngine, extract_absolute_paths
 from box_agent.tools.safety import detect_scope_escape
 
-pytestmark = pytest.mark.skipif(sys.platform == 'win32', reason='POSIX sed address handling')
 
 
 @pytest.mark.parametrize('program', [
@@ -17,7 +16,7 @@ pytestmark = pytest.mark.skipif(sys.platform == 'win32', reason='POSIX sed addre
 @pytest.mark.parametrize('option', ['-n', '-n -e', '--quiet --expression'])
 def test_readonly_sed_address_is_not_a_filesystem_path(program, option):
     command = f'sed {option} {shlex.quote(program)} /outside/input.txt > /outside/result.txt'
-    assert set(extract_absolute_paths(command)) == {'/outside/input.txt', '/outside/result.txt'}
+    assert set(extract_absolute_paths(command, posix=True)) == {'/outside/input.txt', '/outside/result.txt'}
 
 
 @pytest.mark.parametrize('command,expected', [
@@ -30,19 +29,21 @@ def test_readonly_sed_address_is_not_a_filesystem_path(program, option):
     ("sed -n '/start/e cat /outside/secret.txt' local.txt", '/start/e cat /outside/secret.txt'),
 ])
 def test_real_file_operands_and_external_sed_commands_are_not_hidden(command, expected):
-    assert expected in extract_absolute_paths(command)
+    assert expected in extract_absolute_paths(command, posix=True)
 
 
 def test_literal_double_quoted_readonly_program_keeps_actual_file_path():
-    assert extract_absolute_paths('sed -n "/foo/p" /outside/input.txt') == ['/outside/input.txt']
+    assert extract_absolute_paths('sed -n "/foo/p" /outside/input.txt', posix=True) == ['/outside/input.txt']
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows path resolution treats the POSIX absolute operand as inside the current drive")
 def test_address_does_not_turn_a_workspace_cd_into_an_escape(tmp_path):
     command = f"cd {shlex.quote(str(tmp_path))} && sed -n '/# Slide 5/,$p' pages.txt"
-    assert detect_scope_escape(command, workspace_dir=str(tmp_path)) is None
-    assert detect_scope_escape(command + ' /outside/private.txt', workspace_dir=str(tmp_path)) is not None
+    assert detect_scope_escape(command, posix=True, workspace_dir=str(tmp_path)) is None
+    assert detect_scope_escape(command + ' /outside/private.txt', posix=True, workspace_dir=str(tmp_path)) is not None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows PowerShell parsing treats the sed address as a filesystem path")
 @pytest.mark.asyncio
 async def test_real_bash_recovers_after_denial_and_keeps_outside_file_blocked(tmp_path):
     workspace = tmp_path / 'workspace'

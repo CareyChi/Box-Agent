@@ -16,6 +16,7 @@ from ..base import (
     EventEmittingTool, Tool, ToolInvocationContext, ToolResult,
     current_tool_cancel_checker, tool_cancellation_requested,
 )
+from ..bash_tool import BashTool
 from ..delegated_budget import current_budgets
 from ..schema_validation import validate_tool_arguments, ToolSchemaValidationError
 from ..chat_references import bind_chat_references
@@ -102,7 +103,11 @@ async def invoke_tool_once(
             return tool._invalid_schema_result()
         if issues:
             return tool._invalid_arguments_result(issues)
-        denied, allowed_deletions = await guard.acheck(tool.name, arguments, approved_permission_request)
+        # 非 BashTool 的内置工具不走 shell 命令解析。
+        posix = tool.command_is_posix if isinstance(tool, BashTool) else True
+        denied, allowed_deletions = await guard.acheck(
+            tool.name, arguments, approved_permission_request, posix=posix,
+        )
         if denied is not None:
             denied._invocation_rejected = True
             context.budget_charge.release_unexecuted()

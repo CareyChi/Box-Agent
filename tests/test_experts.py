@@ -798,7 +798,12 @@ async def test_expert_pptx_sync_is_session_scoped_and_rejects_escaped_resources(
     outside = tmp_path / "sync_image_manifest_status.js"
     outside.write_text('console.log("outside")')
     script.unlink()
-    script.symlink_to(outside)
+    try:
+        script.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     assert provider() is None
     assert "PPTX_IMAGE_STATUS_SCRIPT_IDENTITY" in (await expert.execute(command=command)).error
 
@@ -875,7 +880,12 @@ async def test_lab_package_binding_selects_exact_key_and_team_inherits_snapshot(
         outside = tmp_path / "outside.md"
         outside.write_text(selected_file.read_text())
         selected_file.unlink()
-        selected_file.symlink_to(outside)
+        try:
+            selected_file.symlink_to(outside)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip(f"symlink requires privilege: {exc}")
+            raise
     member = {
         "id": "writer", "name": "writer", "defaultSkills": ["pptx"],
         "skillBindings": [{"key": "selected", "slug": "pptx", "source": "BUNDLED"}],

@@ -274,7 +274,7 @@ class TodoStore:
             return
         self._persist_path.parent.mkdir(parents=True, exist_ok=True)
         self._persist_path.write_text(
-            json.dumps(list(self._items.values()), indent=2, ensure_ascii=False)
+            json.dumps(list(self._items.values()), indent=2, ensure_ascii=False), encoding="utf-8"
         )
 
     def _load(self) -> None:
@@ -283,7 +283,7 @@ class TodoStore:
         if persist_path is None:
             return
         try:
-            loaded = json.loads(persist_path.read_text())
+            loaded = json.loads(persist_path.read_text(encoding="utf-8"))
             _validate_todo_records(loaded)
             candidate_items = [dict(item) for item in loaded]
             migrated = _migrate_legacy_todo_state(candidate_items)

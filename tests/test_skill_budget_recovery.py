@@ -178,7 +178,7 @@ def test_final_request_checks_extra_material_even_without_selected_skills():
 
 def test_consecutive_skill_pages_charge_schemas_images_overlays_and_pending_envelopes(runtime):
     runtime.loader.get_skill("demo").skill_path.write_text(
-        "---\nname: demo\ndescription: example\n---\n" + ('"\\方法 ' * 10 + '\n') * 3000)
+        "---\nname: demo\ndescription: example\n---\n" + ('"\\方法 ' * 10 + '\n') * 3000, encoding="utf-8")
     tool = GetSkillTool(runtime.loader)
     engine = DefaultContextEngine()
     engine.configure_run(skill_engine=runtime)

@@ -30,6 +30,7 @@ def test_retired_switch_cannot_grant_local_js_or_override_prior_opt_out(legacy, 
     assert not ReplConfig().trusted_local_code
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
 @pytest.mark.asyncio
 async def test_shared_session_registration_binding_and_cleanup(tmp_path, monkeypatch):
     node = shutil.which("node")
@@ -304,6 +305,7 @@ def test_repl_is_not_implicitly_delegated():
                                   constraints=DelegationConstraints()) == "gui_delegation_disabled"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
 @pytest.mark.asyncio
 async def test_managed_agent_session_assembles_repl_and_disposes_workers(tmp_path, monkeypatch):
     from box_agent.agent_session import AgentSession
@@ -346,6 +348,7 @@ async def test_managed_agent_session_assembles_repl_and_disposes_workers(tmp_pat
     assert manager.closed and manager.realms["managed"].service is None
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
 def test_supervisor_injection_cua_api_and_no_browser_fallback(tmp_path):
     from box_agent._vendor.mac_cua.cua_adapter import cua_adapter as native
     from box_agent._vendor.mac_cua.cua_adapter.cua_service import ReplService
@@ -405,6 +408,7 @@ def test_supervisor_injection_cua_api_and_no_browser_fallback(tmp_path):
         browser.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
 @pytest.mark.asyncio
 async def test_real_worker_emits_actual_browser_image(tmp_path):
     from PIL import Image

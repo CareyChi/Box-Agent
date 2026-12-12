@@ -131,7 +131,12 @@ async def test_read_missing_file_does_not_suggest_a_denied_symlink(tmp_path, wit
     outside = tmp_path / "private.py"
     outside.write_text("private content", encoding="utf-8")
     candidate = workspace / "render.py"
-    candidate.symlink_to(outside)
+    try:
+        candidate.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     engine = (
         PermissionEngine(CapabilityPolicy(filesystem_scope="session_workspace"), workspace)
         if with_engine else None
@@ -183,7 +188,7 @@ async def test_read_tool_keeps_large_generated_page_as_model_content(tmp_path):
 @pytest.mark.asyncio
 async def test_read_tool_reports_selected_range_completeness(tmp_path):
     path = tmp_path / "range.txt"
-    path.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    path.write_bytes("one\ntwo\nthree\n".encode("utf-8"))
 
     result = await ReadTool(workspace_dir=str(tmp_path)).execute(
         path="range.txt",
@@ -201,7 +206,8 @@ async def test_read_tool_reports_selected_range_completeness(tmp_path):
         "total_lines": 3,
         "resource_class": "reconstructable",
     }
-    assert {k: v for k, v in result.raw_output.items() if k != "context_resource"} == {
+    details = {k: v for k, v in result.raw_output.items() if k != "context_resource"}
+    assert details == {
         "source_char_count": len("one\ntwo\nthree\n"),
         "eof_newline": "\n",
         "selected_char_count": len("two\n"),
@@ -1578,12 +1584,12 @@ def test_dingtalk_dws_policy_allows_v1_read_and_document_write_commands():
         'dws doc create --name 周报 --content-file /tmp/report.md',
         'dws doc update --node doc_1 --content-file /tmp/report.md',
     ]:
-        assert _detect_dingtalk_workspace_violation(command) is None
+        assert _detect_dingtalk_workspace_violation(command, posix=True) is None
 
 
 def test_dingtalk_dws_policy_allows_officev3_bundled_absolute_binary_path():
     assert _detect_dingtalk_workspace_violation(
-        '/Applications/办公小浣熊.app/Contents/Resources/cli-bundle/dws doc read --node doc_1'
+        '/Applications/办公小浣熊.app/Contents/Resources/cli-bundle/dws doc read --node doc_1', posix=True
     ) is None
 
 
@@ -1616,9 +1622,8 @@ def test_dingtalk_dws_policy_allows_officev3_bundled_absolute_binary_path():
         "sudo -u root dws auth login",
     ],
 )
-@pytest.mark.usefixtures("posix_command_parser")
 def test_dingtalk_dws_policy_blocks_control_plane_bypasses(command: str):
-    assert _detect_dingtalk_workspace_violation(command) is not None
+    assert _detect_dingtalk_workspace_violation(command, posix=True) is not None
 
 
 @pytest.mark.parametrize(
@@ -1632,7 +1637,7 @@ def test_dingtalk_dws_policy_blocks_control_plane_bypasses(command: str):
     ],
 )
 def test_dingtalk_dws_policy_allows_commands_that_only_mention_dws(command: str):
-    assert _detect_dingtalk_workspace_violation(command) is None
+    assert _detect_dingtalk_workspace_violation(command, posix=True) is None
 
 
 @pytest.mark.parametrize(
@@ -1645,7 +1650,7 @@ def test_dingtalk_dws_policy_allows_commands_that_only_mention_dws(command: str)
     ],
 )
 def test_dingtalk_dws_policy_allows_arithmetic_variable_names(command: str):
-    assert _detect_dingtalk_workspace_violation(command) is None
+    assert _detect_dingtalk_workspace_violation(command, posix=True) is None
 
 
 @pytest.mark.parametrize(
@@ -1663,7 +1668,7 @@ def test_dingtalk_dws_policy_allows_arithmetic_variable_names(command: str):
     ],
 )
 def test_dingtalk_dws_policy_checks_commands_near_shell_data(command: str):
-    assert _detect_dingtalk_workspace_violation(command) is not None
+    assert _detect_dingtalk_workspace_violation(command, posix=True) is not None
 
 
 @pytest.mark.parametrize(
@@ -1682,11 +1687,10 @@ def test_dingtalk_dws_policy_checks_commands_near_shell_data(command: str):
         "find . -exec dws auth login {} +",
     ],
 )
-@pytest.mark.usefixtures("posix_command_parser")
 def test_dingtalk_dws_policy_blocks_parameterized_and_dispatched_calls(
     command: str,
 ):
-    assert _detect_dingtalk_workspace_violation(command) is not None
+    assert _detect_dingtalk_workspace_violation(command, posix=True) is not None
 
 
 @pytest.mark.parametrize(
@@ -1702,7 +1706,7 @@ def test_dingtalk_dws_policy_blocks_parameterized_and_dispatched_calls(
 def test_dingtalk_dws_policy_ignores_proven_unrelated_dynamic_commands(
     command: str,
 ):
-    assert _detect_dingtalk_workspace_violation(command) is None
+    assert _detect_dingtalk_workspace_violation(command, posix=True) is None
 
 
 @pytest.mark.parametrize(
@@ -1713,14 +1717,12 @@ def test_dingtalk_dws_policy_ignores_proven_unrelated_dynamic_commands(
     ],
 )
 def test_dingtalk_dws_policy_ignores_non_dws_heredoc_bodies(command: str):
-    assert _detect_dingtalk_workspace_violation(command) is None
+    assert _detect_dingtalk_workspace_violation(command, posix=True) is None
 
 
-def test_dingtalk_dws_policy_allows_quoted_windows_binary_path(monkeypatch):
-    monkeypatch.setattr("box_agent.tools.bash_tool.platform.system", lambda: "Windows")
-
+def test_dingtalk_dws_policy_allows_quoted_windows_binary_path():
     assert _detect_dingtalk_workspace_violation(
-        r'"C:\Program Files\Office\dws.exe" doc read --node doc_1'
+        r'"C:\Program Files\Office\dws.exe" doc read --node doc_1', posix=False
     ) is None
 
 

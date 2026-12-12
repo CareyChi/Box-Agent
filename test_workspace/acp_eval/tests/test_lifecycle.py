@@ -48,7 +48,7 @@ async def test_stop_process_closes_stdin_and_records_natural_exit_after_stderr_e
     stderr_path = tmp_path / "stderr.raw"
     recorder = ProcessRecorder(events_path)
     process = await start_process(
-        "import sys; sys.stderr.write('final stderr\\n'); sys.stderr.flush(); sys.stdin.read()"
+        "import sys; sys.stderr.buffer.write(b'final stderr\\n'); sys.stderr.flush(); sys.stdin.read()"
     )
     assert process.stderr is not None
     drain_task = asyncio.create_task(
@@ -68,6 +68,10 @@ async def test_stop_process_closes_stdin_and_records_natural_exit_after_stderr_e
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows cannot ignore termination: asyncio terminate() and kill() are both TerminateProcess, so the SIGTERM-to-SIGKILL escalation and signal.SIGKILL exit code cannot be exercised",
+)
 async def test_stop_process_escalates_from_sigterm_to_sigkill_for_term_ignoring_process(
     tmp_path: Path,
 ) -> None:
@@ -75,7 +79,7 @@ async def test_stop_process_escalates_from_sigterm_to_sigkill_for_term_ignoring_
     recorder = ProcessRecorder(events_path)
     process = await start_process(
         "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        "sys.stderr.write('ready\\n'); sys.stderr.flush(); time.sleep(60)"
+        "sys.stderr.buffer.write(b'ready\\n'); sys.stderr.flush(); time.sleep(60)"
     )
     assert process.stderr is not None
     assert await asyncio.wait_for(process.stderr.readline(), timeout=1.0) == b"ready\n"
@@ -181,12 +185,16 @@ async def test_stop_process_waits_for_exit_after_terminate_race_and_records_not_
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows cannot ignore termination: asyncio terminate() and kill() are both TerminateProcess, so the SIGTERM-to-SIGKILL escalation and signal.SIGKILL exit code cannot be exercised",
+)
 async def test_log_write_failure_does_not_prevent_killing_a_term_ignoring_process(
     tmp_path, monkeypatch,
 ):
     process = await start_process(
         "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        "sys.stderr.write('ready\\n'); sys.stderr.flush(); time.sleep(60)"
+        "sys.stderr.buffer.write(b'ready\\n'); sys.stderr.flush(); time.sleep(60)"
     )
     assert process.stderr is not None
     assert await asyncio.wait_for(process.stderr.readline(), 2) == b"ready\n"

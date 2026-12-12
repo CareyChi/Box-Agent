@@ -25,7 +25,7 @@ def decision(count=3):
 
 def test_prepare_already_produces_editable_content(design_case):
     root, outline, _, _ = design_case
-    html = (root/'fallback.html').read_text()
+    html = (root/'fallback.html').read_text(encoding="utf-8")
     assert 'contenteditable="true"' in html
     assert outline['slides'][0]['bullets'][0] in html
     assert (root/'index.html').exists()
@@ -43,13 +43,13 @@ def test_theme_patch_cannot_change_page_count_or_colors(design_case):
     first=run('design_plan.js','accept','design_input.json',cwd=root)
     assert first.returncode != 0
     patch_path=Path(json.loads(first.stderr)['correction_file'])
-    assert json.loads(patch_path.read_text())['editable_fields']==['theme_id']
+    assert json.loads(patch_path.read_text(encoding="utf-8"))['editable_fields']==['theme_id']
     corrected=decision(4)
     corrected.update(theme_id='blue-professional',palette={'background':'#000000','text':'#FFFFFF','primary':'#FF0000','accent':'#FF0000','secondary':'#FF0000','accent_usage':'dominant'})
     record_response(root,corrected)
     result=run('design_plan.js','accept','design_input.json',cwd=root)
     assert result.returncode == 0, result.stderr
-    plan=json.loads((root/'design_plan.json').read_text())
+    plan=json.loads((root/'design_plan.json').read_text(encoding="utf-8"))
     assert len(plan['slides'])==3
     assert plan['palette']['background']=='#F4EFE4'
     assert scaffold(root).returncode==0
@@ -58,19 +58,19 @@ def test_theme_patch_cannot_change_page_count_or_colors(design_case):
 def record_correction(root, packet_path, update, *, read_result=None):
     sid = record_response(root, {}, read_brief=False)
     log = Path(os.environ['BOX_AGENT_HOME']) / 'sessions' / hashlib.sha256(sid.encode()).hexdigest() / 'session.jsonl'
-    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     for row in rows:
         if row['type'] == 'user/message':
             row['data']['content'] = f'Read {packet_path} and correct the reported fields'
         if row['type'] == 'assistant/message':
             row['data']['message']['content'] = json.dumps(update)
-    count = len(packet_path.read_text().splitlines())
+    count = len(packet_path.read_text(encoding="utf-8").splitlines())
     receipt = read_result.raw_output if read_result else {
         'context_resource': {'resource_id': str(packet_path),
                              'content_version': hashlib.sha256(packet_path.read_bytes()).hexdigest(),
                              'start_line': 1, 'end_line': count, 'total_lines': count}}
     rows.insert(2, {'type': 'tool/result', 'data': {'result': {'success': True, 'rawOutput': receipt}}})
-    log.write_text('\n'.join(json.dumps(row) for row in rows) + '\n')
+    log.write_text('\n'.join(json.dumps(row) for row in rows) + '\n', encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -91,11 +91,11 @@ async def test_ten_page_correction_is_completely_read_with_default_pagination(de
     record_response(root, original)
     initial = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert initial.returncode == 0, initial.stderr
-    before = json.loads((root / 'design_plan.json').read_text())
+    before = json.loads((root / 'design_plan.json').read_text(encoding="utf-8"))
     result = run('design_plan.js', 'correct', 'design_input.json', '--pages', '8', '--issue', 'Unreadable hub text', cwd=root)
     assert result.returncode == 0, result.stderr
     packet_path = Path(json.loads(result.stdout)['correction_file'])
-    packet = json.loads(packet_path.read_text())
+    packet = json.loads(packet_path.read_text(encoding="utf-8"))
     assert len(json.dumps(packet, indent=2).splitlines()) > 500  # The previous wire format exceeded one read.
     read = await ReadTool(str(root)).execute(str(packet_path))
     assert read.success and not read.raw_output['has_more']
@@ -105,7 +105,7 @@ async def test_ten_page_correction_is_completely_read_with_default_pagination(de
     record_correction(root, packet_path, changed, read_result=read)
     accepted = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert accepted.returncode == 0, accepted.stderr
-    after = json.loads((root / 'design_plan.json').read_text())
+    after = json.loads((root / 'design_plan.json').read_text(encoding="utf-8"))
     assert after['palette'] == before['palette'] and after['theme_id'] == before['theme_id']
     assert len(after['slides']) == 10
     assert after['slides'][:7] == before['slides'][:7] and after['slides'][8:] == before['slides'][8:]
@@ -135,10 +135,10 @@ async def test_failed_correction_keeps_valid_accepted_plan_without_neutral_fallb
     assert (root / 'design_plan.json').read_bytes() == original_plan
     assert (root / 'deck.json').read_bytes() == original_deck
     assert run('design_plan.js', 'validate', 'design_plan.json', cwd=root).returncode == 0
-    assert json.loads((root / 'qa/design_delivery.json').read_text())['status'] == 'correction_failed'
+    assert json.loads((root / 'qa/design_delivery.json').read_text(encoding="utf-8"))['status'] == 'correction_failed'
     prepared = run('design_plan.js', 'prepare', 'outline.json', cwd=root)
     assert json.loads(prepared.stdout)['reusable'] is True
-    assert json.loads((root / 'qa/design_delivery.json').read_text()) == report
+    assert json.loads((root / 'qa/design_delivery.json').read_text(encoding="utf-8")) == report
 
 
 @pytest.mark.parametrize('field,invalid,corrected', [
@@ -161,7 +161,7 @@ def test_profile_correction_preserves_other_choices_and_revalidates(
     first = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert first.returncode != 0
     packet_path = Path(json.loads(first.stderr)['correction_file'])
-    packet = json.loads(packet_path.read_text())
+    packet = json.loads(packet_path.read_text(encoding="utf-8"))
     assert packet['editable_fields'] == [field]
     assert packet['requires_full_read'] is False
     # Extra, otherwise valid changes in a correction must not replace choices
@@ -185,11 +185,11 @@ def test_profile_correction_preserves_other_choices_and_revalidates(
         assert f'design_plan.{field}' in report['reason']
         return
     assert report['attempts'] == 2 and 'plan' in report
-    accepted = json.loads((root / 'design_plan.json').read_text())
+    accepted = json.loads((root / 'design_plan.json').read_text(encoding="utf-8"))
     assert accepted.get(field) == corrected
-    expected = {**plan, 'input_hash': json.loads((root / 'design_input.json').read_text())['input_hash']}
+    expected = {**plan, 'input_hash': json.loads((root / 'design_input.json').read_text(encoding="utf-8"))['input_hash']}
     assert {key: value for key, value in accepted.items() if key != field} == expected
-    assert json.loads((root / 'qa/design_delivery.json').read_text())['correction_fields'] == [field]
+    assert json.loads((root / 'qa/design_delivery.json').read_text(encoding="utf-8"))['correction_fields'] == [field]
     assert scaffold(root).returncode == 0
 
 
@@ -203,8 +203,8 @@ def test_failed_correction_preserves_outline_page_count_without_inventing_facts(
     assert result.returncode==0,result.stderr
     report=json.loads(result.stdout)
     assert report['status']=='degraded' and report['actual_pages']==len(outline['slides'])
-    html=Path(report['artifact']).read_text()
-    deck=json.loads(Path(report['deck']).read_text())
+    html=Path(report['artifact']).read_text(encoding="utf-8")
+    deck=json.loads(Path(report['deck']).read_text(encoding="utf-8"))
     assert len(deck['slides'])==report['actual_pages']
     content=json.dumps([slide['props'] for slide in deck['slides']])
     for page in outline['slides']:
@@ -224,7 +224,7 @@ def test_unknown_designer_fields_request_and_accept_full_replacement(design_case
     first = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert first.returncode != 0
     packet = Path(json.loads(first.stderr)['correction_file'])
-    assert json.loads(packet.read_text())['requires_full_read'] is True
+    assert json.loads(packet.read_text(encoding="utf-8"))['requires_full_read'] is True
     # A complete, independently read replacement can remove unknown fields.
     record_response(root, valid, correction_file=packet)
     result = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
@@ -244,7 +244,7 @@ def test_unknown_slide_field_is_corrected_on_the_affected_page(design_case):
     first = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert first.returncode != 0
     packet = Path(json.loads(first.stderr)['correction_file'])
-    assert json.loads(packet.read_text())['editable_fields'] == ['slides']
+    assert json.loads(packet.read_text(encoding="utf-8"))['editable_fields'] == ['slides']
     record_correction(root, packet, {'slides': valid['slides']})
     result = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert result.returncode == 0, result.stderr
@@ -253,20 +253,20 @@ def test_unknown_slide_field_is_corrected_on_the_affected_page(design_case):
 
 def test_missing_response_delivers_fallback_and_preserves_existing_html(design_case):
     root,outline,_,_=design_case
-    (root/'index.html').write_text('<html>User edited</html>')
+    (root/'index.html').write_text('<html>User edited</html>', encoding="utf-8")
     fresh(root,outline)
     result=run('design_plan.js','accept','design_input.json',cwd=root)
     assert result.returncode==0,result.stderr
     assert json.loads(result.stdout)['status']=='degraded'
-    assert (root/'index.html').read_text()=='<html>User edited</html>'
+    assert (root/'index.html').read_text(encoding="utf-8")=='<html>User edited</html>'
     assert (root/'fallback.html').exists()
 
 
 def test_degraded_html_exports_required_pptx_without_reauthoring(design_case):
     root, outline, _, _ = design_case
     # Keep a user's saved deck while exporting the separate recovery artifact.
-    saved = (root / 'index.html').read_text().replace('Topic A', 'User edited Topic A')
-    (root / 'index.html').write_text(saved)
+    saved = (root / 'index.html').read_text(encoding="utf-8").replace('Topic A', 'User edited Topic A')
+    (root / 'index.html').write_text(saved, encoding="utf-8")
     fresh(root, outline)
     record_response(root, decision(4))
     first = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
@@ -299,7 +299,7 @@ def test_degraded_html_exports_required_pptx_without_reauthoring(design_case):
         for bullet in page['bullets']:
             assert bullet in texts
     assert primary.read_bytes() == html_before
-    assert (root / 'index.html').read_text() == saved
+    assert (root / 'index.html').read_text(encoding="utf-8") == saved
 
 
 def test_outline_validation_failure_still_produces_an_artifact(design_case):
@@ -354,9 +354,9 @@ const {chromium}=require('playwright');
 def test_recovery_preserves_manual_edits_to_both_html_files(design_case):
     root,outline,_,_=design_case
     for name in ['index.html','fallback.html']:
-        (root/name).write_text('<html>Manual edit '+name+'</html>')
+        (root/name).write_text('<html>Manual edit '+name+'</html>', encoding="utf-8")
     fresh(root,outline)
     for name in ['index.html','fallback.html']:
-        assert (root/name).read_text()=='<html>Manual edit '+name+'</html>'
-    report=json.loads((root/'qa/design_delivery.json').read_text())
+        assert (root/name).read_text(encoding="utf-8")=='<html>Manual edit '+name+'</html>'
+    report=json.loads((root/'qa/design_delivery.json').read_text(encoding="utf-8"))
     assert Path(report['artifact']).name not in ['index.html','fallback.html']

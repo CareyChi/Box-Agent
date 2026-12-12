@@ -72,7 +72,7 @@ console.log(JSON.stringify({a,b,issues}));
     assert any('tokens' in issue for issue in d['issues'])
 
 
-@pytest.mark.parametrize('theme', [theme['id'] for theme in json.loads((SKILL_DIR/'layouts/manifest.json').read_text())['themes']])
+@pytest.mark.parametrize('theme', [theme['id'] for theme in json.loads((SKILL_DIR/'layouts/manifest.json').read_text(encoding='utf-8'))['themes']])
 def test_rendered_components_follow_frozen_palette(tmp_path, theme):
     contract = evaluate(tmp_path, "console.log(JSON.stringify(decide('介绍API').contract));")
     deck_path, deck = render_case(tmp_path, ['cover-editorial-v1','cards-grid-v1','timeline-horizontal-v1','chart-data-v1'], theme)
@@ -80,20 +80,20 @@ def test_rendered_components_follow_frozen_palette(tmp_path, theme):
     html = render(tmp_path, deck_path, deck)
     report = tmp_path/'palette-report.json'
     result = _run('probe_deck_runtime.js',str(html),'--report',str(report))
-    data = json.loads(report.read_text())
+    data = json.loads(report.read_text(encoding='utf-8'))
     assert result.returncode == 0, json.dumps(data.get('editor',{}).get('paletteCompliance'),ensure_ascii=False)
     assert data['editor']['paletteCompliance']['enforced']
     assert data['editor']['paletteCompliance']['sampled'] > 40
     assert data['editor']['paletteCompliance']['failures'] == []
     if theme == 'studio':
-        html.write_text(html.read_text().replace('</head>','<style>#deck-root > .slide h1 {color:#63CFE6!important}</style></head>'))
+        html.write_text(html.read_text(encoding='utf-8').replace('</head>','<style>#deck-root > .slide h1 {color:#63CFE6!important}</style></head>'), encoding='utf-8')
         rejected = _run('probe_deck_runtime.js',str(html),'--report',str(report))
         assert rejected.returncode != 0
-        assert any('Frozen palette mismatch' in issue for issue in json.loads(report.read_text())['issues'])
-        html.write_text(html.read_text().replace('#63CFE6!important','#B49AFF!important'))
+        assert any('Frozen palette mismatch' in issue for issue in json.loads(report.read_text(encoding='utf-8'))['issues'])
+        html.write_text(html.read_text(encoding='utf-8').replace('#63CFE6!important','#B49AFF!important'), encoding='utf-8')
         rejected = _run('probe_deck_runtime.js',str(html),'--report',str(report))
         assert rejected.returncode != 0
-        assert any(item.get('role') == 'heading' for item in json.loads(report.read_text())['editor']['paletteCompliance']['failures'])
+        assert any(item.get('role') == 'heading' for item in json.loads(report.read_text(encoding='utf-8'))['editor']['paletteCompliance']['failures'])
 
 
 def test_explicit_heading_color_is_not_reassigned_to_body_or_accent(tmp_path):
@@ -136,12 +136,12 @@ cp.spawnSync=function(command,args,options){
  }
  return spawn.call(this,command,args,options);
 };
-''')
+''', encoding='utf-8')
     result = _run('finalize_controlled_deck.js',str(deck_path),'--out',str(tmp_path/'index.html'),
                   env={**os.environ,'NODE_OPTIONS':f'--require "{preload.as_posix()}"'})
     assert result.returncode != 0
     assert 'FINALIZE_STOP stage=palette_contract' in result.stderr + result.stdout
-    assert json.loads((tmp_path/'qa/runtime_probe.json').read_text())['ok'] is False
+    assert json.loads((tmp_path/'qa/runtime_probe.json').read_text(encoding='utf-8'))['ok'] is False
 
 
 def test_editor_rerender_keeps_the_frozen_chart_palette(tmp_path):
@@ -179,7 +179,7 @@ def test_light_user_palette_remains_exact_on_dark_and_light_themes(tmp_path,them
     report=tmp_path/'light-report.json'
     result=_run('probe_deck_runtime.js',str(html),'--report',str(report))
     assert result.returncode==0,result.stdout+result.stderr
-    assert json.loads(report.read_text())['editor']['paletteCompliance']['failures']==[]
+    assert json.loads(report.read_text(encoding='utf-8'))['editor']['paletteCompliance']['failures']==[]
 
 
 def test_user_colors_default_to_accents_instead_of_large_color_fills(tmp_path):
@@ -207,9 +207,9 @@ def test_frozen_palette_checks_visible_chart_and_diagram_paints(tmp_path,kind):
     report=tmp_path/'svg-report.json'
     result=_run('probe_deck_runtime.js',str(html),'--report',str(report))
     assert result.returncode==0,result.stdout+result.stderr
-    assert json.loads(report.read_text())['editor']['paletteCompliance']['failures']==[]
+    assert json.loads(report.read_text(encoding='utf-8'))['editor']['paletteCompliance']['failures']==[]
     if kind=='column':
-        html.write_text(html.read_text().replace('</head>','<style>#deck-root [data-pptx-chart] svg path {fill:#F10000!important;}</style></head>'))
+        html.write_text(html.read_text(encoding='utf-8').replace('</head>','<style>#deck-root [data-pptx-chart] svg path {fill:#F10000!important;}</style></head>'), encoding='utf-8')
         result=_run('probe_deck_runtime.js',str(html),'--report',str(report))
         assert result.returncode!=0
-        assert any(item['property']=='fill' for item in json.loads(report.read_text())['editor']['paletteCompliance']['failures'])
+        assert any(item['property']=='fill' for item in json.loads(report.read_text(encoding='utf-8'))['editor']['paletteCompliance']['failures'])

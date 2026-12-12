@@ -61,8 +61,8 @@ def test_build_environment_does_not_inherit_host_python_or_pyinstaller_cache(
     assert "PYTHONPATH" not in env
     assert "VIRTUAL_ENV" not in env
     assert "BOX_AGENT_RUNTIME_TARGET" not in env
-    assert env["PYINSTALLER_CONFIG_DIR"] == "/isolated/cache"
-    assert env["PATH"].startswith("/intel/bin" + os.pathsep)
+    assert env["PYINSTALLER_CONFIG_DIR"] == str(Path("/isolated/cache"))
+    assert env["PATH"].startswith(str(Path("/intel/bin/python").parent) + os.pathsep)
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
@@ -126,7 +126,12 @@ def test_snapshot_rejects_dangling_symlinks_instead_of_silently_omitting_them(
 ) -> None:
     source = tmp_path / "box_agent/link.py"
     source.parent.mkdir()
-    source.symlink_to("missing.py")
+    try:
+        source.symlink_to("missing.py")
+    except OSError as error:
+        if os.name == "nt" and error.winerror == 1314:
+            pytest.skip("Windows account lacks permission to create symbolic links (WinError 1314)")
+        raise
     monkeypatch.setattr(dual.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(
         args=args[0], returncode=0, stdout="box_agent/link.py\0",
     ))
@@ -238,8 +243,8 @@ def test_dual_build_isolates_caches_and_promotes_only_after_both_pass(
     assert all(file.is_file() for file in archives)
     assert calls[0][1]["cwd"] == calls[1][1]["cwd"]
     assert calls[0][1]["env"]["PYINSTALLER_CONFIG_DIR"] != calls[1][1]["env"]["PYINSTALLER_CONFIG_DIR"]
-    assert calls[0][0][0].endswith(".venv/bin/python")
-    assert calls[1][0][0].endswith(".venv-x64/bin/python")
+    assert calls[0][0][0].endswith(str(Path(".venv/bin/python")))
+    assert calls[1][0][0].endswith(str(Path(".venv-x64/bin/python")))
     report = json.loads((output / "box-agent-runtime-v0.9.13-mac.json").read_text())
     assert report["sourceSnapshotSha256"] == "source-sha256"
     assert len(report["artifacts"]) == 2

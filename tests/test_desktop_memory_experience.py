@@ -432,7 +432,7 @@ async def test_all_session_producers_share_one_model_slot():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('output', ['{"facts":[],"facts":[],"observations":[]}', '{"facts":NaN,"observations":[]}', '```json\n{}\n```', 'x' * (64 * 1024 + 1)])
+@pytest.mark.parametrize('output', ['{"facts":[],"facts":[],"observations":[]}', '{"facts":NaN,"observations":[]}', '```json\n{}\n```', 'x' * (64 * 1024 + 1)], ids=['duplicate', 'nan', 'fenced', 'oversized'])
 async def test_invalid_or_oversized_output_uses_host_attempt_policy_without_persisting_a_proposal(output):
     transport, model, tasks = Transport(), Model(output), set()
     runtime = ExperienceRuntime(transport)

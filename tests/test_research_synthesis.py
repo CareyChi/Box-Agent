@@ -93,7 +93,7 @@ def test_documented_child_task_parses_with_scoped_output() -> None:
     for output in spec.constraints.write_scope:
         assert not Path(output).is_absolute()
         assert ".." not in Path(output).parts
-        assert str(Path("/work/project") / output) in spec.task
+        assert (Path("/work/project") / output).as_posix() in spec.task
     for name in spec.skill_names:
         assigned = SkillLoader(SKILL_ROOT.parent / name).load_skill(
             SKILL_ROOT.parent / name / "SKILL.md"

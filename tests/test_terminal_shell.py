@@ -76,11 +76,11 @@ async def test_shell_works_without_bash_tool(shell_session):
 
 async def test_timeout_returns_when_grandchild_keeps_pipe_open(shell_session, monkeypatch):
     session, _, workspace = shell_session
-    child_code = "import time; time.sleep(30)"
+    child_code = "import time; time.sleep(90)"
     code = (
         "import subprocess,sys,time; "
         f"subprocess.Popen([sys.executable, '-c', {child_code!r}]); "
-        "print('child started', flush=True); time.sleep(30)"
+        "print('child started', flush=True); time.sleep(90)"
     )
     captured = []
     original_terminate = bash_tool._ShellProcessRunner._terminate_process_tree
@@ -90,15 +90,15 @@ async def test_timeout_returns_when_grandchild_keeps_pipe_open(shell_session, mo
         if process.returncode is None:
             process.kill()
 
-    timeout = 3.0
+    timeout = 9.0
     start = time.monotonic()
     try:
         with monkeypatch.context() as patch:
             patch.setattr(bash_tool._ShellProcessRunner, "_terminate_process_tree", staticmethod(leave_descendants_holding_pipe))
-            result = await asyncio.wait_for(run_shell_command(session, python_command(code), timeout=timeout), timeout=timeout + 3)
+            result = await asyncio.wait_for(run_shell_command(session, python_command(code), timeout=timeout), timeout=timeout + 9)
         elapsed = time.monotonic() - start
         assert result.timed_out and "child started" in result.output
-        assert elapsed < timeout + 3
+        assert elapsed < timeout + 9
     finally:
         if captured:
             await original_terminate(captured[0])

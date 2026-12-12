@@ -160,7 +160,7 @@ async def test_repeated_normal_child_commands_need_no_extra_approval(
 @pytest.mark.parametrize("approve", [None, False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 async def test_child_dangerous_command_matches_parent_approval_and_bypass(
-    tmp_path, monkeypatch, posix_command_parser, approve, bypass,
+    tmp_path, monkeypatch, posix_shell, approve, bypass,
 ):
     tool, store, spawn = make_bash(tmp_path, monkeypatch, bypass=bypass)
     broker = Broker(store, approve=approve) if approve is not None else None
@@ -183,7 +183,7 @@ async def test_child_dangerous_command_matches_parent_approval_and_bypass(
 
 @pytest.mark.parametrize("approve", [False, True])
 async def test_child_filesystem_checks_and_grants_use_parent_store(
-    tmp_path, monkeypatch, posix_command_parser, approve,
+    tmp_path, monkeypatch, posix_shell, approve,
 ):
     tool, store, spawn = make_bash(tmp_path, monkeypatch)
     outside = tmp_path / "outside" / "input.txt"
@@ -381,6 +381,7 @@ def test_frozen_parent_and_child_require_subprocess_kernel(
     assert isinstance(child._create_session("child", tmp_path, env), JupyterKernelSession)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sandbox Python override bypasses package verification, so _verify_packages is not called")
 async def test_parallel_children_initialize_shared_python_environment_once(
     isolated_python, monkeypatch,
 ):
@@ -401,6 +402,7 @@ async def test_parallel_children_initialize_shared_python_environment_once(
     assert env._ready
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sandbox Python override bypasses package verification, so _verify_packages is not called")
 async def test_python_environment_initialization_can_retry_after_failure(
     isolated_python, monkeypatch,
 ):

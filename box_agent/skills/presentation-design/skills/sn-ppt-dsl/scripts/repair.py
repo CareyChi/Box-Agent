@@ -53,7 +53,7 @@ def built_sources(pptx, pages=None):
     digest = file_hash(pptx)
     directory = pptx.parent / "qa" / "built-sources"
     manifest = directory / (digest + ".json")
-    data = json.loads(manifest.read_text()) if manifest.is_file() else {}
+    data = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
     found = {}
     for name, key in data.get("sources", {}).items():
         match = re.fullmatch(r"slides/slide_(\d+)\.xml", name)

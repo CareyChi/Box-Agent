@@ -37,11 +37,11 @@ def validate_receipt(receipt: dict) -> None:
 def installed_pinned_driver() -> str | None:
     try:
         root = shared_root()
-        directory = json.loads((root / "current-repl.json").read_text())["directory"]
+        directory = json.loads((root / "current-repl.json").read_text(encoding="utf-8"))["directory"]
         if not isinstance(directory, str) or not re.fullmatch(r"repl-[a-f0-9]{40}-[a-f0-9]{32}", directory):
             return None
         payload = root / directory
-        receipt = json.loads((payload / "driver-release.json").read_text())
+        receipt = json.loads((payload / "driver-release.json").read_text(encoding="utf-8"))
         validate_receipt(receipt)
         driver = executable(payload)
         if digest(driver) != receipt["executable_sha256"]:
@@ -54,17 +54,17 @@ def installed_pinned_driver() -> str | None:
 def publish_verified_release(payload: Path, receipt: dict, staging: Path) -> Path:
     """Activate a verified payload in the resource root containing its staging directory."""
     root = staging.parent
-    (payload / "driver-release.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    (payload / "driver-release.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     directory = f"repl-{receipt['archive_sha256'][:40]}-{uuid4().hex}"
     payload.rename(root / directory)
     pointer = staging / "current-repl.json"
-    pointer.write_text(json.dumps({"directory": directory}) + "\n")
+    pointer.write_text(json.dumps({"directory": directory}) + "\n", encoding="utf-8")
     pointer.replace(root / "current-repl.json")
     return executable(root / directory)
 
 
 def install_release(archive: Path, manifest: Path, *, allow_development: bool = False) -> Path:
-    receipt = json.loads(manifest.read_text())
+    receipt = json.loads(manifest.read_text(encoding="utf-8"))
     validate_receipt(receipt)
     development = receipt.get("signing") == "adhoc-development"
     if development and not allow_development:

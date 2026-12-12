@@ -205,10 +205,10 @@ def run(mode: str) -> int:
         return 0
 
     if mode == "slow-drip":
-        for _ in range(30):
+        for _ in range(300):
             sys.stdout.buffer.write(b"{")
             sys.stdout.buffer.flush()
-            time.sleep(0.05)
+            time.sleep(0.5)
         return 0
 
     if mode == "malformed":

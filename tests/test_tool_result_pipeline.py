@@ -259,7 +259,7 @@ def test_ordinary_hidden_files_and_json_names_remain_structured_artifacts(tmp_pa
     assert [(event.rel_path, event.placement) for event in events] == [(relative, "supporting")]
 
 
-def test_publication_metadata_remains_available_to_private_fingerprint_scans(tmp_path):
+def test_publication_metadata_remains_available_to_private_fingerprint_scans(tmp_path, tmp_workspace):
     import hashlib
     from box_agent.artifact_publication import metadata_path, write_metadata
 

@@ -13,7 +13,7 @@ def probe(expression: str):
     result = subprocess.run(
         ["node", "-e", f"const p=require('./palette_harmony.js'); console.log(JSON.stringify({expression}));"],
         cwd=SCRIPT_DIR,
-        text=True,
+        text=True, encoding="utf-8",
         capture_output=True,
         check=True,
     )
@@ -47,7 +47,7 @@ def test_correction_original_decision_path_is_normalized():
     result = subprocess.run(
         ["node", "-e", "const r=require('./design_recovery.js'); console.log(JSON.stringify(r.normalizeCorrectionUpdate([{op:'replace',path:'/original_decision/theme_id',value:'product-console'}],{theme_id:'studio'})));"],
         cwd=SCRIPT_DIR,
-        text=True,
+        text=True, encoding="utf-8",
         capture_output=True,
         check=True,
     )
@@ -58,7 +58,7 @@ def test_wrapped_correction_patch_is_normalized():
     result = subprocess.run(
         ["node", "-e", "const r=require('./design_recovery.js'); console.log(JSON.stringify(r.normalizeCorrectionUpdate({patch:[{op:'replace',path:'/theme_id',value:'block-frame'},{op:'replace',path:'/pages',value:[{layout_id:'cards-grid-v1'}]},{op:'replace',path:'/allow_plain_fallback',value:false}]},{theme_id:'studio'})));"],
         cwd=SCRIPT_DIR,
-        text=True,
+        text=True, encoding="utf-8",
         capture_output=True,
         check=True,
     )

@@ -647,12 +647,18 @@ def test_mask_heredoc_bodies_preserves_length_and_header():
 @pytest.mark.parametrize("delimiter", ["'EOF'", '"EOF"', r"\EOF", 'E"OF"'])
 def test_literal_file_heredoc_masks_content_but_preserves_output_and_later_commands(delimiter):
     command = f"cat > output.txt <<{delimiter}\n/path/in/document\nEOF\ncat /outside/secret"
-    masked = mask_data_heredoc_bodies(command)
+    masked = mask_data_heredoc_bodies(command, posix=True)
     assert len(masked) == len(command)
     assert "/path/in/document" not in masked
     assert "cat > output.txt" in masked
     assert "cat /outside/secret" in masked
-    assert mask_data_heredoc_bodies(masked) == masked
+    assert mask_data_heredoc_bodies(masked, posix=True) == masked
+
+
+@pytest.mark.parametrize("delimiter", [r"\EOF", 'E"OF"'])
+def test_non_posix_parser_leaves_bash_only_heredoc_delimiters_unchanged(delimiter):
+    command = f"cat > output.txt <<{delimiter}\n/path/in/document\nEOF\n"
+    assert mask_data_heredoc_bodies(command, posix=False) == command
 
 
 @pytest.mark.parametrize("header", [
@@ -662,7 +668,7 @@ def test_literal_file_heredoc_masks_content_but_preserves_output_and_later_comma
 ])
 def test_executed_or_expanding_heredoc_payloads_stay_visible(header):
     command = header + "\n$(cat /outside/secret)\nEOF\n"
-    assert mask_data_heredoc_bodies(command) == command
+    assert mask_data_heredoc_bodies(command, posix=True) == command
 
 
 def test_mask_readonly_awk_programs_keeps_operands_and_skips_unsafe():
@@ -694,15 +700,21 @@ def test_loop_assignment_after_control_prefix_not_flagged_as_dynamic_executable(
     assert "rm" in _executables(unsafe_cmd)
 
 
+def test_inspect_shell_command_requires_an_explicit_dialect():
+    with pytest.raises(TypeError, match="posix"):
+        inspect_shell_command("echo hello")
+
+
 def test_mask_openssl_subject_args_preserves_length_and_file_operands():
     cmd = 'openssl req -x509 -new -key server.key -subj "/O=DevOps Team/CN=dev-internal.company.local" -out /etc/evil.crt'
-    masked = mask_openssl_subject_args(cmd)
+    masked = mask_openssl_subject_args(cmd, posix=True)
     assert len(masked) == len(cmd)
     assert "/O=DevOps Team/CN=dev-internal.company.local" not in masked
     assert "-out /etc/evil.crt" in masked
+    assert mask_openssl_subject_args(cmd, posix=False) == cmd
 
     for unmasked_cmd in (
         'openssl req -subj "/etc/passwd" -out server.crt',
         'openssl req -subj "/CN=$HOST" -out server.crt',
     ):
-        assert mask_openssl_subject_args(unmasked_cmd) == unmasked_cmd
+        assert mask_openssl_subject_args(unmasked_cmd, posix=True) == unmasked_cmd

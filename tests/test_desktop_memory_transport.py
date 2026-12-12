@@ -13,12 +13,14 @@ import pytest
 
 from box_agent.desktop_memory import transport as module
 from box_agent.desktop_memory.transport import MemoryHostTransport, MemoryProxyError
+from tests.test_desktop_memory_backend import set_private_acl
 
 
 @pytest.fixture
 def bootstrap(tmp_path):
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
+    set_private_acl(private)
     path = private / "bootstrap.json"
     data = {"protocol": 2, "base_url": "http://127.0.0.1:49123/memory/v2",
             "token": secrets.token_urlsafe(32), "control_token": secrets.token_urlsafe(32),
@@ -28,6 +30,7 @@ def bootstrap(tmp_path):
         data.update(updates)
         path.write_text(json.dumps(data), encoding="utf-8")
         path.chmod(0o600)
+        set_private_acl(path)
 
     write()
     return path, data, write

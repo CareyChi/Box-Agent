@@ -115,7 +115,8 @@ def _local_path(value: str, base: Path, root: Path) -> Path | None:
 def _text_reference_paths(content: str, root: Path, *, require_file: bool = True) -> set[Path]:
     links = _MARKDOWN_LINK.findall(content)
     links += re.findall(r'''(?:local-file|file)://[^\s<>"'`\)\]]+''', content)
-    links += re.findall(re.escape(str(root)) + r'''/[^\n<>"'`]{1,512}?\.[a-zA-Z0-9]{1,10}(?=[\s\]\)},;]|$)''', content)
+    separator = r"[/\\]" if os.name == "nt" else "/"
+    links += re.findall(re.escape(str(root)) + separator + r'''[^\n<>"'`]{1,512}?\.[a-zA-Z0-9]{1,10}(?=[\s\]\)},;]|$)''', content)
     paths: set[Path] = set()
     for link in links:
         try:
@@ -373,7 +374,9 @@ def _javascript_mutations(code: str, root: Path) -> list[Mutation]:
     return result
 
 
-def mutations(tool_name: str, arguments: dict, root: Path, *, python_runtime=False) -> list[Mutation]:
+def mutations(
+    tool_name: str, arguments: dict, root: Path, *, posix: bool, python_runtime=False,
+) -> list[Mutation]:
     if tool_name == "execute_code":
         return _python_mutations(arguments.get("code", ""), root)
     if tool_name != "bash":
@@ -382,7 +385,7 @@ def mutations(tool_name: str, arguments: dict, root: Path, *, python_runtime=Fal
     import glob
 
     command = expand_inline_shell_path_variables(arguments.get("command", ""))
-    inspection = inspect_shell_command(command)
+    inspection = inspect_shell_command(command, posix=posix)
     cwd = root
     directories = {root}
     result = []
@@ -736,14 +739,18 @@ class ChatReferences:
                 self.retain_text(message.content)
                 self._seen_assistant_messages.add(id(message))
 
-    def check(self, name: str, arguments: dict, approval: dict | None = None) -> tuple[ToolResult | None, frozenset[Path]]:
+    def check(
+        self, name: str, arguments: dict, approval: dict | None = None, *, posix: bool,
+    ) -> tuple[ToolResult | None, frozenset[Path]]:
         self._prepare_check()
-        return self._check_mutations(name, arguments, approval)
+        return self._check_mutations(name, arguments, approval, posix=posix)
 
-    def _check_mutations(self, name: str, arguments: dict, approval: dict | None) -> tuple[ToolResult | None, frozenset[Path]]:
+    def _check_mutations(
+        self, name: str, arguments: dict, approval: dict | None, *, posix: bool,
+    ) -> tuple[ToolResult | None, frozenset[Path]]:
         impacted = []
         try:
-            changes = list(dict.fromkeys(mutations(name, arguments, self.root)))
+            changes = list(dict.fromkeys(mutations(name, arguments, self.root, posix=posix)))
             for change in changes:
                 refs = self.paths.copy() if change.operation == "unresolved" else self.affected(change.path)
                 if refs:
@@ -793,11 +800,15 @@ class ChatReferences:
             return None, frozenset(paths)
         return ToolResult(success=False, error="CHAT_REFERENCE_DELETE_CONFIRMATION_REQUIRED", permission_request=request), frozenset()
 
-    async def acheck(self, name: str, arguments: dict, approval: dict | None = None) -> tuple[ToolResult | None, frozenset[Path]]:
+    async def acheck(
+        self, name: str, arguments: dict, approval: dict | None = None, *, posix: bool,
+    ) -> tuple[ToolResult | None, frozenset[Path]]:
         """Keep cleanup scans off the event loop and serialize guard state."""
         async with self._check_lock:
             await run_session_write(self.log, self._prepare_check)
-            task = asyncio.create_task(asyncio.to_thread(self._check_mutations, name, arguments, approval))
+            task = asyncio.create_task(asyncio.to_thread(
+                self._check_mutations, name, arguments, approval, posix=posix,
+            ))
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
@@ -854,8 +865,12 @@ def chat_mutation_error(path: Path, operation="write", workspace: str | Path | N
     return ToolResult(success=False, error=f"CHAT_REFERENCE_PROTECTED: Cleanup skipped; keep {path} available to chat; do not {operation} it as cleanup. Stop cleanup retries and continue the task. Normal edits and appends are allowed. Put future disposable scripts in $BOX_AGENT_SCRATCH_DIR and let the session clean them.")
 
 
-def bash_chat_mutation_error(command: str, workspace: Path, *, python_runtime=False, retention_workspace: str | Path | None = None) -> ToolResult | None:
-    for mutation in dict.fromkeys(mutations("bash", {"command": command}, workspace, python_runtime=python_runtime)):
+def bash_chat_mutation_error(
+    command: str, workspace: Path, *, posix: bool, python_runtime=False, retention_workspace: str | Path | None = None,
+) -> ToolResult | None:
+    for mutation in dict.fromkeys(mutations(
+        "bash", {"command": command}, workspace, posix=posix, python_runtime=python_runtime,
+    )):
         if denied := chat_mutation_error(mutation.path, mutation.operation, retention_workspace or workspace):
             return denied
     return None

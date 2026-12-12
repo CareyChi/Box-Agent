@@ -26,7 +26,7 @@ def test_notes_and_visible_sources_survive_design_and_real_pptx_export(design_ca
         report = json.loads(accepted.stdout)
         assert report["terminal"] and report["status"] == "degraded"
         html_path = report["primary_artifact"]
-        deck = json.loads((root / report["deck"]).read_text())
+        deck = json.loads((root / report["deck"]).read_text(encoding="utf-8"))
     else:
         valid = {key: plan[key] for key in ("theme_id", "palette", "reason") if key in plan}
         valid["slides"] = [{"layout_id": x["layout_id"], "visual_options": x["visual_options"]}
@@ -35,7 +35,7 @@ def test_notes_and_visible_sources_survive_design_and_real_pptx_export(design_ca
         accepted = run("design_plan.js", "accept", "design_input.json", cwd=root)
         assert accepted.returncode == 0, accepted.stderr
         assert scaffold(root).returncode == 0
-        deck = json.loads((root / "deck.json").read_text())
+        deck = json.loads((root / "deck.json").read_text(encoding="utf-8"))
         for index, slide in enumerate(deck["slides"]):
             slide["props"]["items"] = [
                 {"title": f"要点 {number}", "body": text}

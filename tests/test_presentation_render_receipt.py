@@ -87,7 +87,12 @@ def receipts(stdout):
 def test_batch_receipt_lists_only_current_selected_pngs_and_resolved_paths(renderer, deck, tmp_path, capsys, monkeypatch):
     state, skill, _ = renderer
     linked = tmp_path / "linked deck"
-    linked.symlink_to(deck, target_is_directory=True)
+    try:
+        linked.symlink_to(deck, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+        raise
     other_cwd = tmp_path / "another working directory"
     other_cwd.mkdir()
     monkeypatch.chdir(other_cwd)

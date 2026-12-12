@@ -34,7 +34,7 @@ def test_dom_to_pptx_bundle_exports_browser_api() -> None:
 def test_dom_to_pptx_bundle_matches_its_source_build() -> None:
     manifest = json.loads(BUNDLE_PATH.with_suffix(".json").read_text(encoding="utf-8"))
     assert manifest["format"] == 1
-    assert manifest["bundle_sha256"] == hashlib.sha256(BUNDLE_PATH.read_bytes()).hexdigest()
+    assert manifest["bundle_sha256"] == hashlib.sha256(BUNDLE_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     assert manifest["source_repository"] == "https://github.com/Raccoon-Office/dom-to-pptx"
     assert len(manifest["source_sha256"]) == 64
     assert set(manifest["fixes"]) >= {

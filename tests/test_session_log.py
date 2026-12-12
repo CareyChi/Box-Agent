@@ -174,7 +174,7 @@ def test_reopen_preserves_measured_context_and_request_only_fingerprints(tmp_pat
         log.append_unlogged_messages([history[1], response], turn=1, step=1)
     path = log.path
     log.close()
-    assert "private-request-only-marker" not in path.read_text()
+    assert "private-request-only-marker" not in path.read_text(encoding="utf-8")
 
     reopened = SessionLog.open(tmp_path, session_id="measured", cwd=tmp_path)
     try:

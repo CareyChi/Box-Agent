@@ -28,7 +28,7 @@ def reclaim(path: Path, token: str) -> None:
             or not path.name.startswith("ppt068-render-")):
         return
     marker = path / ".render-owner"
-    if len(token) == 32 and not marker.is_symlink() and marker.read_text() == token:
+    if len(token) == 32 and not marker.is_symlink() and marker.read_text(encoding="utf-8") == token:
         shutil.rmtree(path)
 
 
@@ -36,7 +36,7 @@ def reclaim(path: Path, token: str) -> None:
 def office_scratch():
     folder = Path(tempfile.mkdtemp(prefix="ppt068-render-"))
     token = secrets.token_hex(16)
-    (folder / ".render-owner").write_text(token)
+    (folder / ".render-owner").write_text(token, encoding="utf-8")
     try:
         yield folder
     finally:

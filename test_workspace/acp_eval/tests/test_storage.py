@@ -59,7 +59,7 @@ def test_append_jsonl_writes_one_unicode_json_record_per_line(tmp_path: Path) ->
     append_jsonl(path, {"text": "第一条", "number": 1})
     append_jsonl(path, {"text": "第二条", "number": 2})
 
-    assert path.read_text().splitlines() == [
+    assert path.read_text(encoding="utf-8").splitlines() == [
         '{"text": "第一条", "number": 1}',
         '{"text": "第二条", "number": 2}',
     ]

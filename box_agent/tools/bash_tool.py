@@ -329,7 +329,7 @@ def _detect_lark_user_mode_violation(command: str) -> str | None:
     return None
 
 
-def _detect_dingtalk_workspace_violation(command: str) -> str | None:
+def _detect_dingtalk_workspace_violation(command: str, *, posix: bool) -> str | None:
     """Allow only the officev3-supported DWS surface for the current OAuth profile.
 
     DWS persists its own profile/configuration.  Changing that control plane or
@@ -373,10 +373,7 @@ def _detect_dingtalk_workspace_violation(command: str) -> str | None:
         normalized = re.sub(r"(?:echo|printf)", "", normalized)
         return "dws" in normalized
 
-    inspection = inspect_shell_command(
-        command,
-        posix=platform.system() != "Windows",
-    )
+    inspection = inspect_shell_command(command, posix=posix)
     dws_invocations = [
         invocation
         for invocation in inspection.invocations
@@ -466,14 +463,14 @@ def _detect_dingtalk_workspace_violation(command: str) -> str | None:
     return None
 
 
-def _detect_obsidian_cli_violation(command: str) -> str | None:
+def _detect_obsidian_cli_violation(command: str, *, posix: bool) -> str | None:
     """Reject direct Obsidian writes/opens that should go through native tools."""
     for raw_part in _OBSIDIAN_COMMAND_SEPARATOR_RE.split(command):
         part = raw_part.strip()
         if not part:
             continue
         try:
-            tokens = shlex.split(part, posix=platform.system() != "Windows")
+            tokens = shlex.split(part, posix=posix)
         except ValueError:
             continue
         if not tokens:
@@ -1561,6 +1558,11 @@ class BashTool(_ShellProcessRunner, Tool):
         return "bash"
 
     @property
+    def command_is_posix(self) -> bool:
+        """返回当前配置所选 shell 是否使用 POSIX 语法。"""
+        return not self.is_windows or self._bundled_win_bash is not None
+
+    @property
     def background_controls_ready(self) -> bool:
         """Include retained handles when ACP rebinds an existing process owner."""
         return self._started_background_shell or (
@@ -1570,7 +1572,7 @@ class BashTool(_ShellProcessRunner, Tool):
 
     @property
     def description(self) -> str:
-        powershell = self.is_windows and self._bundled_win_bash is None
+        powershell = not self.command_is_posix
         shell = "PowerShell" if powershell else "bash"
         listing = "Get-ChildItem -Name" if powershell else "find . -mindepth 1 -maxdepth 1 -print"
         python = managed_python_shell_command(self.shell_name)
@@ -1753,9 +1755,11 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     exit_code=1,
                 )
             # --- Safety checks ---
+            posix = self.command_is_posix
             if source_error := builtin_skill_command_write_error(
                 command, self.workspace_dir, self._builtin_skills_dir,
                 environment=self._subprocess_env,
+                posix=posix,
             ):
                 return BashOutputResult(
                     success=False, error=source_error, stdout="", stderr=source_error,
@@ -1782,11 +1786,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 runtime_env=self._subprocess_env,
                 expert_sync_script=expert_sync_script,
                 builtin_skills_dir=self._builtin_skills_dir,
-                shell_style=(
-                    "powershell"
-                    if self.is_windows and self._bundled_win_bash is None
-                    else "posix"
-                ),
+                shell_style="posix" if posix else "powershell",
             )
             if image_status_error:
                 return BashOutputResult(
@@ -1807,7 +1807,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     exit_code=1,
                 )
 
-            dingtalk_workspace_error = _detect_dingtalk_workspace_violation(command)
+            dingtalk_workspace_error = _detect_dingtalk_workspace_violation(command, posix=posix)
             if dingtalk_workspace_error:
                 return BashOutputResult(
                     success=False,
@@ -1817,7 +1817,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     exit_code=1,
                 )
 
-            obsidian_cli_error = _detect_obsidian_cli_violation(command)
+            obsidian_cli_error = _detect_obsidian_cli_violation(command, posix=posix)
             if obsidian_cli_error:
                 return BashOutputResult(
                     success=False,
@@ -1827,7 +1827,9 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     exit_code=1,
                 )
 
-            denied = await asyncio.to_thread(bash_chat_mutation_error, command, Path(self.workspace_dir or "."))
+            denied = await asyncio.to_thread(
+                bash_chat_mutation_error, command, Path(self.workspace_dir or "."), posix=posix,
+            )
             if denied is not None:
                 error = denied.error
                 return BashOutputResult(
@@ -1842,6 +1844,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     self._subprocess_env
                 ),
                 environment=self._subprocess_env,
+                posix=posix,
             )
             if danger_reason:
                 if self._skill_scratch_dir is None:
@@ -1849,10 +1852,10 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 else:
                     prepared = self._skill_scratch_dir.prepared
                     scratch_root = prepared.path if prepared is not None else None
-                if is_safe_scratch_cleanup(command, scratch_root):
+                if is_safe_scratch_cleanup(command, scratch_root, posix=posix):
                     danger_reason = None
             owned_cleanup_targets = (
-                self.owned_file_cleanup.targets(command)
+                self.owned_file_cleanup.targets(command, posix=posix)
                 if danger_reason == "rm: removes files/directories" else []
             )
             if owned_cleanup_targets:
@@ -1903,17 +1906,19 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     permission_command,
                     workspace_dir=self.scope_root_dir,
                     environment=permission_env,
+                    posix=posix,
                 )
 
                 abs_paths = extract_absolute_paths(
                     permission_command,
                     environment=permission_env,
+                    posix=posix,
                 )
                 # Keep original quotes and assignment order for operand roles.
                 # The legacy absolute-path scan rewrites variable references
                 # without preserving the shell's expansion context.
                 relative_paths = extract_relative_shell_paths(
-                    command, self.workspace_dir, environment=permission_env,
+                    command, self.workspace_dir, environment=permission_env, posix=posix,
                 )
                 log.debug(
                     "bash/perm/extracted paths=%s reason=%s cmd=%r",
@@ -1980,10 +1985,11 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     command,
                     workspace_dir=self.scope_root_dir,
                     environment=permission_env,
+                    posix=posix,
                 )
                 boundary = Path(self.scope_root_dir or Path.cwd()).resolve()
                 for path in extract_relative_shell_paths(
-                    command, self.workspace_dir, environment=permission_env,
+                    command, self.workspace_dir, environment=permission_env, posix=posix,
                 ):
                     if not Path(path).resolve().is_relative_to(boundary):
                         escape_reason = "relative path is outside workspace"
@@ -2032,7 +2038,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 # copying an out-of-scope target before filesystem approval
                 # would cross the very boundary being enforced.
                 if "rm" in command or "rmdir" in command:
-                    for target in extract_rm_targets(command, self.workspace_dir):
+                    for target in extract_rm_targets(command, self.workspace_dir, posix=posix):
                         backup_file(target)
 
             # Validate timeout against the configured foreground bounds.
@@ -2170,9 +2176,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
 
                     # Create result (content auto-formatted by model_validator)
                     outcome = None
-                    if not original_stderr_chars and (
-                        not self.is_windows or self._bundled_win_bash is not None
-                    ):
+                    if not original_stderr_chars and posix:
                         outcome = _query_exit_outcome(command, process.returncode, stderr_text)
                     is_success = process.returncode == 0 or outcome is not None
                     if outcome:

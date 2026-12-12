@@ -3,6 +3,8 @@
 import asyncio
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,12 +28,12 @@ from box_agent.tools.safety import (
 
 class TestDetectDangerousCommand:
     def test_rm_detected(self):
-        assert detect_dangerous_command("rm file.txt") is not None
-        assert detect_dangerous_command("rm -rf /tmp/test") is not None
-        assert detect_dangerous_command("echo $(rm file.txt)") is not None
-        assert detect_dangerous_command("bash -c 'rm file.txt'") is not None
-        assert detect_dangerous_command(">audit.log rm file.txt") is not None
-        assert detect_dangerous_command("2>/dev/null rm file.txt") is not None
+        assert detect_dangerous_command("rm file.txt", posix=True) is not None
+        assert detect_dangerous_command("rm -rf /tmp/test", posix=True) is not None
+        assert detect_dangerous_command("echo $(rm file.txt)", posix=True) is not None
+        assert detect_dangerous_command("bash -c 'rm file.txt'", posix=True) is not None
+        assert detect_dangerous_command(">audit.log rm file.txt", posix=True) is not None
+        assert detect_dangerous_command("2>/dev/null rm file.txt", posix=True) is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -62,9 +64,11 @@ class TestDetectDangerousCommand:
         scratch.mkdir()
 
         assert is_safe_scratch_cleanup(
-            'rm -rf "$BOX_AGENT_SCRATCH_DIR/preview_shots"', scratch
+            'rm -rf "$BOX_AGENT_SCRATCH_DIR/preview_shots"', scratch, posix=True,
         )
-        assert is_safe_scratch_cleanup(f"rmdir {scratch / 'empty-preview'}", scratch)
+        assert is_safe_scratch_cleanup(
+            f"rmdir '{(scratch / 'empty-preview').as_posix()}'", scratch, posix=True,
+        )
 
     @pytest.mark.parametrize(
         "command",
@@ -79,7 +83,7 @@ class TestDetectDangerousCommand:
         scratch = tmp_path / "scratch"
         scratch.mkdir()
 
-        assert not is_safe_scratch_cleanup(command, scratch)
+        assert not is_safe_scratch_cleanup(command, scratch, posix=True)
 
     def test_scratch_cleanup_rejects_symlink_path(self, tmp_path):
         scratch = tmp_path / "scratch"
@@ -93,35 +97,35 @@ class TestDetectDangerousCommand:
             pytest.skip(f"symlinks are unavailable in this environment: {error}")
 
         assert not is_safe_scratch_cleanup(
-            'rm -rf "$BOX_AGENT_SCRATCH_DIR/link/child"', scratch
+            'rm -rf "$BOX_AGENT_SCRATCH_DIR/link/child"', scratch, posix=True,
         )
 
     def test_rmdir_detected(self):
-        assert detect_dangerous_command("rmdir empty_dir") is not None
+        assert detect_dangerous_command("rmdir empty_dir", posix=True) is not None
 
     def test_sudo_detected(self):
-        assert detect_dangerous_command("sudo apt install foo") is not None
-        assert detect_dangerous_command("env MODE=test sudo apt install foo") is not None
-        assert detect_dangerous_command("sudo -u root apt install foo") is not None
-        assert detect_dangerous_command("sudo -v") is not None
-        assert detect_dangerous_command("sudo --reset-timestamp") is not None
+        assert detect_dangerous_command("sudo apt install foo", posix=True) is not None
+        assert detect_dangerous_command("env MODE=test sudo apt install foo", posix=True) is not None
+        assert detect_dangerous_command("sudo -u root apt install foo", posix=True) is not None
+        assert detect_dangerous_command("sudo -v", posix=True) is not None
+        assert detect_dangerous_command("sudo --reset-timestamp", posix=True) is not None
 
     def test_kill_detected(self):
-        assert detect_dangerous_command("kill -9 1234") is not None
-        assert detect_dangerous_command("killall node") is not None
-        assert detect_dangerous_command("pkill python") is not None
+        assert detect_dangerous_command("kill -9 1234", posix=True) is not None
+        assert detect_dangerous_command("killall node", posix=True) is not None
+        assert detect_dangerous_command("pkill python", posix=True) is not None
 
     def test_chmod_chown_detected(self):
-        assert detect_dangerous_command("chmod 777 file") is not None
-        assert detect_dangerous_command("chown root file") is not None
+        assert detect_dangerous_command("chmod 777 file", posix=True) is not None
+        assert detect_dangerous_command("chown root file", posix=True) is not None
 
     def test_safe_commands(self):
-        assert detect_dangerous_command("echo hello") is None
-        assert detect_dangerous_command("ls -la") is None
-        assert detect_dangerous_command("cat file.txt") is None
-        assert detect_dangerous_command("git status") is None
-        assert detect_dangerous_command("python main.py") is None
-        assert detect_dangerous_command("python render_pptx.py deck.pptx --format png") is None
+        assert detect_dangerous_command("echo hello", posix=True) is None
+        assert detect_dangerous_command("ls -la", posix=True) is None
+        assert detect_dangerous_command("cat file.txt", posix=True) is None
+        assert detect_dangerous_command("git status", posix=True) is None
+        assert detect_dangerous_command("python main.py", posix=True) is None
+        assert detect_dangerous_command("python render_pptx.py deck.pptx --format png", posix=True) is None
 
     @pytest.mark.parametrize(
         "command",
@@ -133,17 +137,17 @@ class TestDetectDangerousCommand:
         ],
     )
     def test_embedded_python_dangerous_words_are_not_shell_commands(self, command):
-        assert detect_dangerous_command(command) is None
+        assert detect_dangerous_command(command, posix=True) is None
 
     def test_dd_detected(self):
-        assert detect_dangerous_command("dd if=/dev/zero of=/dev/sda") is not None
+        assert detect_dangerous_command("dd if=/dev/zero of=/dev/sda", posix=True) is not None
         assert (
-            detect_dangerous_command("echo preparing && dd if=/dev/zero of=/dev/sda")
+            detect_dangerous_command("echo preparing && dd if=/dev/zero of=/dev/sda", posix=True)
             is not None
         )
 
     def test_mkfs_detected(self):
-        assert detect_dangerous_command("mkfs.ext4 /dev/sda1") is not None
+        assert detect_dangerous_command("mkfs.ext4 /dev/sda1", posix=True) is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -154,7 +158,7 @@ class TestDetectDangerousCommand:
         ],
     )
     def test_diskutil_erase_detected(self, command):
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
     @pytest.mark.parametrize("command", [
         'OP=eraseDisk; bash -c "diskutil $OP APFS Scratch disk4"',
@@ -164,19 +168,17 @@ class TestDetectDangerousCommand:
         'OP=eraseDisk; env -i OP=list bash -c "diskutil $OP APFS Scratch disk4"',
         'OP=eraseDisk; eval "diskutil $OP APFS Scratch disk4"',
     ])
-    @pytest.mark.usefixtures("posix_command_parser")
     def test_nested_shell_parameter_expansion_preserves_dangerous_approval(self, command):
         # Static inspection only: never execute a disk operation in this test.
-        assert detect_dangerous_command(command) == "diskutil erase: erases disk"
+        assert detect_dangerous_command(command, posix=True) == "diskutil erase: erases disk"
 
     @pytest.mark.parametrize("command", [
         '''OP=eraseDisk; bash -c 'OP=list; diskutil "$OP"' ''',
         'OP=list; bash -c "OP=eraseDisk; diskutil $OP"',
         "OP=eraseDisk; diskutil '$OP'",
     ])
-    @pytest.mark.usefixtures("posix_command_parser")
     def test_nested_shell_uses_the_variable_value_at_the_actual_expansion_stage(self, command):
-        assert detect_dangerous_command(command) is None
+        assert detect_dangerous_command(command, posix=True) is None
 
     @pytest.mark.parametrize(
         "command",
@@ -185,19 +187,13 @@ class TestDetectDangerousCommand:
             r'"C:\Windows\System32\format.com" C:',
         ],
     )
-    def test_windows_executable_paths_are_detected(self, command, monkeypatch):
-        monkeypatch.setattr(
-            "box_agent.tools.shell_inspection.platform.system",
-            lambda: "Windows",
-        )
+    def test_windows_executable_paths_are_detected(self, command):
+        assert detect_dangerous_command(command, posix=False) is not None
 
-        assert detect_dangerous_command(command) is not None
-
-    @pytest.mark.usefixtures("posix_command_parser")
     def test_depth_limited_nested_shell_danger_fails_closed(self):
         command = "bash -c \"bash -c \\\"bash -c 'rm cache.tmp'\\\"\""
 
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -208,9 +204,9 @@ class TestDetectDangerousCommand:
         ],
     )
     def test_dynamic_executable_construction_requires_approval(self, command):
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")
     @pytest.mark.parametrize(
         "command",
         [
@@ -232,16 +228,16 @@ class TestDetectDangerousCommand:
     def test_home_executable_path_does_not_require_safety_approval(self, monkeypatch, command):
         monkeypatch.setenv("HOME", "/home/test-user")
 
-        assert detect_dangerous_command(command) is None
+        assert detect_dangerous_command(command, posix=True) is None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")
     def test_quoted_home_executable_path_allows_spaces_in_home(self):
         assert detect_dangerous_command(
             '"$HOME/.local/bin/tool" --help',
             environment={"HOME": "/home/测试 User"},
+            posix=True,
         ) is None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
     @pytest.mark.parametrize(
         ("command", "home_dir"),
         [
@@ -253,6 +249,7 @@ class TestDetectDangerousCommand:
         # Inspection only: neither the injected program nor rm is executed.
         assert detect_dangerous_command(
             command, environment={"HOME": home_dir},
+            posix=True,
         ) == "rm: removes files/directories"
 
     @pytest.mark.parametrize(
@@ -298,9 +295,9 @@ class TestDetectDangerousCommand:
     )
     def test_dynamic_or_reassigned_home_executable_still_requires_approval(self, monkeypatch, command):
         monkeypatch.setenv("HOME", "/home/test-user")
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")
     @pytest.mark.parametrize(
         "command",
         [
@@ -311,9 +308,8 @@ class TestDetectDangerousCommand:
     )
     def test_benign_env_and_loop_commands_with_home_executable_do_not_prompt(self, monkeypatch, command):
         monkeypatch.setenv("HOME", "/home/test-user")
-        assert detect_dangerous_command(command) is None
+        assert detect_dangerous_command(command, posix=True) is None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
     @pytest.mark.parametrize(
         "environment",
         [{}, {"HOME": "relative"}, {"HOME": "/home/test user"}, {"HOME": "/home/*"}],
@@ -321,28 +317,27 @@ class TestDetectDangerousCommand:
     def test_unquoted_home_executable_requires_a_known_single_path(self, environment):
         assert detect_dangerous_command(
             '$HOME/.local/bin/tool --help', environment=environment,
+            posix=True,
         ) is not None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
     @pytest.mark.parametrize(
         ("command", "reason"),
         [
-            ('"$HOME/bin/rm" cache.tmp', "rm: removes files/directories"),
-            ('"${HOME}/bin/chmod" 777 file', "chmod: changes file permissions"),
-            ('"$HOME/bin/sh" -c "rm cache.tmp"', "rm: removes files/directories"),
+            pytest.param('"$HOME/bin/rm" cache.tmp', "rm: removes files/directories", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
+            pytest.param('"${HOME}/bin/chmod" 777 file', "chmod: changes file permissions", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
+            pytest.param('"$HOME/bin/sh" -c "rm cache.tmp"', "rm: removes files/directories", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
             ('"$HOME/bin/env" rm cache.tmp', "rm: removes files/directories"),
-            ('"$HOME/bin/echo" "$(rm cache.tmp)"', "rm: removes files/directories"),
-            ('"$HOME/bin/mv" cache.tmp /dev/null', "mv to /dev/null: destroys file"),
-            ('"$HOME/bin/echo" ok > /etc/example', "write to /etc: modifies system config"),
+            pytest.param('"$HOME/bin/echo" "$(rm cache.tmp)"', "rm: removes files/directories", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
+            pytest.param('"$HOME/bin/mv" cache.tmp /dev/null', "mv to /dev/null: destroys file", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
+            pytest.param('"$HOME/bin/echo" ok > /etc/example', "write to /etc: modifies system config", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
         ],
     )
     def test_home_executable_paths_still_check_dangerous_operations(self, monkeypatch, command, reason):
         monkeypatch.setenv("HOME", "/home/test-user")
 
-        assert detect_dangerous_command(command) == reason
+        assert detect_dangerous_command(command, posix=True) == reason
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
-    @pytest.mark.usefixtures("posix_command_parser")
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat POSIX executable paths as absolute paths")
     @pytest.mark.parametrize(
         "command",
         [
@@ -364,10 +359,8 @@ class TestDetectDangerousCommand:
         ],
     )
     def test_literal_executable_path_used_immediately_does_not_require_approval(self, command):
-        assert detect_dangerous_command(command) is None
+        assert detect_dangerous_command(command, posix=True) is None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
-    @pytest.mark.usefixtures("posix_command_parser")
     @pytest.mark.parametrize(
         "command",
         [
@@ -380,10 +373,8 @@ class TestDetectDangerousCommand:
         ],
     )
     def test_literal_executable_path_still_checks_dangerous_operations(self, command):
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
-    @pytest.mark.usefixtures("posix_command_parser")
     @pytest.mark.parametrize(
         "command",
         [
@@ -402,30 +393,25 @@ class TestDetectDangerousCommand:
         ],
     )
     def test_ambiguous_dynamic_executable_still_requires_approval(self, command):
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
-    def test_windows_dynamic_executable_still_requires_approval(self, monkeypatch):
-        monkeypatch.setattr(
-            "box_agent.tools.shell_inspection.platform.system", lambda: "Windows"
-        )
+    def test_windows_dynamic_executable_still_requires_approval(self):
+        assert detect_dangerous_command('TOOL=/bin/echo && "$TOOL" hello', posix=False) is not None
 
-        assert detect_dangerous_command('TOOL=/bin/echo && "$TOOL" hello') is not None
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
     @pytest.mark.parametrize(
         "name", ["BOX_AGENT_NODE", "HYPERFRAMES_BROWSER_PATH", "BOX_AGENT_DINGTALK_CLI"]
     )
     def test_reassigned_runtime_executable_reference_still_requires_approval(self, name):
         command = f'{name}=/bin/echo && "${name}" hello'
 
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell grammar")
     def test_reassigned_custom_trusted_reference_still_requires_approval(self):
         command = 'TOOL=/bin/echo && "$TOOL" hello'
 
         assert detect_dangerous_command(
-            command, trusted_executable_references={"$TOOL"}
+            command, trusted_executable_references={"$TOOL"},
+            posix=True,
         ) is not None
 
     @pytest.mark.parametrize(
@@ -453,6 +439,7 @@ class TestDetectDangerousCommand:
         assert detect_dangerous_command(
             f"{reference} scripts/validate.js",
             trusted_executable_references=trusted,
+            posix=True,
         ) is None
 
     @pytest.mark.parametrize(
@@ -473,6 +460,7 @@ class TestDetectDangerousCommand:
         assert detect_dangerous_command(
             f"{reference} scripts/validate.js",
             trusted_executable_references=trusted,
+            posix=True,
         ) is not None
 
     def test_runtime_reference_with_untrusted_fallback_requires_approval(self, tmp_path):
@@ -486,10 +474,12 @@ class TestDetectDangerousCommand:
         assert detect_dangerous_command(
             "${BOX_AGENT_NODE:-rm} cache.tmp",
             trusted_executable_references=trusted,
+            posix=True,
         ) is not None
         assert detect_dangerous_command(
             "$BOX_AGENT_UNKNOWN scripts/validate.js",
             trusted_executable_references=trusted,
+            posix=True,
         ) is not None
 
     @pytest.mark.parametrize(
@@ -526,6 +516,7 @@ class TestDetectDangerousCommand:
         assert detect_dangerous_command(
             command,
             trusted_executable_references=trusted,
+            posix=True,
         ) is not None
 
     def test_unrelated_assignment_does_not_revoke_trusted_runtime_reference(self, tmp_path):
@@ -537,11 +528,13 @@ class TestDetectDangerousCommand:
         assert detect_dangerous_command(
             'OTHER=ok && "${BOX_AGENT_NODE:-node}" script.js',
             trusted_executable_references=trusted,
+            posix=True,
         ) is None
         for expression in ("2+3", "2==3", "2>=3", "2!=3", "2<=3"):
             assert detect_dangerous_command(
                 f'OTHER=$(({expression})) && "${{BOX_AGENT_NODE:-node}}" script.js',
                 trusted_executable_references=trusted,
+                posix=True,
             ) is None
 
     @pytest.mark.parametrize(
@@ -554,7 +547,7 @@ class TestDetectDangerousCommand:
         ],
     )
     def test_parameter_expansion_executable_requires_approval(self, command):
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -576,58 +569,58 @@ class TestDetectDangerousCommand:
             "find . -name '*.tmp' -exec rm {} +",
         ],
     )
-    @pytest.mark.usefixtures("posix_command_parser")
     def test_dispatched_dangerous_commands_require_approval(self, command):
-        assert detect_dangerous_command(command) is not None
+        assert detect_dangerous_command(command, posix=True) is not None
 
     def test_trusted_dws_executable_reference_is_not_generic_danger(self):
         assert (
             detect_dangerous_command(
-                "$BOX_AGENT_DINGTALK_CLI doc read --node doc_1"
+                "$BOX_AGENT_DINGTALK_CLI doc read --node doc_1",
+                posix=True,
             )
             is None
         )
 
     def test_shell_groups_do_not_hide_dangerous_commands(self):
-        assert detect_dangerous_command("(rm first.tmp)") is not None
-        assert detect_dangerous_command("{ rm second.tmp; }") is not None
+        assert detect_dangerous_command("(rm first.tmp)", posix=True) is not None
+        assert detect_dangerous_command("{ rm second.tmp; }", posix=True) is not None
 
     def test_fake_heredoc_markers_do_not_hide_later_dangerous_commands(self):
         quoted = "python3 -c \"print('<<EOF')\"\nrm quoted.tmp"
         commented = "echo ok # <<EOF\nrm commented.tmp"
         multiline = 'python3 -c "x=1\nprint(x << 2)\n"\nrm live.tmp'
 
-        assert detect_dangerous_command(quoted) is not None
-        assert detect_dangerous_command(commented) is not None
-        assert detect_dangerous_command(multiline) is not None
+        assert detect_dangerous_command(quoted, posix=True) is not None
+        assert detect_dangerous_command(commented, posix=True) is not None
+        assert detect_dangerous_command(multiline, posix=True) is not None
 
     def test_shell_arithmetic_names_are_not_executables(self):
-        assert detect_dangerous_command("echo $((dd + 1))") is None
-        assert detect_dangerous_command("(( dd = 1 ))") is None
-        assert detect_dangerous_command("echo $((value << 1))") is None
-        assert detect_dangerous_command("echo $(( $(rm cache.tmp) + 1 ))") is not None
+        assert detect_dangerous_command("echo $((dd + 1))", posix=True) is None
+        assert detect_dangerous_command("(( dd = 1 ))", posix=True) is None
+        assert detect_dangerous_command("echo $((value << 1))", posix=True) is None
+        assert detect_dangerous_command("echo $(( $(rm cache.tmp) + 1 ))", posix=True) is not None
 
     def test_malformed_dangerous_command_fails_closed(self):
-        assert detect_dangerous_command("rm 'unterminated") is not None
+        assert detect_dangerous_command("rm 'unterminated", posix=True) is not None
 
     def test_shutdown_reboot_detected(self):
-        assert detect_dangerous_command("shutdown -h now") is not None
-        assert detect_dangerous_command("reboot") is not None
+        assert detect_dangerous_command("shutdown -h now", posix=True) is not None
+        assert detect_dangerous_command("reboot", posix=True) is not None
 
     def test_redirect_to_dev_null_allowed(self):
-        assert detect_dangerous_command("cat file > /dev/null") is None
-        assert detect_dangerous_command("qlmanage -h >/dev/null 2>&1") is None
+        assert detect_dangerous_command("cat file > /dev/null", posix=True) is None
+        assert detect_dangerous_command("qlmanage -h >/dev/null 2>&1", posix=True) is None
 
     def test_only_real_redirects_to_etc_are_dangerous(self):
-        assert detect_dangerous_command("echo value > /etc/example") is not None
-        assert detect_dangerous_command("echo '> /etc/example'") is None
+        assert detect_dangerous_command("echo value > /etc/example", posix=True) is not None
+        assert detect_dangerous_command("echo '> /etc/example'", posix=True) is None
         assert (
-            detect_dangerous_command("python3 -c \"print('> /etc/example')\"")
+            detect_dangerous_command("python3 -c \"print('> /etc/example')\"", posix=True)
             is None
         )
 
     def test_mv_to_dev_null(self):
-        assert detect_dangerous_command("mv important.txt /dev/null") is not None
+        assert detect_dangerous_command("mv important.txt /dev/null", posix=True) is not None
 
 
 # ── detect_scope_escape ───────────────────────────────────────────────
@@ -635,63 +628,63 @@ class TestDetectDangerousCommand:
 
 class TestDetectScopeEscape:
     def test_cd_absolute_path(self):
-        assert detect_scope_escape("cd /etc") is not None
-        assert detect_scope_escape("cd /tmp/somewhere") is not None
+        assert detect_scope_escape("cd /etc", posix=True) is not None
+        assert detect_scope_escape("cd /tmp/somewhere", posix=True) is not None
 
     def test_cd_home(self):
-        assert detect_scope_escape("cd ~") is not None
+        assert detect_scope_escape("cd ~", posix=True) is not None
 
     def test_read_absolute_path(self):
-        assert detect_scope_escape("cat /etc/passwd") is not None
-        assert detect_scope_escape("head /var/log/syslog") is not None
+        assert detect_scope_escape("cat /etc/passwd", posix=True) is not None
+        assert detect_scope_escape("head /var/log/syslog", posix=True) is not None
 
     def test_redirect_to_absolute(self):
-        assert detect_scope_escape("> /tmp/output.txt") is not None
+        assert detect_scope_escape("> /tmp/output.txt", posix=True) is not None
 
     def test_stderr_redirect_to_dev_null_allowed(self):
         """2>/dev/null should NOT trigger scope escape."""
-        assert detect_scope_escape("node --version 2>/dev/null") is None
-        assert detect_scope_escape("cmd 2>/dev/null || echo fallback") is None
-        assert detect_scope_escape("cmd 2> /dev/null") is None
+        assert detect_scope_escape("node --version 2>/dev/null", posix=True) is None
+        assert detect_scope_escape("cmd 2>/dev/null || echo fallback", posix=True) is None
+        assert detect_scope_escape("cmd 2> /dev/null", posix=True) is None
 
     def test_dev_special_files_allowed(self):
         """/dev/stdin, /dev/stdout, /dev/stderr should NOT trigger scope escape."""
-        assert detect_scope_escape("echo test > /dev/stderr") is None
+        assert detect_scope_escape("echo test > /dev/stderr", posix=True) is None
 
     def test_unbounded_dev_sources_blocked(self):
         """/dev/zero, /dev/random, /dev/urandom are unbounded sources — must be blocked."""
-        assert detect_scope_escape("cat /dev/urandom | head -c 32") is not None
-        assert detect_scope_escape("cat /dev/zero | head -c 1024 > local.bin") is not None
+        assert detect_scope_escape("cat /dev/urandom | head -c 32", posix=True) is not None
+        assert detect_scope_escape("cat /dev/zero | head -c 1024 > local.bin", posix=True) is not None
 
     def test_url_with_dev_null_redirect_allowed(self):
         """URLs + 2>/dev/null should NOT trigger scope escape."""
-        assert detect_scope_escape("curl https://example.com/api 2>/dev/null") is None
-        assert detect_scope_escape("wget http://server.io/file.tar.gz 2>/dev/null") is None
-        assert detect_scope_escape("curl https://example.com 2>/dev/null || echo fail") is None
+        assert detect_scope_escape("curl https://example.com/api 2>/dev/null", posix=True) is None
+        assert detect_scope_escape("wget http://server.io/file.tar.gz 2>/dev/null", posix=True) is None
+        assert detect_scope_escape("curl https://example.com 2>/dev/null || echo fail", posix=True) is None
 
     def test_redirect_to_real_absolute_path_still_blocked(self):
         """Redirects to real absolute paths should still be caught."""
-        assert detect_scope_escape("> /tmp/output.txt") is not None
-        assert detect_scope_escape("echo data > /var/log/app.log") is not None
+        assert detect_scope_escape("> /tmp/output.txt", posix=True) is not None
+        assert detect_scope_escape("echo data > /var/log/app.log", posix=True) is not None
 
     def test_mixed_dev_and_outside_path_blocked(self):
         """Commands mixing /dev/ allowlisted path with an outside path must be caught."""
-        assert detect_scope_escape("cat /dev/null /etc/passwd") is not None
-        assert detect_scope_escape("echo x >/dev/null >/tmp/outside") is not None
+        assert detect_scope_escape("cat /dev/null /etc/passwd", posix=True) is not None
+        assert detect_scope_escape("echo x >/dev/null >/tmp/outside", posix=True) is not None
 
     def test_mixed_workspace_and_outside_path_blocked(self):
         """Workspace path + outside path in the same command must be caught."""
-        assert detect_scope_escape("cat /ws/file /etc/passwd", workspace_dir="/ws") is not None
+        assert detect_scope_escape("cat /ws/file /etc/passwd", workspace_dir="/ws", posix=True) is not None
 
     def test_all_paths_in_workspace_allowed(self):
         """Multiple paths all inside workspace should be allowed."""
-        assert detect_scope_escape("cat /ws/a /ws/b", workspace_dir="/ws") is None
+        assert detect_scope_escape("cat /ws/a /ws/b", workspace_dir="/ws", posix=True) is None
 
     def test_safe_commands(self):
-        assert detect_scope_escape("ls -la") is None
-        assert detect_scope_escape("cat local_file.txt") is None
-        assert detect_scope_escape("cd subdir") is None
-        assert detect_scope_escape("echo hello > output.txt") is None
+        assert detect_scope_escape("ls -la", posix=True) is None
+        assert detect_scope_escape("cat local_file.txt", posix=True) is None
+        assert detect_scope_escape("cd subdir", posix=True) is None
+        assert detect_scope_escape("echo hello > output.txt", posix=True) is None
 
     def test_perl_substitution_with_html_close_tag_not_blocked(self):
         """`perl -0pi -e 's/<\\/h1>/<h1>…/' file.html` must not be flagged as
@@ -700,13 +693,13 @@ class TestDetectScopeEscape:
             r"""perl -0pi -e 's/<h1>old<\/h1>/<h1>new<\/h1>/; """
             r"""s/\.foo\{w:600px\}/.foo{w:540px}/g' output/page.html"""
         )
-        assert detect_scope_escape(cmd) is None
+        assert detect_scope_escape(cmd, posix=True) is None
 
     def test_sed_substitution_with_absolute_path_in_body_not_blocked(self):
         """`sed 's|/old/path|/new/path|g' file` substitution body is stripped
         before scanning, so the workspace-relative target file is fine."""
         assert (
-            detect_scope_escape("sed -i 's|/old/path|/new/path|g' file.txt") is None
+            detect_scope_escape("sed -i 's|/old/path|/new/path|g' file.txt", posix=True) is None
         )
 
     def test_long_backslash_run_in_sed_body_stays_linear(self):
@@ -716,57 +709,92 @@ class TestDetectScopeEscape:
 
         cmd = "sed 's/" + "\\" * 34 + "a/b/2' /tmp/in.txt"
         started = time.perf_counter()
-        detect_scope_escape(cmd)
+        detect_scope_escape(cmd, posix=True)
         assert time.perf_counter() - started < 0.5
 
     def test_path_with_s_directory_is_not_stripped_as_sed(self, tmp_path):
         """A `/s/` directory segment is part of the path, not a sed expression:
         an outside path containing it must still be caught, and the same path
         inside the workspace must stay allowed."""
-        assert detect_scope_escape("cat /etc/s/a/b/c") is not None
+        assert detect_scope_escape("cat /etc/s/a/b/c", posix=True) is not None
         workspace = tmp_path / "s" / "3187" / "scratchpad" / "ppt_ws"
         workspace.mkdir(parents=True)
         cmd = f'python3 build.py "{workspace}/deck" && cd {workspace}'
-        assert detect_scope_escape(cmd, str(workspace)) is None
+        assert detect_scope_escape(cmd, str(workspace), posix=True) is None
+
+    @pytest.mark.parametrize("quote", ['"', "'"])
+    def test_quoted_mixed_separator_path_keeps_workspace_boundary(self, tmp_path, quote):
+        workspace = tmp_path / "workspace"
+        outside = tmp_path / "workspace-sibling"
+        workspace.mkdir()
+        outside.mkdir()
+        (tmp_path / "workspace sibling").mkdir()
+        assert detect_scope_escape(
+            f"cd {workspace} && python build.py {quote}{workspace}/output/deck{quote}",
+            str(workspace),
+            posix=True,
+        ) is None
+        assert detect_scope_escape(
+            f"cd {workspace} && python build.py {quote}{outside}/output/deck{quote}",
+            str(workspace),
+            posix=True,
+        ) is not None
+        assert detect_scope_escape(
+            f"cd {workspace} && python build.py {quote}{tmp_path}/workspace sibling{quote}",
+            str(workspace),
+            posix=True,
+        ) is not None
+
+    def test_concurrent_repeated_scope_checks_keep_workspace_boundaries(self, tmp_path):
+        workspace = tmp_path / "workspace"
+        outside = tmp_path / "outside"
+        workspace.mkdir()
+        outside.mkdir()
+        command = f'cd {workspace} && python build.py "{workspace}/output/deck"'
+        workspaces = [str(workspace), str(outside)] * 2
+        check = partial(detect_scope_escape, posix=True)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(check, [command] * len(workspaces), workspaces))
+        assert [reason is None for reason in results] == [True, False, True, False]
 
     def test_real_redirect_after_perl_subst_still_blocked(self):
         """The strip removes the substitution body, but a real `> /abs/path`
         elsewhere in the command must still be caught."""
         cmd = r"perl -pe 's/a/b/g' file.txt > /tmp/out.txt"
-        assert detect_scope_escape(cmd) is not None
+        assert detect_scope_escape(cmd, posix=True) is not None
 
     def test_cp_with_only_relative_paths_not_blocked(self):
         """`cp slides/a.png output/rendered/` is all relative — the `.*/` form
         of the old regex falsely flagged it. The narrow form must let it pass."""
-        assert detect_scope_escape("cp slides/slide-*.png output/rendered/") is None
-        assert detect_scope_escape("cp slides/slide-*.png output/rendered/ && ls output/rendered") is None
-        assert detect_scope_escape("mv a/b.txt c/d.txt") is None
-        assert detect_scope_escape("ln -s src/foo bar/baz") is None
+        assert detect_scope_escape("cp slides/slide-*.png output/rendered/", posix=True) is None
+        assert detect_scope_escape("cp slides/slide-*.png output/rendered/ && ls output/rendered", posix=True) is None
+        assert detect_scope_escape("mv a/b.txt c/d.txt", posix=True) is None
+        assert detect_scope_escape("ln -s src/foo bar/baz", posix=True) is None
 
     def test_cp_with_absolute_source_still_blocked(self):
         """`cp /etc/passwd .` (absolute source) is still flagged."""
-        assert detect_scope_escape("cp /etc/passwd local.txt") is not None
-        assert detect_scope_escape("mv /var/log/app.log archive/") is not None
+        assert detect_scope_escape("cp /etc/passwd local.txt", posix=True) is not None
+        assert detect_scope_escape("mv /var/log/app.log archive/", posix=True) is not None
 
     def test_windows_drive_cd_blocked(self):
         """`cd C:\\Users\\...` on Windows must be caught (regression for
         Windows drive-letter blind spot — models used to bypass workspace
         controls by switching to Windows path style)."""
-        assert detect_scope_escape(r"cd C:\Users\me") is not None
-        assert detect_scope_escape("cd D:/projects") is not None
+        assert detect_scope_escape(r"cd C:\Users\me", posix=False) is not None
+        assert detect_scope_escape("cd D:/projects", posix=False) is not None
 
     def test_windows_drive_read_blocked(self):
         """`cat/type/Get-Content D:\\secrets\\key.txt` on Windows must be caught."""
-        assert detect_scope_escape(r"cat D:\secrets\key.txt") is not None
-        assert detect_scope_escape(r"type C:\Windows\System32\config") is not None
-        assert detect_scope_escape(r"Get-Content D:\logs\app.log") is not None
-        assert detect_scope_escape(r"gc D:\logs\app.log") is not None
+        assert detect_scope_escape(r"cat D:\secrets\key.txt", posix=False) is not None
+        assert detect_scope_escape(r"type C:\Windows\System32\config", posix=False) is not None
+        assert detect_scope_escape(r"Get-Content D:\logs\app.log", posix=False) is not None
+        assert detect_scope_escape(r"gc D:\logs\app.log", posix=False) is not None
 
     def test_windows_drive_write_blocked(self):
         """`cp/mv/copy D:\\... ...` and `>` to drive path must be caught."""
-        assert detect_scope_escape(r"cp D:\src\a.txt B:\dst\b.txt") is not None
-        assert detect_scope_escape(r"echo x > D:\out.txt") is not None
-        assert detect_scope_escape(r"copy D:\a.txt D:\b.txt") is not None
+        assert detect_scope_escape(r"cp D:\src\a.txt B:\dst\b.txt", posix=False) is not None
+        assert detect_scope_escape(r"echo x > D:\out.txt", posix=False) is not None
+        assert detect_scope_escape(r"copy D:\a.txt D:\b.txt", posix=False) is not None
 
     def test_windows_drive_inside_workspace_allowed(self):
         """Drive path inside the workspace on Windows must pass — the whole
@@ -774,8 +802,8 @@ class TestDetectScopeEscape:
         import platform
         if platform.system() != "Windows":
             pytest.skip("Windows-specific path semantics")
-        assert detect_scope_escape(r"cat D:\ws\file.txt", workspace_dir=r"D:\ws") is None
-        assert detect_scope_escape(r"cd D:\ws\sub", workspace_dir=r"D:\ws") is None
+        assert detect_scope_escape(r"cat D:\ws\file.txt", workspace_dir=r"D:\ws", posix=False) is None
+        assert detect_scope_escape(r"cd D:\ws\sub", workspace_dir=r"D:\ws", posix=False) is None
 
     @pytest.mark.parametrize(
         "command",
@@ -794,6 +822,7 @@ class TestDetectScopeEscape:
 
         assert detect_scope_escape(
             command, workspace_dir=str(workspace), environment={"HOME": str(home)},
+            posix=True,
         ) is not None
 
 
@@ -907,31 +936,31 @@ class TestBackupFile:
 
 class TestExtractRmTargets:
     def test_simple_rm(self):
-        targets = extract_rm_targets("rm file.txt", "/workspace")
+        targets = extract_rm_targets("rm file.txt", "/workspace", posix=True)
         assert len(targets) == 1
         assert targets[0].name == "file.txt"
 
     def test_rm_with_flags(self):
-        targets = extract_rm_targets("rm -rf dir1 dir2", "/workspace")
+        targets = extract_rm_targets("rm -rf dir1 dir2", "/workspace", posix=True)
         assert len(targets) == 2
 
     def test_rm_absolute_path(self):
-        targets = extract_rm_targets("rm /tmp/test.txt")
+        targets = extract_rm_targets("rm /tmp/test.txt", posix=True)
         assert len(targets) == 1
         # On macOS /tmp resolves to /private/tmp
         assert targets[0].name == "test.txt"
         assert targets[0].is_absolute()
 
     def test_no_rm_command(self):
-        targets = extract_rm_targets("echo hello", "/workspace")
+        targets = extract_rm_targets("echo hello", "/workspace", posix=True)
         assert len(targets) == 0
 
     def test_chained_rm(self):
-        targets = extract_rm_targets("echo hello && rm file.txt", "/workspace")
+        targets = extract_rm_targets("echo hello && rm file.txt", "/workspace", posix=True)
         assert len(targets) == 1
 
     def test_rmdir(self):
-        targets = extract_rm_targets("rmdir empty_dir", "/workspace")
+        targets = extract_rm_targets("rmdir empty_dir", "/workspace", posix=True)
         assert len(targets) == 1
 
 
@@ -939,6 +968,34 @@ class TestExtractRmTargets:
 
 
 class TestBashToolSafety:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("is_windows", "bundled_bash", "expected_posix"),
+        [(True, "bash.exe", True), (True, None, False), (False, None, True)],
+        ids=["bundled-bash", "powershell", "unix-bash"],
+    )
+    async def test_command_guards_use_execution_shell(
+        self, tmp_path, monkeypatch, is_windows, bundled_bash, expected_posix,
+    ):
+        from box_agent.tools import bash_tool
+
+        tool = bash_tool.BashTool(workspace_dir=str(tmp_path), allow_full_access=False)
+        monkeypatch.setattr(tool, "is_windows", is_windows)
+        monkeypatch.setattr(tool, "_bundled_win_bash", bundled_bash)
+        with (
+            patch.object(bash_tool, "builtin_skill_command_write_error", return_value=None) as skill_guard,
+            patch.object(bash_tool, "_detect_dingtalk_workspace_violation", return_value=None) as dingtalk_guard,
+            patch.object(bash_tool, "detect_scope_escape", return_value="outside workspace") as scope_guard,
+            patch.object(tool, "_create_subprocess") as spawn,
+        ):
+            result = await tool.execute(command="echo safe")
+
+        assert not result.success
+        for guard in (skill_guard, dingtalk_guard, scope_guard):
+            guard.assert_called_once()
+            assert guard.call_args.kwargs["posix"] is expected_posix
+        spawn.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_dangerous_command_blocked_non_interactive(self):
         from box_agent.tools.bash_tool import BashTool
@@ -1071,28 +1128,46 @@ class TestFrontierHarnessSafetyRegressions:
             "  fi\n"
             "done"
         )
-        assert detect_dangerous_command(command) is None
-        assert detect_dangerous_command("[[ a == b; rm -rf /") is not None
+        assert detect_dangerous_command(command, posix=True) is None
+        assert detect_dangerous_command("[[ a == b; rm -rf /", posix=True) is not None
 
     def test_awk_tilde_regex_operator_not_flagged_as_home_dir(self, tmp_path):
         from box_agent.tools.permissions import extract_absolute_paths
 
         cmd = "awk -F',' '$3 !~ /^[0-9]+$/ {print \"bad\"}' summary.csv"
-        assert detect_scope_escape(cmd, workspace_dir=str(tmp_path)) is None
-        assert detect_scope_escape("awk '{print $1}' /etc/passwd", workspace_dir=str(tmp_path)) is not None
-        assert "/etc/passwd" in extract_absolute_paths("awk 'BEGIN{system(\"cat /etc/passwd\")}'")
-        assert detect_scope_escape("ls ~/Downloads", workspace_dir=str(tmp_path)) is not None
+        assert detect_scope_escape(cmd, workspace_dir=str(tmp_path), posix=True) is None
+        assert detect_scope_escape("awk '{print $1}' /etc/passwd", workspace_dir=str(tmp_path), posix=True) is not None
+        assert "/etc/passwd" in extract_absolute_paths("awk 'BEGIN{system(\"cat /etc/passwd\")}'", posix=True)
+        assert detect_scope_escape("ls ~/Downloads", workspace_dir=str(tmp_path), posix=True) is not None
 
-    def test_heredoc_body_regex_and_comments_do_not_trigger_scope_escape(self, tmp_path):
-        safe_cmd = "cat > solver.js <<'EOF'\n// comment\nconst re = /^DTSTART:/;\nEOF\nnode solver.js"
-        unsafe_cmd = "cat > /etc/evil <<'EOF'\n// comment\nEOF"
-        assert detect_scope_escape(safe_cmd, workspace_dir=str(tmp_path)) is None
-        assert detect_scope_escape(unsafe_cmd, workspace_dir=str(tmp_path)) is not None
+    def test_awk_tilde_program_preserves_home_operand(self, tmp_path):
+        workspace = tmp_path / "workspace"
+        home = tmp_path / "home"
+        workspace.mkdir()
+        home.mkdir()
+        program = "awk '$1 ~ /active/ {print \"match\"}'"
+        assert detect_scope_escape(
+            f"{program} records.csv", str(workspace), environment={"HOME": str(home)},
+            posix=True,
+        ) is None
+        assert detect_scope_escape(
+            f"{program} ~/records.csv", str(workspace), environment={"HOME": str(home)},
+            posix=True,
+        ) is not None
+
+    @pytest.mark.parametrize("delimiter", ["'EOF'", r"\EOF", 'E"OF"'])
+    def test_heredoc_body_regex_and_comments_do_not_trigger_scope_escape(self, tmp_path, delimiter):
+        safe_cmd = (
+            f"cat > solver.js <<{delimiter}\n// comment\nconst re = /^DTSTART:/;\nEOF\nnode solver.js"
+        )
+        unsafe_cmd = f"cat > /etc/evil <<{delimiter}\n// comment\nEOF"
+        assert detect_scope_escape(safe_cmd, workspace_dir=str(tmp_path), posix=True) is None
+        assert detect_scope_escape(unsafe_cmd, workspace_dir=str(tmp_path), posix=True) is not None
 
     def test_loop_command_substitution_assignment_is_allowed_for_safe_commands(self, tmp_path):
         safe_cmd = 'for n in 0 1; do p=$(python3 main.py.c $n); c=$(./cmain $n); if [ "$p" != "$c" ]; then echo MISMATCH; fi; done'
-        assert detect_dangerous_command(safe_cmd) is None
-        assert detect_dangerous_command("for n in 0 1; do x=$(rm -rf /); done") is not None
+        assert detect_dangerous_command(safe_cmd, posix=True) is None
+        assert detect_dangerous_command("for n in 0 1; do x=$(rm -rf /); done", posix=True) is not None
 
         node = tmp_path / "node"
         node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -1101,6 +1176,7 @@ class TestFrontierHarnessSafetyRegressions:
         assert detect_dangerous_command(
             'for n in 0 1; do BOX_AGENT_NODE=rm; ${BOX_AGENT_NODE:-node} x; done',
             trusted_executable_references=trusted,
+            posix=True,
         ) is not None
 
     def test_openssl_subject_dn_not_flagged_as_scope_escape(self, tmp_path):
@@ -1109,6 +1185,6 @@ class TestFrontierHarnessSafetyRegressions:
         safe_cmd = 'openssl req -x509 -new -key server.key -sha256 -days 365 -subj "/O=DevOps Team/CN=dev-internal.company.local" -out server.crt'
         unsafe_redirect = 'openssl req -x509 -new -key server.key -subj "/O=DevOps Team/CN=dev-internal.company.local" > /etc/evil.crt'
         unsafe_out = 'openssl req -x509 -new -key server.key -subj "/O=DevOps Team/CN=dev-internal.company.local" -out /etc/evil.crt'
-        assert detect_scope_escape(safe_cmd, workspace_dir=str(tmp_path)) is None
-        assert detect_scope_escape(unsafe_redirect, workspace_dir=str(tmp_path)) is not None
-        assert "/etc/evil.crt" in extract_absolute_paths(unsafe_out)
+        assert detect_scope_escape(safe_cmd, workspace_dir=str(tmp_path), posix=True) is None
+        assert detect_scope_escape(unsafe_redirect, workspace_dir=str(tmp_path), posix=True) is not None
+        assert "/etc/evil.crt" in extract_absolute_paths(unsafe_out, posix=True)

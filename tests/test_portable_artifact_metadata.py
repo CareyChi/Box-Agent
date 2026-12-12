@@ -19,7 +19,7 @@ SUITE = REPO / "box_agent/skills/presentation-suite/skills"
 def record(root, target, kind="files"):
     canonical = str(target.resolve())
     key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    return json.loads((root / ".box-agent/artifact-metadata" / kind / f"{key}.json").read_text())
+    return json.loads((root / ".box-agent/artifact-metadata" / kind / f"{key}.json").read_text(encoding="utf-8"))
 
 
 def assert_no_sidecars(root):
@@ -69,7 +69,12 @@ def test_node_producer_rejects_redirected_internal_storage(tmp_path, redirect):
     outside.mkdir()
     redirected = workspace / redirect
     redirected.parent.mkdir(parents=True, exist_ok=True)
-    redirected.symlink_to(outside, target_is_directory=True)
+    try:
+        redirected.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege not held (WinError 1314)")
+        raise
     artifact = workspace / "final.html"
     artifact.write_text("finished")
     result = subprocess.run([node, str(FAST / "artifact_delivery.js"), "publish", str(artifact)],
@@ -92,7 +97,10 @@ def test_node_producer_resolves_standalone_workspace(tmp_path, marker):
     artifact = output / "final.html"
     artifact.write_text("finished")
     env = dict(os.environ)
-    env.pop("BOX_AGENT_WORKSPACE_DIR", None)
+    if marker:
+        env.pop("BOX_AGENT_WORKSPACE_DIR", None)
+    else:
+        env["BOX_AGENT_WORKSPACE_DIR"] = str(output)
     subprocess.run([node, str(FAST / "artifact_delivery.js"), "publish", str(artifact)],
                    cwd=tmp_path, env=env, check=True, capture_output=True, text=True)
     assert record(workspace if marker else output, artifact)["metadata"] == {"type": "artifact"}
@@ -116,7 +124,10 @@ def test_offline_regeneration_adds_portable_helpers_and_preserves_local_dependen
     assert sync["refresh_host_overlays"](bundle) == first
     assert (bundle / "source.json").read_bytes() == before
     for relative, entry in first["files"].items():
-        assert hashlib.sha256((bundle / relative).read_bytes()).hexdigest() == entry["sha256"]
+        content = (bundle / relative).read_bytes()
+        if b"\0" not in content:
+            content = content.replace(b"\r\n", b"\n")
+        assert hashlib.sha256(content).hexdigest() == entry["sha256"]
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -172,7 +183,7 @@ def test_offline_migration_converts_legacy_renderer_and_adds_verified_helpers(tm
     bundle = tmp_path / "bundle"
     target = bundle / relative
     target.parent.mkdir(parents=True)
-    target.write_text(old)
+    target.write_text(old, encoding="utf-8", newline="\n")
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     marker = bundle / "source.json"
     marker.write_text(json.dumps({"name": sync["BUNDLE_NAME"], "revision": sync["PINNED_REVISION"],
@@ -256,10 +267,20 @@ def test_node_git_exclusion_preserves_redirected_optional_files(tmp_path, redire
     info = workspace / ".git/info"
     if redirect == "info":
         shutil.rmtree(info)
-        info.symlink_to(outside, target_is_directory=True)
+        try:
+            info.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not held (WinError 1314)")
+            raise
     else:
         (info / "exclude").unlink()
-        (info / "exclude").symlink_to(protected)
+        try:
+            (info / "exclude").symlink_to(protected)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not held (WinError 1314)")
+            raise
     artifact = workspace / "report.html"
     artifact.write_text("finished")
     result = subprocess.run([node, str(FAST / "artifact_delivery.js"), "publish", str(artifact)],
@@ -282,7 +303,7 @@ def test_node_standalone_output_ignores_unrelated_cwd_checkout(tmp_path):
     artifact = outputs / "report.html"
     artifact.write_text("finished")
     env = dict(os.environ)
-    env.pop("BOX_AGENT_WORKSPACE_DIR", None)
+    env["BOX_AGENT_WORKSPACE_DIR"] = str(outputs)
     subprocess.run([node, str(FAST / "artifact_delivery.js"), "publish", str(artifact)],
                    cwd=checkout, env=env, check=True, capture_output=True)
     assert record(outputs, artifact)["metadata"] == {"type": "artifact"}
@@ -297,7 +318,7 @@ def test_offline_migration_rolls_back_if_a_managed_file_replacement_fails(tmp_pa
     relative = "skills/sn-ppt-standard/scripts/render.py"
     target = tmp_path / relative
     target.parent.mkdir(parents=True)
-    target.write_text(old)
+    target.write_text(old, encoding="utf-8", newline="\n")
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     marker = tmp_path / "source.json"
     marker.write_text(json.dumps({"name": sync["BUNDLE_NAME"], "revision": sync["PINNED_REVISION"],

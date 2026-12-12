@@ -1,6 +1,7 @@
 """In-session chat references and workspace sandbox remain intact without global retention or Python audit guards."""
 
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -142,11 +143,11 @@ def test_kernel_write_guard_still_protects_in_session_chat_paths(tmp_path, monke
     ("python -c \"import os; os.remove('report.pdf')\"", True),
     ("python -c \"import os; os.unlink('report.pdf')\"", True),
     ("python - <<'PY'\nimport os\nos.remove('report.pdf')\nPY\n", True),
-    (f"{sys.executable} -c \"from pathlib import Path\ndef cleanup():\n    Path('report.pdf').unlink()\nprint('help')\"", False),
+    (f"{shlex.quote(sys.executable)} -c \"from pathlib import Path\ndef cleanup():\n    Path('report.pdf').unlink()\nprint('help')\"", False),
     ("cat <<'PY' > helper.py\nfrom pathlib import Path\ndef cleanup():\n    Path('report.pdf').unlink()\nPY\n", False),
 ])
 async def test_bash_static_top_level_python_checks_block_deletions_and_allow_unexecuted_defs(
-    tmp_path, command, should_block,
+    tmp_path, posix_shell, command, should_block,
 ):
     report = tmp_path / "report.pdf"
     report.write_text("original")

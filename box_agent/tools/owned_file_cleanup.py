@@ -106,17 +106,17 @@ class OwnedFileCleanup:
         except (OSError, ValueError):
             return False
 
-    def targets(self, command: str) -> list[Path]:
+    def targets(self, command: str, *, posix: bool) -> list[Path]:
         """Accept exact rm targets with optional cd/ls joined only by &&.
 
         Dynamic paths, recursive deletion, wrappers and other operations stay
         on the normal approval path; they cannot inherit this exception.
         """
-        inspection = inspect_shell_command(command)
+        inspection = inspect_shell_command(command, posix=posix)
         if inspection.substitutions or inspection.redirections or inspection.ambiguous_regions:
             return []
         try:
-            lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
+            lexer = shlex.shlex(command, posix=posix, punctuation_chars=";&|()<>\n")
             lexer.whitespace = " \t\r"
             lexer.whitespace_split = True
             lexer.commenters = ""

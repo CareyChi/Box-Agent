@@ -13,7 +13,7 @@ from box_agent.tools.engine.artifact_results import (
 
 @pytest.mark.parametrize("parallel", [False, True])
 @pytest.mark.parametrize("operation", ["rename", "copy", "copy-delete"])
-def test_intermediate_identity_survives_later_tool_and_content_preserving_move(tmp_path, parallel, operation):
+def test_intermediate_identity_survives_later_tool_and_content_preserving_move(tmp_path, parallel, operation, tmp_workspace):
     original = tmp_path / "素材.png"
     original.write_bytes(b"private illustration")
     # Script-produced legacy markers are enriched during initial discovery.
@@ -59,7 +59,7 @@ def test_explicit_publication_overrides_inherited_content_identity(tmp_path):
     assert [event.filename for event in events] == ["requested.png"]
 
 
-def test_structured_artifact_does_not_publish_renamed_intermediate(tmp_path):
+def test_structured_artifact_does_not_publish_renamed_intermediate(tmp_path, tmp_workspace):
     original = tmp_path / "working.png"
     original.write_bytes(b"image")
     write_metadata(original, {"type": "intermediate_asset"})

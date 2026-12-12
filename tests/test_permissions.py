@@ -35,6 +35,7 @@ def test_mutating_executable_from_inline_variable_preserves_write_role(workspace
     paths = extract_relative_shell_paths(
         'COPY=/usr/bin/cp; "$COPY" input.txt ./output.txt',
         workspace,
+        posix=True,
     )
     assert paths[str(workspace / "output.txt")] is True
 
@@ -367,19 +368,19 @@ class TestMemoryOpenclaw:
 
 class TestExtractAbsolutePaths:
     def test_single_path(self):
-        assert extract_absolute_paths("cat /etc/hosts") == ["/etc/hosts"]
+        assert extract_absolute_paths("cat /etc/hosts", posix=True) == ["/etc/hosts"]
 
     def test_multiple_paths(self):
-        result = extract_absolute_paths("cp /tmp/a.txt /home/user/b.txt")
+        result = extract_absolute_paths("cp /tmp/a.txt /home/user/b.txt", posix=True)
         assert "/tmp/a.txt" in result
         assert "/home/user/b.txt" in result
 
     def test_quoted_path(self):
-        result = extract_absolute_paths('cat "/tmp/my file.txt"')
+        result = extract_absolute_paths('cat "/tmp/my file.txt"', posix=True)
         assert "/tmp/my file.txt" in result
 
     def test_single_quoted_path_with_space(self):
-        result = extract_absolute_paths("cat '/tmp/my file.txt'")
+        result = extract_absolute_paths("cat '/tmp/my file.txt'", posix=True)
         assert "/tmp/my file.txt" in result
 
     def test_quoted_workspace_path_with_spaces_and_cjk(self):
@@ -390,7 +391,8 @@ class TestExtractAbsolutePaths:
         class in `_ABS_PATH_RE`, which then failed the workspace check.
         """
         result = extract_absolute_paths(
-            'cat "/Users/WorkBuddy/02 小浣熊工作区/file.txt"'
+            'cat "/Users/WorkBuddy/02 小浣熊工作区/file.txt"',
+            posix=True,
         )
         assert "/Users/WorkBuddy/02 小浣熊工作区/file.txt" in result
         assert "/Users/WorkBuddy/02" not in result
@@ -398,13 +400,14 @@ class TestExtractAbsolutePaths:
     def test_quoted_windows_drive_letter_with_space(self):
         """`"C:\\Users\\foo bar\\file.txt"` is extracted whole."""
         result = extract_absolute_paths(
-            'Get-Content "C:\\Users\\foo bar\\file.txt"'
+            'Get-Content "C:\\Users\\foo bar\\file.txt"',
+            posix=False,
         )
         assert "C:\\Users\\foo bar\\file.txt" in result
 
     def test_quoted_windows_forward_slash_drive(self):
         """`"C:/Users/foo bar/file.txt"` (forward slash) is extracted whole."""
-        result = extract_absolute_paths('cat "C:/Users/foo bar/file.txt"')
+        result = extract_absolute_paths('cat "C:/Users/foo bar/file.txt"', posix=False)
         assert "C:/Users/foo bar/file.txt" in result
 
     def test_unquoted_windows_drive_backslash(self):
@@ -413,17 +416,17 @@ class TestExtractAbsolutePaths:
         Without this, the permission engine would silently miss every
         unquoted Windows-drive path on Windows hosts.
         """
-        result = extract_absolute_paths("type C:\\Windows\\System32\\hosts")
+        result = extract_absolute_paths("type C:\\Windows\\System32\\hosts", posix=False)
         assert "C:\\Windows\\System32\\hosts" in result
 
     def test_unquoted_windows_drive_forward_slash(self):
         """Unquoted `C:/Users/admin/secret.txt` is extracted."""
-        result = extract_absolute_paths("cat C:/Users/admin/secret.txt")
+        result = extract_absolute_paths("cat C:/Users/admin/secret.txt", posix=False)
         assert "C:/Users/admin/secret.txt" in result
 
     def test_unquoted_windows_drive_stops_at_shell_separator(self):
         """Unquoted Windows path terminates at `;`, `|`, `&`, whitespace."""
-        result = extract_absolute_paths("cd C:\\tmp; ls")
+        result = extract_absolute_paths("cd C:\\tmp; ls", posix=False)
         assert "C:\\tmp" in result
         assert "C:\\tmp;" not in result
 
@@ -433,7 +436,7 @@ class TestExtractAbsolutePaths:
             '&& if exist \\"D:\\fly\\delete-me\\" (exit /b 2)"'
         )
 
-        result = extract_absolute_paths(command)
+        result = extract_absolute_paths(command, posix=False)
 
         assert "/d" not in result
         assert "/c" not in result
@@ -447,7 +450,7 @@ class TestExtractAbsolutePaths:
             '(echo DELETE_FAILED & exit /b 1) else (echo DELETED)'
         )
 
-        result = extract_absolute_paths(command)
+        result = extract_absolute_paths(command, posix=False)
 
         assert "/b" not in result
         assert result == ["D:\\fly\\delete-me"]
@@ -455,44 +458,45 @@ class TestExtractAbsolutePaths:
     def test_cmd_switches_do_not_become_relative_paths(self, workspace):
         command = 'cmd.exe /d /s /c "exit /b 1"'
 
-        assert extract_absolute_paths(command) == []
-        assert extract_relative_shell_paths(command, workspace) == {}
-        assert extract_absolute_paths("cat /b") == ["/b"]
-        assert "/b" in extract_relative_shell_paths("cat /b", workspace)
+        assert extract_absolute_paths(command, posix=False) == []
+        assert extract_relative_shell_paths(command, workspace, posix=False) == {}
+        assert extract_absolute_paths("cat /b", posix=True) == ["/b"]
+        assert "/b" in extract_relative_shell_paths("cat /b", workspace, posix=True)
 
     def test_url_scheme_not_treated_as_windows_drive(self):
         """`https:`, `file:`, `git:` etc. (multi-char schemes) are NOT drives."""
-        assert extract_absolute_paths("curl https://example.com/x.txt") == []
-        assert extract_absolute_paths("open file:///etc/hosts") == []
-        assert extract_absolute_paths("git clone git://host/x.git") == []
+        assert extract_absolute_paths("curl https://example.com/x.txt", posix=True) == []
+        assert extract_absolute_paths("open file:///etc/hosts", posix=True) == []
+        assert extract_absolute_paths("git clone git://host/x.git", posix=True) == []
 
     def test_drive_letter_without_path_separator_not_extracted(self):
         """`D:00:00` (time) and `TODO:` (label) must not be parsed as drives."""
-        assert extract_absolute_paths("echo D:00:00") == []
-        assert extract_absolute_paths("echo TODO: fix") == []
+        assert extract_absolute_paths("echo D:00:00", posix=True) == []
+        assert extract_absolute_paths("echo TODO: fix", posix=True) == []
 
     def test_quoted_tilde_path_with_space(self):
         home = str(Path.home())
-        result = extract_absolute_paths('cat "~/Box 工作区/file.txt"')
+        result = extract_absolute_paths('cat "~/Box 工作区/file.txt"', posix=True)
         assert f"{home}/Box 工作区/file.txt" in result
 
     def test_quoted_home_var_path_with_space(self):
         home = str(Path.home())
-        result = extract_absolute_paths('cat "$HOME/Box 工作区/file.txt"')
+        result = extract_absolute_paths('cat "$HOME/Box 工作区/file.txt"', posix=True)
         assert f"{home}/Box 工作区/file.txt" in result
 
     def test_quoted_dev_null_excluded(self):
         """Even inside quotes, `/dev/null` is not a real target."""
-        result = extract_absolute_paths('echo hi > "/dev/null"')
+        result = extract_absolute_paths('echo hi > "/dev/null"', posix=True)
         assert "/dev/null" not in result
 
     def test_dev_null_excluded(self):
-        result = extract_absolute_paths("command 2>/dev/null")
+        result = extract_absolute_paths("command 2>/dev/null", posix=True)
         assert "/dev/null" not in result
 
     def test_inline_absolute_path_variables_are_expanded(self):
         result = extract_absolute_paths(
-            'ROOT=/tmp/deck\nASSETS="$ROOT/assets"\nmkdir -p "$ASSETS" 2>/dev/null'
+            'ROOT=/tmp/deck\nASSETS="$ROOT/assets"\nmkdir -p "$ASSETS" 2>/dev/null',
+            posix=True,
         )
 
         assert "/tmp/deck/assets" in result
@@ -500,56 +504,57 @@ class TestExtractAbsolutePaths:
 
     def test_inline_path_variables_support_both_path_syntaxes(self):
         command = 'ROOT=/tmp/deck; mkdir "$ROOT/assets"'
-        assert "/tmp/deck/assets" in extract_absolute_paths(command)
+        assert "/tmp/deck/assets" in extract_absolute_paths(command, posix=True)
         command = 'ROOT=C:/deck; mkdir "$ROOT/assets"'
-        assert "C:/deck/assets" in extract_absolute_paths(command)
+        assert "C:/deck/assets" in extract_absolute_paths(command, posix=True)
 
     def test_posix_scratch_environment_expands_on_all_platforms(self):
         assert extract_absolute_paths(
             'cat "$BOX_AGENT_SCRATCH_DIR/file"',
             environment={"BOX_AGENT_SCRATCH_DIR": "/tmp/scratch"},
+            posix=True,
         ) == ["/tmp/scratch/file"]
 
     def test_no_paths(self):
-        assert extract_absolute_paths("ls -la") == []
+        assert extract_absolute_paths("ls -la", posix=True) == []
 
     def test_relative_paths_ignored(self):
-        assert extract_absolute_paths("cat ./foo.txt ../bar.txt") == []
+        assert extract_absolute_paths("cat ./foo.txt ../bar.txt", posix=True) == []
 
     def test_shell_expansion_not_extracted(self):
         """~ paths are expanded to real home directory."""
-        result = extract_absolute_paths("cat ~/Desktop/file.txt")
+        result = extract_absolute_paths("cat ~/Desktop/file.txt", posix=True)
         home = str(Path.home())
         assert f"{home}/Desktop/file.txt" in result
 
     def test_home_var_not_extracted(self):
         """$HOME paths are expanded to real home directory."""
-        result = extract_absolute_paths("cat $HOME/file.txt")
+        result = extract_absolute_paths("cat $HOME/file.txt", posix=True)
         home = str(Path.home())
         assert f"{home}/file.txt" in result
 
     def test_tilde_path_extracted(self):
         """ls ~/Downloads expands to home/Downloads."""
         home = str(Path.home())
-        result = extract_absolute_paths("ls ~/Downloads")
+        result = extract_absolute_paths("ls ~/Downloads", posix=True)
         assert f"{home}/Downloads" in result
 
     def test_bare_tilde_extracted(self):
         """ls ~ expands to home directory."""
         home = str(Path.home())
-        result = extract_absolute_paths("ls ~")
+        result = extract_absolute_paths("ls ~", posix=True)
         assert home in result
 
     def test_home_var_path_extracted(self):
         """cat $HOME/file.txt expands to home/file.txt."""
         home = str(Path.home())
-        result = extract_absolute_paths("cat $HOME/file.txt")
+        result = extract_absolute_paths("cat $HOME/file.txt", posix=True)
         assert f"{home}/file.txt" in result
 
     def test_bare_home_var_extracted(self):
         """echo $HOME expands to home directory."""
         home = str(Path.home())
-        result = extract_absolute_paths("echo $HOME")
+        result = extract_absolute_paths("echo $HOME", posix=True)
         assert home in result
 
     @pytest.mark.parametrize(
@@ -563,12 +568,12 @@ class TestExtractAbsolutePaths:
     )
     def test_braced_and_split_quoted_home_paths_extracted_without_phantom_root(self, command):
         home = str(Path.home())
-        assert extract_absolute_paths(command) == [f"{home}/.local/bin/douyin-open-cli"]
+        assert extract_absolute_paths(command, posix=True) == [f"{home}/.local/bin/douyin-open-cli"]
 
     @pytest.mark.parametrize("command", ['echo ${HOME}', 'echo "${HOME}"'])
     def test_bare_braced_home_var_extracted(self, command):
         home = str(Path.home())
-        assert extract_absolute_paths(command) == [home]
+        assert extract_absolute_paths(command, posix=True) == [home]
 
     def test_inline_braced_home_variable_expansion(self):
         home = str(Path.home())
@@ -579,14 +584,15 @@ class TestExtractAbsolutePaths:
         assert extract_absolute_paths(
             'cat "${HOME}/a.txt"',
             environment={"HOME": "/custom/home"},
+            posix=True,
         ) == ["/custom/home/a.txt"]
 
     def test_home_prefix_does_not_match_other_home_variables(self):
-        assert extract_absolute_paths("echo $HOME_DIR/a") == []
+        assert extract_absolute_paths("echo $HOME_DIR/a", posix=True) == []
 
     def test_tilde_not_in_word(self):
         """file~bak should not be matched as a tilde path."""
-        result = extract_absolute_paths("cat file~bak")
+        result = extract_absolute_paths("cat file~bak", posix=True)
         home = str(Path.home())
         for p in result:
             assert not p.startswith(home)
@@ -594,40 +600,41 @@ class TestExtractAbsolutePaths:
     def test_mixed_paths(self):
         """Command with both absolute and tilde paths returns both."""
         home = str(Path.home())
-        result = extract_absolute_paths("cp /etc/hosts ~/backup/hosts")
+        result = extract_absolute_paths("cp /etc/hosts ~/backup/hosts", posix=True)
         assert "/etc/hosts" in result
         assert f"{home}/backup/hosts" in result
 
     def test_deduplication(self):
         """Duplicate paths are deduplicated."""
-        result = extract_absolute_paths("cat /etc/hosts /etc/hosts")
+        result = extract_absolute_paths("cat /etc/hosts /etc/hosts", posix=True)
         assert result.count("/etc/hosts") == 1
 
     def test_bare_root_dropped(self):
         """`cd /; ls` should not extract bare `/` — that was a false positive
         producing 'write to / outside all allowed scopes'."""
-        result = extract_absolute_paths("cd /; ls")
+        result = extract_absolute_paths("cd /; ls", posix=True)
         assert "/" not in result
 
     def test_bare_system_root_dropped(self):
         """Bare system roots like /etc, /usr, /opt are not real targets."""
         for cmd in ("cd /etc; ls", "ls /usr ", "echo /opt;"):
-            result = extract_absolute_paths(cmd)
+            result = extract_absolute_paths(cmd, posix=True)
             assert "/etc" not in result
             assert "/usr" not in result
             assert "/opt" not in result
 
     def test_subpath_under_system_root_kept(self):
         """A real subpath under a system root is still extracted."""
-        assert "/etc/hosts" in extract_absolute_paths("cat /etc/hosts")
+        assert "/etc/hosts" in extract_absolute_paths("cat /etc/hosts", posix=True)
         assert "/usr/local/bin/foo" in extract_absolute_paths(
-            "cp x /usr/local/bin/foo"
+            "cp x /usr/local/bin/foo",
+            posix=True,
         )
 
     def test_sed_substitution_not_extracted(self):
         """The regex bodies of `sed 's/.../.../g'` must not yield fake paths."""
         cmd = r"sed 's/(\w+)/<strong>$1<\/strong>/g' /tmp/page.html"
-        result = extract_absolute_paths(cmd)
+        result = extract_absolute_paths(cmd, posix=True)
         # The real file argument is kept; the substitution body is stripped.
         assert "/tmp/page.html" in result
         for fake in result:
@@ -636,24 +643,24 @@ class TestExtractAbsolutePaths:
     def test_sed_alt_delimiter_not_extracted(self):
         """`sed 's|a|b|g'` with `|` delimiter also gets stripped."""
         cmd = "sed 's|/old/path|/new/path|g' /tmp/in.txt"
-        result = extract_absolute_paths(cmd)
+        result = extract_absolute_paths(cmd, posix=True)
         assert result == ["/tmp/in.txt"]
 
     def test_sed_hash_delimiter_not_extracted(self):
         """`sed 's#a#b#'` with `#` delimiter — bodies stripped, file kept."""
         cmd = "sed 's#/a/b#/c/d#' /tmp/in.txt"
-        result = extract_absolute_paths(cmd)
+        result = extract_absolute_paths(cmd, posix=True)
         assert result == ["/tmp/in.txt"]
 
     def test_path_with_html_brackets_rejected(self):
         """An ad-hoc fragment like `/<strong>...</strong>/g` is not a path."""
-        result = extract_absolute_paths("echo /<strong>$1</strong>/g")
+        result = extract_absolute_paths("echo /<strong>$1</strong>/g", posix=True)
         assert result == []
 
     def test_word_prefix_s_not_treated_as_sed(self):
         """A token ending in `s/` like `ls/foo` must not trigger the sed strip."""
         # `users/` is not a sed substitution; the real path must survive.
-        result = extract_absolute_paths("ls /Users/alice/projects")
+        result = extract_absolute_paths("ls /Users/alice/projects", posix=True)
         assert result == ["/Users/alice/projects"]
 
     # A directory literally named `s` inside an absolute path must not be read
@@ -663,38 +670,38 @@ class TestExtractAbsolutePaths:
 
     def test_path_with_s_segment_double_quoted(self):
         cmd = f'python3 x.py "{self._S_SEGMENT_PATH}"'
-        assert extract_absolute_paths(cmd) == [self._S_SEGMENT_PATH]
+        assert extract_absolute_paths(cmd, posix=True) == [self._S_SEGMENT_PATH]
 
     def test_path_with_s_segment_single_quoted(self):
         cmd = f"python3 x.py '{self._S_SEGMENT_PATH}' --out deck.pptx"
-        assert extract_absolute_paths(cmd) == [self._S_SEGMENT_PATH]
+        assert extract_absolute_paths(cmd, posix=True) == [self._S_SEGMENT_PATH]
 
     def test_path_with_s_segment_unquoted(self):
         cmd = f"python3 x.py {self._S_SEGMENT_PATH}"
-        assert extract_absolute_paths(cmd) == [self._S_SEGMENT_PATH]
+        assert extract_absolute_paths(cmd, posix=True) == [self._S_SEGMENT_PATH]
 
     def test_path_with_s_segment_after_cd(self):
         cmd = f"cd {self._S_SEGMENT_PATH} && sn-ppt-dsl build"
-        assert extract_absolute_paths(cmd) == [self._S_SEGMENT_PATH]
+        assert extract_absolute_paths(cmd, posix=True) == [self._S_SEGMENT_PATH]
 
     def test_path_with_s_segment_next_to_sed(self):
         """sed body still stripped while a `/s/` path argument survives."""
         cmd = f"sed -i 's/foo/bar/g' {self._S_SEGMENT_PATH}/notes.md"
-        assert extract_absolute_paths(cmd) == [
+        assert extract_absolute_paths(cmd, posix=True) == [
             f"{self._S_SEGMENT_PATH}/notes.md"
         ]
 
     def test_perl_substitution_not_extracted(self):
         cmd = r"perl -pe 's/\/old\/x/\/new\/y/' /tmp/in.txt"
-        assert extract_absolute_paths(cmd) == ["/tmp/in.txt"]
+        assert extract_absolute_paths(cmd, posix=True) == ["/tmp/in.txt"]
 
     def test_sed_script_with_multiple_commands_not_extracted(self):
         cmd = "sed -e 's/a/b/;s#/c/d#/e/f#g' /tmp/in.txt"
-        assert extract_absolute_paths(cmd) == ["/tmp/in.txt"]
+        assert extract_absolute_paths(cmd, posix=True) == ["/tmp/in.txt"]
 
     def test_sed_numeric_occurrence_flag_not_extracted(self):
         cmd = "sed 's#/etc/x#/y#2' /tmp/in.txt"
-        assert extract_absolute_paths(cmd) == ["/tmp/in.txt"]
+        assert extract_absolute_paths(cmd, posix=True) == ["/tmp/in.txt"]
 
     def test_long_backslash_run_in_sed_body_stays_linear(self):
         """Ambiguous body alternation made this exponential (~1s at 32)."""
@@ -705,7 +712,7 @@ class TestExtractAbsolutePaths:
             "sed 's/" + "\\" * 34 + "a/b/g>/tmp/out' /tmp/in.txt",
         ):
             started = time.perf_counter()
-            extract_absolute_paths(cmd)
+            extract_absolute_paths(cmd, posix=True)
             assert time.perf_counter() - started < 0.5
 
     def test_quoted_variable_glob_not_extracted_as_path(self):
@@ -718,7 +725,7 @@ class TestExtractAbsolutePaths:
             'SRC="/Users/me/data"; '
             'cp "$SRC"/slide-*.png /tmp/out/'
         )
-        result = extract_absolute_paths(cmd)
+        result = extract_absolute_paths(cmd, posix=True)
         assert "/slide-*.png" not in result
         # The legit absolute paths are still extracted.
         assert "/Users/me/data" in result
@@ -727,13 +734,13 @@ class TestExtractAbsolutePaths:
     def test_quoted_braced_variable_glob_not_extracted(self):
         """Same fix must cover `"${SRC}"/file.png`."""
         cmd = 'cp "${SRC}"/slide-*.png /tmp/out/'
-        result = extract_absolute_paths(cmd)
+        result = extract_absolute_paths(cmd, posix=True)
         assert "/slide-*.png" not in result
         assert "/tmp/out/" in result
 
     def test_opening_quote_path_still_extracted(self):
         """An *opening* quote in front of an absolute path must still work."""
-        result = extract_absolute_paths('cp "/Users/me/file.txt" /tmp/')
+        result = extract_absolute_paths('cp "/Users/me/file.txt" /tmp/', posix=True)
         assert "/Users/me/file.txt" in result
         assert "/tmp/" in result
 
@@ -1053,7 +1060,12 @@ class TestBashPermissionPhase1:
         outside = workspace.parent / "outside"
         outside.mkdir()
         (outside / "secret.txt").write_text("outside-content", encoding="utf-8")
-        (workspace / "link").symlink_to(outside, target_is_directory=True)
+        try:
+            (workspace / "link").symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+            raise
 
         result = await self._run_bash("cat ./link/secret.txt", self._make_engine(workspace))
 
@@ -1094,6 +1106,10 @@ class TestBashPermissionPhase1:
 
         assert result.success is True
         assert result.stdout.strip() in {"inside-content", "../literal-text"}
+
+    def test_posix_sed_address_mask_keeps_absolute_file_operand(self):
+        command = "sed -n '/inside/p' '/outside/input.txt'"
+        assert extract_absolute_paths(command, posix=True) == ["/outside/input.txt"]
 
     async def test_relative_access_to_explicitly_allowed_directory_succeeds(self, workspace: Path):
         shared = workspace.parent / "shared"
@@ -1937,20 +1953,20 @@ def test_extract_absolute_paths_ignores_heredoc_and_readonly_awk_and_expands_scr
         "const out = '/solver/result.json';\n"
         "EOF\n"
     )
-    paths = extract_absolute_paths(cmd, environment={"BOX_AGENT_SCRATCH_DIR": str(scratch)})
+    paths = extract_absolute_paths(cmd, environment={"BOX_AGENT_SCRATCH_DIR": str(scratch)}, posix=True)
     assert paths == [f"{scratch}/solver", f"{scratch}/solver/solver.js"]
 
     awk_safe = "awk -F',' '$3 !~ /^[0-9]+$/ {print \"bad\"}' summary.csv"
-    assert extract_absolute_paths(awk_safe) == []
+    assert extract_absolute_paths(awk_safe, posix=True) == []
 
     awk_outside = "awk -F',' '$3 !~ /^[0-9]+$/ {print $1}' /etc/passwd"
-    assert extract_absolute_paths(awk_outside) == ["/etc/passwd"]
+    assert extract_absolute_paths(awk_outside, posix=True) == ["/etc/passwd"]
 
     awk_unsafe = "awk '{print > \"/etc/evil\"}' summary.csv"
-    assert "/etc/evil" in extract_absolute_paths(awk_unsafe)
+    assert "/etc/evil" in extract_absolute_paths(awk_unsafe, posix=True)
 
     heredoc_outside = "cat > /etc/evil <<'EOF'\nhello\nEOF"
-    assert extract_absolute_paths(heredoc_outside) == ["/etc/evil"]
+    assert extract_absolute_paths(heredoc_outside, posix=True) == ["/etc/evil"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell test")
@@ -1990,10 +2006,10 @@ async def test_bash_allows_scratch_heredoc_and_awk_regex_under_session_workspace
 
 def test_extract_absolute_paths_ignores_openssl_subject_dn():
     safe_cmd = 'openssl req -x509 -new -key server.key -subj "/O=DevOps Team/CN=dev-internal.company.local" -out server.crt'
-    assert extract_absolute_paths(safe_cmd) == []
+    assert extract_absolute_paths(safe_cmd, posix=True) == []
 
     unsafe_out = 'openssl req -x509 -new -key server.key -subj "/O=DevOps Team/CN=dev-internal.company.local" -out /etc/evil.crt'
-    assert extract_absolute_paths(unsafe_out) == ["/etc/evil.crt"]
+    assert extract_absolute_paths(unsafe_out, posix=True) == ["/etc/evil.crt"]
 
     unsafe_subj = 'openssl req -x509 -new -key server.key -subj "/etc/passwd" -out server.crt'
-    assert extract_absolute_paths(unsafe_subj) == ["/etc/passwd"]
+    assert extract_absolute_paths(unsafe_subj, posix=True) == ["/etc/passwd"]

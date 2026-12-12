@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import hashlib
 import json
 import mimetypes
@@ -11,6 +12,7 @@ import re
 import signal
 import shutil
 import subprocess
+from ctypes import wintypes
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +38,43 @@ from acp_eval.storage import atomic_write_json, sha256_file
 # This is transport backpressure capacity, not a frame-size ceiling. Frames are
 # assembled from persisted 64 KiB chunks and may be arbitrarily larger.
 ACP_STREAM_BUFFER_LIMIT = 4 * 1024 * 1024
+
+if os.name == "nt":
+    class _ThreadEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD),
+            ("tpBasePri", wintypes.LONG),
+            ("tpDeltaPri", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    _CREATE_SUSPENDED = 0x0004
+    _PROCESS_SET_QUOTA = 0x0100
+    _PROCESS_TERMINATE = 0x0001
+    _TH32CS_SNAPTHREAD = 0x0004
+    _THREAD_SUSPEND_RESUME = 0x0002
+    _INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+    _kernel32 = ctypes.windll.LoadLibrary("kernel32")
+    for _name, (_args, _result) in {
+        "CreateJobObjectW": ([ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
+        "OpenProcess": ([wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+        "AssignProcessToJobObject": ([wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+        "TerminateJobObject": ([wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+        "CreateToolhelp32Snapshot": ([wintypes.DWORD, wintypes.DWORD], wintypes.HANDLE),
+        "Thread32First": ([wintypes.HANDLE, ctypes.POINTER(_ThreadEntry)], wintypes.BOOL),
+        "Thread32Next": ([wintypes.HANDLE, ctypes.POINTER(_ThreadEntry)], wintypes.BOOL),
+        "OpenThread": ([wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+        "ResumeThread": ([wintypes.HANDLE], wintypes.DWORD),
+        "CloseHandle": ([wintypes.HANDLE], wintypes.BOOL),
+    }.items():
+        _function = getattr(_kernel32, _name)
+        _function.argtypes, _function.restype = _args, _result
+
+
 _AUTO_ROUTE_TAGS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("presentation", re.compile(r"PPT|PPTX|演示文稿|幻灯片|slides?|presentation", re.I)),
     ("data-analysis", re.compile(r"数据|表格|CSV|Excel|统计|data|spreadsheet", re.I)),
@@ -78,6 +117,7 @@ class _AttemptState:
     prompt_turn_id: str | None = None
     turns: list[dict[str, Any]] = field(default_factory=list)
     infrastructure_error: dict[str, Any] | None = None
+    windows_job_handle: int | None = None
 
 
 def _capture_io_error(state: _AttemptState, operation: str, error: OSError) -> None:
@@ -495,18 +535,84 @@ async def _exchange(
     process_recorder.write("acp.completed", status=state.acp_status)
 
 
+def _close_windows_handle(handle: int) -> None:
+    if not _kernel32.CloseHandle(handle):
+        raise ctypes.WinError()
+
+
+def _assign_windows_job(pid: int, state: _AttemptState) -> None:
+    job = _kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError()
+    try:
+        process = _kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not process:
+            raise ctypes.WinError()
+        try:
+            if not _kernel32.AssignProcessToJobObject(job, process):
+                raise ctypes.WinError()
+            state.windows_job_handle = job
+        finally:
+            _close_windows_handle(process)
+    finally:
+        if state.windows_job_handle is None:
+            _close_windows_handle(job)
+
+
+def _resume_windows_process(pid: int) -> None:
+    # CPython 已关闭 CreateProcess 返回的主线程句柄，按 PID 找回尚未运行的主线程。
+    snapshot = _kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+    if snapshot == _INVALID_HANDLE_VALUE:
+        raise ctypes.WinError()
+    try:
+        entry = _ThreadEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        if not _kernel32.Thread32First(snapshot, ctypes.byref(entry)):
+            raise ctypes.WinError()
+        while entry.th32OwnerProcessID != pid:
+            if not _kernel32.Thread32Next(snapshot, ctypes.byref(entry)):
+                raise ctypes.WinError()
+        thread = _kernel32.OpenThread(_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+        if not thread:
+            raise ctypes.WinError()
+        try:
+            if _kernel32.ResumeThread(thread) == 0xFFFFFFFF:
+                raise ctypes.WinError()
+        finally:
+            _close_windows_handle(thread)
+    finally:
+        _close_windows_handle(snapshot)
+
+
+def _terminate_windows_job(state: _AttemptState) -> None:
+    job = state.windows_job_handle
+    assert job is not None
+    state.windows_job_handle = None
+    try:
+        if not _kernel32.TerminateJobObject(job, 1):
+            raise ctypes.WinError()
+    finally:
+        _close_windows_handle(job)
+
+
 def _signal_process_group(
     process_group_id: int,
-    signal_number: signal.Signals,
+    signal_number: signal.Signals | str,
     recorder: ProcessRecorder,
     reason: str,
+    *,
+    windows_job_state: _AttemptState | None = None,
 ) -> bool:
+    signal_name = signal_number if isinstance(signal_number, str) else signal_number.name
     try:
-        os.killpg(process_group_id, signal_number)
+        if windows_job_state is not None:
+            _terminate_windows_job(windows_job_state)
+        else:
+            os.killpg(process_group_id, signal_number)
     except ProcessLookupError:
         recorder.write(
             "signal.not_sent",
-            signal=signal_number.name,
+            signal=signal_name,
             target="process_group",
             process_group_id=process_group_id,
             initiator="capture",
@@ -516,7 +622,7 @@ def _signal_process_group(
         return False
     recorder.write(
         "signal.sent",
-        signal=signal_number.name,
+        signal=signal_name,
         target="process_group",
         process_group_id=process_group_id,
         initiator="capture",
@@ -536,7 +642,17 @@ async def _finish_stream_tasks(
     if not tasks:
         return
     _, pending = await asyncio.wait(tasks, timeout=0.2)
-    if pending:
+    if pending and os.name == "nt":
+        # TerminateJobObject 是强制终止，Windows 没有对应的进程组 SIGTERM 阶段。
+        _signal_process_group(
+            process_group_id,
+            "SIGKILL",
+            recorder,
+            "inherited-stream-timeout",
+            windows_job_state=state,
+        )
+        _, pending = await asyncio.wait(pending, timeout=0.5)
+    elif pending:
         _signal_process_group(
             process_group_id,
             signal.SIGTERM,
@@ -544,7 +660,7 @@ async def _finish_stream_tasks(
             "inherited-stream-timeout",
         )
         _, pending = await asyncio.wait(pending, timeout=0.2)
-    if pending:
+    if pending and os.name != "nt":
         _signal_process_group(
             process_group_id,
             signal.SIGKILL,
@@ -621,7 +737,17 @@ async def _run_process(
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
             limit=ACP_STREAM_BUFFER_LIMIT,
+            **({"creationflags": _CREATE_SUSPENDED} if os.name == "nt" else {}),
         )
+        if os.name == "nt":
+            try:
+                _assign_windows_job(process.pid, state)
+            except OSError:
+                if state.windows_job_handle is None:
+                    process.kill()
+                    await process.wait()
+                raise
+            _resume_windows_process(process.pid)
         process_group_id = process.pid
         process_recorder.write("process.started", pid=process.pid, command=command)
         if process.stderr is None or process.stdout is None:
@@ -703,18 +829,22 @@ async def _run_process(
         process_recorder.write("attempt.error", error=state.error, terminal=True)
     finally:
         tasks = [task for task in (stdout_task, stderr_task) if task is not None]
-        if process_group_id is not None:
-            await _finish_stream_tasks(
-                tasks,
-                process_group_id,
-                process_recorder,
-                state,
-            )
-        elif tasks:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            state.collection_error = True
+        try:
+            if process_group_id is not None:
+                await _finish_stream_tasks(
+                    tasks,
+                    process_group_id,
+                    process_recorder,
+                    state,
+                )
+            elif tasks:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                state.collection_error = True
+        finally:
+            if state.windows_job_handle is not None:
+                _terminate_windows_job(state)
         _try_finalize(
             "agent-trace",
             lambda: _capture_profile_traces(trace_dir, attempt_dir / "agent"),

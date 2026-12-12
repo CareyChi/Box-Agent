@@ -63,6 +63,7 @@ def builtin_skill_write_error(
 def builtin_skill_command_write_error(
     command: str, workspace: Path | None, skills_root: Path | None = None, *,
     environment: Mapping[str, str] | None = None,
+    posix: bool,
 ) -> str | None:
     """Reject direct shell/inline-code mutations of bundled Skill resources.
 
@@ -71,7 +72,7 @@ def builtin_skill_command_write_error(
     """
     initial_cwd = workspace or Path.cwd()
     environment = {**(os.environ if environment is None else environment), "PWD": str(initial_cwd)}
-    inspection = inspect_shell_command(command, environment=environment)
+    inspection = inspect_shell_command(command, environment=environment, posix=posix)
     invalidated_directories: set[Path] = set()
 
     def directory_may_change(path: Path) -> bool:
@@ -124,7 +125,7 @@ def builtin_skill_command_write_error(
         from .permissions import extract_relative_shell_paths
 
         try:
-            paths = extract_relative_shell_paths(command, initial_cwd, environment=environment)
+            paths = extract_relative_shell_paths(command, initial_cwd, environment=environment, posix=posix)
         except ValueError as exc:
             return str(exc)
         for path, write in paths.items():
@@ -662,6 +663,7 @@ def detect_dangerous_command(
     *,
     trusted_executable_references: Iterable[str] = (),
     environment: Mapping[str, str] | None = None,
+    posix: bool,
 ) -> str | None:
     """Check whether the shell actually invokes a dangerous operation.
 
@@ -670,6 +672,7 @@ def detect_dangerous_command(
         trusted_executable_references: Exact variable references whose current
             environment values were verified as executable absolute paths.
         environment: Subprocess environment; defaults to the current environment.
+        posix: Shell syntax selected for execution.
 
     Returns:
         A human-readable reason string if the command is dangerous, or None if safe.
@@ -679,11 +682,11 @@ def detect_dangerous_command(
     )
     home = (os.environ if environment is None else environment).get("HOME")
     home_environment = {"HOME": home} if isinstance(home, str) else {}
-    inspection = inspect_shell_command(command, environment=home_environment)
+    inspection = inspect_shell_command(command, environment=home_environment, posix=posix)
     if inspection_command := _literal_executable_inspection_command(
         command, inspection, trusted_references
     ):
-        inspection = inspect_shell_command(inspection_command, environment=home_environment)
+        inspection = inspect_shell_command(inspection_command, environment=home_environment, posix=posix)
     mutated_variables, unknown_environment_mutation = _shell_environment_mutations(
         inspection
     )
@@ -735,12 +738,12 @@ def detect_invalid_runtime_executable_syntax(command: str) -> str | None:
     )
 
 
-def is_safe_scratch_cleanup(command: str, scratch_root: str | Path | None) -> bool:
+def is_safe_scratch_cleanup(command: str, scratch_root: str | Path | None, *, posix: bool) -> bool:
     """Return whether a simple rm/rmdir only targets real scratch descendants."""
 
     if not scratch_root:
         return False
-    inspection = inspect_shell_command(command)
+    inspection = inspect_shell_command(command, posix=posix)
     if (
         inspection.has_control_operators
         or inspection.substitutions
@@ -1065,7 +1068,10 @@ _ABS_PATH_SCAN_RE = re.compile(r'(?<![:/])(/(?!/)(?:\\ |[^\s;|&"\'])+)')
 # Windows drive-letter absolute path scanner. Must be at a token boundary
 # (start-of-string or shell separator) with a single letter drive so URL
 # schemes (`http:`, `file:`) are not mistaken for drives.
-_WIN_ABS_PATH_SCAN_RE = re.compile(r'(?:^|[\s;|&])([A-Za-z]:[\\/][^\s;|&"\']*)')
+_WIN_ABS_PATH_SCAN_RE = re.compile(
+    r'''(?<![^\s;|&<>])(?:"([A-Za-z]:[\\/][^"\r\n]*)"|'([A-Za-z]:[\\/][^'\r\n]*)')'''
+    r'''|(?:^|[\s;|&"'])([A-Za-z]:[\\/][^\s;|&"']*)'''
+)
 
 # URL pattern stripped before scanning for filesystem paths.
 _URL_RE = re.compile(r'https?://[^\s;|&"\']+')
@@ -1100,7 +1106,9 @@ def _path_is_safe(path: str, workspace_dir: str | None) -> bool:
     return False
 
 
-def _command_has_unsafe_paths(command: str, workspace_dir: str | None) -> bool:
+def _command_has_unsafe_paths(
+    command: str, workspace_dir: str | None, *, posix: bool,
+) -> bool:
     """Scan *command* for absolute paths that are not /dev/ and not in workspace.
 
     This is used as a secondary check when the primary matched path is
@@ -1119,17 +1127,23 @@ def _command_has_unsafe_paths(command: str, workspace_dir: str | None) -> bool:
         mask_openssl_subject_args(
             mask_readonly_awk_programs(
                 mask_readonly_sed_programs(
-                    mask_python_non_path_literals(mask_data_heredoc_bodies(cleaned))
+                    mask_python_non_path_literals(
+                        mask_data_heredoc_bodies(cleaned, posix=posix), posix=posix,
+                    ),
+                    posix=posix,
                 )
-            )
+            ),
+            posix=posix,
         ),
     )
-    for m in _ABS_PATH_SCAN_RE.finditer(cleaned):
-        p = m.group(1).replace("\\ ", " ").rstrip(";")
+    for m in _WIN_ABS_PATH_SCAN_RE.finditer(cleaned):
+        p = m.group(1) or m.group(2) or m.group(3)
         if not _path_is_safe(p, workspace_dir):
             return True
-    for m in _WIN_ABS_PATH_SCAN_RE.finditer(cleaned):
-        p = m.group(1).rstrip(";")
+    # 盘符路径已经检查过，避免将混合分隔符后的片段当作 POSIX 根路径。
+    cleaned = _WIN_ABS_PATH_SCAN_RE.sub(" ", cleaned)
+    for m in _ABS_PATH_SCAN_RE.finditer(cleaned):
+        p = m.group(1).replace("\\ ", " ").rstrip(";")
         if not _path_is_safe(p, workspace_dir):
             return True
     return False
@@ -1140,6 +1154,7 @@ def detect_scope_escape(
     workspace_dir: str | None = None,
     *,
     environment: Mapping[str, str] | None = None,
+    posix: bool,
 ) -> str | None:
     """Check if a shell command attempts to escape the workspace.
 
@@ -1154,6 +1169,7 @@ def detect_scope_escape(
         command: The shell command string to check.
         workspace_dir: Absolute path to the current workspace (optional).
         environment: Subprocess environment; defaults to the current environment.
+        posix: Shell syntax selected for execution.
 
     Returns:
         A reason string if escape is detected, or None if the command looks safe.
@@ -1167,9 +1183,13 @@ def detect_scope_escape(
         mask_openssl_subject_args(
             mask_readonly_awk_programs(
                 mask_readonly_sed_programs(
-                    mask_python_non_path_literals(mask_data_heredoc_bodies(command))
+                    mask_python_non_path_literals(
+                        mask_data_heredoc_bodies(command, posix=posix), posix=posix,
+                    ),
+                    posix=posix,
                 )
-            )
+            ),
+            posix=posix,
         ),
     )
 
@@ -1185,7 +1205,7 @@ def detect_scope_escape(
             # before skipping — prevents bypass via mixed paths like
             # ``cat /dev/null /etc/passwd``.
             if path_token and _path_is_safe(path_token, workspace_dir):
-                if not _command_has_unsafe_paths(command, workspace_dir):
+                if not _command_has_unsafe_paths(command, workspace_dir, posix=posix):
                     continue  # all paths in command are safe
                 # Fall through — other unsafe paths exist
 
@@ -1272,7 +1292,7 @@ def backup_file(file_path: Path) -> Path | None:
         return None
 
 
-def extract_rm_targets(command: str, cwd: str | None = None) -> list[Path]:
+def extract_rm_targets(command: str, cwd: str | None = None, *, posix: bool) -> list[Path]:
     """Extract file/directory targets from an rm command (best-effort).
 
     Parses the command to find paths that rm would delete.
@@ -1281,6 +1301,7 @@ def extract_rm_targets(command: str, cwd: str | None = None) -> list[Path]:
     Args:
         command: The shell command string containing rm.
         cwd: Current working directory for resolving relative paths.
+        posix: Shell syntax selected for execution.
 
     Returns:
         List of resolved Path objects that rm would target.
@@ -1288,7 +1309,7 @@ def extract_rm_targets(command: str, cwd: str | None = None) -> list[Path]:
     targets: list[Path] = []
     seen: set[Path] = set()
     current_dir = Path(cwd or Path.cwd())
-    for invocation in inspect_shell_command(command).invocations:
+    for invocation in inspect_shell_command(command, posix=posix).invocations:
         if _normalized_executable(invocation.executable) in {"cd", "set-location"} and invocation.arguments:
             path = Path(invocation.arguments[-1]).expanduser()
             current_dir = path if path.is_absolute() else current_dir / path

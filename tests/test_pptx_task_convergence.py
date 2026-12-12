@@ -19,7 +19,7 @@ def test_managed_pptx_commands_use_literal_runtime_references():
         text = path.read_text(encoding="utf-8")
         assert '${BOX_AGENT_PYTHON:-' not in text
         assert '${BOX_AGENT_NODE:-' not in text
-    assert '"$BOX_AGENT_PYTHON" scripts/validate_pptx_package.py' in (skill / "SKILL.md").read_text()
+    assert '"$BOX_AGENT_PYTHON" scripts/validate_pptx_package.py' in (skill / "SKILL.md").read_text(encoding="utf-8")
 
 
 def source_env(text):
@@ -74,7 +74,7 @@ def test_fact_additions_preserve_content_and_are_idempotent(tmp_path):
         report = json.loads(result.stdout)
         assert report['patched_slides'] == []
         assert report['blocking'] is False
-    actual = json.loads(deck_path.read_text())
+    actual = json.loads(deck_path.read_text(encoding="utf-8"))
     assert actual['truth_contract']['source_facts'] == ['论文介绍', '准确率为 82.79%']
     assert actual['truth_contract']['research_facts'] == ['论文 Table A: 方法甲准确率为 82.79%']
     actual.pop('truth_contract')
@@ -155,7 +155,7 @@ def test_overflow_does_not_request_a_second_correction_for_the_same_plan(tmp_pat
     result = scaffold(root)
     assert result.returncode == 0, result.stderr
     deck_path = root / 'deck.json'
-    plan_hash = json.loads(deck_path.read_text())['design_plan']['plan_hash']
+    plan_hash = json.loads(deck_path.read_text(encoding='utf-8'))['design_plan']['plan_hash']
     (tmp_path / 'qa' / 'design_delivery.json').write_text(json.dumps({
         'status': 'correction_failed', 'terminal': True,
         'plan_hash': plan_hash if same_plan else 'different-plan',
@@ -248,7 +248,7 @@ def test_stopped_repair_with_missing_pptx_never_claims_a_delivered_draft(tmp_pat
     result = scaffold(root)
     assert result.returncode == 0, result.stderr
     deck_path = root / 'deck.json'
-    plan_hash = json.loads(deck_path.read_text())['design_plan']['plan_hash']
+    plan_hash = json.loads(deck_path.read_text(encoding='utf-8'))['design_plan']['plan_hash']
     qa = tmp_path / 'qa'
     (qa / 'design_delivery.json').write_text(json.dumps({
         'status': 'correction_failed', 'terminal': True, 'plan_hash': plan_hash,

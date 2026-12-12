@@ -18,7 +18,7 @@ SKILLS_ROOT = Path(__file__).resolve().parents[1] / "box_agent" / "skills"
 
 
 def test_browser_guides_scope_click_options_and_redirect_recovery_to_their_modes():
-    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text()
+    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text(encoding="utf-8")
     managed = manual("browser", "managed")
     user = manual("browser", "user")
     for guide in (skill, managed, user):
@@ -159,14 +159,14 @@ def test_high_priority_browser_scenarios_preload_routing_guidance(
 
 
 def test_browser_guides_reobserve_in_a_separate_cell_after_a_stale_ref():
-    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text()
+    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text(encoding="utf-8")
     for guide in (skill, manual("browser", "managed"), manual("browser", "user")):
         recovery = guide.split("StaleObservation", 1)[1].splitlines()[0].lower()
         assert "in a new cell run only `await tab.getstate()`" in recovery
 
 
 def test_user_guides_bind_and_verify_the_opened_page_before_a_followup_click():
-    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text()
+    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text(encoding="utf-8")
     for guide, marker in ((skill, "without assigning `tab`"),
                           (manual("browser", "user"), "does not assign `tab`")):
         continuation = guide.split(marker, 1)[1].split("\n\n", 1)[0]
@@ -176,7 +176,7 @@ def test_user_guides_bind_and_verify_the_opened_page_before_a_followup_click():
 
 
 def test_managed_guides_hand_off_verification_without_replaying_the_action():
-    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text()
+    skill = (SKILLS_ROOT / "browser-use/SKILL.md").read_text(encoding="utf-8")
     for guide in (skill, manual("browser", "managed")):
         assert "wait for the user" in guide
         recovery = guide.split("Never replay the click, form submission or purchase", 1)[1]

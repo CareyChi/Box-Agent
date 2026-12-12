@@ -15,6 +15,7 @@ SCRIPT = (Path(__file__).resolve().parents[1] / "box_agent/skills/presentation-d
 
 
 def run_parser(tmp_path, files, *, output=None):
+    pytest.importorskip("docx", reason="python-docx is declared in pyproject.toml but missing from this venv")
     project = tmp_path / "独立项目's & files"
     project.mkdir(exist_ok=True)
     traps = project / "scripts"

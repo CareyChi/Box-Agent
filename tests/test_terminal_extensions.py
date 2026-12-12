@@ -901,7 +901,12 @@ async def test_plugin_mutation_does_not_close_other_sessions_in_shared_runtime(t
 async def test_package_ownership_rejects_links_and_source_containing_installation(tmp_path):
     registry = ExtensionRegistry(tmp_path)
     source = plugin_package(tmp_path / "source")
-    (source / "escape").symlink_to(tmp_path / "outside")
+    try:
+        (source / "escape").symlink_to(tmp_path / "outside")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     with pytest.raises(ValueError, match="symbolic links"):
         await registry.manage_plugin("install", source=source)
     assert registry.list_plugins() == []

@@ -18,14 +18,14 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="Node.js is required")
 
 
 def node(code: str, *args: str) -> dict:
-    result = subprocess.run([str(NODE), "-e", code, str(SKILL), *map(str, args)], text=True, capture_output=True, check=False)
+    result = subprocess.run([str(NODE), "-e", code, str(SKILL), *map(str, args)], text=True, encoding="utf-8", capture_output=True, check=False)
     skip_unavailable_pptx_runtime(result)
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout)
 
 
 def run(script: str, *args: str) -> subprocess.CompletedProcess:
-    result = subprocess.run([str(NODE), str(SKILL / "scripts" / script), *map(str, args)], text=True, capture_output=True, check=False)
+    result = subprocess.run([str(NODE), str(SKILL / "scripts" / script), *map(str, args)], text=True, encoding="utf-8", capture_output=True, check=False)
     skip_unavailable_pptx_runtime(result)
     return result
 
@@ -280,7 +280,7 @@ const theme=structuredClone(core.getTheme('sketch-whiteboard'));theme.id='future
 const chosen=['cards-grid-v1','timeline-horizontal-v1','closing-next-steps-v1'].map(id=>reg.getLayout(id));const deck=matrix.previewDeck(theme,chosen);fs.writeFileSync(process.argv[2],render.renderDocument(deck,theme));console.log(JSON.stringify({issues:matrix.checkContracts([theme],chosen)}));
 ''', html_path)
     assert not data["issues"]
-    html = html_path.read_text()
+    html = html_path.read_text(encoding="utf-8")
     assert 'data-deck-voice="sketch"' in html
     assert 'data-deck-runtime="sketch-runtime"' in html
     assert 'data-presentation-density="sparse"' in html

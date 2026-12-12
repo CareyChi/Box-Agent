@@ -117,7 +117,12 @@ def test_relative_screenshot_escape_and_symlink_escape_are_rejected(tmp_path):
             "managed_browser_take_screenshot", {"filename": filename}, str(tmp_path),
         )
         assert target is None and "OUTPUT_PATH_INVALID" in error
-    (tmp_path / "escape").symlink_to(tmp_path.parent, target_is_directory=True)
+    try:
+        (tmp_path / "escape").symlink_to(tmp_path.parent, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+        raise
     target, error = _prepare_browser_screenshot_output(
         "managed_browser_take_screenshot", {"filename": "escape/outside.png"}, str(tmp_path),
     )

@@ -22,14 +22,14 @@ def test_six_internal_methods_keep_independent_roots_and_no_unused_backends():
     paths = list((SUITE / "skills").glob("*/SKILL.md"))
     assert {path.parent.name for path in paths} == NAMES
     for path in paths:
-        metadata = yaml.safe_load(path.read_text().split("---", 2)[1])
+        metadata = yaml.safe_load(path.read_text(encoding="utf-8").split("---", 2)[1])
         assert metadata["metadata"]["user_visible"] is False
         assert metadata["metadata"]["allow_override"] is False
     assert not list(SUITE.rglob("workbench-runtime"))
 
 
 def test_entry_routes_static_and_dynamic_without_missing_methods():
-    entry = (SUITE / "skills/sn-ppt-entry/SKILL.md").read_text()
+    entry = (SUITE / "skills/sn-ppt-entry/SKILL.md").read_text(encoding="utf-8")
     for retired in ("web_html", "web_postprocess", "旧 `creative`", "恢复旧静态任务"):
         assert retired not in entry
     task_example = json.loads(re.findall(r"```json\n(.*?)\n```", entry, re.S)[0])
@@ -42,12 +42,12 @@ def test_entry_routes_static_and_dynamic_without_missing_methods():
     assert "不承诺" in entry and "动画" in entry
     assert "pwd -P" in entry and "outline.md" in entry
     for path in (SUITE / "skills").rglob("*.md"):
-        references = set(re.findall(r"sn-ppt-[a-z]+", path.read_text()))
+        references = set(re.findall(r"sn-ppt-[a-z]+", path.read_text(encoding="utf-8")))
         assert references <= NAMES, (path.relative_to(SUITE), references - NAMES)
 
 
 def test_provenance_covers_every_file_and_records_integration_changes():
-    source = json.loads((SUITE / "source.json").read_text())
+    source = json.loads((SUITE / "source.json").read_text(encoding="utf-8"))
     assert source["revision"] == "e82cdb296b880a79a50711bc2937bf70b2222dc3"
     assert source["modules"] == sorted(NAMES)
     assert "entry-two-outputs" in source["overlays"]
@@ -78,15 +78,15 @@ def test_fonts_and_exporter_imports_remain_resolvable():
     for module in exporter.rglob("*.mjs"):
         if "node_modules" in module.parts:
             continue
-        for specifier in re.findall(r"(?:from\s*|import\s*\()['\"](\.[^'\"]+)['\"]", module.read_text()):
+        for specifier in re.findall(r"(?:from\s*|import\s*\()['\"](\.[^'\"]+)['\"]", module.read_text(encoding="utf-8")):
             assert (module.parent / specifier).is_file(), (module, specifier)
     for relative in ["skills/sn-ppt-standard/assets/vendor/echarts.min.js", "skills/sn-ppt-dazzle/scripts/render_deck.py"]:
         assert (SUITE / relative).is_file()
 
 
 def test_static_echarts_notices_ship_with_original_sources_and_resolvable_paths():
-    provenance = json.loads((SUITE / "source.json").read_text())
-    notice = (SUITE / "THIRD_PARTY_NOTICES.md").read_text()
+    provenance = json.loads((SUITE / "source.json").read_text(encoding="utf-8"))
+    notice = (SUITE / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     license_root = "skills/sn-ppt-standard/assets/licenses/echarts-5.5.0"
     for relative in ("LICENSE", "NOTICE", "licenses/LICENSE-d3"):
         bundled = f"{license_root}/{relative}"
@@ -138,7 +138,7 @@ def test_doctor_checks_the_shipped_static_and_dynamic_renderers(monkeypatch, cap
 
 
 def test_git_source_packaging_includes_all_vendored_resources():
-    source = json.loads((SUITE / "source.json").read_text())
+    source = json.loads((SUITE / "source.json").read_text(encoding="utf-8"))
     paths = [str((SUITE / relative).relative_to(REPO)) for relative in source["files"]]
     checked = subprocess.run(["git", "check-ignore", "--no-index", "--stdin"], cwd=REPO,
                              input="\n".join(paths), text=True, capture_output=True, check=False)
@@ -147,17 +147,17 @@ def test_git_source_packaging_includes_all_vendored_resources():
 
 
 def test_dynamic_method_uses_box_native_tools_and_common_media_fallback():
-    dynamic = (SUITE / "skills/sn-ppt-dazzle/SKILL.md").read_text()
+    dynamic = (SUITE / "skills/sn-ppt-dazzle/SKILL.md").read_text(encoding="utf-8")
     assert "inspect_images" in dynamic and "generate_image" in dynamic
     assert "vision_analyze" not in dynamic
     assert "capability-policy.md" in dynamic
 
 
 def test_bundled_image_inspection_instructions_use_the_public_tool_arguments():
-    contract = (SUITE / "skills/sn-ppt-standard/references/box-agent-tool-contract.md").read_text()
+    contract = (SUITE / "skills/sn-ppt-standard/references/box-agent-tool-contract.md").read_text(encoding="utf-8")
     assert "inspect_images(image_paths=[...], question=...)" in contract
     for path in (SUITE / "skills").rglob("*.md"):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         for arguments in re.findall(r"\binspect_images\(([^)]*)\)", text):
             assert set(re.findall(r"(\w+)\s*=", arguments)) == {"image_paths", "question"}, path
     assert "IMAGE_NATIVE_UNSUPPORTED" not in contract
@@ -209,7 +209,7 @@ def test_sync_uses_pinned_tracked_content_and_repeats_without_local_state(source
     second = sync(repo, revision, destination)
     after = {p.relative_to(destination): p.read_bytes() for p in destination.rglob("*") if p.is_file()}
     assert first == second and before == after
-    assert "Original upstream body" in (destination / "skills/sn-ppt-entry/SKILL.md").read_text()
+    assert "Original upstream body" in (destination / "skills/sn-ppt-entry/SKILL.md").read_text(encoding="utf-8")
     assert not (destination / "skills/sn-ppt-entry/local.env").exists()
     assert not (destination / "skills/sn-ppt-web").exists()
     assert (destination / "skills/sn-ppt-standard/requirements.txt").is_file()
@@ -245,7 +245,7 @@ def test_sync_refuses_unmanaged_destination_without_touching_it(source_repo, tmp
     sentinel.write_text("keep")
     with pytest.raises(ValueError, match="managed"):
         sync(repo, revision, destination)
-    assert sentinel.read_text() == "keep"
+    assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
 def test_incomplete_revision_preserves_previous_generated_bundle(source_repo, tmp_path):
@@ -280,7 +280,7 @@ def test_static_runtime_upgrade_requires_matching_license_review():
 
 def test_completed_export_directory_refresh_is_idempotent(tmp_path):
     namespace = runpy.run_path(str(REPO / "scripts/sync_presentation_suite.py"))
-    source = json.loads((SUITE / "source.json").read_text())
+    source = json.loads((SUITE / "source.json").read_text(encoding="utf-8"))
     # Model a completed production overlay chain, independent of local candidate markers.
     source["overlays"] = list(namespace["OVERLAYS"])
     paths = ("skills/sn-ppt-standard/scripts/export_pptx/html_to_pptx.mjs",
@@ -343,7 +343,7 @@ def _image_recovery_overlay():
 def test_image_recovery_refresh_preserves_rules_and_repeats_without_changes(tmp_path, monkeypatch):
     sync = runpy.run_path(str(REPO / "scripts/sync_presentation_suite.py"))
     overlay = _image_recovery_overlay()
-    source = json.loads((SUITE / "source.json").read_text())
+    source = json.loads((SUITE / "source.json").read_text(encoding="utf-8"))
     recovery_end = sync["OVERLAYS"].index("bounded-image-inspection-recovery") + 1
     # Exercise the historical incremental update independently of later overlays
     # which add files and therefore require a complete source sync.
@@ -380,7 +380,7 @@ def test_image_recovery_refresh_preserves_rules_and_repeats_without_changes(tmp_
 
 def test_overlay_refresh_rejects_uncommitted_candidate_markers(tmp_path):
     sync = runpy.run_path(str(REPO / "scripts/sync_presentation_suite.py"))
-    source = json.loads((SUITE / "source.json").read_text())
+    source = json.loads((SUITE / "source.json").read_text(encoding="utf-8"))
     source["overlays"] = [*sync["OVERLAYS"], "test-only-uncommitted-candidate:unpublished"]
     marker = tmp_path / "source.json"
     marker.write_text(json.dumps(source))
@@ -392,7 +392,7 @@ def test_overlay_refresh_rejects_uncommitted_candidate_markers(tmp_path):
 
 def test_windows_overlay_requires_full_sync_without_blessing_missing_helpers(tmp_path):
     sync = runpy.run_path(str(REPO / "scripts/sync_presentation_suite.py"))
-    source = json.loads((SUITE / "source.json").read_text())
+    source = json.loads((SUITE / "source.json").read_text(encoding="utf-8"))
     source["overlays"] = sync["OVERLAYS"][:sync["OVERLAYS"].index("native-windows-rendering")]
     marker = tmp_path / "source.json"
     marker.write_text(json.dumps(source))
@@ -409,8 +409,8 @@ def test_full_sync_also_applies_image_recovery_policy(source_repo, tmp_path, mon
     for relative, (old, _) in overlay["REPLACEMENTS"].items():
         path = repo / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        prefix = path.read_text() if path.exists() else ""
-        path.write_text(prefix + old + "\n")
+        prefix = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.write_text(prefix + old + "\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "-qm", "recovery fixture"], check=True)
@@ -436,7 +436,7 @@ def _chromium_preparation_sources():
     overlay = runpy.run_path(str(REPO / "scripts/presentation_suite_overlays/host_chromium_preparation.py"))
     sources = {}
     for relative, replacements in overlay["REPLACEMENTS"].items():
-        text = (SUITE / relative).read_text()
+        text = (SUITE / relative).read_text(encoding="utf-8")
         for old, new in reversed(replacements):
             assert text.count(new) == 1, relative
             text = text.replace(new, old, 1)
@@ -460,7 +460,7 @@ def test_chromium_preparation_refresh_is_reproducible_and_rejects_drift(tmp_path
         "files": files}))
     first = sync["refresh_host_overlays"](tmp_path)
     for relative, data in sources.items():
-        expected = (SUITE / relative).read_bytes()
+        expected = (SUITE / relative).read_bytes().replace(b"\r\n", b"\n")
         assert (tmp_path / relative).read_bytes() == expected
         assert first["files"][relative]["sha256"] == hashlib.sha256(expected).hexdigest()
         assert first["files"][relative]["source_sha256"] == hashlib.sha256(data).hexdigest()
@@ -489,6 +489,6 @@ def test_full_sync_applies_chromium_preparation(source_repo, tmp_path, monkeypat
     result = sync(repo, revision, destination)
     assert "host-chromium-preparation" in result["overlays"]
     for relative in sources:
-        expected = (SUITE / relative).read_bytes()
+        expected = (SUITE / relative).read_bytes().replace(b"\r\n", b"\n")
         assert (destination / relative).read_bytes() == expected
         assert result["files"][relative]["sha256"] == hashlib.sha256(expected).hexdigest()

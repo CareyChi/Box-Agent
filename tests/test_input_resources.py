@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,8 @@ def link(path: Path, **fields):
 
 
 def test_all_files_keep_names_and_encoded_paths_without_duplicate_entries(tmp_path):
-    paths = [tmp_path / f"资料 {index}%#?.csv" for index in range(9)]
+    suffix = "" if sys.platform == "win32" else "?"
+    paths = [tmp_path / f"资料 {index}%#{suffix}.csv" for index in range(9)]
     for path in paths:
         path.write_text("id,value\n1,37\n")
     files = normalize_file_inputs([*[link(path) for path in paths], link(paths[0])], tmp_path)
@@ -46,7 +48,12 @@ def test_other_session_symlink_hardlink_and_directory_are_rejected(tmp_path):
     other = tmp_path / "other.csv"
     other.write_text("foreign")
     escape = owned / "escape.csv"
-    escape.symlink_to(other)
+    try:
+        escape.symlink_to(other)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc}")
+        raise
     hardlink = owned / "hard.csv"
     hardlink.hardlink_to(other)
     for path in [other, escape, hardlink, owned, owned / "missing"]:

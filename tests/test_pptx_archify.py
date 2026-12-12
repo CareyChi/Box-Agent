@@ -23,7 +23,7 @@ def test_archify_snapshot_preserves_attribution_and_file_integrity():
 
 
 def test_pptx_routes_archify_to_documented_image_supplement():
-    skill = (PPTX / "SKILL.md").read_text()
+    skill = (PPTX / "SKILL.md").read_text(encoding="utf-8")
     reference = (PPTX / "references/archify-diagrams.md").read_text()
     assert "references/archify-diagrams.md" in skill
     assert "technical-diagram-v1" in reference

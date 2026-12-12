@@ -13,6 +13,7 @@ SCRIPTS = (Path(__file__).resolve().parents[1] / "box_agent" / "skills" / "prese
 
 @pytest.fixture
 def cutout_module(monkeypatch):
+    pytest.importorskip("numpy", reason="numpy is not installed")
     monkeypatch.setitem(sys.modules, "cv2", None)
     monkeypatch.syspath_prepend(str(SCRIPTS))
     spec = importlib.util.spec_from_file_location("image_cutout_without_cv2", SCRIPTS / "image_cutout.py")

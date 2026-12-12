@@ -54,7 +54,7 @@ def render_case(tmp_path, layouts, theme='technical-blueprint'):
     deck_path = tmp_path / 'deck.json'
     result = _run('inspect_deck_contract.js', *layouts, '--theme', theme, '--no-images', '--out', str(deck_path))
     assert result.returncode == 0, result.stdout + result.stderr
-    return deck_path, json.loads(deck_path.read_text())
+    return deck_path, json.loads(deck_path.read_text(encoding="utf-8"))
 
 
 def render(tmp_path, deck_path, deck):
@@ -92,7 +92,7 @@ def test_numeric_values_with_different_category_units_get_separate_axes(tmp_path
         series=[{'name': '上季度', 'values': ['100','80']}, {'name': '本季度', 'values': ['120','100']}],
         chart_type='column', value_suffix='', stacked='off')
     html = render(tmp_path, deck_path, deck)
-    assert 'data-chart-scale="independent"' in html.read_text()
+    assert 'data-chart-scale="independent"' in html.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize('kind', ['pipeline', 'architecture'])

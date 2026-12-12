@@ -41,7 +41,7 @@ def test_multi_row_metrics_do_not_use_an_oversized_sparse_type_scale(tmp_path, c
                           variant='ledger', composition='open',
                           items=[dict(label='南北长度', value='961米', detail='从午门方向延伸至神武门方向') for _ in range(count)])
     html = render(tmp_path, deck_path, deck)
-    assert 'data-presentation-density="regular"' in html.read_text()
+    assert 'data-presentation-density="regular"' in html.read_text(encoding="utf-8")
     report = tmp_path / 'html-check.json'
     check = _run('html_self_check.js', str(html), '--report', str(report))
     assert check.returncode == 0, check.stdout + check.stderr
@@ -53,7 +53,7 @@ def test_diagram_drops_template_authoring_help_but_keeps_a_custom_note(tmp_path)
     help_text = deck['slides'][0]['props']['note']
     assert 'DiagramSpec' in help_text
     def visible_note():
-        html = render(tmp_path, deck_path, deck).read_text()
+        html = render(tmp_path, deck_path, deck).read_text(encoding="utf-8")
         return re.search(r'<p[^>]*class="technical-diagram-note"[^>]*>(.*?)</p>', html, re.S).group(1)
     assert help_text not in visible_note()
     custom = '宫门与院落的序列，体现空间从开放到封闭的转变。'

@@ -110,7 +110,7 @@ def host_tabs(urls, *, active=0, page_ids=None):
 
 
 @pytest.fixture
-async def runtime(tmp_path):
+async def runtime_no_platform_gate(tmp_path):
     node = os.environ.get("BOX_AGENT_TEST_REPL_NODE") or shutil.which("node")
     if not node:
         pytest.skip("Node is required for real-worker tests")
@@ -120,6 +120,13 @@ async def runtime(tmp_path):
         yield value
     finally:
         await value.close()
+
+
+@pytest.fixture
+async def runtime(request):
+    if sys.platform != "darwin":
+        pytest.skip("mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
+    return request.getfixturevalue("runtime_no_platform_gate")
 
 
 async def js(runtime, code, mode="managed", timeout_ms=3000, context=None):
@@ -549,7 +556,8 @@ async def test_backend_failure_is_visible_and_does_not_replay(runtime):
 
 
 @pytest.mark.asyncio
-async def test_connector_revocation_prevents_internal_dispatch(runtime):
+async def test_connector_revocation_prevents_internal_dispatch(runtime_no_platform_gate):
+    runtime = runtime_no_platform_gate
     from box_agent.tools.mcp_tool_catalog import MCPToolCatalog
     from box_agent.tools.mcp_tool_search import MCPToolExposureManager
     from collections import OrderedDict
@@ -1143,7 +1151,8 @@ async def test_managed_press_key_converts_valid_chords_and_rejects_invalid_befor
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_externally", [False, True], ids=["deadline", "cancelled"])
-async def test_interrupted_browser_backend_releases_operation_lock(runtime, cancel_externally):
+async def test_interrupted_browser_backend_releases_operation_lock(runtime_no_platform_gate, cancel_externally):
+    runtime = runtime_no_platform_gate
     started = asyncio.Event()
     finished = asyncio.Event()
 
@@ -1196,6 +1205,7 @@ async def test_cancelled_cell_does_not_leave_running_worker(runtime):
     assert (await js(runtime, "nodeRepl.write('new cell')")).content == "new cell"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
 @pytest.mark.parametrize("delay,owner_budget,backend_budget,outcome", [
     (0.01, 1, 1, "ready"), (0.6, 1, 1, "closed"),
     (1.2, 1, 2, "expired"), (0.01, -1, 1, "expired"),
@@ -1383,14 +1393,15 @@ def test_vendor_matches_its_source_and_patch_manifest():
     assert manifest["source_commit"] == "9ef2fa2604968f056326b2cbcc9ca8a3addc5c31"
     assert manifest["driver_commit"].startswith("80bcb204")
     for name, hashes in manifest["files"].items():
-        assert hashlib.sha256((vendor / name).read_bytes()).hexdigest() == hashes["sha256"]
+        assert hashlib.sha256((vendor / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() == hashes["sha256"]
     for patch in manifest["patches"]:
-        assert hashlib.sha256((root / "scripts/mac_cua_patches" / patch["file"]).read_bytes()).hexdigest() == patch["sha256"]
+        assert hashlib.sha256((root / "scripts/mac_cua_patches" / patch["file"]).read_bytes().replace(b"\r\n", b"\n")).hexdigest() == patch["sha256"]
     assert not (vendor / "cua_adapter/cua_browser.py").exists()
 
 
 @pytest.mark.asyncio
-async def test_cua_readiness_failure_has_host_receipt_before_worker_dispatch(runtime, monkeypatch):
+async def test_cua_readiness_failure_has_host_receipt_before_worker_dispatch(runtime_no_platform_gate, monkeypatch):
+    runtime = runtime_no_platform_gate
     from unittest.mock import AsyncMock
     tool = create_tools(runtime)[0]
     monkeypatch.setattr(runtime, "_service", lambda *args: pytest.fail("worker started"))

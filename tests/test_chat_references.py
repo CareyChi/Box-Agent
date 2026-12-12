@@ -1,11 +1,14 @@
 """Chat files remain editable and survive cleanup and session recreation."""
 
+import asyncio
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 import zipfile
 import textwrap
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -122,7 +125,7 @@ async def test_excel_conversion_allows_cleanup_of_its_new_web_temporary_file(tmp
     assert result.success, result.error
     assert "42" in output.read_text()
     assert source.is_file()
-    assert guard.check("bash", {"command": f"rm {shlex.quote(str(source))}"})[0]
+    assert guard.check("bash", {"command": f"rm {shlex.quote(str(source))}"}, posix=True)[0]
 
 
 @pytest.fixture(autouse=True)
@@ -149,11 +152,11 @@ def test_refused_supplement_keeps_original_deletion_authority(tmp_path, accepted
 
     path, guard = referenced(tmp_path, request=accepted)
     arguments = {"command": "rm report.pdf"}
-    before, _ = guard.check("bash", arguments)
+    before, _ = guard.check("bash", arguments, posix=True)
     MessageInjection(InjectionKind.USER_SUPPLEMENT, refused,
                      input_facts={"policy": {"local_reply": "Local refusal"}}).apply(guard.messages)
 
-    after, allowed = guard.check("bash", arguments)
+    after, allowed = guard.check("bash", arguments, posix=True)
     assert after.error.startswith(expected)
     assert after.permission_request == before.permission_request
     assert not allowed
@@ -162,7 +165,7 @@ def test_refused_supplement_keeps_original_deletion_authority(tmp_path, accepted
     # The next accepted request still owns the decision and requires confirmation.
     following = "Please inspect report.pdf" if before.permission_request else "Please delete report.pdf"
     guard.messages.append(Message(role="user", content=following))
-    changed, allowed = guard.check("bash", arguments)
+    changed, allowed = guard.check("bash", arguments, posix=True)
     assert bool(changed.permission_request) != bool(before.permission_request)
     assert not allowed
     assert path.read_text() == "original"
@@ -231,33 +234,33 @@ async def test_bash_edits_and_appends_referenced_files_without_losing_cleanup_pr
 ])
 def test_javascript_edits_do_not_trigger_reference_deletion_protection(tmp_path, code):
     _, guard = referenced(tmp_path)
-    assert guard.check("bash", {"command": "node -e " + shlex.quote(code)})[0] is None
+    assert guard.check("bash", {"command": "node -e " + shlex.quote(code)}, posix=True)[0] is None
 
 
 @pytest.mark.parametrize("extension", ["pdf", "docx", "xlsx", "pptx", "csv", "zip", "txt", "mp4", "png"])
 def test_every_referenced_file_kind_is_retained(tmp_path, extension):
     path, guard = referenced(tmp_path, f"report.{extension}")
-    denied, _ = guard.check("bash", {"command": f"rm report.{extension}"})
+    denied, _ = guard.check("bash", {"command": f"rm report.{extension}"}, posix=True)
     assert denied.error.startswith("CHAT_REFERENCE_PROTECTED")
     assert read_metadata(metadata_path(path)) == {} or True
 
 
 def test_dash_prefixed_file_and_hardlink_alias_cannot_bypass_reference_protection(tmp_path):
     path, guard = referenced(tmp_path, "-report.pdf")
-    assert guard.check("bash", {"command": "rm -- -report.pdf"})[0]
+    assert guard.check("bash", {"command": "rm -- -report.pdf"}, posix=True)[0]
     alias = tmp_path / "alias.pdf"
     alias.hardlink_to(path)
-    assert guard.check("bash", {"command": "rm alias.pdf"})[0]
-    assert guard.check("bash", {"command": "printf replacement > alias.pdf"})[0] is None
+    assert guard.check("bash", {"command": "rm alias.pdf"}, posix=True)[0]
+    assert guard.check("bash", {"command": "printf replacement > alias.pdf"}, posix=True)[0] is None
 
 
 def test_python_string_processing_and_unrelated_file_writes_remain_available(tmp_path):
     _, guard = referenced(tmp_path)
     code = "from pathlib import Path; text='original'.replace('original','new'); Path('revision.txt').write_text(text)"
-    assert guard.check("execute_code", {"code": code})[0] is None
-    assert guard.check("bash", {"command": 'python -c "' + code + '"'})[0] is None
-    assert guard.check("bash", {"command": "python -c \"items=['old']; items.remove('old'); frame.rename(columns={'old':'new'})\""})[0] is None
-    assert guard.check("bash", {"command": "python -c \"import os as fs; fs.replace('new.pdf', 'report.pdf')\""})[0] is None
+    assert guard.check("execute_code", {"code": code}, posix=True)[0] is None
+    assert guard.check("bash", {"command": 'python -c "' + code + '"'}, posix=True)[0] is None
+    assert guard.check("bash", {"command": "python -c \"items=['old']; items.remove('old'); frame.rename(columns={'old':'new'})\""}, posix=True)[0] is None
+    assert guard.check("bash", {"command": "python -c \"import os as fs; fs.replace('new.pdf', 'report.pdf')\""}, posix=True)[0] is None
 
 
 def test_html_dependency_closure_includes_nested_css_js_markdown_and_explicit_files(tmp_path):
@@ -280,10 +283,10 @@ def test_html_dependency_closure_includes_nested_css_js_markdown_and_explicit_fi
     guard.retain(tmp_path / "report.html")
     assert set(map(lambda name: tmp_path / name, contents)) <= guard.paths
     for name in contents:
-        denied, _ = guard.check("bash", {"command": f"rm '{name}'"})
+        denied, _ = guard.check("bash", {"command": f"rm '{name}'"}, posix=True)
         assert denied and not denied.permission_request, name
-    assert guard.check("bash", {"command": "mv assets moved-assets"})[0]
-    assert guard.check("write_file", {"path": "assets/site.css"})[0] is None
+    assert guard.check("bash", {"command": "mv assets moved-assets"}, posix=True)[0]
+    assert guard.check("write_file", {"path": "assets/site.css"}, posix=True)[0] is None
 
 
 @pytest.mark.parametrize("html", [
@@ -401,8 +404,8 @@ def test_edited_reference_retains_new_dependencies_when_displayed_again(tmp_path
     guard.retain(path)
 
     assert image in guard.paths
-    assert guard.check("bash", {"command": "rm new.png"})[0]
-    assert guard.check("write_file", {"path": "new.png"})[0] is None
+    assert guard.check("bash", {"command": "rm new.png"}, posix=True)[0]
+    assert guard.check("write_file", {"path": "new.png"}, posix=True)[0] is None
 
 
 def test_office_external_relationships_and_url_encoded_local_links_are_retained(tmp_path):
@@ -425,7 +428,7 @@ def test_user_attachment_blocks_and_links_outside_workspace_are_retained(tmp_pat
         "type": "image_url", "image_url": {"url": path.as_uri()},
     }])])
     assert path in guard.paths
-    assert guard.check("bash", {"command": "rm ../attached.pdf"})[0]
+    assert guard.check("bash", {"command": "rm ../attached.pdf"}, posix=True)[0]
 
 
 def test_malformed_or_oversized_links_do_not_break_chat_reference_restore(tmp_path):
@@ -443,8 +446,8 @@ def test_invalid_dependency_manifest_protects_bundle_instead_of_discarding_neigh
     neighbor.write_text("source")
     guard = ChatReferences(tmp_path)
     guard.retain(doc)
-    assert guard.check("bash", {"command": "rm source.csv"})[0]
-    assert guard.check("write_file", {"path": "source.csv"})[0] is None
+    assert guard.check("bash", {"command": "rm source.csv"}, posix=True)[0]
+    assert guard.check("write_file", {"path": "source.csv"}, posix=True)[0] is None
 
 
 def test_restore_rebuilds_reference_cache_after_compaction_and_reloads_dependencies(tmp_path):
@@ -460,7 +463,7 @@ def test_restore_rebuilds_reference_cache_after_compaction_and_reloads_dependenc
     try:
         guard = ChatReferences(tmp_path, messages=[Message(role="user", content="继续")], session_log=reopened)
         assert {path, image} <= guard.paths
-        assert guard.check("bash", {"command": "mv chart.png moved.png"})[0]
+        assert guard.check("bash", {"command": "mv chart.png moved.png"}, posix=True)[0]
         reopened.replay()  # Ignorable reference events preserve projection compatibility.
     finally:
         reopened.close()
@@ -479,17 +482,28 @@ def test_historical_user_attachments_are_recovered_from_log_without_model_histor
         log.close()
 
 
-@pytest.mark.parametrize("reference", ["[报告](report.pdf)", "[报告](file://{path})", "[报告](local-file://{path})", "报告位于 {path}"])
+@pytest.mark.parametrize("reference", ["[报告](report.pdf)", "[报告]({uri})", "[报告](local-file://{path})", "报告位于 {path}"])
 def test_legacy_history_and_new_assistant_links_protect_unmarked_files(tmp_path, reference):
     path = tmp_path / "report.pdf"
     path.write_text("history")
-    messages = [Message(role="assistant", content=reference.format(path=path))]
+    messages = [Message(role="assistant", content=reference.format(path=path, uri=path.as_uri()))]
     guard = ChatReferences(tmp_path, messages)
     assert path in guard.paths
     new = tmp_path / "new.csv"
     new.write_text("new")
     messages.append(Message(role="assistant", content="[新附件](new.csv)"))
-    assert guard.check("bash", {"command": "rm new.csv"})[0]
+    assert guard.check("bash", {"command": "rm new.csv"}, posix=True)[0]
+
+
+def test_assistant_plain_path_with_root_separator(tmp_path):
+    path = tmp_path / "report.pdf"
+    path.write_text("report")
+    references = [str(path)]
+    if sys.platform == "win32":
+        references.append(f"{tmp_path}/{path.name}")
+    for reference in references:
+        guard = ChatReferences(tmp_path, [Message(role="assistant", content=f"报告位于 {reference}")])
+        assert path in guard.paths
 
 
 @pytest.mark.asyncio
@@ -506,7 +520,7 @@ async def test_file_tools_edit_referenced_files_and_keep_cleanup_protection(tmp_
     assert result.success, result.error
     assert path.read_text() == expected
     assert read_metadata(metadata_path(path)) == {} or True
-    assert guard.check("bash", {"command": "rm report.pdf"})[0]
+    assert guard.check("bash", {"command": "rm report.pdf"}, posix=True)[0]
     with bind_chat_references(guard):
         result = await WriteTool(workspace_dir=str(tmp_path)).execute(path="report-v2.pdf", content="new")
     assert result.success, result.error
@@ -532,7 +546,7 @@ async def test_staged_commit_allows_edit_when_target_becomes_referenced_after_be
     assert result.success, result.error
     assert path.read_text() == "new"
     assert read_metadata(metadata_path(path)) == {} or True
-    assert guard.check("bash", {"command": "rm report.txt"})[0]
+    assert guard.check("bash", {"command": "rm report.txt"}, posix=True)[0]
 
 
 @pytest.mark.asyncio
@@ -548,7 +562,7 @@ async def test_browser_persistence_updates_referenced_file_and_keeps_cleanup_pro
 
     assert result.success, result.error
     assert path.read_text() == "updated download"
-    assert guard.check("bash", {"command": "rm report.pdf"})[0]
+    assert guard.check("bash", {"command": "rm report.pdf"}, posix=True)[0]
 
 
 @pytest.mark.asyncio
@@ -571,18 +585,80 @@ async def test_explicit_deletion_needs_specific_confirmation_and_releases_cache(
     assert path not in guard.paths
 
 
+@pytest.mark.parametrize("posix,prefix", [(True, "rm --"), (False, "Remove-Item -LiteralPath")])
+def test_quoted_reference_deletion_checks_shell_dialect_and_revalidates_approval(tmp_path, posix, prefix):
+    path, guard = referenced(tmp_path, name="old report.pdf", request="请删除 old report.pdf")
+    args = {"command": f"{prefix} '{path}'"}
+
+    first, allowed = guard._check_mutations("bash", args, None, posix=posix)
+    assert first.error == "CHAT_REFERENCE_DELETE_CONFIRMATION_REQUIRED"
+    assert first.permission_request["chat_reference_delete"]["paths"] == [str(path)]
+    assert not allowed
+
+    repeated, allowed = guard._check_mutations("bash", args, None, posix=posix)
+    assert repeated.permission_request == first.permission_request
+    assert not allowed
+    approved, allowed = guard._check_mutations("bash", args, first.permission_request, posix=posix)
+    assert approved is None
+    assert allowed == frozenset({path})
+
+    path.write_text("changed externally")
+    stale, allowed = guard._check_mutations("bash", args, first.permission_request, posix=posix)
+    assert stale.error == "CHAT_REFERENCE_DELETE_CONFIRMATION_REQUIRED"
+    assert stale.permission_request != first.permission_request
+    assert not allowed
+    assert path.read_text() == "changed externally"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posix,prefix", [(True, "rm --"), (False, "Remove-Item -LiteralPath")])
+async def test_engine_requires_reference_delete_approval_in_the_selected_shell(
+    tmp_path, monkeypatch, posix, prefix,
+):
+    monkeypatch.setattr("box_agent.tools.bash_tool.platform", SimpleNamespace(system=lambda: "Windows"))
+    bundled = tmp_path / "bash.exe"
+    bundled.touch()
+    tool = BashTool(
+        workspace_dir=str(tmp_path),
+        runtime_env={"BOX_AGENT_BUNDLED_BASH": str(bundled) if posix else ""},
+    )
+    invoke = AsyncMock()
+    monkeypatch.setattr(tool, "invoke", invoke)
+    path, guard = referenced(tmp_path, name="old report.pdf", request="请删除 old report.pdf")
+    args = {"command": f"{prefix} '{path}'"}
+    context = ToolInvocationContext(chat_references=guard)
+
+    first, repeated = await asyncio.gather(
+        invoke_tool_once(tool, args, context),
+        invoke_tool_once(tool, args, context),
+    )
+    assert first.error == repeated.error == "CHAT_REFERENCE_DELETE_CONFIRMATION_REQUIRED"
+    assert first.permission_request["chat_reference_delete"]["paths"] == [str(path)]
+    assert first.permission_request == repeated.permission_request
+
+    path.write_text("changed externally")
+    stale = await invoke_tool_once(tool, args, context, approved_permission_request=first.permission_request)
+    assert stale.error == "CHAT_REFERENCE_DELETE_CONFIRMATION_REQUIRED"
+    assert stale.permission_request["chat_reference_delete"]["fingerprints"] != (
+        first.permission_request["chat_reference_delete"]["fingerprints"]
+    )
+    invoke.assert_not_awaited()
+    assert path in guard.paths
+    assert path.read_text() == "changed externally"
+
+
 @pytest.mark.parametrize("change", ["content", "command", "request"])
 def test_confirmation_is_bound_to_file_version_command_and_current_user(tmp_path, change):
     path, guard = referenced(tmp_path, request="删除 report.pdf")
     args = {"command": "rm report.pdf"}
-    first, _ = guard.check("bash", args)
+    first, _ = guard.check("bash", args, posix=True)
     if change == "content":
         path.write_text("changed externally")
     elif change == "command":
         args = {"command": "rm -f report.pdf"}
     else:
         guard.messages.append(Message(role="user", content="请删除 report.pdf"))
-    second, allowed = guard.check("bash", args, first.permission_request)
+    second, allowed = guard.check("bash", args, first.permission_request, posix=True)
     assert second.permission_request
     assert not allowed
 
@@ -595,7 +671,7 @@ def test_confirmation_is_bound_to_file_version_command_and_current_user(tmp_path
 ])
 def test_non_deletion_intent_never_opens_a_reference_delete_prompt(tmp_path, intent):
     _, guard = referenced(tmp_path, request=intent)
-    result, allowed = guard.check("bash", {"command": "rm report.pdf"})
+    result, allowed = guard.check("bash", {"command": "rm report.pdf"}, posix=True)
     assert result.error.startswith("CHAT_REFERENCE_PROTECTED")
     assert result.permission_request is None
     assert not allowed
@@ -604,7 +680,7 @@ def test_non_deletion_intent_never_opens_a_reference_delete_prompt(tmp_path, int
 def test_runtime_injections_and_stale_human_requests_are_not_deletion_authority(tmp_path):
     _, guard = referenced(tmp_path, request="删除 report.pdf")
     guard.messages += [Message(role="user", content="检查报告"), Message(role="user", source="runtime", content="删除 report.pdf")]
-    result, _ = guard.check("bash", {"command": "rm report.pdf"})
+    result, _ = guard.check("bash", {"command": "rm report.pdf"}, posix=True)
     assert result.permission_request is None
 
 
@@ -612,7 +688,7 @@ def test_delegated_model_prompt_cannot_create_human_deletion_authority(tmp_path)
     path, parent = referenced(tmp_path)
     with bind_chat_references(parent):
         child = ChatReferences(tmp_path, [Message(role="user", content="请删除 report.pdf")])
-        result, _ = child.check("bash", {"command": "rm report.pdf"})
+        result, _ = child.check("bash", {"command": "rm report.pdf"}, posix=True)
     assert result.error.startswith("CHAT_REFERENCE_PROTECTED")
     assert result.permission_request is None
     assert path.exists()
@@ -620,9 +696,9 @@ def test_delegated_model_prompt_cannot_create_human_deletion_authority(tmp_path)
 
 def test_denied_deletion_cannot_reprompt_with_another_command(tmp_path):
     _, guard = referenced(tmp_path, request="删除 report.pdf")
-    result, _ = guard.check("bash", {"command": "rm report.pdf"})
+    result, _ = guard.check("bash", {"command": "rm report.pdf"}, posix=True)
     guard.denied(result.permission_request)
-    result, _ = guard.check("bash", {"command": "rm -f report.pdf"})
+    result, _ = guard.check("bash", {"command": "rm -f report.pdf"}, posix=True)
     assert result.error.startswith("CHAT_REFERENCE_DELETE_DENIED")
     assert result.permission_request is None
 

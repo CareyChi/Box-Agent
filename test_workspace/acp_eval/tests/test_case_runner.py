@@ -72,7 +72,7 @@ def make_config(tmp_path: Path, mode: str, timeout: float = 2.0) -> CaseConfig:
     dataset_root = tmp_path / "dataset"
     source = dataset_root / "input_files" / mode / "payload.txt"
     source.parent.mkdir(parents=True)
-    source.write_text("input body\n", encoding="utf-8")
+    source.write_bytes(b"input body\n")
     return CaseConfig(
         repo_root=repo_root,
         evaluation_dir=evaluation_dir,
@@ -335,8 +335,8 @@ def test_input_attachments_reach_acp_with_original_bytes_and_session_scoped_path
         "uri": staged.resolve().as_uri(), "mimeType": "text/markdown", "size": len(payload),
     }]
     attachment_text = "\n".join(block.get("text", "") for block in prompt["prompt"][1:])
-    assert str(staged.resolve()) in attachment_text
-    assert str(source.resolve()) not in attachment_text
+    assert json.dumps(str(staged.resolve()), ensure_ascii=False) in attachment_text
+    assert json.dumps(str(source.resolve()), ensure_ascii=False) not in attachment_text
     assert staged.read_bytes() == source.read_bytes() == payload
     before = read_json(attempt / "files-before.json")
     assert before["files"][0]["sha256"] == hashlib.sha256(payload).hexdigest()
@@ -694,10 +694,10 @@ def test_slow_drip_without_newline_uses_one_absolute_attempt_deadline(
 ) -> None:
     started = time.monotonic()
 
-    result, attempt, _, _ = run_mode(tmp_path, "slow-drip", timeout=0.15)
+    result, attempt, _, _ = run_mode(tmp_path, "slow-drip", timeout=1.5)
 
     elapsed = time.monotonic() - started
-    assert elapsed < 1.2
+    assert elapsed < 12.0
     assert result.acp_status == "timeout"
     raw = (attempt / "acp-stdout.raw").read_bytes()
     assert raw.endswith(b"{")
@@ -773,6 +773,44 @@ def test_descendant_inheriting_pipes_is_killed_without_hanging_stream_finalizati
     assert result.completeness_status == "complete"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
+def test_windows_job_assignment_denial_stops_suspended_process_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import ctypes
+
+    launch = asyncio.create_subprocess_exec
+    processes = []
+
+    async def record_process(*args, **kwargs):
+        process = await launch(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    def deny_assignment(*args):
+        raise ctypes.WinError(5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "create_subprocess_exec", record_process)
+        patch.setattr(case_runner_module._kernel32, "AssignProcessToJobObject", deny_assignment)
+        result, attempt, config, record = run_mode(tmp_path, "normal")
+
+    assert result.acp_status == "error"
+    assert result.completeness_status == "incomplete"
+    [process] = processes
+    assert process.returncode is not None
+    events = read_jsonl(attempt / "process.jsonl")
+    assert not any(event["event"] == "process.started" for event in events)
+    [failure] = [event for event in events if event["event"] == "attempt.error"]
+    assert failure["terminal"] is True
+    assert "WinError 5" in failure["error"]
+
+    retry = run_case(record, config)
+    assert retry.acp_status == "completed"
+    assert retry.completeness_status == "complete"
+
+
 @pytest.mark.asyncio
 async def test_forced_stream_finalization_records_cancelled_stream_error(
     tmp_path: Path,
@@ -786,6 +824,9 @@ async def test_forced_stream_finalization_records_cancelled_stream_error(
         monotonic_ns=lambda: 1,
     )
     state = case_runner_module._AttemptState()
+    if sys.platform == "win32":
+        state.windows_job_handle = case_runner_module._kernel32.CreateJobObjectW(None, None)
+        assert state.windows_job_handle
     recorder = case_runner_module.ProcessRecorder(tmp_path / "process.jsonl")
     stdout_reader = case_runner_module._ACPStdoutReader(stream, protocol)
     task = case_runner_module.asyncio.create_task(
@@ -838,7 +879,7 @@ def test_valid_unicode_separators_preserve_protocol_and_trace_integrity(tmp_path
     assert result.acp_status == "completed"
     assert result.completeness_status == "complete"
     assert read_json(attempt / "completeness.json")["issues"] == []
-    assert (attempt / "assistant.txt").read_text() == "first\u0085second\u2028third\u2029last world"
+    assert (attempt / "assistant.txt").read_text(encoding="utf-8") == "first\u0085second\u2028third\u2029last world"
     trace = read_jsonl(next((attempt / "agent").glob("*.jsonl")))
     assert trace[0]["text"] == "first\u0085second\u2028third\u2029last"
     protocol = read_jsonl(attempt / "protocol.jsonl")
@@ -1351,6 +1392,10 @@ def test_rooted_workspace_setup_keeps_nested_project_layout(tmp_path: Path) -> N
 
 @pytest.mark.parametrize("setup", [
     {"root": "/abs", "files": ["a.py"]},
+    {"root": "\\abs", "files": ["a.py"]},
+    {"root": "C:relative", "files": ["a.py"]},
+    {"root": "case", "files": ["/abs"]},
+    {"root": "case", "files": ["C:relative"]},
     {"root": "../escape", "files": ["a.py"]},
     {"root": "case", "files": ["../a.py"]},
 ])

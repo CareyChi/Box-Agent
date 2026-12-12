@@ -1748,8 +1748,8 @@ async def test_standard_acp_image_is_persisted_and_sent_without_becoming_history
         images = agent.session_log.replay().images
         assert len(images) == 1 and images[0]["source"] == "user_upload"
         assert (agent.session_log.path.parent / images[0]["contentRef"]).is_file()
-        assert encoded not in agent.session_log.path.read_text()
-        trace = adapter._sessions[session.sessionId].trace_writer.file_path.read_text()
+        assert encoded not in agent.session_log.path.read_text(encoding="utf-8")
+        trace = adapter._sessions[session.sessionId].trace_writer.file_path.read_text(encoding="utf-8")
         assert encoded not in trace
         turn_input = next(json.loads(line) for line in trace.splitlines() if json.loads(line)["event"] == "turn.input")
         traced_image = turn_input["data"]["prompt"][1]
@@ -1801,7 +1801,7 @@ async def test_path_upload_without_vision_tool_is_archived_with_clear_not_delive
         assert "No visual analysis was performed" in request_text
         assert "already been analyzed" not in request_text
         assert all(isinstance(message.content, str) for message in llm.request)
-        assert encoded not in agent.session_log.path.read_text()
+        assert encoded not in agent.session_log.path.read_text(encoding="utf-8")
     finally:
         await host.aclose()
 
@@ -9078,6 +9078,7 @@ async def test_acp_prompt_includes_skill_runtime_context(tmp_path, monkeypatch):
     python_path.chmod(0o755)
 
     from box_agent.tools.jupyter_tool import SandboxEnvironment
+    from box_agent.tools.runtime import managed_python_shell_command
 
     monkeypatch.setattr(
         "box_agent.tools.runtime.SandboxEnvironment",
@@ -9100,16 +9101,16 @@ async def test_acp_prompt_includes_skill_runtime_context(tmp_path, monkeypatch):
         **acp_params(SimpleNamespace(cwd=str(workspace), field_meta={"session_mode": "general"}))
     )
     prompt = agent._sessions[session.sessionId].agent.system_prompt
+    bash_tool = agent._sessions[session.sessionId].agent.tools["bash"]
 
     assert "## Skill Runtime Context" in prompt
-    assert "$BOX_AGENT_PYTHON" in prompt
+    assert managed_python_shell_command(bash_tool.shell_name) in prompt
     assert "- Node:" in prompt
     assert "- Node: 初始化时未确认可用的 Node；当前可用性以实际检测和工具执行结果为准" in prompt
     assert "local_environment" in prompt
     assert "npm install -g" in prompt
     assert "$BOX_AGENT_SKILL_TOOLS_ROOT" in prompt
 
-    bash_tool = agent._sessions[session.sessionId].agent.tools["bash"]
     assert bash_tool._subprocess_env["BOX_AGENT_PYTHON"] == str(python_path)
     assert bash_tool._subprocess_env["BOX_AGENT_PYTHON3"] == str(python_path)
 

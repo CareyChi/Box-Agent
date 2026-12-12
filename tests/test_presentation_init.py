@@ -86,7 +86,12 @@ def test_init_rejects_non_regular_css_without_writing_elsewhere(skill, tmp_path,
     if kind == "directory":
         css.mkdir()
     else:
-        css.symlink_to(target if kind == "symlink" else tmp_path / "absent.css")
+        try:
+            css.symlink_to(target if kind == "symlink" else tmp_path / "absent.css")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+            raise
     result = init(skill, root, tmp_path)
     assert result.returncode != 0
     assert "base.css" in result.stderr

@@ -50,7 +50,7 @@ class RecordingLLM:
     async def generate_stream(self, *, messages, **kwargs):
         self.requests.append(deepcopy(messages))
         if self.log is not None:
-            durable = self.log.path.read_text()
+            durable = self.log.path.read_text(encoding="utf-8")
             for block in image_blocks(messages):
                 assert block["data"] not in durable
                 assert block["sha256"] in durable
@@ -949,16 +949,16 @@ async def test_seen_legacy_tool_image_keeps_budget_notice_after_restart(tmp_path
         projection = agent.image_context.prepare(agent.messages, llm=SizedLLM(0))
         assert not image_blocks(projection.messages)
         assert "already seen this image" in str([message.content for message in projection.messages])
-        assert str(snapshot) in str([message.content for message in projection.messages])
+        assert json.dumps(str(snapshot))[1:-1] in json.dumps([message.content for message in projection.messages])
 
     with closing(SessionLog.open(sessions, session_id="legacy-notice", cwd=tmp_path)) as log:
         llm = RecordingLLM(log=log)
         agent = make_agent(tmp_path, llm, log)
         agent.add_user_message("Continue writing.")
         await run(agent)
-        text = str([message.content for message in llm.requests[0]])
+        text = json.dumps([message.content for message in llm.requests[0]])
         assert text.count("already seen this image") == 1
-        assert str(snapshot) in text and "Written findings." in text
+        assert json.dumps(str(snapshot))[1:-1] in text and "Written findings." in text
         assert not image_blocks(llm.requests[0])
         assert log.replay().images[0]["noticeDelivered"]
         assert not ImageContext(log).prepare(agent.messages, llm=llm).notices

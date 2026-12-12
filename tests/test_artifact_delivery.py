@@ -43,11 +43,11 @@ def test_complete_output_discovers_split_path_without_including_other_changes(tm
     folder.mkdir()
     before = _snapshot_workspace_signatures(str(tmp_path))
     for name in ("报告.pdf", "other.pdf"):
-        (folder / name).write_text("report")
+        (folder / name).write_text("report", encoding="utf-8")
     after = _snapshot_workspace_signatures(str(tmp_path))
     evidence = tmp_path / "complete-output.txt"
     path = "nested/报告.pdf"
-    evidence.write_text("x" * 65530 + "\n" + path + "\n" + "y" * 100000)
+    evidence.write_text("x" * 65530 + "\n" + path + "\n" + "y" * 100000, encoding="utf-8")
     events = _detect_file_artifacts("call", "execute_code", (evidence,), str(tmp_path), before, after)
     assert [event.filename for event in events] == ["报告.pdf"]
 
@@ -57,7 +57,7 @@ def test_unrelated_output_windows_skip_repeated_artifact_scans(tmp_path, monkeyp
 
     before = _snapshot_workspace_signatures(str(tmp_path))
     for index in range(100):
-        (tmp_path / f"report_{index}.pdf").write_text("report")
+        (tmp_path / f"report_{index}.pdf").write_text("report", encoding="utf-8")
     after = _snapshot_workspace_signatures(str(tmp_path))
     calls = []
 
@@ -68,7 +68,7 @@ def test_unrelated_output_windows_skip_repeated_artifact_scans(tmp_path, monkeyp
     monkeypatch.setattr(artifact_results, "_detect_changed_files", observe)
     monkeypatch.setattr(artifact_results, "_detect_regex_artifacts", observe)
     evidence = tmp_path / ".output.txt"
-    evidence.write_text("ordinary diagnostic output\n" * 40000)
+    evidence.write_text("ordinary diagnostic output\n" * 40000, encoding="utf-8")
     assert _detect_file_artifacts("call", "execute_code", (evidence,), str(tmp_path), before, after) == []
     assert calls == []
 
@@ -78,7 +78,7 @@ def test_repeated_missing_references_do_not_repeat_file_scans(tmp_path, monkeypa
 
     before = _snapshot_workspace_signatures(str(tmp_path))
     for index in range(100):
-        (tmp_path / f"report_{index}.pdf").write_text("report")
+        (tmp_path / f"report_{index}.pdf").write_text("report", encoding="utf-8")
     after = _snapshot_workspace_signatures(str(tmp_path))
     calls = []
     original_regex = artifact_results._detect_regex_artifacts
@@ -89,7 +89,7 @@ def test_repeated_missing_references_do_not_repeat_file_scans(tmp_path, monkeypa
 
     monkeypatch.setattr(artifact_results, "_detect_regex_artifacts", observe)
     evidence = tmp_path / ".output.txt"
-    evidence.write_text("[missing.pdf]\n" * 75000)
+    evidence.write_text("[missing.pdf]\n" * 75000, encoding="utf-8")
     assert _detect_file_artifacts("call", "execute_code", (evidence,), str(tmp_path), before, after) == []
     assert len(calls) == 1
 
@@ -99,9 +99,9 @@ def test_unreadable_complete_output_does_not_break_artifact_detection(tmp_path):
 
 
 def test_complete_output_does_not_follow_replaced_symlink(tmp_path):
-    (tmp_path / "report.pdf").write_text("report")
+    (tmp_path / "report.pdf").write_text("report", encoding="utf-8")
     actual = tmp_path / "other.txt"
-    actual.write_text("[report.pdf]")
+    actual.write_text("[report.pdf]", encoding="utf-8")
     link = tmp_path / "output.txt"
     try:
         link.symlink_to(actual)
@@ -113,10 +113,10 @@ def test_complete_output_does_not_follow_replaced_symlink(tmp_path):
 def test_chunk_boundary_does_not_turn_a_partial_path_into_an_artifact(tmp_path):
     target = tmp_path / "report.pdf"
     before = _snapshot_workspace_signatures(str(tmp_path))
-    target.write_text("report")
+    target.write_text("report", encoding="utf-8")
     after = _snapshot_workspace_signatures(str(tmp_path))
     evidence = tmp_path / "evidence.txt"
-    evidence.write_text(" " * (65536 - len("report.pdf")) + "report.pdfx")
+    evidence.write_text(" " * (65536 - len("report.pdf")) + "report.pdfx", encoding="utf-8")
     assert _detect_file_artifacts("call", "execute_code", (evidence,), str(tmp_path), before, after) == []
 
 
@@ -129,7 +129,7 @@ def test_complete_output_keeps_intermediate_and_outside_files_private(tmp_path):
     outside = tmp_path / "outside.pdf"
     outside.write_bytes(b"outside")
     evidence = workspace / ".output.txt"
-    evidence.write_text("x" * 70000 + f"\n[draft.png] [{outside}]\n" + "y" * 70000)
+    evidence.write_text("x" * 70000 + f"\n[draft.png] [{outside}]\n" + "y" * 70000, encoding="utf-8")
     assert _detect_file_artifacts("call", "execute_code", (evidence,), str(workspace)) == []
 
 
@@ -145,7 +145,7 @@ def published(root):
 def test_scope_is_explicit_local_and_has_exact_delivery_membership(tmp_path):
     root = tmp_path / "unconventional-name"
     root.mkdir()
-    (root / ".artifact-delivery.json").write_text('{"schema_version":1,"default":"intermediate"}')
+    (root / ".artifact-delivery.json").write_text('{"schema_version":1,"default":"intermediate"}', encoding="utf-8")
     paths = [root / "renamed.png", root / "ordinary.html", root / "whole-deck.png", tmp_path / "standalone.png"]
     for file in paths:
         file.write_bytes(file.name.encode())
@@ -160,7 +160,7 @@ def test_scope_is_explicit_local_and_has_exact_delivery_membership(tmp_path):
 def test_scoped_work_file_stays_private_after_copy_outside_deck(tmp_path):
     root = tmp_path / "deck"
     root.mkdir()
-    (root / ".artifact-delivery.json").write_text('{"schema_version":1,"default":"intermediate"}')
+    (root / ".artifact-delivery.json").write_text('{"schema_version":1,"default":"intermediate"}', encoding="utf-8")
     (root / "figure.png").write_bytes(b"private picture")
     assert published(tmp_path) == set()
     shutil.copyfile(root / "figure.png", tmp_path / "renamed.png")
@@ -205,7 +205,7 @@ def test_standard_prepare_declares_scope_and_build_registers_final_deliveries(tm
         monkeypatch.setitem(state, name, lambda *args, **kwargs: None)
 
     def build(root, expected):
-        (root / "present.html").write_text("finished deck")
+        (root / "present.html").write_text("finished deck", encoding="utf-8")
         return 0
 
     def contact(root, expected):
@@ -228,7 +228,7 @@ def test_standard_failed_build_does_not_publish_partial_html(tmp_path, monkeypat
         monkeypatch.setitem(state, name, lambda *args, **kwargs: None)
 
     def build(root, expected):
-        (root / "present.html").write_text("partial deck")
+        (root / "present.html").write_text("partial deck", encoding="utf-8")
         return 1
 
     monkeypatch.setitem(state, "_build_player", build)
@@ -276,7 +276,7 @@ def test_contact_sheet_requires_explicit_delivery_registration(tmp_path, deliver
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required")
-    (tmp_path / ".artifact-delivery.json").write_text('{"schema_version":1,"default":"intermediate"}')
+    (tmp_path / ".artifact-delivery.json").write_text('{"schema_version":1,"default":"intermediate"}', encoding="utf-8")
     images = tmp_path / "pages"
     images.mkdir()
     for n, color in enumerate(["red", "blue"]):

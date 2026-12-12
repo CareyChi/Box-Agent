@@ -44,12 +44,12 @@ try {
 """
     return subprocess.run(
         [node, "--input-type=module", "-e", script, GUARD.as_uri(), str(deck), str(force).lower(), str(batch).lower()],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, encoding="utf-8", check=False,
     )
 
 
 def test_standard_exports_unique_ready_contract_despite_historical_block_text(deck):
-    (deck / "_trace/review-issues.md").write_text("# Review\n旧问题：阻塞，现已修复。\n" + READY)
+    (deck / "_trace/review-issues.md").write_text("# Review\n旧问题：阻塞，现已修复。\n" + READY, encoding="utf-8")
     result = check(deck)
     assert result.returncode == 0, result.stderr
     assert len(json.loads(result.stdout)["htmlFiles"]) == 1

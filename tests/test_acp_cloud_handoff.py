@@ -500,7 +500,8 @@ async def test_handoff_preserves_paused_table_checks_for_local_resume(
             assert response.field_meta["ok"] is False
             assert response.field_meta["errorCode"] == "COMPLETION_GATE_UNSATISFIED"
             assert any(
-                issue["code"] == "TABLE_VALIDATION_MISSING" and str(path) in issue["message"]
+                issue["code"] == "TABLE_VALIDATION_MISSING"
+                and path.as_posix() in issue["message"].replace("\\\\", "/")
                 for check in resumed_checks for issue in check["issues"]
             )
     finally:

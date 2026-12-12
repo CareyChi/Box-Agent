@@ -69,7 +69,7 @@ def test_unknown_settings_do_not_become_silent_defaults(tmp_path):
 def test_save_preserves_prior_fields_and_unicode(tmp_path):
     save_settings({"model": "模型", "agent": "hybrid"}, workspace=tmp_path, home=tmp_path)
     path = save_settings({"auto_compact": False}, workspace=tmp_path, home=tmp_path)
-    assert json.loads(path.read_text()) == {"model": "模型", "agent": "hybrid", "auto_compact": False}
+    assert json.loads(path.read_text(encoding="utf-8")) == {"model": "模型", "agent": "hybrid", "auto_compact": False}
     assert not list(path.parent.glob(".cli-settings.json.*"))
 
 

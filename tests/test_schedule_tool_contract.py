@@ -48,7 +48,7 @@ class ScheduleLLM:
 
 def test_schedule_keeps_original_python_class_name_and_complete_schema():
     tool = CreateScheduledTaskTool()
-    baseline = json.loads((ROOT / "tests/fixtures/tool_engine/c1_schemas.json").read_text())["tools"][SCHEDULE_NAME]
+    baseline = json.loads((ROOT / "tests/fixtures/tool_engine/c1_schemas.json").read_text(encoding="utf-8"))["tools"][SCHEDULE_NAME]
     assert type(tool).__name__ == "CreateScheduledTaskTool"
     assert tool.name == SCHEDULE_NAME
     assert tool.to_schema() == _apply_schedule_schema_changes(baseline["schema"])

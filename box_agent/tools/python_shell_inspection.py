@@ -378,8 +378,8 @@ def _python_invocation(invocation, inspection):
     return bool(_PYTHON.fullmatch(executable.rsplit('/', 1)[-1])) and 'PATH' not in inspection.assigned_variables
 
 
-def _python_sources(command):
-    inspection = inspect_shell_command(command)
+def _python_sources(command, *, posix: bool):
+    inspection = inspect_shell_command(command, posix=posix)
     if inspection.ambiguous_regions or inspection.substitutions:
         return
     for invocation in inspection.invocations:
@@ -417,11 +417,11 @@ def _python_sources(command):
         yield start, command[start:start + end.start()]
 
 
-def mask_python_non_path_literals(command: str) -> str:
+def mask_python_non_path_literals(command: str, *, posix: bool) -> str:
     """Mask Python literals that are proven not to be filesystem paths."""
     if "python" not in command.lower():
         return command
-    spans = [(start + a, start + b) for start, code in _python_sources(command)
+    spans = [(start + a, start + b) for start, code in _python_sources(command, posix=posix)
              for a, b in (*_key_spans(code), *_literal_spans(code))]
     for start, end in sorted(set(spans), reverse=True):
         command = command[:start] + ' ' * (end - start) + command[end:]

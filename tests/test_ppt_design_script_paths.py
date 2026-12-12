@@ -39,6 +39,7 @@ def installed_skills(request, tmp_path):
 
 
 def test_documented_entrypoints_resolve_outside_the_project(installed_skills, tmp_path):
+    pytest.importorskip("docx", reason="python-docx is declared in pyproject.toml but missing from this venv")
     project = tmp_path / "项目 & output"
     project.mkdir()
     traps = project / "scripts"

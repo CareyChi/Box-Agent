@@ -327,6 +327,7 @@ async def test_local_stdio_fixture_delays_catalog_then_executes_real_echo(tmp_pa
     await asyncio.wait_for(exercise(), timeout=15)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file permission bits cannot be asserted on Windows")
 def test_live_driver_uses_standard_acp_entry_and_removes_private_config(tmp_path, monkeypatch):
     config = tmp_path / "source.yaml"
     config.write_text("api_key: do-not-archive\nprovider: openai\n")

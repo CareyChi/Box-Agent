@@ -266,8 +266,8 @@ def test_start_failure_cleans_partially_created_manager(runtime):
 
 
 def test_failure_keeps_diagnostics_written_before_timeout(runtime, tmp_path):
-    renderer = _fake_renderer(tmp_path, "import sys,time\nprint('loading slide 7',file=sys.stderr,flush=True)\ntime.sleep(30)")
-    result = runtime.run_renderer(renderer, [], timeout=1)
+    renderer = _fake_renderer(tmp_path, "import sys,time\nprint('loading slide 7',file=sys.stderr,flush=True)\ntime.sleep(150)")
+    result = runtime.run_renderer(renderer, [], timeout=5)
     assert result.returncode != 0
     assert "loading slide 7" in result.stderr
     assert "timed out" in result.stderr

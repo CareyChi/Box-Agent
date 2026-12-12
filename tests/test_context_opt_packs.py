@@ -20,7 +20,7 @@ from test_workspace import quality_baseline as qb
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKS = [ROOT / "test_workspace/inputs/context_opt", ROOT / "test_workspace/inputs/context_opt_routing"]
-EVALUATOR_KINDS = set(re.findall(r'kind == "([a-z_]+)"', (ROOT / "test_workspace/quality_baseline.py").read_text()))
+EVALUATOR_KINDS = set(re.findall(r'kind == "([a-z_]+)"', (ROOT / "test_workspace/quality_baseline.py").read_text(encoding="utf-8")))
 
 
 def pack_cases(pack):

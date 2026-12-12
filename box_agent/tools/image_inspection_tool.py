@@ -452,6 +452,7 @@ class ImageInspectionTool(Tool):
             "path": self._display_path(file_path),
             "absolute_path": str(file_path),
             "resolved_path": os.path.normcase(str(file_path.resolve(strict=False))),
+            "source_path": str(file_path.resolve(strict=False)),
             "raw_sha256": sha256(raw).hexdigest(),
             "mime_type": mime_type,
             "data": base64.b64encode(encoded).decode("ascii"),
@@ -598,7 +599,7 @@ class ImageInspectionTool(Tool):
             blocks.append({
                 "type": "input_image",
                 "source_label": image["absolute_path"],
-                "source_path": image["resolved_path"],
+                "source_path": image["source_path"],
                 "source_file_sha256": image["raw_sha256"],
                 "media_type": image["mime_type"],
                 "data": image["data"],

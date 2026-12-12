@@ -415,7 +415,7 @@ async def test_release_builtin_and_managed_roots_stay_read_only(release, monkeyp
                                      str(target), "must not change")
         assert not result.success and "BUILTIN_SKILL_READ_ONLY" in result.error
         assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(
-            f"printf changed > '{target}'", workspace, managed_root)
+            f"printf changed > '{target}'", workspace, managed_root, posix=True)
         assert target.read_text() == "RESOURCE_READ_OK"
     if scope == "session_workspace":
         outside = profile.parent / "unrelated.txt"

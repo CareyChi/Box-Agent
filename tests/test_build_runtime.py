@@ -20,7 +20,7 @@ def test_runtime_collects_native_panel_source(external):
     assert ('--collect-data', 'box_agent.mcp_servers') in set(zip(args[::2], args[1::2]))
     files = pytest.importorskip('PyInstaller.utils.hooks').collect_data_files('box_agent.mcp_servers')
     assert any(Path(source).name == 'panel_keyboard.swift'
-               and destination == 'box_agent/mcp_servers/native'
+               and Path(destination) == Path('box_agent/mcp_servers/native')
                for source, destination in files)
 
 
@@ -322,7 +322,7 @@ def test_lab_install_replaces_stopped_runtime_and_preserves_running_runtime(
     def process_list(*args, **kwargs):
         checks.append(args)
         output = (
-            f"123 {target}/bin/box-agent-acp --web-extract-mcp\n"
+            f"123 {target / 'bin' / 'box-agent-acp'} --web-extract-mcp\n"
             if len(checks) == running_at_check else ""
         )
         return CompletedProcess(args=args[0], returncode=0, stdout=output, stderr="")

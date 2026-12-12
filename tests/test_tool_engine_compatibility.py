@@ -129,20 +129,20 @@ _PUBLISH_ARTIFACT_SCHEMA = {
 }
 
 _C5_SCHEMA_CHANGES = json.loads(
-    (Path(__file__).parent / "fixtures/tool_engine/c5_schema_changes.json").read_text()
+    (Path(__file__).parent / "fixtures/tool_engine/c5_schema_changes.json").read_text(encoding="utf-8")
 )
 _CWD_SCHEMA_CHANGES = json.loads(
-    (Path(__file__).parent / "fixtures/tool_engine/session_cwd_schema_changes.json").read_text()
+    (Path(__file__).parent / "fixtures/tool_engine/session_cwd_schema_changes.json").read_text(encoding="utf-8")
 )
 _CWD_SCHEMA_CHANGES["write_file"][0]["after"] = (
     "Prefer a path relative to the active file root (the configured working root). "
     "Absolute paths are used exactly as supplied."
 )
 _PPTX_ENTRY_SCHEMA_CHANGES = json.loads(
-    (Path(__file__).parent / "fixtures/tool_engine/pptx_entry_schema_changes.json").read_text()
+    (Path(__file__).parent / "fixtures/tool_engine/pptx_entry_schema_changes.json").read_text(encoding="utf-8")
 )
 _TOOL_HANDOFF_SCHEMA_CHANGES = json.loads(
-    (Path(__file__).parent / "fixtures/tool_engine/tool_handoff_schema_changes.json").read_text()
+    (Path(__file__).parent / "fixtures/tool_engine/tool_handoff_schema_changes.json").read_text(encoding="utf-8")
 )
 _BROWSER_MODE_SCHEMA_CHANGES = {
     "mcp_config": (
@@ -188,10 +188,10 @@ _IMAGE_CONTEXT_SCHEMA_CHANGES = {
     ),
 }
 _BACKGROUND_OUTPUT_SCHEMA_CHANGES = json.loads(
-    (Path(__file__).parent / "fixtures/tool_engine/background_output_schema_changes.json").read_text()
+    (Path(__file__).parent / "fixtures/tool_engine/background_output_schema_changes.json").read_text(encoding="utf-8")
 )
 _JSONL_DESCRIPTION_CHANGES = json.loads(
-    (Path(__file__).parent / "fixtures/tool_engine/jsonl_description_changes.json").read_text()
+    (Path(__file__).parent / "fixtures/tool_engine/jsonl_description_changes.json").read_text(encoding="utf-8")
 )
 _SCHEDULE_SCHEMA_CHANGES = json.loads(
     (Path(__file__).parent / "fixtures/tool_engine/schedule_schema_changes.json").read_text(encoding="utf-8")

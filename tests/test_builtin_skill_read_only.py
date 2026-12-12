@@ -11,6 +11,15 @@ from box_agent.tools.staged_file_write_tool import StagedFileWriteTool
 from box_agent.tools.permissions import CapabilityPolicy, PermissionEngine
 
 
+def _symlink_to(link: Path, target: Path, *, target_is_directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"symlink requires privilege: {exc.strerror} (WinError 1314)")
+        raise
+
+
 @pytest.fixture
 def bundled(tmp_path, monkeypatch):
     root = tmp_path / "bundled"
@@ -26,7 +35,7 @@ def bundled(tmp_path, monkeypatch):
 async def test_file_tools_reject_bundled_writes_even_with_full_access(tmp_path, bundled, kind):
     root, target = bundled
     link = tmp_path / "linked.js"
-    link.symlink_to(target)
+    _symlink_to(link, target)
     classes = {"write": WriteTool, "append": AppendTool, "edit": EditTool, "staged": StagedFileWriteTool}
     tool = classes[kind](workspace_dir=str(tmp_path), allow_full_access=True)
     args = {"path": str(link)}
@@ -69,7 +78,7 @@ def test_permission_scope_does_not_make_bundled_code_writable(tmp_path, bundled,
 ])
 def test_shell_guard_rejects_direct_bundled_code_mutations(tmp_path, bundled, command):
     root, target = bundled
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command.format(root=root, target=target), tmp_path)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command.format(root=root, target=target), tmp_path, posix=True)
     assert target.read_text() == "original"
 
 
@@ -81,7 +90,7 @@ def test_shell_guard_rejects_direct_bundled_code_mutations(tmp_path, bundled, co
 ])
 def test_shell_guard_keeps_bundled_read_and_execute_available(tmp_path, bundled, command):
     root, target = bundled
-    assert safety.builtin_skill_command_write_error(command.format(target=target), tmp_path) is None
+    assert safety.builtin_skill_command_write_error(command.format(target=target), tmp_path, posix=True) is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell destination expansion")
@@ -97,8 +106,8 @@ async def test_bash_destination_globs_keep_bundled_links_read_only(tmp_path, bun
     product.mkdir()
     (workspace / "payload").write_text("changed")
     (workspace / target.name).write_text("changed")
-    (product / "entry.js").symlink_to(target)
-    (product / "dir-link").symlink_to(root, target_is_directory=True)
+    _symlink_to(product / "entry.js", target)
+    _symlink_to(product / "dir-link", root, target_is_directory=True)
     monkeypatch.setenv("BOX_AGENT_CLIENT_ROOT", str(product))
     engine = PermissionEngine(CapabilityPolicy(), workspace)
     engine._builtin_skills_dir = root.resolve()
@@ -112,7 +121,7 @@ async def test_bash_destination_globs_keep_bundled_links_read_only(tmp_path, bun
         "redirect": f'printf changed > "{product}/"*.js',
         "variable-redirect": f'TARGET="{product}/*.js"; printf changed > $TARGET',
     }
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(commands[form], workspace)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(commands[form], workspace, posix=True)
     denied = await tool.execute(command=commands[form])
     assert not denied.success
     assert "BUILTIN_SKILL_READ_ONLY" in denied.error
@@ -121,7 +130,7 @@ async def test_bash_destination_globs_keep_bundled_links_read_only(tmp_path, bun
     # Ordinary product globs and accepted links to unrelated external output work.
     external = tmp_path / "external.txt"
     external.write_text("old")
-    (product / "ordinary.out").symlink_to(external)
+    _symlink_to(product / "ordinary.out", external)
     allowed = await tool.execute(command=f'cp payload "{product}/"*.out')
     assert allowed.success, allowed.error
     assert external.read_text() == "changed"
@@ -146,10 +155,10 @@ async def test_bash_literal_wildcard_outputs_remain_writable(tmp_path, bundled, 
     (workspace / "payload").write_text("changed")
     product = tmp_path / "product"
     product.mkdir()
-    (product / "entry.js").symlink_to(target)
+    _symlink_to(product / "entry.js", target)
     literal = product / "entry.*"
     literal.write_text("old")
-    (product / "dir-link").symlink_to(root, target_is_directory=True)
+    _symlink_to(product / "dir-link", root, target_is_directory=True)
     directory = product / "dir.*"
     directory.mkdir()
     monkeypatch.setenv("BOX_AGENT_CLIENT_ROOT", str(product))
@@ -192,17 +201,15 @@ def test_managed_guard_allows_delivery_to_parent_container_but_blocks_source_mov
     source = workspace / "notes"
     source.mkdir()
     command = f"{operation} '{source}' '{home}'"
-    assert safety.builtin_skill_command_write_error(command, workspace, managed) is None
+    assert safety.builtin_skill_command_write_error(command, workspace, managed, posix=True) is None
     move_managed_parent = f"mv '{managed.parent}' '{workspace}'"
-    assert safety.builtin_skill_command_write_error(move_managed_parent, workspace, managed)
+    assert safety.builtin_skill_command_write_error(move_managed_parent, workspace, managed, posix=True)
 
 
 @pytest.mark.parametrize("posix", [True, False], ids=["posix", "powershell"])
 @pytest.mark.parametrize("absolute_destination", [True, False], ids=["absolute-target", "relative-target"])
 @pytest.mark.parametrize("source_form", ["literal", "absolute", "glob", "known-variable"])
-def test_managed_move_checks_sources_after_cd(tmp_path, monkeypatch, posix, absolute_destination, source_form):
-    from box_agent.tools.shell_inspection import inspect_shell_command
-
+def test_managed_move_checks_sources_after_cd(tmp_path, posix, absolute_destination, source_form):
     managed = tmp_path / "managed"
     managed.mkdir()
     target = managed / "SKILL.md"
@@ -218,11 +225,9 @@ def test_managed_move_checks_sources_after_cd(tmp_path, monkeypatch, posix, abso
         f'cd ../managed && mv {source} "{destination}"' if posix else
         f'Set-Location ../managed; Move-Item -Path {source} -Destination "{destination}"'
     )
-    monkeypatch.setattr(
-        safety, "inspect_shell_command",
-        lambda command, **kwargs: inspect_shell_command(command, posix=posix, **kwargs),
+    error = safety.builtin_skill_command_write_error(
+        command, workspace, managed, environment={"SOURCE": "SKILL.md"}, posix=posix,
     )
-    error = safety.builtin_skill_command_write_error(command, workspace, managed, environment={"SOURCE": "SKILL.md"})
     assert error is not None
     assert "BUILTIN_SKILL_READ_ONLY" in error
 
@@ -291,9 +296,9 @@ async def test_bash_literal_parameter_paths_preserve_bundled_write_protection(tm
     workspace.mkdir()
     product = tmp_path / "product"
     product.mkdir()
-    (product / "$T").symlink_to(target)
-    (product / "$O").symlink_to(target)
-    (product / "$D").symlink_to(root, target_is_directory=True)
+    _symlink_to(product / "$T", target)
+    _symlink_to(product / "$O", target)
+    _symlink_to(product / "$D", root, target_is_directory=True)
     monkeypatch.setenv("BOX_AGENT_CLIENT_ROOT", str(product))
     engine = PermissionEngine(CapabilityPolicy(), workspace)
     engine._builtin_skills_dir = root.resolve()
@@ -316,7 +321,7 @@ async def test_bash_literal_parameter_paths_preserve_bundled_write_protection(tm
         "eval-cd": f'''D=ordinary; cd "{product}"; eval "cd '\\$D'"; printf changed > validator.js''',
         "eval-assignment": f'''O=ordinary; eval "T='\\$O'"; printf changed > "{product}/$T"''',
     }
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(commands[form], workspace)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(commands[form], workspace, posix=True)
     denied = await tool.execute(command=commands[form])
     assert not denied.success
     assert "BUILTIN_SKILL_READ_ONLY" in denied.error
@@ -348,7 +353,7 @@ async def test_bash_literal_parameter_paths_preserve_bundled_write_protection(tm
 def test_shell_copy_target_options_cannot_overwrite_bundled_ancestors(tmp_path, bundled, arguments, executable):
     root, _ = bundled
     command = f"{executable} " + arguments.format(target=root.parent)
-    error = safety.builtin_skill_command_write_error(command, tmp_path)
+    error = safety.builtin_skill_command_write_error(command, tmp_path, posix=True)
     assert error is not None
     assert "BUILTIN_SKILL_READ_ONLY" in error
 
@@ -361,7 +366,7 @@ def test_shell_copy_target_options_cannot_overwrite_bundled_ancestors(tmp_path, 
     "-S -R source .",
 ])
 def test_shell_copy_t_in_file_names_and_suffix_values_is_not_a_target_option(tmp_path, bundled, arguments):
-    assert safety.builtin_skill_command_write_error(f"cp {arguments}", tmp_path) is None
+    assert safety.builtin_skill_command_write_error(f"cp {arguments}", tmp_path, posix=True) is None
 
 
 @pytest.mark.parametrize("target_option", [
@@ -370,13 +375,13 @@ def test_shell_copy_t_in_file_names_and_suffix_values_is_not_a_target_option(tmp
 def test_install_target_options_reject_bundled_destinations(tmp_path, bundled, target_option):
     root, _ = bundled
     command = "install " + target_option.format(target=root) + " validator.js"
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path, posix=True)
 
 
 def test_install_mode_after_target_does_not_replace_the_write_destination(tmp_path, bundled):
     root, _ = bundled
     command = f"install validator.js '{root}' --mode 'u=rw,go=r'"
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path, posix=True)
 
 
 @pytest.mark.parametrize("arguments", [
@@ -389,13 +394,13 @@ def test_install_mode_after_target_does_not_replace_the_write_destination(tmp_pa
 def test_rsync_write_target_options_protect_bundled_ancestors(tmp_path, bundled, arguments):
     root, _ = bundled
     command = "rsync " + arguments.format(target=root.parent)
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path, posix=True)
 
 
 def test_rsync_filter_value_does_not_become_the_write_target(tmp_path, bundled):
     root, _ = bundled
     command = f"rsync -a source/ copied/ --exclude '{root.parent}'"
-    assert safety.builtin_skill_command_write_error(command, tmp_path) is None
+    assert safety.builtin_skill_command_write_error(command, tmp_path, posix=True) is None
 
 
 @pytest.mark.parametrize("arguments", [
@@ -410,15 +415,15 @@ def test_copy_into_directory_checks_each_existing_destination_link(tmp_path, bun
     _, target = bundled
     product = tmp_path / "product"
     product.mkdir()
-    (product / target.name).symlink_to(target)
+    _symlink_to(product / target.name, target)
     source = tmp_path / target.name
     source.write_text("changed")
     command = arguments.format(source=source, product=product)
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path)
-    assert safety.builtin_skill_command_write_error(f"cp -T '{source}' '{product}'", tmp_path) is None
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path, posix=True)
+    assert safety.builtin_skill_command_write_error(f"cp -T '{source}' '{product}'", tmp_path, posix=True) is None
     ordinary = tmp_path / "ordinary.txt"
     ordinary.write_text("ordinary")
-    assert safety.builtin_skill_command_write_error(f"cp '{ordinary}' '{product}'", tmp_path) is None
+    assert safety.builtin_skill_command_write_error(f"cp '{ordinary}' '{product}'", tmp_path, posix=True) is None
     assert target.read_text() == "original"
 
 
@@ -491,7 +496,7 @@ async def test_bash_rejects_recursive_overwrite_of_bundled_descendants(
     (source / "skills").mkdir(parents=True)
     (source / "skills" / "validator.js").write_text("changed")
     entry = tmp_path / "product-entry"
-    entry.symlink_to(product, target_is_directory=True)
+    _symlink_to(entry, product, target_is_directory=True)
     monkeypatch.setattr(safety, "BUILTIN_SKILLS_ROOT", builtin)
     monkeypatch.setenv("BOX_AGENT_CLIENT_ROOT", str(product))
     engine = PermissionEngine(CapabilityPolicy(session_workspace_root=str(workspace)), workspace)
@@ -541,9 +546,39 @@ async def test_bash_rejects_recursive_overwrite_of_bundled_descendants(
 def test_bundled_copy_checks_variable_values_in_command_order(tmp_path, bundled):
     root, _ = bundled
     command = f'DEST="{root.parent}"; cp -R input/. "$DEST"; DEST="{tmp_path / "safe"}"'
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path, posix=True)
     command = f'DEST="{root.parent}"; DEST="{tmp_path / "safe"}" cp -R input/. "$DEST"'
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, tmp_path, posix=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posix", [True, False], ids=["bundled-bash", "powershell"])
+async def test_bash_denies_repeated_bundled_writes_before_spawning(tmp_path, bundled, monkeypatch, posix):
+    from unittest.mock import AsyncMock
+
+    from box_agent.tools.bash_tool import BashTool
+
+    root, target = bundled
+    source = tmp_path / "source" / root.name
+    source.mkdir(parents=True)
+    (source / target.name).write_text("changed")
+    tool = BashTool(workspace_dir=str(tmp_path), allow_full_access=True)
+    monkeypatch.setattr(tool, "is_windows", True)
+    monkeypatch.setattr(tool, "_bundled_win_bash", "bash.exe" if posix else None)
+    spawn = AsyncMock()
+    monkeypatch.setattr(tool, "_create_subprocess", spawn)
+    command = (
+        f"printf started > marker.txt; cp -R -t'{root.parent}' source/." if posix else
+        f'Write-Output started > marker.txt; Copy-Item -Path "source/{root.name}/{target.name}" -Destination "{target}"'
+    )
+    for _ in range(2):
+        result = await tool.execute(command=command)
+        assert not result.success
+        assert "BUILTIN_SKILL_READ_ONLY" in result.error
+        assert result.permission_request is None
+    spawn.assert_not_called()
+    assert not (tmp_path / "marker.txt").exists()
+    assert target.read_text() == "original"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX redirection and shell syntax")
@@ -620,8 +655,8 @@ async def test_child_shell_directory_does_not_change_parent_redirection_target(t
 
 def test_numeric_file_redirection_is_protected_but_descriptor_duplication_is_allowed(tmp_path, bundled):
     root, _ = bundled
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(f'cd "{root}"; printf changed > 2', tmp_path)
-    assert safety.builtin_skill_command_write_error(f'cd "{root}"; FD=2; printf output 1>&"$FD"', tmp_path) is None
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(f'cd "{root}"; printf changed > 2', tmp_path, posix=True)
+    assert safety.builtin_skill_command_write_error(f'cd "{root}"; FD=2; printf output 1>&"$FD"', tmp_path, posix=True) is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell execution contexts")
@@ -636,7 +671,7 @@ async def test_bash_execution_contexts_preserve_bundled_write_protection(tmp_pat
     source = workspace / "input" / root.name
     source.mkdir(parents=True)
     (source / target.name).write_text("changed")
-    (tmp_path / target.name).symlink_to(target)
+    _symlink_to(tmp_path / target.name, target)
     monkeypatch.setenv("BOX_AGENT_CLIENT_ROOT", str(tmp_path))
     engine = PermissionEngine(CapabilityPolicy(), workspace)
     engine._builtin_skills_dir = root.resolve()
@@ -686,7 +721,7 @@ async def test_failed_cd_does_not_hide_a_write_in_the_current_bundled_directory(
     if failure == "file":
         destination.write_text("not a directory")
     elif failure == "broken-link":
-        destination.symlink_to(workspace / "missing-directory")
+        _symlink_to(destination, workspace / "missing-directory")
     monkeypatch.setenv("BOX_AGENT_CLIENT_ROOT", str(tmp_path))
     engine = PermissionEngine(CapabilityPolicy(), workspace)
     engine._builtin_skills_dir = root.resolve()
@@ -781,7 +816,9 @@ async def test_directory_moved_before_cd_preserves_bundled_write_protection(tmp_
     # Keep the protected cd path relative so the legacy coarse mutator-path
     # classifier cannot mask this command-guard regression.
     command = f'cd "{tmp_path}"; cd bundled; {move}; cd ../ordinary; printf changed > validator.js; cd ../bundled'
-    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(command, workspace, environment=tool._subprocess_env)
+    assert "BUILTIN_SKILL_READ_ONLY" in safety.builtin_skill_command_write_error(
+        command, workspace, environment=tool._subprocess_env, posix=True,
+    )
     denied = await tool.execute(command=command)
     assert not denied.success
     assert "BUILTIN_SKILL_READ_ONLY" in denied.error

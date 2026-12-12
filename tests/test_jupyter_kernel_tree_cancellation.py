@@ -142,6 +142,7 @@ async def test_kernel_stop_signals_owned_group_after_leader_already_exited(tmp_p
     assert session._process_group_id is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and SIGKILL are unavailable on Windows")
 @pytest.mark.parametrize("live_child", [False, True])
 async def test_kernel_reaps_zombie_only_after_owned_group_signals(tmp_path, monkeypatch, live_child):
     from box_agent.tools import jupyter_tool

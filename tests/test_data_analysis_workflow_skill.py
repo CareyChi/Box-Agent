@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import openpyxl
-import pandas as pd
 import pytest
+openpyxl = pytest.importorskip("openpyxl", reason="openpyxl is not installed")
+import pandas as pd
 
 from box_agent.tools.skill_loader import SkillLoader, _bounded_metadata_record
 

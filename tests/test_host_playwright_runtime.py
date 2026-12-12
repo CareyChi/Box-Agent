@@ -124,7 +124,11 @@ def _managed_sdk(root: Path, platform: str) -> Path:
     return entry
 
 
-@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+@pytest.mark.parametrize("platform", [
+    pytest.param("darwin", marks=pytest.mark.skipif(os.name == "nt", reason="macOS NODE_PATH uses colon separators, which conflict with Windows drive letters")),
+    "win32",
+    pytest.param("linux", marks=pytest.mark.skipif(os.name == "nt", reason="Linux NODE_PATH uses colon separators, which conflict with Windows drive letters")),
+])
 def test_standalone_skill_env_uses_managed_sdk(tmp_path, platform):
     """CLI/SDK sessions have no host SDK: use the one install-browser put in skill-tools."""
     entry = _managed_sdk(tmp_path / ".box-agent" / "skill-tools", platform)

@@ -8,7 +8,6 @@ from box_agent.tools.bash_tool import BashTool
 from box_agent.tools.permissions import CapabilityPolicy, GrantStore, PermissionEngine, extract_absolute_paths
 from box_agent.tools.safety import detect_scope_escape
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX Python command payloads")
 
 CODE = """import pypdf
 r=pypdf.PdfReader("input.pdf")
@@ -29,8 +28,8 @@ def command(code, inline=False):
 @pytest.mark.parametrize("inline", [False, True])
 def test_pdf_dictionary_names_are_not_absolute_file_paths(tmp_path, inline):
     cmd = command(CODE, inline)
-    assert extract_absolute_paths(cmd) == []
-    assert detect_scope_escape(cmd, workspace_dir=str(tmp_path)) is None
+    assert extract_absolute_paths(cmd, posix=True) == []
+    assert detect_scope_escape(cmd, posix=True, workspace_dir=str(tmp_path)) is None
 
 
 @pytest.mark.parametrize("suffix", [
@@ -40,8 +39,8 @@ def test_pdf_dictionary_names_are_not_absolute_file_paths(tmp_path, inline):
 ])
 def test_real_file_access_is_preserved_beside_pdf_keys(tmp_path, suffix):
     cmd = command(CODE + "\n" + suffix)
-    assert extract_absolute_paths(cmd)
-    assert detect_scope_escape("cat /dev/null\n" + cmd, workspace_dir=str(tmp_path)) is not None
+    assert extract_absolute_paths(cmd, posix=True)
+    assert detect_scope_escape("cat /dev/null\n" + cmd, posix=True, workspace_dir=str(tmp_path)) is not None
 
 
 @pytest.mark.parametrize("cmd", [
@@ -56,17 +55,18 @@ def test_real_file_access_is_preserved_beside_pdf_keys(tmp_path, suffix):
     command('import pypdf\nsyntax ???\nprint("/Resources")'),
 ])
 def test_unknown_or_dynamic_programs_keep_conservative_checks(cmd):
-    assert "/Resources" in extract_absolute_paths(cmd)
+    assert "/Resources" in extract_absolute_paths(cmd, posix=True)
 
 
 def test_known_host_python_variable_and_chinese_offsets(tmp_path):
     cmd = command('# 中文注释\n' + CODE).replace('python3 -', '"$BOX_AGENT_PYTHON" -', 1)
-    assert extract_absolute_paths(cmd) == []
-    assert detect_scope_escape(cmd, workspace_dir=str(tmp_path)) is None
+    assert extract_absolute_paths(cmd, posix=True) == []
+    assert detect_scope_escape(cmd, posix=True, workspace_dir=str(tmp_path)) is None
 
 
 @pytest.mark.asyncio
 async def test_real_pdf_readback_recovers_after_outside_read_is_denied(tmp_path):
+    pytest.importorskip("pypdf")
     from pypdf import PdfWriter
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
@@ -91,12 +91,12 @@ async def test_real_pdf_readback_recovers_after_outside_read_is_denied(tmp_path)
 
 def test_pdf_import_alias_and_direct_page_key_are_supported():
     code = 'from pypdf import PdfReader as Reader; r=Reader("input.pdf"); print(r.pages[0]["/Resources"])'
-    assert extract_absolute_paths(command(code, True)) == []
+    assert extract_absolute_paths(command(code, True), posix=True) == []
 
 
 def test_reader_filename_named_resources_is_still_a_real_path():
     code = 'from pypdf import PdfReader; r=PdfReader("/Resources"); print(r.pages[0].get("/Font"))'
-    assert '/Resources' in extract_absolute_paths(command(code, True))
+    assert '/Resources' in extract_absolute_paths(command(code, True), posix=True)
 
 
 @pytest.mark.parametrize('middle', [
@@ -107,7 +107,7 @@ def test_reader_filename_named_resources_is_still_a_real_path():
 ])
 def test_unknown_mutations_and_branch_bindings_are_not_trusted(middle):
     code = 'import pypdf\nr=pypdf.PdfReader("input.pdf")\n' + middle + '\nprint(r.pages[0].get("/Resources"))'
-    assert '/Resources' in extract_absolute_paths(command(code))
+    assert '/Resources' in extract_absolute_paths(command(code), posix=True)
 
 
 def test_data_heredoc_does_not_hide_later_python_file_access(tmp_path):
@@ -115,16 +115,16 @@ def test_data_heredoc_does_not_hide_later_python_file_access(tmp_path):
         "cat > notes.txt <<'DATA'\n/Resources\nDATA\n"
         + command('print(open("/outside/secret.txt").read())')
     )
-    paths = extract_absolute_paths(cmd)
+    paths = extract_absolute_paths(cmd, posix=True)
     assert "/Resources" not in paths
     assert "/outside/secret.txt" in paths
-    assert detect_scope_escape("cat /dev/null\n" + cmd, workspace_dir=str(tmp_path)) is not None
+    assert detect_scope_escape("cat /dev/null\n" + cmd, posix=True, workspace_dir=str(tmp_path)) is not None
 
 
 def test_expanding_file_heredoc_keeps_substitution_file_access_visible(tmp_path):
     cmd = "cat > notes.txt <<EOF\n$(cat /outside/secret.txt)\nEOF\n"
-    assert "/outside/secret.txt" in extract_absolute_paths(cmd)
-    assert detect_scope_escape("cat /dev/null\n" + cmd, workspace_dir=str(tmp_path)) is not None
+    assert "/outside/secret.txt" in extract_absolute_paths(cmd, posix=True)
+    assert detect_scope_escape("cat /dev/null\n" + cmd, posix=True, workspace_dir=str(tmp_path)) is not None
 
 
 @pytest.mark.asyncio

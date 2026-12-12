@@ -15,10 +15,10 @@ def test_designer_receives_visual_intent_keywords_and_subject_recommendation(des
     write(root / 'outline.json', outline)
     prepared = run('design_plan.js', 'prepare', 'outline.json', cwd=root)
     assert prepared.returncode == 0, prepared.stderr
-    input_data = json.loads((root / 'design_input.json').read_text())
-    brief = json.loads(open(input_data['request_file']).read())
-    pages = [row for file in brief['content_files'] for row in json.loads(open(file).read())]
-    themes = [row for file in brief['theme_index_files'] for row in json.loads(open(file).read())]
+    input_data = json.loads((root / 'design_input.json').read_text(encoding='utf-8'))
+    brief = json.loads(open(input_data['request_file'], encoding='utf-8').read())
+    pages = [row for file in brief['content_files'] for row in json.loads(open(file, encoding='utf-8').read())]
+    themes = [row for file in brief['theme_index_files'] for row in json.loads(open(file, encoding='utf-8').read())]
     assert pages[0]['visual_hint'] == '水墨山月与人物剪影'
     assert next(t for t in themes if t['id'] == 'soft-editorial')['mood_keywords']
     assert brief['theme_recommendation']['theme_id'] == 'soft-editorial'
@@ -27,8 +27,8 @@ def test_designer_receives_visual_intent_keywords_and_subject_recommendation(des
     outline['slides'][0]['visual'] = '明月与孤帆'
     write(root / 'outline.json', outline)
     assert run('design_plan.js', 'prepare', 'outline.json', cwd=root).returncode == 0
-    assert json.loads((root / 'design_input.json').read_text())['input_hash'] == input_data['input_hash']
-    assert json.loads(open(input_data['request_file']).read()) == brief
+    assert json.loads((root / 'design_input.json').read_text(encoding='utf-8'))['input_hash'] == input_data['input_hash']
+    assert json.loads(open(input_data['request_file'], encoding='utf-8').read()) == brief
 
 
 def test_subject_profile_does_not_override_colors_or_user_opt_out(tmp_path):
@@ -70,7 +70,7 @@ def test_unbound_second_design_cannot_replace_valid_palette_or_layout(design_cas
     record_response(root, changed)
     result = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert result.returncode == 0, result.stderr
-    assert json.loads((root / 'design_plan.json').read_text()) == plan
+    assert json.loads((root / 'design_plan.json').read_text(encoding='utf-8')) == plan
 
 
 def test_designer_workspace_alias_does_not_discard_completed_design(design_case):
@@ -78,9 +78,11 @@ def test_designer_workspace_alias_does_not_discard_completed_design(design_case)
     alias = root.parent / (root.name + '-alias')
     try:
         alias.symlink_to(root, target_is_directory=True)
-    except OSError:
-        import pytest
-        pytest.skip('Directory symlinks are unavailable')
+    except OSError as error:
+        if getattr(error, 'winerror', None) == 1314:
+            import pytest
+            pytest.skip(f'symlink requires privilege: {error}')
+        raise
     outline['deck_goal'] = '李白的课堂介绍'
     write(root / 'outline.json', outline)
     assert run('design_plan.js', 'prepare', 'outline.json', cwd=root).returncode == 0
@@ -104,7 +106,7 @@ def test_page_correction_preserves_palette_subject_and_all_other_pages(design_ca
     record_correction(root, packet_path, changed)
     result = run('design_plan.js', 'accept', 'design_input.json', cwd=root)
     assert result.returncode == 0, result.stderr
-    accepted = json.loads((root / 'design_plan.json').read_text())
+    accepted = json.loads((root / 'design_plan.json').read_text(encoding='utf-8'))
     assert accepted['palette'] == plan['palette']
     assert accepted['theme_id'] == plan['theme_id']
     assert accepted['slides'][0] == plan['slides'][0]
@@ -123,13 +125,13 @@ def test_poetry_profile_is_rendered_on_every_slide_without_extra_media(design_ca
     assert run('design_plan.js', 'accept', 'design_input.json', cwd=root).returncode == 0
     assert scaffold(root).returncode == 0
     deck_path = root / 'deck.json'
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding='utf-8'))
     for slide, page in zip(deck['slides'], outline['slides']):
         slide['props']['title'] = page['title']
         slide['props']['subtitle'] = page['message']
         slide['props']['items'] = [{'kicker':str(i+1),'title':b,'body':b} for i,b in enumerate(page['bullets'])]
     html = render(root, deck_path, deck)
-    text = html.read_text()
+    text = html.read_text(encoding='utf-8')
     assert 'data-deck-profile="classical-poetry"' in text
     assert 'data-deck-profile-motifs="ink-landscape"' in text
     assert 'data:image/svg+xml' in text
@@ -158,7 +160,7 @@ def test_featured_five_items_rejected_before_rendering_and_correction_keeps_othe
     record_correction(root, packet, changed)
     accepted = run('design_plan.js','accept','design_input.json',cwd=root)
     assert accepted.returncode == 0, accepted.stderr
-    new_plan = json.loads((root/'design_plan.json').read_text())
+    new_plan = json.loads((root/'design_plan.json').read_text(encoding='utf-8'))
     assert new_plan['slides'][0] == plan['slides'][0]
     assert new_plan['slides'][2] == plan['slides'][2]
     assert new_plan['palette'] == plan['palette']
@@ -203,7 +205,10 @@ def test_frozen_palette_preserves_visible_image_and_dark_treatment(tmp_path):
 
 def test_timeline_numbers_retain_room_for_two_digits_in_editable_export(tmp_path):
     from tests.test_pptx_design_regressions import render_case
-    from pptx import Presentation
+    import pytest
+    Presentation = pytest.importorskip(
+        "pptx", reason="python-pptx is declared in pyproject.toml but missing from this venv"
+    ).Presentation
     deck_path, deck = render_case(tmp_path, ['timeline-horizontal-v1'], 'soft-editorial')
     html = render(tmp_path, deck_path, deck)
     exported = run('html_to_editable_pptx.js', html, tmp_path / 'deck.pptx', '--out', tmp_path / 'previews', cwd=tmp_path)
@@ -234,9 +239,9 @@ def test_subject_identity_guides_asset_prompts_and_survives_designer_refinement(
     accepted = run('design_plan.js','accept','design_input.json',cwd=root)
     assert accepted.returncode == 0, accepted.stderr
     assert scaffold(root).returncode == 0
-    deck = json.loads((root/'deck.json').read_text())
+    deck = json.loads((root/'deck.json').read_text(encoding='utf-8'))
     assert deck['design_plan']['visual_profile']['motifs'] == ['ink-landscape','moon']
-    manifest = json.loads((root/'assets/generated/manifest.json').read_text())
+    manifest = json.loads((root/'assets/generated/manifest.json').read_text(encoding='utf-8'))
     prompt = manifest['image_plan'][0]['prompt']
     assert '水墨山月与人物剪影' in prompt
     assert 'Subject visual identity: Conceptual Chinese ink landscape' in prompt

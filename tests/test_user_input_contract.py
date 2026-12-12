@@ -480,7 +480,7 @@ async def test_resource_image_preparation_result_is_durable_and_replayed_without
     result = message.input_facts["image_tool"]
     assert result["success"] is True
     assert result["arguments"]["image_paths"] == [str(picture)]
-    assert image_block()["data"] not in store.path.read_text()
+    assert image_block()["data"] not in store.path.read_text(encoding="utf-8")
     await host.aclose()
     picture.unlink()
     restored = adapter(tmp_path, llm)

@@ -1,6 +1,7 @@
 """Completed Python commands keep their results independently of stop cleanup."""
 
 import asyncio
+import importlib.util
 import sys
 from pathlib import Path
 from time import monotonic
@@ -16,6 +17,8 @@ from box_agent.tools.base import bind_tool_cancellation
 async def test_completed_command_returns_original_result_without_entering_stop_cleanup(
     tmp_path, monkeypatch, kind,
 ):
+    if kind == "pip" and importlib.util.find_spec("pip") is None:
+        pytest.skip("pip is not installed in this interpreter's venv")
     original_spawn = jupyter_tool._create_sandbox_process
     original_close = jupyter_tool._close_sandbox_process
     process_created, release = asyncio.Event(), asyncio.Event()

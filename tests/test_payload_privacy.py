@@ -51,7 +51,9 @@ async def test_failed_command_retains_diagnostics_without_changing_result(tmp_pa
     writer = SessionTraceWriter(session_id="failed", acp_session_id="acp", enabled=True, trace_dir=tmp_path / "trace")
     token = set_session_trace_writer(writer, turn_id="fixture")
     try:
-        result = await tool.execute(command=f'''"{sys.executable}" -c "import sys; sys.stderr.write('missing fixture'); sys.exit(7)"''')
+        prefix = "& " if tool.shell_name == "PowerShell" else ""
+        suffix = "; exit $LASTEXITCODE" if tool.shell_name == "PowerShell" else ""
+        result = await tool.execute(command=f'''{prefix}"{sys.executable}" -c "import sys; sys.stderr.write('missing fixture'); sys.exit(7)"{suffix}''')
         outcome = process_tool_result(ToolResultPipelineInput(
             messages=[], tool_call_id="failed", tool_name="bash", result=result,
             arguments={"command": "fixture"}, visible_content=result.content,
@@ -59,7 +61,7 @@ async def test_failed_command_retains_diagnostics_without_changing_result(tmp_pa
         ))
     finally:
         reset_session_trace_writer(token)
-    data = json.loads(writer.file_path.read_text())["data"]
+    data = json.loads(writer.file_path.read_text(encoding="utf-8"))["data"]
     assert data["exit_code"] == 7
     assert "missing fixture" in data["error"]
     assert not outcome.events[0].success
@@ -74,7 +76,7 @@ async def test_failed_command_retains_diagnostics_without_changing_result(tmp_pa
 def test_command_error_preserves_platform_diagnostics(tmp_path, code, error):
     writer = SessionTraceWriter(session_id="platform", acp_session_id="acp", enabled=True, trace_dir=tmp_path)
     writer.write("tool.response", data={"tool_name": "bash", "success": False, "error": error})
-    data = json.loads(writer.file_path.read_text())["data"]
+    data = json.loads(writer.file_path.read_text(encoding="utf-8"))["data"]
     assert data["error"] == error
     assert data["exit_code"] == code
 
@@ -111,7 +113,7 @@ def test_incomplete_quoted_credential_preserves_error_prefix(quote):
 def test_trace_masks_existing_credential_types_without_losing_adjacent_fields(tmp_path, sample):
     writer = SessionTraceWriter(session_id="credentials", acp_session_id="acp", enabled=True, trace_dir=tmp_path)
     writer.write("tool.response", data={"content": "ordinary output\n" + sample, "error": "useful error"})
-    text = writer.file_path.read_text()
+    text = writer.file_path.read_text(encoding="utf-8")
     fields = json.loads(text)["data"]
     assert "SYNTHETIC" not in text and "AKIAABCDEFGHIJKLMNOP" not in text
     assert fields["content"].startswith("ordinary output\n") and "<redacted>" in fields["content"]
@@ -459,7 +461,7 @@ def test_default_trace_masks_composite_credentials_in_embedded_json(tmp_path, mo
     writer = SessionTraceWriter(session_id="embedded", acp_session_id="", trace_dir=tmp_path)
     writer.write("tool.response", data=fields)
 
-    output = writer.file_path.read_text()
+    output = writer.file_path.read_text(encoding="utf-8")
     assert "SYNTHETIC-TEST" not in output and "alice" not in output
     logged = json.loads(output)["data"]
     assert logged["raw_output"] == {name: "<redacted>", "status": 401}
@@ -481,7 +483,7 @@ def test_default_trace_masks_multiple_json_fragments_and_nested_argument_text(tm
     writer.write("llm.request", data={"messages": [{"role": "tool", "content": content},
                                                   {"role": "user", "content": ordinary}]})
 
-    output = writer.file_path.read_text()
+    output = writer.file_path.read_text(encoding="utf-8")
     assert "SYNTHETIC" not in output
     tool, user = json.loads(output)["data"]["messages"]
     assert user["content"] == ordinary

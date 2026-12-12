@@ -59,7 +59,7 @@ def test_entry_overlay_preserves_outline_card_and_both_existing_outputs():
     assert decision_example()["requested_auto_submit_seconds"] == 60
     assert "`static_html` 调用 `sn-ppt-standard`" in text
     assert "`dynamic_html` 调用 `sn-ppt-dazzle`" in text
-    public = (REPO / "box_agent/skills/pptx/SKILL.md").read_text()
+    public = (REPO / "box_agent/skills/pptx/SKILL.md").read_text(encoding="utf-8")
     examples = [json.loads(block) for block in re.findall(r"```json\s*\n(.*?)\n\s*```", public, re.S)]
     mode = next(item for item in examples if item.get("decision_kind") == "presentation_mode")
     assert mode["requested_auto_submit_seconds"] == 30

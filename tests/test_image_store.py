@@ -112,7 +112,12 @@ def test_image_store_refuses_symlink_files_and_directories(tmp_path):
     target = tmp_path / "session" / reference["contentRef"]
     external = tmp_path / "external"
     target.rename(external)
-    target.symlink_to(external)
+    try:
+        target.symlink_to(external)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+        raise
     with pytest.raises(ValueError, match="symbolic"):
         store.load_block(reference)
     assert store.persist_block(image_block()) is None

@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, Mapping
 
 from acp_eval import SCHEMA_VERSION
@@ -55,11 +55,13 @@ class WorkspaceSetup:
             raise ValueError("workspace_setup: git_commit must be a boolean")
         root = value.get("root")
         if root is not None and (not isinstance(root, str) or not root or "\x00" in root
-                                 or PureWindowsPath(root).is_absolute() or Path(root).is_absolute()
+                                 or root.startswith(("/", "\\")) or PureWindowsPath(root).drive
+                                 or PurePosixPath(root).is_absolute()
                                  or "\\" in root or ".." in Path(root).parts):
             raise ValueError("workspace_setup: root must be a relative directory in the pack")
         files, dirty = paths("files"), paths("dirty_files")
-        if root is not None and any(Path(item).is_absolute() or PureWindowsPath(item).drive
+        if root is not None and any(item.startswith(("/", "\\")) or PurePosixPath(item).is_absolute()
+                                    or PureWindowsPath(item).drive
                                     or "\\" in item or ".." in Path(item).parts
                                     for item in (*files, *dirty)):
             raise ValueError("workspace_setup: rooted paths must stay inside root")

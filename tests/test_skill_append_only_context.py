@@ -138,7 +138,7 @@ def test_ordinary_skill_compaction_keeps_locator_and_requires_body_reread(tmp_pa
     compacted = [history[0], Message(role='user', content='continue from summary')]
     restored = context.prepare_request(compacted, budget_chars=50000)
     text = str(restored.materialized_messages)
-    assert 'Use get_skill' in text and str(path.parent) in text
+    assert 'Use get_skill' in text and path.parent.as_posix() in text.replace('\\\\', '/')
     assert 'METHOD_BODY' not in text
     assert restored.messages[0].content == 'BASE'
     reread = context.read('demo')

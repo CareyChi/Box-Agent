@@ -8,8 +8,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from openpyxl import Workbook
-from openpyxl.worksheet.table import Table
+openpyxl = pytest.importorskip("openpyxl", reason="openpyxl is not installed")
+Workbook = openpyxl.Workbook
+Table = pytest.importorskip("openpyxl.worksheet.table").Table
 
 from box_agent.tools.skill_loader import SkillLoader
 

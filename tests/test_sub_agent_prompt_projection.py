@@ -26,7 +26,7 @@ def config_for(workspace):
 
 
 def prompts(workspace, **kwargs):
-    template = Path(__file__).parents[1].joinpath("box_agent/config/system_prompt.md").read_text()
+    template = Path(__file__).parents[1].joinpath("box_agent/config/system_prompt.md").read_text(encoding="utf-8")
     segments = []
     parent = build_session_prompt(
         config_for(workspace), template, workspace=workspace,
@@ -58,7 +58,7 @@ def test_child_excludes_complete_generated_memory_with_embedded_end_marker(tmp_p
 ])
 def test_project_instructions_with_parent_headings_remain_in_child(tmp_path, heading):
     instruction = f"{heading}\nPROJECT_SAFETY_DO_NOT_PUBLISH\n"
-    (tmp_path / "AGENTS.md").write_text(instruction)
+    (tmp_path / "AGENTS.md").write_text(instruction, encoding="utf-8")
     parent, child = prompts(tmp_path, skills_slot=True, host_ui_hints=True,
                             follow_up_suggestions_enabled=True)
     assert instruction.strip() in parent
@@ -78,7 +78,7 @@ def test_host_recovery_suffix_survives_removal_of_image_guidance(tmp_path):
 @pytest.mark.parametrize("profile", ["cli", "acp", "python"])
 async def test_real_session_binds_child_projection_and_custom_replacement_takes_ownership(tmp_path, profile):
     (tmp_path / "AGENTS.md").write_text("## Available Skills\nPROJECT_SAFETY_DO_NOT_PUBLISH")
-    template = Path(__file__).parents[1].joinpath("box_agent/config/system_prompt.md").read_text()
+    template = Path(__file__).parents[1].joinpath("box_agent/config/system_prompt.md").read_text(encoding="utf-8")
     captured = []
 
     async def stream(*, messages, **kwargs):

@@ -33,6 +33,14 @@ def _isolated_user_state(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
     monkeypatch.setenv("USERPROFILE", str(test_home))
     monkeypatch.setenv("HOME", str(test_home))
+    (tmp_path_factory.getbasetemp() / ".box-agent").mkdir(exist_ok=True)
+    monkeypatch.setattr("box_agent.tools.safety.TRASH_DIR", test_home / ".box-agent" / "trash")
+
+
+@pytest.fixture
+def tmp_workspace(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOX_AGENT_WORKSPACE_DIR", str(tmp_path))
+    return tmp_path
 
 
 @pytest.fixture(autouse=True)
@@ -84,15 +92,8 @@ def posix_shell(monkeypatch):
     if os.name != "nt":
         return
     git = shutil.which("git")
-    bash = Path(git).parent.parent / "usr/bin/bash.exe" if git else None
+    bash = next((parent / "usr/bin/bash.exe" for parent in Path(git).parents
+                 if (parent / "usr/bin/bash.exe").is_file()), None) if git else None
     if bash is None or not bash.is_file():
         pytest.skip("POSIX shell commands require Git Bash on Windows")
     monkeypatch.setattr("box_agent.tools.bash_tool.bundled_win_bash", lambda: bash)
-
-
-@pytest.fixture
-def posix_command_parser(monkeypatch):
-    from types import SimpleNamespace
-    import box_agent.tools.shell_inspection as inspection
-    monkeypatch.setattr(inspection, "platform", SimpleNamespace(system=lambda: "Linux"))
-    monkeypatch.setattr("box_agent.tools.bash_tool.platform", SimpleNamespace(system=lambda: "Linux"))

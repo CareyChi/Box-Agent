@@ -107,7 +107,7 @@ def _run(
     result = subprocess.run(
         [str(NODE), str(SCRIPTS_DIR / script), *args],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         check=False,
         cwd=cwd,
         env=env,
@@ -193,7 +193,7 @@ def test_layout_manifest_is_generated_from_registry(tmp_path) -> None:
 
 
 def test_every_collection_layout_publishes_one_typed_count_contract() -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     collection_layouts = 0
     for layout in manifest["layouts"]:
         array_fields = {
@@ -435,7 +435,7 @@ def test_every_collection_layout_publishes_one_typed_count_contract() -> None:
 
 
 def test_high_frequency_layouts_publish_structural_variants() -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     variants = {layout["id"]: layout["variants"] for layout in manifest["layouts"]}
 
     assert variants["cards-grid-v1"] == ["balanced", "numbered", "featured"]
@@ -624,7 +624,7 @@ def test_skill_avoids_public_research_permission_and_micro_todo_loops() -> None:
 
 
 def test_every_visual_dna_theme_has_complete_contrast_safe_runtime_tokens() -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     required_palette = {
         "background",
         "surface",
@@ -691,7 +691,7 @@ def test_spec_sheet_measurement_rail_uses_one_consistent_left_gutter() -> None:
 
 
 def test_factory_floor_uses_role_based_page_rhythm() -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     factory_floor = next(
         theme for theme in manifest["themes"] if theme["id"] == "factory-floor"
     )
@@ -737,7 +737,7 @@ def test_factory_floor_uses_role_based_page_rhythm() -> None:
 
 
 def test_comparison_table_emphasizes_body_column_without_tinting_header() -> None:
-    deck_css = (SKILL_DIR / "runtime" / "deck.css").read_text()
+    deck_css = (SKILL_DIR / "runtime" / "deck.css").read_text(encoding="utf-8")
 
     assert (
         ".table-comparison .data-table td:last-child {\n"
@@ -750,7 +750,7 @@ def test_comparison_table_emphasizes_body_column_without_tinting_header() -> Non
 
 
 def test_all_themes_receive_contrast_safe_role_surface_rhythm() -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     for theme in manifest["themes"]:
         palette = theme["palette"]
         role_surface = _mix_hex(palette["primary"], palette["surface"], 0.1)
@@ -786,7 +786,7 @@ def test_theme_guide_lines_follow_composition_content_gutter() -> None:
     )
     assert "grid-column: 2 / span 2;" in composition_css
 
-    deck_css = (SKILL_DIR / "runtime" / "deck.css").read_text()
+    deck_css = (SKILL_DIR / "runtime" / "deck.css").read_text(encoding="utf-8")
     assert ".slide.layout-kpis .kpi-card:first-child," in deck_css
     assert ".slide.layout-comparison .comparison-right," in deck_css
     assert ".slide.layout-timeline .timeline-step:nth-child(even)" in deck_css
@@ -795,7 +795,7 @@ def test_theme_guide_lines_follow_composition_content_gutter() -> None:
 
 
 def test_flagship_themes_define_distinct_contrast_safe_role_pages() -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     themes = {theme["id"]: theme for theme in manifest["themes"]}
 
     orbit = themes["8-bit-orbit"]["palette"]
@@ -820,7 +820,7 @@ def test_flagship_themes_define_distinct_contrast_safe_role_pages() -> None:
         >= 4.5
     )
 
-    deck_css = (SKILL_DIR / "runtime" / "deck.css").read_text()
+    deck_css = (SKILL_DIR / "runtime" / "deck.css").read_text(encoding="utf-8")
     for theme_id in ("8-bit-orbit", "daisy-days", "soft-editorial", "factory-floor"):
         assert f'body[data-deck-theme="{theme_id}"] .layout-statement' in deck_css
         assert f'body[data-deck-theme="{theme_id}"] .layout-closing' in deck_css
@@ -910,7 +910,7 @@ def test_outline_role_pages_choose_role_layouts_and_preserve_overflow(
 
 
 def test_every_registered_theme_renders_all_controlled_layouts(tmp_path: Path) -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     layout_ids = [layout["id"] for layout in manifest["layouts"]]
     rendered_templates: set[str] = set()
     deck_path = tmp_path / "all-layouts.json"
@@ -981,7 +981,7 @@ def test_new_composition_families_render_every_layout(
     theme_id: str,
     family: str,
 ) -> None:
-    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text())
+    manifest = json.loads((SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8"))
     layout_ids = [layout["id"] for layout in manifest["layouts"]]
     deck_path = tmp_path / family / "deck.json"
     scaffold = _run(
@@ -1340,7 +1340,7 @@ def test_friendly_onboarding_auto_corrects_fallback_theme_and_avoids_schematic(
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert deck["theme_id"] == "soft-editorial"
     assert deck["design"]["family"] == "editorial-spread"
@@ -1417,7 +1417,7 @@ def test_theme_inference_does_not_treat_negated_playful_style_as_positive(
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert deck["theme_id"] == "consulting-navy"
     assert report["theme_selection"]["theme_id"] == "consulting-navy"
@@ -1565,7 +1565,7 @@ def test_distinctive_visual_briefs_reach_registered_theme(
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert report["theme_selection"]["theme_id"] == theme_id
     assert report["theme_selection"]["confidence"] == "high"
@@ -1642,7 +1642,7 @@ def test_auto_theme_prompts_cover_every_non_fallback_theme(tmp_path: Path) -> No
         )
         assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
         report = json.loads(
-            (deck_path.parent / "qa" / "deck_contract.json").read_text()
+            (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
         )
         selected = report["theme_selection"]["theme_id"]
         if selected != theme_id:
@@ -1704,7 +1704,7 @@ def test_model_theme_choice_selects_registered_theme_without_aesthetic_veto(
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     selection = report["theme_selection"]
     assert selection["theme_id"] == "creative-mode"
@@ -1742,7 +1742,7 @@ def test_registered_model_theme_choice_is_not_rejected_for_semantic_mismatch(
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     selection = report["theme_selection"]
     assert selection["theme_id"] == "8-bit-orbit"
@@ -1769,7 +1769,7 @@ def test_unregistered_model_theme_choice_falls_back_without_aesthetic_retry(
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     selection = report["theme_selection"]
     assert selection["theme_id"] == "blue-professional"
@@ -1807,7 +1807,7 @@ def test_low_contrast_identity_palette_is_kept_while_invalid_family_falls_back(
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert deck["theme_id"] == "bold-poster"
     assert deck["design"]["family"] in {
@@ -1848,7 +1848,7 @@ def test_low_text_contrast_still_rejects_model_palette(tmp_path: Path) -> None:
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert report["theme_selection"]["model_palette"]["accepted"] is False
     assert any("background and text contrast" in item for item in report["warnings"])
@@ -1941,7 +1941,7 @@ def test_registered_model_theme_choice_is_not_overridden_by_subject_rule(
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     selection = report["theme_selection"]
     assert selection["theme_id"] == "data-intelligence"
@@ -2042,7 +2042,7 @@ def test_sports_biography_kpi_page_does_not_override_global_poster_theme(
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     selection = report["theme_selection"]
     assert selection["theme_id"] == "bold-poster"
@@ -2179,7 +2179,7 @@ def test_comic_brief_auto_selects_comic_panel_theme(tmp_path: Path) -> None:
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert deck["theme_id"] == "comic-panel"
     assert deck["design"]["family"] == "brutalist-frame"
@@ -2521,7 +2521,7 @@ def test_natural_briefs_use_keyword_industry_and_mood_theme_selection(
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert deck["theme_id"] == expected_theme
     assert deck["design"]["family"] == expected_family
@@ -2861,7 +2861,7 @@ def test_lock_theme_preserves_explicit_user_choice_for_onboarding(
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert deck["theme_id"] == "blue-professional"
     assert deck["design"]["family"] == "institutional-grid"
@@ -2963,10 +2963,10 @@ def test_scaffold_infers_product_family_and_cover_image_from_outline(
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     manifest = json.loads(
-        (deck_path.parent / "assets" / "generated" / "manifest.json").read_text()
+        (deck_path.parent / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     assert deck["design"]["family"] == "product-showcase"
     assert report["design_selection"]["source"] == "content_inference"
@@ -3016,7 +3016,7 @@ def test_scaffold_promotes_person_profile_cover_from_slide_visual(
 
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     manifest = json.loads(
-        (deck_path.parent / "assets" / "generated" / "manifest.json").read_text()
+        (deck_path.parent / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     cover = manifest["image_plan"][0]
     assert cover["slot"] == "hero"
@@ -3071,7 +3071,7 @@ def test_scaffold_infers_technical_family_from_code_and_system_outline(
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     report = json.loads(
-        (deck_path.parent / "qa" / "deck_contract.json").read_text()
+        (deck_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     manifest = json.loads(
         (deck_path.parent / "assets" / "generated" / "manifest.json").read_text()
@@ -3138,7 +3138,7 @@ process.stdout.write(JSON.stringify({ manifest, design }));
     result = subprocess.run(
         [str(NODE), "-e", probe, str(core)],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         check=False,
     )
 
@@ -3255,7 +3255,7 @@ console.log(JSON.stringify({ layouts: slides.length, migrations, enumControls, c
     result = subprocess.run(
         [str(NODE), "-e", probe, str(registry), str(core)],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         check=False,
     )
 
@@ -3373,7 +3373,7 @@ def test_scaffold_normalizes_known_semantic_theme_alias(tmp_path: Path) -> None:
     }
     report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
     assert report["theme_id_normalization"] == payload["theme_id_normalization"]
-    assert json.loads(deck_path.read_text())["theme_id"] == "bold-poster"
+    assert json.loads(deck_path.read_text(encoding="utf-8"))["theme_id"] == "bold-poster"
 
 
 def test_scaffold_normalizes_comic_theme_alias(tmp_path: Path) -> None:
@@ -3399,7 +3399,7 @@ def test_scaffold_normalizes_comic_theme_alias(tmp_path: Path) -> None:
         "from": "comic",
         "to": "comic-panel",
     }
-    assert json.loads(deck_path.read_text())["theme_id"] == "comic-panel"
+    assert json.loads(deck_path.read_text(encoding="utf-8"))["theme_id"] == "comic-panel"
 
 
 def test_scaffold_normalizes_pixel_theme_alias(tmp_path: Path) -> None:
@@ -3425,7 +3425,7 @@ def test_scaffold_normalizes_pixel_theme_alias(tmp_path: Path) -> None:
         "from": "pixel",
         "to": "8-bit-orbit",
     }
-    assert json.loads(deck_path.read_text())["theme_id"] == "8-bit-orbit"
+    assert json.loads(deck_path.read_text(encoding="utf-8"))["theme_id"] == "8-bit-orbit"
 
 
 def test_deck_contract_scaffolds_ordered_repeated_layouts_once(tmp_path: Path) -> None:
@@ -3474,7 +3474,7 @@ def test_deck_contract_scaffolds_ordered_repeated_layouts_once(tmp_path: Path) -
         "image-hero-split-v1",
         "image-hero-split-v1",
     ]
-    assert json.loads(deck_path.read_text()) == payload["deck_skeleton"]
+    assert json.loads(deck_path.read_text(encoding="utf-8")) == payload["deck_skeleton"]
     assert payload["deck_file"] == str(deck_path.resolve())
     image_manifest = deck_path.parent / "assets" / "generated" / "manifest.json"
     assert payload["image_manifest"] == str(image_manifest.resolve())
@@ -3691,7 +3691,7 @@ def test_auto_mode_promotes_one_generic_inner_page_to_image_feature(
         ),
     } in payload["layout_normalizations"]
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["image_plan"][1]["decision"] == "generate"
     assert manifest["image_plan"][1]["required"] is True
@@ -3822,7 +3822,7 @@ def test_scaffold_rejects_outline_count_and_normalizes_qualitative_quantitative_
             ),
         }
     ]
-    deck = json.loads((tmp_path / "qualitative-chart.json").read_text())
+    deck = json.loads((tmp_path / "qualitative-chart.json").read_text(encoding="utf-8"))
     assert [slide["layout_id"] for slide in deck["slides"]] == [
         "cards-grid-v1",
         "cards-grid-v1",
@@ -4302,7 +4302,7 @@ def test_truth_validator_ignores_diagram_structural_ids_but_checks_labels(
             str(deck_path),
         ],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         check=False,
     )
     assert sanitizer.returncode == 0, sanitizer.stderr
@@ -4782,7 +4782,7 @@ def test_scaffold_keeps_project_media_and_metrics_as_project_case_study(
     ]
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["slides"][0]["layout_id"] == "project-case-study-v1"
-    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
+    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8"))
     assert report["required_fields"] == [{"slide": 1, "field": "metrics"}]
 
 
@@ -4829,7 +4829,7 @@ def test_scaffold_normalizes_metrics_field_when_project_page_falls_back_to_kpi(
     assert result.returncode == 0, result.stdout + result.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["slides"][0]["layout_id"] == "kpi-grid-v1"
-    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
+    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8"))
     assert report["required_fields"] == [{"slide": 1, "field": "items"}]
     assert report["required_field_normalizations"] == [
         {"slide": 1, "from": "metrics", "to": "items"}
@@ -5519,12 +5519,12 @@ def test_controlled_redesign_preserves_outline_intent_and_previous_layout_draft(
     assert slide["layout_id"] == "timeline-horizontal-v1"
     assert slide["outline_intent"] == before["slides"][0]["outline_intent"]
     assert slide["layout_drafts"]["cards-grid-v1"] == before["slides"][0]["props"]
-    contract = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
+    contract = json.loads((tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8"))
     assert contract["contract_version"] == 2
     assert contract["theme_id"] == "soft-editorial"
     assert contract["layout_plan"] == ["timeline-horizontal-v1"]
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["deck"]["theme_id"] == "soft-editorial"
     assert manifest["deck"]["design_contract"] == after["design_contract"]
@@ -6915,7 +6915,7 @@ def test_creative_image_mode_generates_only_explicit_inner_page_visuals(
 
     assert result.returncode == 0, result.stdout + result.stderr
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     cover, explicit_visual, text_led = manifest["image_plan"]
     assert cover["decision"] == "generate"
@@ -6948,7 +6948,7 @@ def test_auto_image_mode_promotes_investor_pitch_cover_to_generation(
 
     assert result.returncode == 0, result.stdout + result.stderr
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     cover = manifest["image_plan"][0]
     assert cover["slot"] == "hero"
@@ -7077,7 +7077,7 @@ def test_full_bleed_layout_scaffolds_a_required_background_contract(
     assert result.returncode == 0, result.stdout + result.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     entry = manifest["image_plan"][0]
     assert deck["slides"][0]["layout_id"] == "image-full-bleed-v1"
@@ -7281,7 +7281,7 @@ def test_auto_image_mode_promotes_visual_story_cover_to_generation(
 
     assert result.returncode == 0, result.stdout + result.stderr
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     cover = manifest["image_plan"][0]
     assert cover["required"] is True
@@ -7334,7 +7334,7 @@ def test_auto_image_mode_uses_visual_medium_not_domain_keywords(
 
     assert result.returncode == 0, result.stdout + result.stderr
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     cover = manifest["image_plan"][0]
     assert cover["required"] is True
@@ -7398,7 +7398,7 @@ def test_auto_image_mode_respects_explicit_image_opt_out(tmp_path: Path) -> None
 
     assert result.returncode == 0, result.stdout + result.stderr
     manifest = json.loads(
-        (tmp_path / "assets" / "generated" / "manifest.json").read_text()
+        (tmp_path / "assets" / "generated" / "manifest.json").read_text(encoding="utf-8")
     )
     cover = manifest["image_plan"][0]
     assert cover["required"] is False
@@ -7495,7 +7495,7 @@ def test_deck_contract_normalizes_observed_model_layout_aliases(
     )
 
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert [slide["layout_id"] for slide in deck["slides"]] == [
         "cover-hero-v1",
         "statement-focus-v1",
@@ -7546,7 +7546,7 @@ def test_deck_contract_normalizes_pitch_layout_and_required_field_aliases(
         json.dumps(scaffold_payload, ensure_ascii=False, separators=(",", ":")) + "\n"
     )
     assert len(normalized_stdout) < 23_750
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert [slide["layout_id"] for slide in deck["slides"]] == [
         "comparison-two-column-v1",
         "timeline-horizontal-v1",
@@ -7677,7 +7677,7 @@ def test_deck_contract_relaxes_decorative_tags_after_visual_cover_normalization(
     assert result.returncode == 0, result.stdout + result.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["slides"][0]["layout_id"] == "cover-hero-v1"
-    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
+    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8"))
     assert report["required_fields"] == []
     assert report["required_field_relaxations"] == [
         {
@@ -7775,7 +7775,7 @@ def test_strict_source_binding_warns_for_derived_or_paraphrased_facts(
     assert advisory.returncode == 0, advisory.stdout + advisory.stderr
     assert advisory_path.is_file()
     advisory_report = json.loads(
-        (advisory_path.parent / "qa" / "deck_contract.json").read_text()
+        (advisory_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert any(
         "成立于 2024 年" in warning and "contiguous phrase" in warning
@@ -7832,7 +7832,7 @@ def test_strict_source_binding_restores_exact_source_after_safe_copy_drift(
     assert result.returncode == 0, result.stdout + result.stderr
     deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["truth_contract"]["source_facts"] == [source_text]
-    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
+    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8"))
     assert report["source_binding"]["verified_fact_count"] == 1
     assert report["source_fact_normalizations"] == [
         {
@@ -7855,7 +7855,7 @@ def test_strict_source_binding_restores_exact_source_after_safe_copy_drift(
     assert unrelated.returncode == 0, unrelated.stdout + unrelated.stderr
     assert unrelated_path.is_file()
     unrelated_report = json.loads(
-        (unrelated_path.parent / "qa" / "deck_contract.json").read_text()
+        (unrelated_path.parent / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert any(
         "这是业内最领先的客服体系" in warning
@@ -7886,7 +7886,7 @@ def test_researched_facts_are_scaffolded_separately_from_user_source(
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["truth_contract"] == {
         "mode": "source_bound",
         "source_facts": [],
@@ -7980,7 +7980,7 @@ def test_long_source_bound_brief_defaults_to_bounded_contiguous_facts(
     assert len(source_facts) > 1
     assert all(len(fact) <= 280 for fact in source_facts)
     assert all("".join(fact.split()) in normalized_source for fact in source_facts)
-    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
+    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8"))
     assert report["source_fact_defaulted_from_runtime"] is True
     assert report["source_binding"]["verified_fact_count"] == len(source_facts)
 
@@ -8001,7 +8001,7 @@ def test_number_backing_keeps_cjk_comma_separated_date_and_year_tokens() -> None
     result = subprocess.run(
         [str(NODE), "-e", script],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         check=False,
     )
 
@@ -8414,12 +8414,12 @@ def test_strict_source_binding_strips_model_added_fact_labels(tmp_path: Path) ->
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["truth_contract"]["source_facts"] == [
         "NOON Studio",
         "品牌视觉 + 数字产品设计",
     ]
-    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text())
+    report = json.loads((tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8"))
     assert report["source_binding"]["verified_fact_count"] == 2
     assert report["source_fact_normalizations"] == [
         {"from": "工作室名称：NOON Studio", "to": "NOON Studio"},
@@ -8457,7 +8457,7 @@ def test_authorized_assumptions_support_disclosed_percent_chart_data(
     assert report["assumption_count"] == 1
     assert report["source_binding"]["allows_assumptions"] is True
 
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "eyebrow": "ACME",
@@ -8830,7 +8830,7 @@ def test_batch_patch_can_add_only_authorized_assumptions(
     )
 
     assert patched.returncode == 0, patched.stdout + patched.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["truth_contract"] == {
         "mode": "source_bound",
         "source_facts": ["ACME"],
@@ -8863,7 +8863,7 @@ def test_truth_validator_rechecks_strict_source_fact_provenance(tmp_path: Path) 
         env=env,
     )
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["truth_contract"]["source_facts"].append("成立于 2024 年")
     deck_path.write_text(json.dumps(deck, ensure_ascii=False), encoding="utf-8")
 
@@ -8911,7 +8911,7 @@ def test_strict_truth_validator_warns_for_invented_narrative_and_unlabeled_conce
         env=env,
     )
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "statement": "成为更有影响力的设计工作室",
@@ -9003,7 +9003,7 @@ def test_strict_truth_validator_accepts_exact_copy_placeholders_and_labeled_conc
         env=env,
     )
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "statement": "2026 年是第三年",
@@ -9107,7 +9107,7 @@ def test_controlled_batch_patch_preserves_layout_contract_and_scaffolded_facts(
     result = _run("apply_deck_patch.js", str(deck_path), str(patch_path))
 
     assert result.returncode == 0, result.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert [slide["layout_id"] for slide in deck["slides"]] == [
         "cover-hero-v1",
         "statement-focus-v1",
@@ -9374,7 +9374,7 @@ def test_batch_patch_wraps_unambiguous_top_level_slide_ids(tmp_path: Path) -> No
         'patch: nested direct slide-id keys under the top-level "slides" object'
         in payload["normalization_changes"]
     )
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["slides"][0]["props"]["title"] == "巴西足球历史"
     assert deck["slides"][1]["props"]["statement"] == "五冠之外，风格仍在延续"
 
@@ -9469,7 +9469,7 @@ def test_batch_patch_normalizes_background_type_and_missing_kpi_detail(
     assert "slides.slide-01.background.type: dropped unknown media field" in payload[
         "normalization_changes"
     ]
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["slides"][0]["background"] == {
         "src": "assets/generated/slide-01-hero.png",
         "alt": "AI 生成的背景概念视觉",
@@ -9537,7 +9537,7 @@ def test_batch_patch_normalizes_background_image_and_string_proofs(
     changes = payload["normalization_changes"]
     assert "slides.slide-01.background.image: mapped to src" in changes
     assert "slides.slide-02.props.proofs.0: converted proof text to an object" in changes
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["slides"][0]["background"]["src"] == (
         "assets/generated/slide-01-cover.png"
     )
@@ -9709,7 +9709,7 @@ def test_strict_batch_patch_normalizes_observed_model_drift_in_one_pass(
     payload = json.loads(result.stdout)
     assert payload["normalization_changes"]
     assert payload["truth_guard_changes"]
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert deck["truth_contract"]["source_facts"] == original_facts
     serialized = json.dumps(deck, ensure_ascii=False)
     assert "2024" not in serialized
@@ -9768,7 +9768,7 @@ def test_truth_validator_warns_for_observed_unsourced_claims(tmp_path: Path) -> 
         str(deck_path),
     )
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "title": "NOON Studio",
@@ -10142,7 +10142,7 @@ def test_truth_validator_accepts_dotted_date_and_transition_wording(
         str(deck_path),
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "title": "拉明·亚马尔",
@@ -10217,7 +10217,7 @@ def test_truth_validator_accepts_pitch_assumptions_and_capability_sections(
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
 
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "eyebrow": "商业模式｜先切刚需，再扩平台",
@@ -10295,7 +10295,7 @@ def test_truth_validator_accepts_source_facts_and_honest_placeholders(tmp_path: 
         str(deck_path),
     )
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "eyebrow": "NOON Studio",
@@ -10357,7 +10357,7 @@ def test_truth_validator_allows_non_project_story_in_case_study_visual_layout(
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
 
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "eyebrow": "黄金时代",
@@ -10392,7 +10392,7 @@ def test_truth_validator_warns_for_unbacked_real_project_name(
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
 
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "eyebrow": "项目案例",
@@ -10437,7 +10437,7 @@ def test_truth_validator_accepts_chinese_quantity_and_section_marker_number(
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
 
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "title": "世界杯冠军",
@@ -10495,7 +10495,7 @@ def test_truth_validator_accepts_cover_slide_count_metadata(
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
 
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"]["meta"] = "2 页历史梳理 · HTML 交付"
     deck_path.write_text(json.dumps(deck, ensure_ascii=False), encoding="utf-8")
 
@@ -11734,7 +11734,7 @@ def test_finalizer_preserves_chosen_media_and_delivers_with_unavailable_assets(
     deck_path = tmp_path / "deck.json"
     scaffold = _run("inspect_deck_contract.js", "project-case-study-v1", "--out", str(deck_path))
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     manifest_path = tmp_path / "assets" / "generated" / "manifest.json"
     asset = "assets/generated/project.png"
     png = base64.b64decode(
@@ -11840,14 +11840,14 @@ def test_controlled_finalizer_runs_compact_complete_chain(tmp_path: Path) -> Non
         "html_self_check.json",
         "runtime_probe.json",
     ):
-        report = json.loads((tmp_path / "qa" / report_name).read_text())
+        report = json.loads((tmp_path / "qa" / report_name).read_text(encoding="utf-8"))
         assert report["ok"] is True
     contract_report = json.loads(
         (tmp_path / "qa" / "deck_contract.json").read_text(encoding="utf-8")
     )
     assert contract_report["refreshed_by"] == "finalize_controlled_deck"
     assert len(contract_report["deck_hash"]) == 64
-    truth_report = json.loads((tmp_path / "qa" / "truth_check.json").read_text())
+    truth_report = json.loads((tmp_path / "qa" / "truth_check.json").read_text(encoding="utf-8"))
     assert truth_report["advisory"] is True
     assert truth_report["warnings"]
 
@@ -12030,7 +12030,7 @@ childProcess.spawnSync = function(command, args, options) {
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert payload["ok"] is (not local_warning_only)
     assert payload["correction_required"] is local_warning_only
-    quality_report = json.loads((tmp_path / "qa/render_quality.json").read_text())
+    quality_report = json.loads((tmp_path / "qa/render_quality.json").read_text(encoding="utf-8"))
     assert quality_report["ok"] is (not local_warning_only)
     assert quality_report["advisory"] is False
     assert bool(payload["blocking_issues"]) is local_warning_only
@@ -12449,7 +12449,7 @@ const contract = {palette:Object.fromEntries(Object.entries(colors).map(([k,valu
 console.log(JSON.stringify(themes.map(theme=>({id:theme.id,palette:paletteWithOverrides(theme.palette,contract)}))));
 """, str(SCRIPTS_DIR / "design_contract_core.js"),
         str(SKILL_DIR / "layouts" / "manifest.json"), json.dumps(colors),
-    ], capture_output=True, text=True, check=False)
+    ], capture_output=True, text=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stderr
     for item in json.loads(result.stdout):
         palette = item["palette"]
@@ -12488,7 +12488,7 @@ def test_rendered_palette_keeps_emphasis_and_colored_surface_text_readable(
         "--out", str(deck_path),
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["design_contract"] = {"version": 1, "palette": {
         "source": "inferred", "requested": ["palette-role-regression"],
         **{key: {"value": value, "source": "inferred", "requested": "palette-role-regression"}
@@ -12570,7 +12570,7 @@ def test_project_case_layout_renders_metrics_and_two_compositions(tmp_path: Path
         str(deck_path),
     )
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"].update(
         {
             "title": "品牌项目 A（待补充）",
@@ -12632,7 +12632,7 @@ def test_project_poster_keeps_full_width_and_readable_copy_across_families(
         "--out", str(deck_path),
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     for slide, side in zip(deck["slides"], ["right", "left"]):
         slide["props"].update({
             "composition": "poster", "media_side": side,
@@ -13076,7 +13076,7 @@ console.log(JSON.stringify({
     result = subprocess.run(
         [str(NODE), "-e", probe, str(runtime)],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         check=False,
     )
 
@@ -15598,7 +15598,7 @@ def test_scenario_themes_render_editable_examples_with_readable_runtime(
     rendered = _run("render_theme_gallery.js", "--themes", theme_id, "--out", str(gallery))
     assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     html_path = tmp_path / f"{theme_id}.html"
-    html = html_path.read_text()
+    html = html_path.read_text(encoding="utf-8")
     embedded = re.search(r'<script[^>]+id="deck-document"[^>]*>(.*?)</script>', html, re.S)
     assert embedded
     deck = json.loads(embedded.group(1))
@@ -15710,7 +15710,7 @@ const {chromium} = require('playwright');
 def test_explicit_card_columns_are_inferred_without_reinterpreting_table_columns(brief, expected):
     result = subprocess.run(
         [str(NODE), "-e", "const {inferStyleOverrides}=require(process.argv[1]);console.log(JSON.stringify(inferStyleOverrides(process.argv[2])||{}))",
-         str(SCRIPTS_DIR / "design_contract_core.js"), brief], capture_output=True, text=True,
+         str(SCRIPTS_DIR / "design_contract_core.js"), brief], capture_output=True, text=True, encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout).get("card_columns") == expected
@@ -15751,7 +15751,7 @@ const palette={source:'inferred',accent_usage:'sparse'};for(const [k,v] of Objec
 const deck={schema_version:1,title:'视觉约束回归',theme_id:c.theme,design:createDeckDesign(theme,c.variant,c.family),design_contract:{version:1,palette,style_overrides:c.overrides},slides:[{id:'test',layout_id:c.layout,props:p}]};
 const result=validateAndNormalizeDeck(deck);if(!result.ok)throw Error(JSON.stringify(result.issues));
 fs.writeFileSync(out,renderDocument(result.normalized,theme));
-''')
+''', encoding="utf-8")
     html = tmp_path / "index.html"
     config = dict(theme=theme, family=family, variant=variant, layout=layout, count=count, palette=palette, overrides=overrides)
     created = _run(str(create), str(SKILL_DIR), str(html), json.dumps(config))
@@ -15782,7 +15782,7 @@ def test_contrast_probe_resolves_alpha_and_reports_unknown_backgrounds(tmp_path,
 #deck-root > .slide:first-child {{background-color:transparent !important;background-image:{background} !important;}}
 #deck-root > .slide:first-child [data-prop-kind="text"]:not(h1) {{color:#111111 !important;}}
 #deck-root > .slide:first-child h1 {{color:{foreground} !important;}}</style>'''
-    html.write_text(html.read_text().replace("</head>", override + "</head>"))
+    html.write_text(html.read_text(encoding="utf-8").replace("</head>", override + "</head>"), encoding="utf-8")
     runtime = _run("probe_deck_runtime.js", str(html))
     assert runtime.returncode == 0, runtime.stdout + runtime.stderr
     report = json.loads(runtime.stdout)
@@ -15805,7 +15805,7 @@ def test_user_card_column_count_wins_over_model_style_override(tmp_path):
         "--style-override", "card_columns=2", "--out", str(deck),
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    value = json.loads(deck.read_text())
+    value = json.loads(deck.read_text(encoding="utf-8"))
     assert value["design_contract"]["style_overrides"]["card_columns"] == "3"
 
 
@@ -15837,7 +15837,7 @@ def test_new_scaffold_selects_expressive_geometry_without_overriding_equal_weigh
     result = _run("inspect_deck_contract.js", layout_id, "--outline", str(outline_path),
                   "--out", str(deck_path))
     assert result.returncode == 0, result.stdout + result.stderr
-    slide = json.loads(deck_path.read_text())["slides"][0]
+    slide = json.loads(deck_path.read_text(encoding="utf-8"))["slides"][0]
     assert slide["layout_id"] == layout_id
     assert slide["props"][field] == expected
 
@@ -15883,7 +15883,7 @@ for (const item of core.listThemes()) {
 console.log(JSON.stringify({count}));
 '''
     result = subprocess.run([str(NODE), "-e", probe, str(SKILL_DIR)],
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, text=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stderr
     manifest = json.loads(
         (SKILL_DIR / "layouts" / "manifest.json").read_text(encoding="utf-8")
@@ -15897,14 +15897,14 @@ def test_content_patch_preserves_expressive_variant_and_all_metric_values(tmp_pa
     deck_path = tmp_path / "deck.json"
     result = _run("inspect_deck_contract.js", "kpi-grid-v1", "--out", str(deck_path))
     assert result.returncode == 0, result.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["props"]["variant"] = "spotlight"
     deck_path.write_text(json.dumps(deck), encoding="utf-8")
     patch_path = tmp_path / "patch.json"
-    patch_path.write_text(json.dumps({"slides": {"slide-01": {"props": {"title": "更新后的数据结论"}}}}))
+    patch_path.write_text(json.dumps({"slides": {"slide-01": {"props": {"title": "更新后的数据结论"}}}}), encoding="utf-8")
     patched = _run("apply_deck_patch.js", str(deck_path), str(patch_path))
     assert patched.returncode == 0, patched.stdout + patched.stderr
-    after = json.loads(deck_path.read_text())
+    after = json.loads(deck_path.read_text(encoding="utf-8"))
     assert after["slides"][0]["props"]["variant"] == "spotlight"
     assert after["slides"][0]["props"]["items"] == deck["slides"][0]["props"]["items"]
     assert after["slides"][0]["props"]["title"] == "更新后的数据结论"
@@ -15915,7 +15915,7 @@ def test_expressive_runtime_preserves_variants_through_edit_and_save(tmp_path: P
     ids = ["cover-editorial-v1", "image-feature-v1", "project-case-study-v1", "kpi-grid-v1"]
     scaffold = _run("inspect_deck_contract.js", *ids, "--theme", "bold-poster", "--out", str(deck_path))
     assert scaffold.returncode == 0, scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     for slide, (key, value) in zip(deck["slides"], [("composition", "poster"), ("composition", "editorial"), ("composition", "editorial"), ("variant", "spotlight")], strict=True):
         slide["props"][key] = value
     deck_path.write_text(json.dumps(deck), encoding="utf-8")
@@ -15971,7 +15971,7 @@ def test_expressive_variants_fit_maximum_copy_and_six_metrics(tmp_path: Path) ->
     ids = ["cover-editorial-v1", "image-feature-v1", "project-case-study-v1", "kpi-grid-v1"]
     result = _run("inspect_deck_contract.js", *ids, "--theme", "bold-poster", "--out", str(deck_path))
     assert result.returncode == 0, result.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     def copy(length: int) -> str:
         return ("检查中文文案换行与边界的完整测试说明。" * 20)[:length]
     cover, image, project, metrics = [s["props"] for s in deck["slides"]]
@@ -15995,13 +15995,13 @@ def test_expressive_poster_honors_requested_background_color(tmp_path: Path) -> 
     result = _run("inspect_deck_contract.js", "cover-editorial-v1", "--theme", "bold-poster",
                   "--out", str(deck_path))
     assert result.returncode == 0, result.stdout + result.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["design_contract"] = {"version": 1, "palette": {"source": "explicit", "background": {"value": "#FFFFFF", "source": "explicit"}, "text": {"value": "#111111", "source": "explicit"}, "primary": {"value": "#C00000", "source": "explicit"}}}
     deck["slides"][0]["props"]["composition"] = "poster"
     deck_path.write_text(json.dumps(deck), encoding="utf-8")
     html_path = tmp_path / "index.html"
     assert _run("render_deck_html.js", str(deck_path), "--out", str(html_path)).returncode == 0
-    html = html_path.read_text()
+    html = html_path.read_text(encoding="utf-8")
     assert "--deck-poster-bg: #FFFFFF;" in html
     assert "--deck-poster-text: #111111;" in html
 
@@ -16013,7 +16013,7 @@ def _render_typography_probe(tmp_path: Path, theme: str) -> tuple[Path, list[str
         "cover-editorial-v1", "--theme", theme, "--out", str(deck_path),
     )
     assert scaffold.returncode == 0, scaffold.stdout + scaffold.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     short = "企业知识问答接入方案"
     long = "让每个人都能理解复杂业务中的关键关系，并把清晰的问题、完整的事实与可执行的计划放在同一份演示中"
     deck["slides"][0]["props"].update(title=short, composition="poster")
@@ -16057,7 +16057,7 @@ def test_display_text_keeps_units_and_short_cjk_titles_together(tmp_path: Path, 
 
 def test_html_qa_reports_split_metric_units_without_a_vision_model(tmp_path: Path) -> None:
     html_path, _ = _render_typography_probe(tmp_path, "data-intelligence")
-    html = html_path.read_text().replace("</head>", '''<style>
+    html = html_path.read_text(encoding="utf-8").replace("</head>", '''<style>
 .slide .expressive-metric-value[data-prop-path="items.0.value"] {
   white-space:normal!important; font-size:96px!important; width:220px!important;
 }
@@ -16121,12 +16121,12 @@ def test_outline_body_composition_respects_positive_and_negative_requests(tmp_pa
     outline_path = tmp_path / "outline.json"
     outline = _write_outline(outline_path, page_count=1, source_mode="user_provided")
     outline["slides"][0]["visual"] = visual
-    outline_path.write_text(json.dumps(outline, ensure_ascii=False))
+    outline_path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
     deck_path = tmp_path / "deck.json"
     result = _run("inspect_deck_contract.js", "cards-grid-v1", "--outline", str(outline_path),
                   "--no-images", "--out", str(deck_path))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(deck_path.read_text())["slides"][0]["props"]["composition"] == expected
+    assert json.loads(deck_path.read_text(encoding="utf-8"))["slides"][0]["props"]["composition"] == expected
 
 
 def test_recovered_long_runtime_facts_are_exact_bounded_chunks(tmp_path):
@@ -16137,7 +16137,7 @@ def test_recovered_long_runtime_facts_are_exact_bounded_chunks(tmp_path):
     result = _run("inspect_deck_contract.js", "kpi-grid-v1", "--fact", "营收450万元、毛利率62%、活跃客户128家",
                   "--fact", "营收450万元，活跃客户128家", "--out", str(deck_path), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    facts = json.loads(deck_path.read_text())["truth_contract"]["source_facts"]
+    facts = json.loads(deck_path.read_text(encoding="utf-8"))["truth_contract"]["source_facts"]
     assert len(facts) > 1
     assert all(len(f) <= 280 and f in source for f in facts)
     assert len(facts) == len(set(facts))
@@ -16156,7 +16156,7 @@ const deck={schema_version:1,title:'共创工作坊',theme_id:'studio',truth_con
 const once=truth.sanitizeStrictSourceDeck(deck).deck,twice=truth.sanitizeStrictSourceDeck(once).deck;
 const bad=structuredClone(deck);bad.slides[0].props.title='服务6家客户';
 console.log(JSON.stringify({once,twice,valid:core.validateAndNormalizeDeck(once),issues:truth.validateSourceBoundDeck(once).issues,bad:truth.sanitizeStrictSourceDeck(bad).deck,badIssues:truth.validateSourceBoundDeck(bad).warnings}));
-''')
+''', encoding="utf-8")
     result = _run(str(probe), str(SKILL_DIR), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     data = json.loads(result.stdout)
@@ -16179,7 +16179,7 @@ const check=core.validateAndNormalizeDeck({schema_version:1,title:'开放构图'
 const html=require(path.join(root,'scripts/render_deck_html.js')).renderDocument(check.normalized,core.getTheme(process.argv[3]));fs.writeFileSync(process.argv[4],html);
 for(const source of slides)for(const target of reg.layouts){const props=reg.createEditorProps(target.id,source);if(!target.render({id:"migration",layout_id:target.id,props},0).includes('data-composition-template="canvas"'))throw Error(`${source.layout_id} -> ${target.id} loses open composition`)}
 console.log(JSON.stringify({count:slides.length,canvas:(html.match(/data-composition-template="canvas"/g)||[]).length,slides}));
-''')
+''', encoding="utf-8")
     html_path = tmp_path / "index.html"
     result = _run(str(probe), str(SKILL_DIR), theme, str(html_path))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -16215,7 +16215,7 @@ const deck={schema_version:1,title:'Capacity',theme_id:'studio',slides:slides.fl
 if(process.argv[4]!=='none')deck.design_contract={version:1,style_overrides:{card_columns:process.argv[4]}};
 const check=core.validateAndNormalizeDeck(deck);if(!check.ok)throw Error(check.issues.join('\n'));
 fs.writeFileSync(process.argv[3],render.renderDocument(check.normalized,core.getTheme('studio')));
-''')
+''', encoding="utf-8")
     html = tmp_path / "index.html"
     result = _run(str(probe), str(SKILL_DIR), str(html), columns or "none")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -16235,7 +16235,7 @@ fs.writeFileSync(process.argv[3],render.renderDocument(check.normalized,core.get
 ])
 def test_explicit_relationship_survives_generic_layout_keywords(slide, expected):
     probe = "const m=require(process.argv[1]);console.log(JSON.stringify(m.analyzeOutlineLayoutIntent(JSON.parse(process.argv[2]),'user_provided')));"
-    result = subprocess.run([str(NODE), "-e", probe, str(SCRIPTS_DIR / "outline_layout_contract.js"), json.dumps(slide, ensure_ascii=False)], capture_output=True, text=True)
+    result = subprocess.run([str(NODE), "-e", probe, str(SCRIPTS_DIR / "outline_layout_contract.js"), json.dumps(slide, ensure_ascii=False)], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["preferred_layout_id"] == expected
 
@@ -16256,7 +16256,7 @@ def test_contact_sheet_reports_optional_unverified_review_without_blocking(tmp_p
 def test_open_composition_editor_refits_new_copy_and_preserves_saved_layout(tmp_path):
     deck = {"schema_version": 1, "title": "编辑开放构图", "theme_id": "sketch-whiteboard", "slides": [{"id": "closing", "layout_id": "closing-next-steps-v1", "props": {"eyebrow": "下一步", "title": "项目推进安排", "subtitle": "", "composition": "open", "actions": [{"label": "安排复盘", "detail": ""}], "contact": ""}}]}
     source = tmp_path / "deck.json"
-    source.write_text(json.dumps(deck, ensure_ascii=False))
+    source.write_text(json.dumps(deck, ensure_ascii=False), encoding="utf-8")
     html = tmp_path / "index.html"
     result = _run("render_deck_html.js", str(source), "--out", str(html))
     assert result.returncode == 0, result.stderr
@@ -16272,7 +16272,7 @@ const title=p.locator('#deck-root [data-prop-path="title"]');await title.fill('�
 const dense=await p.locator('#deck-root > .slide').evaluate(e=>e.classList.contains('open-dense'));
 await p.evaluate(()=>window.__deckRuntime.addSlide('cards-grid-v1'));const added=await p.evaluate(()=>window.__deckRuntime.getDocument().slides[1]);await p.evaluate(()=>window.__deckRuntime.changeLayout('statement-focus-v1'));
 const before=await p.evaluate(()=>window.__deckRuntime.getDocument());const save=path.join(path.dirname(process.argv[3]),'saved.html');fs.writeFileSync(save,await p.evaluate(()=>window.__deckRuntime.serializeHtml()));await p.goto(pathToFileURL(save).href);await p.evaluate(()=>window.__deckTextReady);const after=await p.evaluate(()=>window.__deckRuntime.getDocument());console.log(JSON.stringify({dense,added,before,after}));}finally{await b.close()}})().catch(e=>{console.error(e);process.exit(1)});
-''')
+''', encoding="utf-8")
     result = _run(str(probe), str(SCRIPTS_DIR), str(html))
     assert result.returncode == 0, result.stdout + result.stderr
     data = json.loads(result.stdout)
@@ -16292,7 +16292,7 @@ def _source_copy_closing(tmp_path):
     outline = _write_outline(outline_path, page_count=1, source_mode="user_provided")
     outline["slides"][0].update(title="会后行动", message="每人带走清晰的问题描述、待验证的假设和可执行的小实验",
                               bullets=["清晰的问题描述", "待验证的假设", "可执行的小实验"], layout="closing", visual="行动式收尾")
-    outline_path.write_text(json.dumps(outline, ensure_ascii=False))
+    outline_path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
     deck_path = tmp_path / "deck.json"
     result = _run("inspect_deck_contract.js", "closing-next-steps-v1", "--outline", str(outline_path),
                   "--fact", "共创工作坊", "--no-images", "--out", str(deck_path), env=env)
@@ -16305,35 +16305,35 @@ def test_strict_source_copy_and_outline_binding_converge_without_filler(tmp_path
     patch = {"slides": {"slide-01": {"props": {"eyebrow": "共创工作坊", "title": "会后行动", "subtitle": "",
              "actions": [{"label": t, "detail": ""} for t in ["清晰的问题描述", "待验证的假设", "可执行的小实验"]], "contact": ""}}}}
     patch_path = tmp_path / "patch.json"
-    patch_path.write_text(json.dumps(patch, ensure_ascii=False))
+    patch_path.write_text(json.dumps(patch, ensure_ascii=False), encoding="utf-8")
     first = _run("apply_deck_patch.js", str(deck_path), str(patch_path), env=env)
     assert first.returncode == 0, first.stdout + first.stderr
-    once = json.loads(deck_path.read_text())
+    once = json.loads(deck_path.read_text(encoding="utf-8"))
     assert [a["label"] for a in once["slides"][0]["props"]["actions"]] == ["清晰问题描述", "待验证假设", "可执行小实验"]
     checked = _run("validate_deck_spec.js", str(deck_path), env=env)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     twice = _run("apply_deck_patch.js", str(deck_path), str(patch_path), env=env)
     assert twice.returncode == 0, twice.stdout + twice.stderr
-    assert json.loads(deck_path.read_text()) == once
+    assert json.loads(deck_path.read_text(encoding="utf-8")) == once
 
 
 def test_content_patch_refreshes_revised_outline_copy_but_not_visual_intent(tmp_path):
     deck_path, outline_path, env = _source_copy_closing(tmp_path)
-    outline = json.loads(outline_path.read_text())
+    outline = json.loads(outline_path.read_text(encoding="utf-8"))
     outline["slides"][0]["message"] = "清晰问题描述、待验证假设、可执行小实验"
     outline["slides"][0]["bullets"] = ["清晰问题描述", "待验证假设", "可执行小实验"]
-    outline_path.write_text(json.dumps(outline, ensure_ascii=False))
+    outline_path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
     patch = {"slides": {"slide-01": {"props": {"eyebrow": "共创工作坊", "subtitle": "", "contact": "",
              "actions": [{"label": t, "detail": ""} for t in outline["slides"][0]["bullets"]]}}}}
     patch_path = tmp_path / "patch.json"
-    patch_path.write_text(json.dumps(patch, ensure_ascii=False))
+    patch_path.write_text(json.dumps(patch, ensure_ascii=False), encoding="utf-8")
     applied = _run("apply_deck_patch.js", str(deck_path), str(patch_path), env=env)
     assert applied.returncode == 0, applied.stdout + applied.stderr
     checked = _run("validate_deck_spec.js", str(deck_path), env=env)
     assert checked.returncode == 0, checked.stdout + checked.stderr
-    assert json.loads(deck_path.read_text())["slides"][0]["outline_intent"]["message"] == outline["slides"][0]["message"]
+    assert json.loads(deck_path.read_text(encoding="utf-8"))["slides"][0]["outline_intent"]["message"] == outline["slides"][0]["message"]
     outline["slides"][0]["visual"] = "柱状图"
-    outline_path.write_text(json.dumps(outline, ensure_ascii=False))
+    outline_path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
     _run("apply_deck_patch.js", str(deck_path), str(patch_path), env=env)
     checked = _run("validate_deck_spec.js", str(deck_path), env=env)
     assert checked.returncode != 0
@@ -16357,7 +16357,7 @@ def test_content_patch_refreshes_revised_outline_copy_but_not_visual_intent(tmp_
 ])
 def test_source_copy_recovery_preserves_numbers_negation_entities_and_original_substrings(candidate, source, expected):
     script = "const m=require(process.argv[1]);console.log(JSON.stringify(m.resolveSourceCopy(process.argv[2],process.argv[3])));"
-    result = subprocess.run([str(NODE), "-e", script, str(SCRIPTS_DIR / "source_copy_core.js"), candidate, source], capture_output=True, text=True)
+    result = subprocess.run([str(NODE), "-e", script, str(SCRIPTS_DIR / "source_copy_core.js"), candidate, source], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == expected
     if expected:
@@ -16366,13 +16366,13 @@ def test_source_copy_recovery_preserves_numbers_negation_entities_and_original_s
 
 def test_outline_particle_tolerance_does_not_accept_unbacked_or_opposite_claim(tmp_path):
     deck_path, outline_path, env = _source_copy_closing(tmp_path)
-    outline = json.loads(outline_path.read_text())
+    outline = json.loads(outline_path.read_text(encoding="utf-8"))
     outline["slides"][0].update(message="已验证的假设", bullets=["已验证的假设"])
-    outline_path.write_text(json.dumps(outline, ensure_ascii=False))
-    deck = json.loads(deck_path.read_text())
+    outline_path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     deck["slides"][0]["outline_intent"]["message"] = "已验证的假设"
     deck["slides"][0]["props"].update(subtitle="", actions=[{"label":"待验证假设","detail":""}],contact="")
-    deck_path.write_text(json.dumps(deck, ensure_ascii=False))
+    deck_path.write_text(json.dumps(deck, ensure_ascii=False), encoding="utf-8")
     result = _run("validate_deck_spec.js", str(deck_path), env=env)
     assert result.returncode != 0
     assert "must preserve at least one" in result.stdout + result.stderr
@@ -16384,16 +16384,16 @@ def test_statement_page_restores_its_bound_title_and_uses_relevant_source_fragme
     outline_path = tmp_path / "outline.json"
     outline = _write_outline(outline_path, page_count=1, source_mode="user_provided")
     outline["slides"][0].update(title="三个平行概念", message="事实、猜测、方案是三个平行概念", bullets=["事实：已观察现象", "猜测：未验证解释", "方案：准备尝试动作"], layout="statement", visual="核心观点与三个平行概念")
-    outline_path.write_text(json.dumps(outline, ensure_ascii=False))
+    outline_path.write_text(json.dumps(outline, ensure_ascii=False), encoding="utf-8")
     deck_path = tmp_path / "deck.json"
     result = _run("inspect_deck_contract.js", "statement-focus-v1", "--outline", str(outline_path), "--no-images", "--out", str(deck_path), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     patch = {"slides":{"slide-01":{"props":{"eyebrow":"概念", "statement":"事实、猜测与方案应当平行呈现", "support":"事实、猜测与方案这几个平行概念", "proofs":[{"label":"事实", "value":"已观察现象"},{"label":"猜测", "value":"未验证解释"},{"label":"方案", "value":"准备尝试动作"}]}}}}
     patch_path = tmp_path / "patch.json"
-    patch_path.write_text(json.dumps(patch, ensure_ascii=False))
+    patch_path.write_text(json.dumps(patch, ensure_ascii=False), encoding="utf-8")
     result = _run("apply_deck_patch.js", str(deck_path), str(patch_path), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    once = json.loads(deck_path.read_text())
+    once = json.loads(deck_path.read_text(encoding="utf-8"))
     props = once["slides"][0]["props"]
     assert props["statement"] == "三个平行概念"
     assert props["support"] in source
@@ -16402,13 +16402,13 @@ def test_statement_page_restores_its_bound_title_and_uses_relevant_source_fragme
     result = _run("validate_deck_spec.js", str(deck_path), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     _run("apply_deck_patch.js", str(deck_path), str(patch_path), env=env)
-    assert json.loads(deck_path.read_text()) == once
+    assert json.loads(deck_path.read_text(encoding="utf-8")) == once
     original_statement = source.split("。")[1]
     patch["slides"]["slide-01"]["props"]["statement"] = original_statement
-    patch_path.write_text(json.dumps(patch, ensure_ascii=False))
+    patch_path.write_text(json.dumps(patch, ensure_ascii=False), encoding="utf-8")
     result = _run("apply_deck_patch.js", str(deck_path), str(patch_path), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(deck_path.read_text())["slides"][0]["props"]["statement"] == original_statement
+    assert json.loads(deck_path.read_text(encoding="utf-8"))["slides"][0]["props"]["statement"] == original_statement
 
 
 def test_runtime_image_opt_out_prevents_automatic_required_image_page(tmp_path):
@@ -16419,9 +16419,9 @@ def test_runtime_image_opt_out_prevents_automatic_required_image_page(tmp_path):
     deck_path = tmp_path / "deck.json"
     result = _run("inspect_deck_contract.js", "--outline", str(outline_path), "--out", str(deck_path), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    deck = json.loads(deck_path.read_text())
+    deck = json.loads(deck_path.read_text(encoding="utf-8"))
     assert not any(s["layout_id"] == "image-feature-v1" for s in deck["slides"])
-    manifest = json.loads((tmp_path / "assets/generated/manifest.json").read_text())
+    manifest = json.loads((tmp_path / "assets/generated/manifest.json").read_text(encoding="utf-8"))
     assert manifest["generation_forbidden"] is True
 
 
@@ -16430,7 +16430,7 @@ def test_explicit_timeline_with_arrow_connected_steps_keeps_its_geometry(layout)
     slide = {"layout":layout, "title":"共创流程", "visual":"手绘五步流程图，五步顺序用箭头连接，保留先后关系",
              "bullets":["阶段1收集案例","阶段2描述现象","阶段3列出假设","阶段4设计小实验","阶段5约定复盘"]}
     script = "const m=require(process.argv[1]);console.log(JSON.stringify(m.analyzeOutlineLayoutIntent(JSON.parse(process.argv[2]),'user_provided')));"
-    result = subprocess.run([str(NODE), "-e", script, str(SCRIPTS_DIR / "outline_layout_contract.js"), json.dumps(slide, ensure_ascii=False)], capture_output=True, text=True)
+    result = subprocess.run([str(NODE), "-e", script, str(SCRIPTS_DIR / "outline_layout_contract.js"), json.dumps(slide, ensure_ascii=False)], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["preferred_layout_id"] == "timeline-horizontal-v1"
 
@@ -16443,7 +16443,7 @@ def test_source_wording_recovery_does_not_modify_layout_controls(tmp_path):
 const path=require('path'),root=process.argv[2],reg=require(path.join(root,'layouts/registry.js')),truth=require(path.join(root,'scripts/validate_deck_truth.js'));
 const props=reg.createEditorProps('cards-grid-v1');props.composition='open';props.variant='balanced';props.items=props.items.map(item=>({...item,body:'清晰的问题描述'}));
 const result=truth.sanitizeStrictSourceDeck({schema_version:1,title:'手绘表达',theme_id:'studio',truth_contract:{mode:'source_bound',source_facts:['手绘表达']},slides:[{id:'copy',layout_id:'cards-grid-v1',props}]});console.log(JSON.stringify(result.deck.slides[0].props));
-''')
+''', encoding="utf-8")
     result = _run(str(probe), str(SKILL_DIR), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     props = json.loads(result.stdout)

@@ -7,7 +7,6 @@ from box_agent.tools.bash_tool import BashTool, _path_requires_write_permission
 from box_agent.tools.permissions import CapabilityPolicy, GrantStore, PermissionEngine, extract_absolute_paths
 from box_agent.tools.safety import detect_scope_escape
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX Python command payloads")
 
 
 def command(code):
@@ -37,8 +36,8 @@ with zipfile.ZipFile('deck.pptx', 'w') as z:
     'python3 -c "from lxml import etree; print(etree.parse(\'a.xml\').xpath(\'//w:t\'))"',
 ])
 def test_non_path_literals_are_not_extracted(tmp_path, cmd):
-    assert extract_absolute_paths(cmd) == []
-    assert detect_scope_escape(cmd, workspace_dir=str(tmp_path)) is None
+    assert extract_absolute_paths(cmd, posix=True) == []
+    assert detect_scope_escape(cmd, posix=True, workspace_dir=str(tmp_path)) is None
 
 
 @pytest.mark.parametrize("code, path", [
@@ -76,7 +75,7 @@ def test_non_path_literals_are_not_extracted(tmp_path, cmd):
     ("cmd = '<a href=\"/etc/passwd\">'\nprint(open(cmd.split('\"')[1]).read())", "/etc/passwd"),
 ])
 def test_real_paths_beside_non_path_literals_stay_visible(code, path):
-    assert path in extract_absolute_paths(command(code))
+    assert path in extract_absolute_paths(command(code), posix=True)
 
 
 @pytest.mark.parametrize("cmd, path", [
@@ -85,15 +84,16 @@ def test_real_paths_beside_non_path_literals_stay_visible(code, path):
     ("cat /Users/other/My\\ Docs/secret.txt", "/Users/other/My Docs/secret.txt"),
 ])
 def test_shell_escaped_spaces_keep_the_whole_path(cmd, path):
-    assert extract_absolute_paths(cmd) == [path]
+    assert extract_absolute_paths(cmd, posix=True) == [path]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows backslashes in the workspace path are interpreted as POSIX escapes")
 def test_shell_escaped_spaces_inside_the_workspace_are_not_an_escape(tmp_path):
     workspace = tmp_path / "My Workspace"
     escaped = str(workspace).replace(" ", "\\ ")
-    assert detect_scope_escape(f"cat {escaped}/file.txt", workspace_dir=str(workspace)) is None
+    assert detect_scope_escape(f"cat {escaped}/file.txt", posix=True, workspace_dir=str(workspace)) is None
     outside = str(tmp_path / "My Other").replace(" ", "\\ ")
-    assert detect_scope_escape(f"cat {outside}/file.txt", workspace_dir=str(workspace)) is not None
+    assert detect_scope_escape(f"cat {outside}/file.txt", posix=True, workspace_dir=str(workspace)) is not None
 
 
 
@@ -104,9 +104,10 @@ def test_shell_escaped_spaces_inside_the_workspace_are_not_an_escape(tmp_path):
 ])
 def test_redirect_to_an_escaped_space_path_is_a_write(cmd):
     path = "/Users/other/My Docs/secret.txt"
-    assert extract_absolute_paths(cmd) == [path]
+    assert extract_absolute_paths(cmd, posix=True) == [path]
     assert _path_requires_write_permission(cmd, path)
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows PowerShell parses the POSIX-escaped space as a separate path operand")
 @pytest.mark.asyncio
 async def test_redirect_to_an_escaped_space_path_needs_write_permission(tmp_path):
     workspace = tmp_path / 'workspace'
@@ -128,6 +129,7 @@ async def test_redirect_to_an_escaped_space_path_needs_write_permission(tmp_path
     assert target.read_text() == 'original'
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows PowerShell cannot execute the POSIX Python heredoc")
 @pytest.mark.asyncio
 async def test_ooxml_build_runs_while_outside_read_is_denied(tmp_path):
     workspace = tmp_path / 'workspace'
@@ -155,7 +157,7 @@ async def test_ooxml_build_runs_while_outside_read_is_denied(tmp_path):
     ("tee <<'EOF'\n/outside/secret.txt\nEOF", "/outside/secret.txt"),
 ])
 def test_heredocs_that_are_run_or_printed_stay_visible(cmd, path):
-    assert path in extract_absolute_paths(cmd)
+    assert path in extract_absolute_paths(cmd, posix=True)
 
 
 @pytest.mark.parametrize("cmd", [
@@ -163,7 +165,7 @@ def test_heredocs_that_are_run_or_printed_stay_visible(cmd, path):
     "tee notes.md > notes-copy.md <<'EOF'\nSee /etc/hosts\nEOF",
 ])
 def test_heredocs_written_to_a_file_are_data(cmd):
-    assert extract_absolute_paths(cmd) == []
+    assert extract_absolute_paths(cmd, posix=True) == []
 
 
 @pytest.mark.asyncio
