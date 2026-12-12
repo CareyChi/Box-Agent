@@ -364,6 +364,7 @@ class CommandController:
             "/context": ["auto on", "auto off", "threshold ", "budget "],
             "/mcp": ["list", "status", "add ", "remove ", "enable ", "disable ", "reconnect "],
             "/session": ["list", "new", "use ", "rename ", "fork", "rewind", "export ", "exists ", "delete ", "trash", "restore ", "purge "],
+            "/rewind": ["list", "code", "conversation", "both"],
             "/skills": ["list", "show ", "reload", "install ", "uninstall ", "use "],
             "/hooks": ["list", "add ", "remove ", "reload"],
             "/plugins": ["list", "show ", "configure ", "install ", "enable ", "disable ", "update ", "uninstall "],
@@ -992,6 +993,21 @@ class CommandController:
             selected = self.sessions.fork(self.log, new_id=args[0] if args else None)
             return CommandOutcome(resume=selected)
         elif action == "rewind":
+            if args and args[0] == "list":
+                if len(args) != 1:
+                    raise ValueError("Usage: /rewind list")
+                print_value(await self.sessions.checkpoints(self.session, action="list"))
+                return CommandOutcome()
+            if args and args[0] in {"code", "conversation", "both"}:
+                if len(args) > 2:
+                    raise ValueError("Usage: /rewind code|conversation|both [TURNS]")
+                print_value(await self.sessions.checkpoints(
+                    self.session, action="restore", mode=args[0],
+                    turns=int(args[1]) if len(args) == 2 else 1,
+                ))
+                return CommandOutcome()
+            if len(args) > 1:
+                raise ValueError("Usage: /rewind [TURNS] | list | code|conversation|both [TURNS]")
             await self.sessions.rewind(self.session, turns=int(args[0]) if args else 1)
             print("Conversation rewound; workspace files are unchanged")
             return CommandOutcome(resume=self.session_id)
@@ -1020,7 +1036,7 @@ class CommandController:
             else:
                 print("Session retained")
         else:
-            raise ValueError("Usage: /session list|new|use ID|rename TITLE|fork [ID]|rewind [TURNS]|export PATH [FORMAT]|exists ID|delete ID|trash|restore ID|purge ID")
+            raise ValueError("Usage: /session list|new|use ID|rename TITLE|fork [ID]|rewind [TURNS|list|code|conversation|both]|export PATH [FORMAT]|exists ID|delete ID|trash|restore ID|purge ID")
         return CommandOutcome()
 
     async def _skills(self, args):

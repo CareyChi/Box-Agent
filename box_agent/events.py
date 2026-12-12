@@ -260,6 +260,7 @@ class SummarizationEvent:
     head_truncated: bool = False
     summary_path: str | None = None
     degradation: CompactionDegradation | None = None
+    resource_shedding: dict[str, int] | None = None
 
 
 # ── Errors & completion ─────────────────────────────────────────

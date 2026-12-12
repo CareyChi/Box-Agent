@@ -2552,6 +2552,7 @@ async def run_agent(
         session_options = SessionOptions(
             profile="cli", workspace_dir=workspace_dir, sandbox_mode=sandbox_mode,
             resume_session_log=session_open.resumed,
+            code_checkpoints=not non_interactive,
             non_interactive=non_interactive,
             auto_resolve_decisions=non_interactive,
             session_mode="code_agent" if code_workspace else None,

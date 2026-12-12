@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from functools import wraps
 from typing import Any
+from uuid import uuid4
 
 from .composition import with_tool_run_context_sink
 from .core import run_agent_loop as _run_agent_loop
@@ -23,7 +24,7 @@ from .tools.engine.execution import (
     stream_tool_permission_chain,
 )
 from .tools.engine.scheduler import ToolEngineProgress, ToolInvocationCompleted
-from .tools.model_tool_context import current_model_tool_context, scoped_model_tool_context
+from .tools.model_tool_context import current_tool_turn_context, scoped_model_tool_context
 
 
 @wraps(_run_agent_loop)
@@ -31,10 +32,11 @@ def run_agent_loop(**kwargs: Any) -> AsyncIterator[AgentEvent]:
     """Run the kernel with shared model-tool context composed in."""
     llm = kwargs.get("llm")
     tool_run_context_sink = kwargs.pop("_tool_run_context_sink", None)
+    parent_context = current_tool_turn_context()
+    turn_id = kwargs.get("turn_id") or (parent_context.turn_id if parent_context is not None else "") or uuid4().hex
     events = _run_agent_loop(**kwargs)
     if tool_run_context_sink is not None:
         events = with_tool_run_context_sink(events, tool_run_context_sink)
-    parent_context = current_model_tool_context()
     return scoped_model_tool_context(
         events,
         llm=llm,
@@ -43,6 +45,7 @@ def run_agent_loop(**kwargs: Any) -> AsyncIterator[AgentEvent]:
         session_id=kwargs.get(
             "session_id", parent_context.session_id if parent_context is not None else "",
         ),
+        turn_id=turn_id,
     )
 
 

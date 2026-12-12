@@ -184,7 +184,7 @@
 
 ### 4.9 压缩、退出
 
-- 压缩进行中由 §4.5 的指示器显示；完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。压缩失败按 §4.4 的错误格式。
+- 压缩进行中由 §4.5 的指示器显示；摘要完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。仅资源卸载时按 §5.4 显示实际卸载与零次摘要，不显示摘要链接。压缩失败按 §4.4 的错误格式。
 - 退出时输出一行 `Resume this session with: box-agent --resume <会话 ID>`（`inactive` 色），不输出统计与告别语。
 
 ## 5. 会话与运行控制
@@ -213,9 +213,9 @@
 
 ### 5.4 上下文与会话
 
-- `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。
+- `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接；本轮不新增压缩面板或改变布局。
 - 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
-- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话；回退只回退会话记录与 Agent 状态，不回滚工作区文件。
+- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。U20选择器不在本轮实现，后端命令与接口见interfaces§18。
 - `/clear` 清空对话，`/clear_all` 同时关闭 Python 沙箱；两者保留固定系统内容并恢复当前 Agent 快照。
 - `/workspace PATH` 在目标目录建立新会话并重新解析该项目的设置，旧会话保留。
 - 回收：`/session exists|delete|trash|restore|purge ID`，离线为 `box-agent sessions …`。当前会话或被其他进程写入中的会话不能删除；恢复冲突时不覆盖；`purge` 交互中显示标题、ID、轮数并等待确认，离线须加 `--yes`。回收副本存在时同 ID 须先恢复。

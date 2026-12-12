@@ -21,6 +21,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +41,7 @@ from .pptx_safety import (
 from .runtime import bundled_win_bash, managed_python_shell_command
 from .shell_inspection import inspect_shell_command
 from .owned_file_cleanup import OwnedFileCleanup
+from .model_tool_context import current_tool_turn_context
 from .skill_scratch import (
     SKILL_SCRATCH_ENV,
     SessionSkillScratch,
@@ -79,6 +81,16 @@ _BASH_LIFETIMES = frozenset({BASH_LIFETIME_TURN, BASH_LIFETIME_RUNTIME})
 _FOREGROUND_PROCESS_TREE_MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 _FOREGROUND_RESOURCE_POLL_SECONDS = 0.5
 _PROCESS_CLEANUP_TIMEOUT = 5.0
+_BACKGROUND_NO_PROGRESS_GUIDANCE = (
+    "Three consecutive checks found no new bytes or process-state change. "
+    "Wait before checking this bash_id again, or continue independent work. "
+    "Every bash_output call still checks the real output and status. "
+    "filter_str consumes unread lines, including nonmatching lines; changing it cannot recover old output. "
+    "Use bash_kill only when you intend to stop the process."
+)
+_BACKGROUND_NO_PROGRESS_RECEIPT = (
+    "No new output; the shell is still running. Wait before calling bash_output again."
+)
 
 
 def _truncate_bash_output(text: str, label: str, limit: int = MAX_BASH_OUTPUT_CHARS) -> tuple[str, int]:
@@ -568,6 +580,8 @@ class _BackgroundOutputBuffer:
         self._stream = None
         self.size = 0
         self._readable = 0
+        self.received_bytes = 0
+        self.consumed_bytes = 0
 
     def append(self, data: bytes) -> None:
         if not data:
@@ -580,6 +594,7 @@ class _BackgroundOutputBuffer:
         if last_newline >= 0:
             self._readable = self.size + last_newline + 1
         self.size += len(data)
+        self.received_bytes += len(data)
 
     def finish(self) -> None:
         """Expose the final unterminated line once reading has stopped."""
@@ -607,6 +622,7 @@ class _BackgroundOutputBuffer:
         stream.close()
         self._stream = replacement
         self.size = remaining
+        self.consumed_bytes += len(data)
         self._readable = 0
         text = data.decode("utf-8", errors="replace")
         if text.endswith("\n"):
@@ -2328,6 +2344,15 @@ async def run_foreground_command(
     return (None if timed_out else process.returncode, b"".join(chunks).decode("utf-8", errors="replace"), timed_out)
 
 
+@dataclass(frozen=True, slots=True)
+class _BackgroundPollState:
+    key: tuple[Any, ...]
+    cursor: tuple[int, int]
+    status: tuple[str, int | None, str | None]
+    filter_str: str | None
+    empty_count: int
+
+
 class BashOutputTool(Tool):
     """Retrieve output from background bash shells."""
 
@@ -2335,6 +2360,25 @@ class BashOutputTool(Tool):
 
     def __init__(self, process_owner_id: str | None = None):
         self.process_owner_id = process_owner_id
+        self._poll_state: _BackgroundPollState | None = None
+
+    def _record_poll(self, shell: BackgroundShell, filter_str: str | None, *, had_unread_bytes: bool) -> int:
+        context = current_tool_turn_context()
+        key = (self.process_owner_id, context.session_id if context else "",
+               context.turn_id if context else "", shell.bash_id, id(shell))
+        cursor = (shell._output.received_bytes, shell._output.consumed_bytes)
+        status = (shell.status, shell.exit_code, shell.output_error)
+        previous = self._poll_state
+        if shell.status != "running" or shell.output_error is not None:
+            count = 0
+        elif previous is None or previous.key != key or previous.filter_str != filter_str:
+            count = 0 if had_unread_bytes else 1
+        elif cursor != previous.cursor or status != previous.status:
+            count = 0
+        else:
+            count = previous.empty_count + 1
+        self._poll_state = _BackgroundPollState(key, cursor, status, filter_str, count)
+        return count
 
     @property
     def name(self) -> str:
@@ -2396,6 +2440,8 @@ class BashOutputTool(Tool):
         """
 
         try:
+            # Let the existing reader publish bytes/status; never wait for new output.
+            await asyncio.sleep(0)
             # Get background shell from manager
             bg_shell = BackgroundShellManager.get(bash_id, self.process_owner_id)
             if not bg_shell:
@@ -2410,8 +2456,14 @@ class BashOutputTool(Tool):
                     exit_code=-1,
                 )
 
+            had_unread_bytes = bg_shell._output.size > 0
             new_lines = bg_shell.get_new_output(filter_pattern=filter_str)
             result = _background_output_result(bg_shell, "\n".join(new_lines))
+            empty_count = self._record_poll(bg_shell, filter_str, had_unread_bytes=had_unread_bytes)
+            if empty_count == 3:
+                result.content = _BACKGROUND_NO_PROGRESS_GUIDANCE
+            elif empty_count > 3:
+                result.content = _BACKGROUND_NO_PROGRESS_RECEIPT
             BackgroundShellManager._prune_completed()
             return result
 

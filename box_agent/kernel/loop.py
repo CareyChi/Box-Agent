@@ -1374,6 +1374,7 @@ async def _run_agent_loop_impl(
             main_request_history=main_request, summary_request_history=main_request if share_prefix else None,
             rejected_request_input=rejected_request_input,
             before_compact_async=before_compact_async if _services.hook_run_gate is not None else None,
+            resource_ledger=resource_ledger, resource_store=result_storage,
         )
         try:
             result = await compact_engine.compact_if_needed(inputs)
@@ -1406,6 +1407,22 @@ async def _run_agent_loop_impl(
         event = None
         new_msgs, _skip_next_token_check, est_before = result
         if new_msgs is not None:
+            resource_metrics = result.resource_transform.metrics() if result.resource_transform is not None else None
+            resource_only = result.mode == "resource_shedding"
+            if resource_only:
+                from ..context_resources import resource_shedding_candidates
+
+                candidates = {(item.index, item.source.tool_call_id)
+                              for item in resource_shedding_candidates(messages, resource_ledger)}
+                if (not result.resource_edits or resource_metrics is None or any(
+                    (index, updated.tool_call_id) not in candidates
+                    or updated._surface_seq != messages[index]._surface_seq
+                    for index, updated in result.resource_edits
+                )):
+                    raise SessionLogReplayError("Resource shedding no longer matches live history")
+                new_msgs = list(messages)
+                for index, updated in result.resource_edits:
+                    new_msgs[index] = updated
             # The compacted surface retains the host's original system record;
             # effective rules are projected again for every request.
             new_msgs[0] = messages[0]
@@ -1413,7 +1430,16 @@ async def _run_agent_loop_impl(
                 commit_plan = getattr(session_log, "commit_compaction", None)
                 replay = getattr(session_log, "replay", None)
                 plan = result.plan
-                if callable(commit_plan):
+                if resource_only:
+                    replace_one = getattr(session_log, "replace_surface_message", None)
+                    if callable(replace_one):
+                        offset = int(messages[0].role == "system")
+                        for index, updated in result.resource_edits:
+                            replace_one(index - offset, updated, turn=session_turn, step=step + 1,
+                                        edit={"reason": "resource_shedding"})
+                    else:
+                        session_log.replace_surface(new_msgs[1:], turn=session_turn, step=step + 1)
+                elif callable(commit_plan):
                     if plan is None or tuple(m._surface_seq for m in messages[1:]) != plan.source_seqs:
                         end_failed_compaction("commit", "Compaction plan does not match live history")
                         raise SessionLogReplayError("compaction plan does not match live history")
@@ -1443,10 +1469,11 @@ async def _run_agent_loop_impl(
                     "estimatedBefore": est_before, "estimatedAfter": result.estimated_after,
                     "summaryRetries": result.summary_retries, "summaryPath": result.summary_path,
                     "error": result.error,
+                    **({"resource_shedding": resource_metrics} if resource_metrics is not None else {}),
                 })
                 session_log.flush()
                 compaction_started = False
-                if callable(replay):
+                if callable(replay) and not resource_only:
                     try:
                         messages[:] = [messages[0], *replay().messages]
                     except Exception as exc:
@@ -1460,7 +1487,8 @@ async def _run_agent_loop_impl(
             if resource_ledger is not None:
                 resource_ledger.rotate_epoch()
                 _log.info(
-                    "context_resource/epoch_rotated transform=summary epoch=%d",
+                    "context_resource/epoch_rotated transform=%s epoch=%d",
+                    result.mode,
                     resource_ledger.epoch,
                 )
             event = SummarizationEvent(
@@ -1470,7 +1498,7 @@ async def _run_agent_loop_impl(
                 estimated_after=result.estimated_after,
                 mode=result.mode,
                 summary_calls=result.summary_calls,
-                micro_compacted=0,
+                micro_compacted=resource_metrics["transformed"] if resource_metrics is not None else 0,
                 error=result.error,
                 error_type=result.error_type,
                 trigger_source=result.trigger_source,
@@ -1478,6 +1506,7 @@ async def _run_agent_loop_impl(
                 head_truncated=result.head_truncated,
                 summary_path=result.summary_path,
                 degradation=result.degradation,
+                resource_shedding=resource_metrics,
             )
             # The usage counters belong to the pre-compaction request.  The
             # rebuilt surface has been re-based by the compact engine; until a
@@ -1488,7 +1517,8 @@ async def _run_agent_loop_impl(
         return event
 
     async def publish_compaction(result: CompactionOutcome):
-        snapshot = list(messages) if memory_extractor and result.messages is not None else None
+        snapshot = (list(messages) if memory_extractor and result.messages is not None
+                    and result.mode != "resource_shedding" else None)
         event = await run_session_write(session_log, commit_compaction, result)
         if snapshot is not None and event is not None:
             asyncio.create_task(memory_extractor.maybe_extract(snapshot, "pre_summarize", turn_id=memory_turn_id))

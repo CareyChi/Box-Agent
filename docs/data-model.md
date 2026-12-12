@@ -106,6 +106,33 @@
 - 冻结命令的schemaVersion=1字段与MCP资源事实的各content形状分别见interfaces.md §16.3、§15.4，避免用变化定义或远端数据重解释旧输入。
 - 子代理handoff仍是同实例、最多32项的一次性内存状态，保存解析类型和实际capability/specifier/model纯值快照；不是可跨重启的会话恢复格式。
 
+
+### 4.1 本地代码检查点与恢复事实
+
+交互CLI启用的回合检查点为Session拥有的增量sidecar，SessionLog仍是会话历史的唯一真相；ACP宿主提供的change_checkpoint目录与版本1元数据、版本2file_changes回执保持原义。未启用、旧会话或fork继承的历史不伪造代码快照。
+
+manifest记录版本、session/turn/workspace、历史revision、受管相对路径、before完整快照引用/摘要、末次after摘要、连续性和不可用原因，状态见interfaces§18。保留最多100个未过期回合/512MiB正文，单文件前后均不超过50MiB，每回合最多2048条路径、每类原因/提示最多32条；open捕获重开为interrupted-capture不可用，捕获容量超限为capture-limit不可用；引用计数清理不能删除仍被有效记录使用的正文。恢复journal保存operation ID、历史目标、文件计划及逐步提交/补偿状态；以磁盘文件和已flush的SessionLog事实判断是否完成，不能把已持久成功的history/revise当作未提交回滚。 code重试复用已完成操作ID；后续both补做用独立journal ID关联整个原code操作组，分别判定code事实与新history/revise提交，不接受部分操作组或不连续的文件计划。
+
+code-only恢复保留原会话回合，持久记录真实runtime恢复事实并失效相关读缓存；同operation的重试不重复追加。both在文件恢复后持久提交history/revise再发布live，无法安全补偿时保留recovery_required与必要快照供诊断。同ID重开可恢复状态，fork不借父代码检查点。细则、覆盖边界与取消语义见interfaces§18。
+
+K02在原日志目录下使用 `code-checkpoints/manifest.json`、`code-checkpoints/blobs/<sha256>`、`code-checkpoints/journals/<operation-id>.json`。`captures/<checkpoint-id>/before/<relative-path>`只复用原before快照机制，回合收束后清理。manifest/journal/blob原子替换并fsync文件；POSIX还fsync父目录，Windows不调用目录fsync。
+
+| 记录 | 实际字段 |
+| --- | --- |
+| manifest | `version:1,session_id,workspace,checkpoints` |
+| checkpoint | `id,turn,start_seq,history_revision,state,files,reasons,warnings,restore_operation`；可选`last_conflict:{code,paths}` |
+| files中的相对路径条目 | `path,before_sha256,before_blob,before_size,before_mode,after_sha256,after_size,writes,pending,pending_before` |
+| journal | `version,operation_id,session_id,workspace,state,mode,checkpoint_ids,target_turn,revision,source_operations,previous_checkpoints,files,conflicts,warnings` |
+| 恢复文件计划的补充字段 | `original_identity,rollback_mode,rollback_blob,prepared_identity,applied`；按进度增`intent,compensation_intent,compensated,compensated_identity,already_satisfied,required_identity,identity_rebased_by` |
+
+新建文件的before摘要和blob为null，空文件使用真实空字节摘要，两者不混同。journal状态为restoring/restored/aborted/recovery_required；文件身份为`[dev,ino,size,mtime_ns]`，prepared_identity和intent在文件替换前持久化。source_operations关联已完成code组，previous_checkpoints保留补偿时所需的旧状态和操作归属。最多100个未过期回合；过期项保留轻量诊断并清空文件引用，restoring/recovery_required的证据优先保留，共享blob按引用回收。
+
+没有新增SessionLog事件类型。code恢复沿既有`user/message`类别保存显式`source="runtime",name="file_restore"`，它是系统运行事实，不是新用户提交；both沿`history/revise`。两者携带`code_checkpoint_restore:{operation_id,mode,paths}`，paths为相对路径数组；both的revision_id须等于operation_id。成功判定要求正确事件类别、source/name、mode及匹配revision，普通用户消息或其他事件中的同名字段不能充当已提交证据。
+
+### 4.2 资源卸载
+
+T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存储。仅有出处且可恢复的完整read_file正文可替换为短占位；原全文仍可取回，系统/用户/指令pin与工具配对保持。持久成功后才发布live并失效旧资源覆盖标记。节约指标使用同一估算器，不能混合API usage与本地估算口径；SummarizationEvent及compaction/end可带resource_shedding四项诊断（tokens_before/after/saved/transformed），只在实际持久变换后报告成功。细则见interfaces§19。
+
 ## 5. 记忆
 
 ### 5.1 后端与目录归属

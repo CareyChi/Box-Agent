@@ -273,7 +273,7 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 | --- | --- | --- |
 | `artifact` | `kind,placement,filename,rel_path,abs_path,uri,mime,size,sha256,produced_at,tool_call_id`；可选 `description,layout_id,edit_mode` 与会话/任务/轮双命名 ID。注册修订时另有 `artifact_id/artifactId,artifact_revision_id/artifactRevisionId,manifest_path`，`sha256` 为登记的完整摘要。 | `box_agent/acp/__init__.py:300` |
 | `plan_snapshot` | `version:1,plan:object/null,summary:{steps,verification,risks,assumptions},action?`；plan 保留计划工具对象。 | `box_agent/tools/plan_tool.py:80`；`box_agent/acp/__init__.py:6670` |
-| `context_compaction` | `version:1,status:"completed"`。 | `box_agent/acp/__init__.py:6653` |
+| `context_compaction` | `version:1,status:"completed"`；仅实际resource_shedding非空时增`mode,summary_calls,resource_shedding`，字段见§19.1；无卸载时原payload不变。 | `box_agent/acp/__init__.py:6653` |
 | `agent_progress` | `step:int,content:string`。 | `box_agent/acp/__init__.py:6661` |
 | `llm_output` | `messageDisplay,step,content,thinking,tool_calls,finish_reason,usage,provider_request_id`，可空项沿事件保留。 | `box_agent/acp/__init__.py:6709` |
 | `agent_activity_v1` | 原活动 payload 加 `type,step`，用于模型流的活动状态；不当作最终正文。 | `box_agent/acp/__init__.py:6735` |
@@ -342,7 +342,7 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 | `AgentRunOptions` 模型/宿主 | 必填 `llm`；可选 `summary_llm,is_cancelled,logger,permission_negotiator,hooks,memory_manager,memory_extractor`（默认 None）；`memory_turn_id,session_id,turn_id,title` 默认空字符串；`inject_queue` 默认 None。 | `box_agent/agent.py:90` |
 | `AgentRunOptions` 执行 | `force_plan_start=False,require_plan_approval=False,plan_approval=None,plan_start_text=None,pause_after_plan_write=False,max_tool_calls=None,max_delegated_tool_calls=None,web_search_total_limit=None,no_progress_limit=None,artifact_detection_enabled=True,artifact_root_dir=None`；最后一项弃用且忽略。 | `box_agent/agent.py:111` |
 | `AgentRunOptions` 集成 | `cache_fingerprint_context=None,cache_fingerprint_sink=None,current_turn_text=None,kernel_services=None,run_control=None,plugins=(),initial_context_transition=None,completion_checks_enabled=True,user_stop_requested=None,compact_engine=None`。 | `box_agent/agent.py:123` |
-| `SessionOptions` | `workspace_dir,token_limit,utility=False,resume_session_log=False,profile="python",memory_tenant_id,memory_user_id,sandbox_mode=False,non_interactive=True,auto_resolve_decisions=False,session_mode,allow_full_access,permission_mode,extra_allowed_directories=(),extra_mcp_sources=(),mcp_config:dict/null=None,allowed_tool_rules=(),disallowed_tool_rules=(),effective_policy,workspace_layout,process_owner_id,shell_python_path,follow_up_suggestions_enabled=False,state={}`；未列默认值的项默认 None。 | `box_agent/session_context.py:23`、`:46` |
+| `SessionOptions` | `workspace_dir,token_limit,utility=False,resume_session_log=False,profile="python",memory_tenant_id,memory_user_id,sandbox_mode=False,non_interactive=True,auto_resolve_decisions=False,session_mode,allow_full_access,permission_mode,extra_allowed_directories=(),extra_mcp_sources=(),mcp_config:dict/null=None,code_checkpoints=False,allowed_tool_rules=(),disallowed_tool_rules=(),effective_policy,workspace_layout,process_owner_id,shell_python_path,follow_up_suggestions_enabled=False,state={}`；未列默认值的项默认 None。 | `box_agent/session_context.py:23`、`:46` |
 | `HostBindings` | `llm_client,summary_llm,tools,base_tools,system_prompt,skill_loader,memory_manager,hooks,session_log,mcp_task,skill_task,mcp_start_gate,output,base_tools_factory,workspace_tools_factory,capability_state_provider,skill_access_filter,skill_catalog_filter,prompt_suffix,diagnostics,agent_identity` 默认 None；`extra_tools=[]`。宿主借入能力与会话创建资源分开持有。 | `box_agent/session_context.py:57` |
 | `FunctionCall`、`ToolCall`、`LLMProvider` | `FunctionCall:{name:string,arguments:dict}`；`ToolCall:{id:string,type:string,function:FunctionCall}`；provider 枚举 `anthropic/openai`。 | `box_agent/schema/schema.py:10`、`:56`、`:63` |
 | `Message` | 必填 `role,content`；可选 `runtime_kind,thinking,tool_calls,tool_call_id,name,usage,tool_result_budget_exempt,image_followup,user_browser_tab,host_connector_status,input_facts,removed_image_ids,earlier_user_messages,compaction_node,summary_body,summary_visible_from,summary_latest_full,fallback_user_count,omitted_ranges,skill_compaction_ranges`；`request_only_input_tokens=0`。`source="user"`、`trace_redact_content=False` 为内存属性但从普通 JSON 序列化排除；其余重建字段不等于全部会送往模型。 | `box_agent/schema/schema.py:131` |
@@ -370,7 +370,7 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 | `WebSearchEvent` | `tool_call_id:string,payload:dict` | `box_agent/events.py:153` |
 | `ConfirmationRequired` | `tool_call_id,tool_name,message,respond:Future`；respond 不序列化。此事件已弃用，新权限请求使用 PermissionRequestEvent | `box_agent/events.py:164` |
 | `ArtifactEvent` | 必填 `tool_call_id,kind,filename,rel_path,abs_path,uri`；`mime="application/octet-stream",size=-1,sha256="",produced_at="",layout_id="",edit_mode="",description="",placement="supporting"` | `box_agent/events.py:186` |
-| `SummarizationEvent` | `estimated_tokens:int,api_tokens:int,token_limit:int,estimated_after=0,mode="summary",summary_calls=0,micro_compacted=0,error?:string,error_type?:string,trigger_source="none",summary_retries=0,head_truncated=False,summary_path?:string,degradation?:CompactionDegradation` | `box_agent/events.py:246` |
+| `SummarizationEvent` | `estimated_tokens:int,api_tokens:int,token_limit:int,estimated_after=0,mode="summary",summary_calls=0,micro_compacted=0,error?:string,error_type?:string,trigger_source="none",summary_retries=0,head_truncated=False,summary_path?:string,degradation?:CompactionDegradation,resource_shedding?:{tokens_before,tokens_after,tokens_saved,transformed}`；卸载指标与mode见§19.1。 | `box_agent/events.py:246` |
 | `ErrorEvent` | `message:string,is_fatal=False,error_code?:int/string,error_category?:string,error_details?:dict`；内存 exception 不序列化 | `box_agent/events.py:269` |
 | `LogFileEvent` | `path:string` | `box_agent/events.py:281` |
 | `DoneEvent` | `stop_reason:StopReason,final_content:string` | `box_agent/events.py:288` |
@@ -473,7 +473,7 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 
 exit 0 表示成功；exit 2 在前置事件阻止对应动作。前置启动失败、其他非零退出或超时返回 HOOK_EXECUTION_FAILED，不静默执行；后置错误只报告已经发生的动作。普通执行循环的 Stop/SubagentStop 遇到 exit 2 可把反馈加入当前运行并继续，最多 2 次，超过后为 HOOK_STOP_LIMIT。固定一次模型调用的 batch_files 子代理在正常结果候选也执行 SubagentStop，exit 2 返回 HOOK_STOP_BLOCKED 及反馈，不返回成功、不转入普通循环或伪称预算耗尽。取消、错误、等待输入或预算结束不可恢复运行。每个 child 有独立状态与计数，复用原执行循环。只有正常完成候选进入新增 run.before_finish 接缝，on_done 仍是通知。
 
-PreToolUse 通过现有 HookBus 前置接口执行，改写后参数重新校验，再进行最终权限匹配。PreCompact 在实际启动压缩尝试、完成初选 cut 后，并且在摘要请求/日志提交/降级前运行，不能在 Session Log 锁中等待子进程。未达到阈值或仅估算时不触发；payload 的 cutIndex 是候选切点，最终算法仍可能因受保护回合或实际摘要大小而不替换前缀，Hook 成功不代表压缩成功。保留原压缩算法与受保护回合语义，同次尝试只调用一次前置门。阻止时为 hook_blocked：手动压缩保留原上下文；自动或 reactive 压缩不能发出原超预算请求或经 fallback 绕过阻断。PromptSubmit 在输入持久接受前执行，已接受输入重放与内部续跑不重复调用。SessionStart/End 对应真实 open/close，reason 区分 startup/resume/reconfigure/close，不等于每轮开始/结束；End 失败仍完成清理。
+PreToolUse 通过现有 HookBus 前置接口执行，改写后参数重新校验，再进行最终权限匹配。PreCompact 在实际启动压缩尝试、完成初选 cut 后，并且在摘要请求/日志提交/降级前运行，不能在 Session Log 锁中等待子进程。未达到阈值或仅估算时不触发；T04有真实资源卸载但不删除前缀的候选cutIndex可为0，仍先过同一前置门（§19）；payload 的 cutIndex 是候选切点，最终算法仍可能因受保护回合或实际摘要大小而不替换前缀，Hook 成功不代表压缩成功。保留原压缩算法与受保护回合语义，同次尝试只调用一次前置门。阻止时为 hook_blocked：手动压缩保留原上下文；自动或 reactive 压缩不能发出原超预算请求或经 fallback 绕过阻断。PromptSubmit 在输入持久接受前执行，已接受输入重放与内部续跑不重复调用。SessionStart/End 对应真实 open/close，reason 区分 startup/resume/reconfigure/close，不等于每轮开始/结束；End 失败仍完成清理。
 
 宿主接口 `hooks/commands`（ACP `_hooks/commands`）与 `/hooks commands list|reload|approve ID|revoke ID` 使用相同服务；请求为 sessionId/action/entryId/expectedFingerprint，列表包含 generation、事件与来源、指纹、批准/启用状态和 diagnostics。条目为 `{id,event,matcher,command,timeout,scope,sourcePath,fingerprint,approved,active}`；宿主需要看到待批准的准确命令，`command` 仅用于显式管理响应，不作为权限或模型运行事件的额外载荷。变更只在空闲时执行；存量 Python Hook 命令含义不变。取消、超时与关闭须回收并等待本次拥有的进程树，Windows 使用既有 Job 所有权，POSIX 使用进程组。
 
@@ -646,3 +646,109 @@ fast 有 reader 时可使用 Skill 引用；batch 或没有 reader 时，明确�
 | 调用能力交集、真实参数与快照 | `box_agent/invocation_capabilities.py:22`、`:48`、`:61` |
 
 模型纯值快照为`model,provider,context_window,max_output_tokens,effort,thinking_enabled,default_thinking_enabled`，不保存live client。work_items所需checkpoint能力不兼容时为`CAPABILITY_CONSTRAINT_CONFLICT`，在子模型启动前拒绝；原无调用上限的委派行为保持。
+
+## 18. 文件与对话检查点
+
+### 18.1 命令、覆盖和归属
+
+- 保留 `/rewind [TURNS]` 只回退会话的兼容语义；新增 `/rewind list`、`/rewind code|conversation|both [TURNS]`。TURNS为正整数、缺省1，与现有有效用户回合边界一致；U20菜单不实施，提供列表和操作结果供未来消费。
+- 通过关键字会话选项 `SessionOptions.code_checkpoints:bool=False` 显式启用，交互CLI传true；SDK/无头默认关闭，ACP不自动启用，既有change_checkpoint参数、目录归属与回执形状不改。启用本地持久检查点需要SessionLog，缺少时明确报错；不增加全局配置键。回合开始/结束由共享会话服务协调，实际写入取自已有ChangeCheckpointTarget、before快照及file_changes_version=2摘要回执；可选recorder缺省None。显式外部checkpoint owner继续优先，本地回合不得覆盖其目标；若同时请求本地捕获而无法共享归属，列为unavailable并给出external-checkpoint原因。
+- recorder进入公共文件捕获/提交点，传播到子代理及线程中的实际写入；不能只扫描父日志推断child写入。不同会话/回合/并发工具具有准确owner，取消后不把旧写入计到新回合。
+- 只覆盖Box文件工具的已知写入，限当前工作区；不为K02新增文件删除工具；恢复新建文件时可删除该受管文件，外部或shell删除仍属于冲突/未覆盖，不能凭空声称拥有删除回执。沿用原检查点排除规则：任意路径段的.box-agent/.box-agent-scratch，以及仅工作区根的.box-agent-staging；列表明确展示；shell、外部程序、未支持的工具或工作区外写入不能声称可恢复。list明确展示覆盖、完整性及不可用原因。
+- 受管写入若before读取失败/未知、快照或摘要保存失败、完成回执无法确认，应将本回合标为unavailable并保留原因；不能因原file_change_result未给回执而把它当作零修改ready。文件工具原有写入能力和失败结果保持，不为检查点失败伪造写入失败或成功。
+- 每会话最多保留100个未过期回合、512MiB的检查点正文，before/after单文件均最多50MiB；超限明确unavailable或expired，不静默保存不完整检查点。共享快照按实际引用保留，释放不删除仍被其他有效检查点使用的正文。 每回合捕获元数据最多2048条不同路径，每类原因/未覆盖提示最多32条；超限为unavailable/capture-limit，文件工具继续原有行为。重开遇到未完成的open捕获为unavailable/interrupted-capture，不能当作零修改ready。
+
+### 18.2 持久化与恢复
+
+- manifest为增量新格式，记录version、session/turn/workspace、历史revision、文件相对路径、before完整快照引用/摘要及末次after摘要、写入连续性和失败原因。状态为open/ready/unavailable/restoring/restored/expired/conflicted/recovery_required；journal记录一次恢复操作ID、准备的历史目标、文件计划、每步提交与补偿结果。
+- 恢复前先验证整个范围：当前活动历史分支与工作区、受管路径及无越界symlink/特殊文件、当前内容等于记录的after、before快照完整、同文件多次/跨回合写入连续。任一冲突拒绝整个恢复计划，不覆盖外部编辑，也不先改部分文件再报告验证失败。
+- 为本程序协作的目标按稳定顺序取得既有destination锁；不宣称可对不合作的外部编辑器实现全局原子性。实际替换前复核当前版本；补偿前也复核，不能覆盖此后新写入。
+- prepare可取消；进入实际提交后先确定文件提交/补偿所有权，再传播取消。`both`先准备history投影，再执行文件恢复，再append+flush对应history/revise，最后激活内存视图；失败由journal记录并按实际结果补偿，不能先显示历史恢复成功。
+- 恢复进程中断留下的journal可按文件与SessionLog实际事实重建状态；已持久成功的history revision不能被当作未提交回滚。无法安全补偿的路径保持明确conflict/recovery_required并保留快照，不能隐藏部分效果或毁掉外部修改。此状态可通过list诊断，后续操作不得伪称恢复完成。
+- code-only保留既有对话回合，但须持久记录真实的恢复操作事实，随后模型请求可见简短runtime提示（已恢复的路径/重读要求，不伪造用户输入或旧工具结果）；失效对应文件读缓存与资源ledger。该事实与journal使用同一operation ID，恢复重试不能重复添加。conversation-only继续原语义，不恢复文件。
+- 已完成code-only的整个恢复操作组可以作为后续both计划中已满足的文件步骤；先复核恢复后的摘要/身份及活动历史分支，再补回退对话。相同范围的code重试复用原operation ID和事实，不再次写盘或追加提示。both补做使用独立journal操作ID并关联原code操作，不能把已有code恢复事实误认成新history/revise已提交。若只选择先前多回合操作的一部分，明确不可用；组合已恢复组与后来写入时须按实际逆序文件计划验证连续性，不能把已恢复文件向前推进或覆盖外部变化。
+- 同ID重开读取检查点；fork不借用父会话代码检查点，继承历史的code/both回退明确不可用。旧会话没有manifest时会话回退仍可用，代码回退返回无可用检查点。已建立且没有受管文件修改的有效回合是零文件ready检查点，both仍可回退对话；不能把未捕获的shell影响声称已恢复。
+
+### 18.3 API与验证
+
+- 共享服务提供checkpoint list/prepare_restore/restore；返回checkpoint ID、目标turn/revision、mode、实际state、文件回执/冲突与warnings。CLI只适配，不新建事务数据库或第二执行循环。
+- 验证单/多文件、同文件连续写/跨回合、创建/删除/空文件、child与并发ownership、失败不伪成功、完整预检、外部编辑/symlink/越界/损坏快照、取消各窗口、部分提交与补偿/重开journal、历史写入失败、fork/旧数据、容量与Windows路径/锁。实际CLI进程验证默认conversation与显式code/both。
+
+### 18.4 实际服务接口与结果
+
+共享文件服务取自 `box_agent.file_checkpoints`：`FileCheckpointStore(session_log, workspace_dir)`，异步 `load(*, agent=None)`、`begin_turn(turn)`、`end_turn(capture)`、`list()`、`prepare_restore(*, mode="code", turns=1, agent=None)`、`restore(plan, *, agent=None)`。`FileCheckpointEvents(events, capture)` 为逐次 `anext/aclose` 绑定捕获归属。宿主使用 `SessionService.checkpoints(log_or_session, action="list", *, mode="code", turns=1)`；action为list或restore，mode为code/conversation/both，restore在共享服务内完成准备和提交。
+
+已进入journal的操作结果含 `session_id,operation_id,mode,state,checkpoint_ids,target_turn,revision_id,files,conflicts,warnings,coverage`。files逐项返回`path,before_sha256,after_sha256,applied,compensated`，before/after以这次恢复操作为视角；list返回`session_id,mode:"list",state,coverage,checkpoints,warnings,operations`，checkpoint带活动历史分支标记active，operations不含files计划正文。合法零文件回合仍可有ready记录，未捕获的外部写入始终在coverage中明确排除。
+
+准备阶段尚未进入journal的CheckpointError由SessionService转换为`state,code,checkpoint_ids:[],target_turn:null,revision_id,files:[],conflicts,warnings`及session_id/mode，没有operation_id；conflicts逐项为path/code。conversation沿旧rewind返回实际revision和空文件列表，不创建代码恢复journal。不合法的action或mode抛ValueError。
+
+CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILABLE,CAPTURE_INCOMPLETE,CHECKPOINT_BUSY,CHECKPOINT_OWNER_CONFLICT,CHECKPOINT_UNAVAILABLE,COMMIT_OWNERSHIP_UNKNOWN,EXTERNAL_MODIFICATION,FILE_CHANGED,FILE_LIMIT,HISTORY_CONFLICT,RECOVERY_REQUIRED,RESTORE_GROUP_INCOMPLETE,SNAPSHOT_INVALID,SNAPSHOT_UNAVAILABLE,STORAGE_LIMIT,STORE_UNAVAILABLE,UNSAFE_PATH,UNSAFE_STORE,WRITE_CONTINUITY_CONFLICT`。捕获错误会使检查点不可用，不改写原文件工具的成功或失败结果；恢复错误不会以空计划伪造成功。
+
+| 接缝 | 源码位置 |
+| --- | --- |
+| 会话选项与日志前置条件 | `box_agent/session_context.py:30`；`box_agent/agent_session.py:257` |
+| 恢复后绑定共享store | `box_agent/agent_session.py:307` |
+| 实际turn开始与收束 | `box_agent/agent.py:1851`、`:1951` |
+| 捕获、逐次事件绑定、store | `box_agent/file_checkpoints.py:164`、`:293`、`:310` |
+| 回合开始/结束、list/load | `box_agent/file_checkpoints.py:403`、`:438`、`:500`、`:512` |
+| 全量准备、中断恢复、实际提交 | `box_agent/file_checkpoints.py:583`、`:813`、`:837` |
+| 共享宿主入口 | `box_agent/session_control.py:480` |
+| 历史准备、durable提交、live发布 | `box_agent/session_history.py:109`、`:137`、`:148` |
+| 已flush恢复事实的严格识别 | `box_agent/session_history.py:55`；`box_agent/session_log.py:526` |
+| recorder、完成回执与稳定锁键 | `box_agent/tools/file_change_receipts.py:97`、`:449`、`:459` |
+| CLI交互启用与文字入口 | `box_agent/cli.py:2555`；`box_agent/cli_commands.py:995` |
+
+## 19. 自动资源卸载与后台输出
+
+### 19.1 资源卸载
+
+- 复用已有完整工具输出外置及context_resources资源分类，接入未使用的build_resource_shedding_placeholder；不再建设第二个全文存储器。
+- 压力达到现有自动压缩边界后，先对完整read_file且RECONSTRUCTABLE的资源生成有出处的短占位；每个占位沿既有300字符限制。固定system、用户输入、INSTRUCTION_PINNED（含E01全部有效来源）、不可重建正文和工具调用/结果配对必须保留。不能把已经改变的源文件误称为可还原的旧版本。
+- 候选变更先持久化SessionLog的非破坏历史surface，再发布live。原始全文仍可从现有日志/外置输出取回；持久失败不先修改live。清理相应资源ledger/epoch，之后合法重读必须返回正文，不能因旧“已读”标记继续只回重复摘要。
+- 卸载后满足原请求预算时不调用摘要模型，否则继续原压缩流程；手动/compact保留用户要求摘要的意图。新PreCompact gate应在实际持久卸载之前执行，同一次压缩尝试最多执行一次，阻断不得经卸载/摘要fallback绕过。当前回合可能没有可删的历史前缀但仍有可卸载的完整资源正文；此时实际卸载尝试的候选cutIndex为0（不删前缀），仍先执行PreCompact。随后若继续摘要，复用这一尝试的已执行前置门，不再调用第二次；原摘要保护边界不放宽。只判定但无实际变更不发虚假压缩成功。
+- 不改变模型、预算边界、请求头、缓存TTL或身份。报告固定同一估算器的tokens_before/tokens_after/tokens_saved/transformed，不能用不同口径夸大节约。
+
+可观察字段沿原`SummarizationEvent`增可选`resource_shedding`，缺省为空；非空为`{tokens_before,tokens_after,tokens_saved,transformed}`，四项均来自同一固定本地估算/校准口径，saved为before-after，transformed为实际替换数量。仅卸载即满足预算时`mode="resource_shedding"`、`summary_calls=0`，`micro_compacted=transformed`；继续摘要时仍保留本次卸载诊断。`compaction/end`日志保存同一诊断，不能把未持久成功的候选节约当作完成事实。 CLI既有压缩事件显示在resource_shedding模式下说明已卸载正文和0次摘要，不提供不存在的“完整摘要”链接。ACP的既有context_compaction rawOutput仅在resource_shedding非空时追加mode、summary_calls及同一指标对象，无卸载时保持原type/version/status形状；这是事实消费接线，不扩展U/W界面。
+
+内部`CompactionInput`可增`resource_ledger,resource_store,require_summary`，手动摘要传require_summary=true；自动、early、reactive路径为false。该字段区分手动摘要意图与原force重试语义，不新增执行循环或全文存储，原自动压缩关闭和预算上限继续有效。后台空读需要的缺省turn标识仅属于工具运行上下文，不能因此改变provider请求字段、请求头或模型身份。 合法SDK模型对象缺少model/max_output_tokens时，原current_model_tool_context仍可为None；会话/回合归属由同一中立模块内独立的短作用域身份提供，按每次iterator pull/close绑定并在返回、错误及取消时释放，不能依赖模型元信息是否存在。该身份只含session_id/turn_id，显式宿主标识保持，子执行继承，不生成额外provider字段。
+
+
+### 19.2 BashOutput 空读
+
+- 空读状态按owner/turn/bash_id归属，使用实际输出字节游标与进程状态判断进展；不能把过滤后空文本当无进展。
+- 每次先探测真实新输出与状态。第三次无进展返回一次完整使用指引；同状态之后给固定短回执（正文不超过160字符），避免重复长文本；出现输出、完成/失败状态、切换shell/owner或新回合即恢复正常结果。
+- 不永久锁住读取、不终止任务、不吞掉最后输出，不声称现有内存monitor会自动向宿主发送完成通知。公开输入仍只有现有bash_id和filter_str，不新增offset/tail参数。过滤表达式变化须保持原消费语义，进展由内部真实游标判断，不能把过滤后空文本当无进展，或误压制用户明确请求的内容。
+- 测试固定大文件和20次空轮询：节约必须>0、单占位<=300字符、完整指引最多1次、短回执上界明确、原始输出可取回；新输出/结束/filter变化/内部游标/不同owner/turn与cancel均正确。保留现有BashOutput公开字段，仅增量可选诊断。
+
+### 19.3 X13 取舍与测量
+
+参考固定为 MiniMax Code 提交 `eccd4e06eef3dac11878fecdc33c034ef215b9f3`，以下文件路径相对参考根；只借鉴行为，不复制实现。
+
+| 做法与参考位置 | Box-Agent 现状及本批决定 | 测量与边界 |
+| --- | --- | --- |
+| 大MCP结果在History前外置：packages/harness/src/agent-host/execution/mcp-tool-result-history-externalizer.ts:39–108 | 已有tool_result_storage.py:270、:327、:392及fresh aggregate预算:511；继续复用，不再创建一套MCP专用存储 | 保留原始完整输出可取回；不能把已有外置收益算作本批新增 |
+| 自动压缩阈值及输入字节触发：packages/harness/src/compaction/automatic-context-compactor.ts:196–227 | 已有kernel请求预算、压缩与provider约束；保持原阈值，只在真实自动压缩路径前尝试可重建资源卸载 | 同一输入、同一估算器前后比较，预算足够则摘要模型调用为0，不改变provider请求结构 |
+| 保护用户闭包：packages/harness/src/compaction/algorithm/history-reduction.ts:208、:284–290 | 复用Box现有工具配对和真实用户回合保护；本批卸载仅完整read_file工具正文，system/user/E01pin不可卸载 | 工具调用与结果仍成对，原始记录不破坏 |
+| 后台重复空读：packages/agent-tools/src/desktop/local-task-control.ts:29、:107–147、:204–240 | 按Box实际字节游标与进程状态实现第三次完整提示、后续短回执，每次仍探测真实进展 | 20次轮询中完整提示最多1次，后续正文<=160字符；不照搬参考的自动通知承诺或PTC拒绝能力 |
+| 成对估算口径：packages/harness/src/compaction/automatic-context-compactor.ts:401–410 | 保持Box估算器，对卸载前后使用同一口径输出tokens_before/after/saved | 不能将API usage的before与另一套估算的after直接相减；saved必须为正才报告节约 |
+| 缓存前缀/请求投影/模型身份 | 按本轮范围不改变headers、cache TTL、身份、provider wire结构；原有机制保持 | 本批收益仅资源正文与无进展提示减少，不宣称命中率或价格收益 |
+
+本批沿固定参考借鉴行为，不复制实现。若实现过程中需要实质移植源码，须先核对该文件许可证，在THIRD_PARTY_NOTICES记录固定SHA/文件及对应完整许可，不把父项目许可推定给所有third_party文件。
+
+### 19.4 实现与消费定位
+
+下列内部压缩 DTO 不作为独立 SDK：`CompactionInput` 的可选 resource_ledger/resource_store/require_summary 传入原压缩入口，`CompactionOutcome.resource_transform/resource_edits` 携带候选变换；提交时重新核对 live 历史。候选与 live 不一致沿用 SessionLogReplayError，日志写入失败沿原异常路径返回，不产生成功节约事件；不增加公共错误码。BashOutput 的公开输入与结果字段不变。
+
+| 行为 | 源码位置 |
+| --- | --- |
+| 资源候选、短占位与恢复来源 | `box_agent/context_resources.py:334`、`:354` |
+| 同口径指标与恢复后的资源失效 | `box_agent/context_resources.py:96`、`:196` |
+| 压缩输入、结果与原始正文保存 | `box_agent/kernel/context_types.py:113`、`:158`；`box_agent/kernel/context_engine.py:1395` |
+| 一次前置门、卸载与零摘要 | `box_agent/kernel/context_engine.py:1518` |
+| 持久化后发布及成功事件 | `box_agent/kernel/loop.py:1404`、`:1494`；`box_agent/events.py:263` |
+| 手动摘要意图与日志指标 | `box_agent/context_control.py:203`、`:225` |
+| 独立工具回合身份与按次绑定 | `box_agent/tools/model_tool_context.py:21`、`:45`、`:85`；`box_agent/runtime.py:31` |
+| 实际字节游标与有界空轮询 | `box_agent/tools/bash_tool.py:583`、`:2348`、`:2365`、`:2444` |
+| CLI 与 ACP 的实际卸载事实 | `box_agent/cli_renderer.py:115`、`:1862`；`box_agent/acp/__init__.py:6840` |
+
+固定大文件的本轮实际测量及测试结果记录于 [dev-plan1.md](dev-plan1.md) 的4a验收记录；该数值来自本地估算器，不代表服务商计费。

@@ -93,6 +93,7 @@
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
 | K01 | 命令 Hook 与生命周期 | 按 interfaces.md §13、data-model.md §3.2 实现九事件命令 Hook、来源批准、宿主控制与 CLI/ACP 接线，保留 Python Hook。仅为现有 observer 无法表达的正常完成阻断增加 run.before_finish，为真实压缩前异步命令增加持日志锁之前的接缝，不新增执行循环 | JSON/CJK、大输出、非零/超时/取消进程树；未批准项目不启动；真实会话生命周期、输入幂等、改写后参数与权限复核；父子 Stop 次数、batch阻断保持一次调用与异常退出不复活；压缩尝试门仅执行一次、无阈值不触发、候选cut不改变保护语义，阻断不经 fallback 绕过；旧 Hook 兼容与 ACP stdout 纯净；命令进程、批准及指令等新增跨平台测试精确接入既有三平台terminal门禁和路径触发 | ✔ 完成（开发）；审查见 dev-plan1 |
+| K02 | 文件与会话检查点 | 按interfaces§18、data-model§4.1启用交互CLI回合捕获，复用现有file_changes及SessionLog，提供list/code/conversation/both与共享恢复接口；只捕获受管工作区文件，默认rewind语义不变 | 真实CLI；父/child/线程归属、创建与恢复删除、连续写/跨回合、空回合、未知捕获、外部编辑/符号链接/损坏摘要完整预检；取消、部分提交/补偿、历史IO失败、重开journal与recovery_required、fork/旧数据、保留配额、Windows路径锁；D08边界分别记录 | ✔ 完成（开发）；审查见 dev-plan1 |
 
 ## 3. 终端宿主服务与 CLI 接线（L）
 
@@ -136,6 +137,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| T04 | 资源卸载与空读效率 | 按interfaces§19及X13取舍表接入资源占位、原全文存储、一次PreCompact门和BashOutput无进展状态；需改kernel实际预算/持久变换接缝，因为普通工具或完成observer无法在请求前安全发布历史变换，不新增循环 | 固定大文件同口径tokens_saved>0，原文可取、占位<=300字符，system/user/pin/配对保留、重读恢复、持久失败/live不变；自动卸载足够零摘要、手动仍摘要、阻断不绕过、gate一次；20次真实空轮询完整提示最多一次/短回执<=160，输出/结束/filter/owner/turn/取消均不丢数据，原公开输入不扩项 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T03 | 会话MCP配置与普通资源 | 按 interfaces.md §15、data-model.md §3.4/§4 实现项目/显式来源所有权、指纹批准、离线与交互/ACP scope管理、环境展开及普通资源冻结输入；保留系统/connector、全局旧入口与Apps边界 | 两会话同名隔离、无凭据串用/共享generation修改、pending不启动、同ID快照、指纹撤销、用户MCP直接写入/原生mcp_config宿主控制与full兼容、resource-only；真实离线CLI与本地MCP/ACP进程、UTF-8/Windows路径、变量缺失与脱敏、资源限额/取消/失败原子性/重放、owned附件不可伪造和精确只读、child继承与旧管理回归 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T02 | 共享权限规则与持久批准 | 按 interfaces.md §12、ui.md §4.8/§5.3 实现带来源的 deny/ask/allow、共享执行与宿主快照发布；approve_rule 写本机规则及指纹批准，保持旧会话许可含义；项目 allow 待批准，直接控制路径写入按D33约束 | 全层合并、Bash 子命令、CLI/ACP/SDK/child、无头 ask 拒绝、单调用不重复 ask；保存失败/CAS冲突/取消；同ID重开不热读、配置变更指纹失效、host-only管理与控制路径别名/祖先检查；事件与契约同步 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T01 | 工作区编辑确认 | 运行设置 `confirm_workspace_edits` 时，`write_file`、`append_file`、`edit_file` 与 `staged_file_write` 的提交在写入工作区前返回权限请求，携带操作类型（创建或编辑）、路径与统一 diff（新建文件为全部新增行）；批准后按原路径写入，拒绝时不写入并返回拒绝结果；未设置时行为不变。实现：四个工具新增布尔属性 `confirm_workspace_edits`（默认 False），由 `set_permission_mode`（`agent_profiles.py`）与现有权限属性一起改写；为真时在写盘前返回 `permission_request`（`requested_scope: workspace_edit`，新增可选字段 `operation`、`diff`，同步 `PermissionRequestEvent` 与 `tools/engine/execution.py` 的转换），批准经工具的 `approve_permission_request` 放行本次提交，参照 `bash_tool.py` 的现有写法；统一 diff 由新模块生成。CLI 侧的“本会话允许全部编辑”选项与编辑确认界面归 U07 | 单测：设置与未设置两种情况下四个工具的行为、diff 内容、拒绝不写文件、选择会话允许后后续编辑不再请求 | ✔ 完成 |

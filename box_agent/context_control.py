@@ -200,6 +200,8 @@ async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]
             compacted_history_projector=compacted_projector,
             compaction_source_projector=context.compaction_source, calibration=agent._context_token_calibration,
             before_compact_async=before_compact_async if command_hooks is not None else None,
+            resource_ledger=agent.context_resource_ledger, resource_store=agent.tool_result_storage,
+            require_summary=True,
         ))
         if result.messages is None or result.blocked:
             await run_session_write(log, finish_failed, result.error or "No valid compaction cut")
@@ -220,6 +222,8 @@ async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]
                     "summaryRetries": result.summary_retries, "summaryPath": result.summary_path,
                     "summaryCalls": result.summary_calls,
                     "headTruncated": result.head_truncated, "degradation": result.degradation, "trigger": "manual",
+                    **({"resource_shedding": result.resource_transform.metrics()}
+                       if result.resource_transform is not None else {}),
                 })
                 log.flush()
                 agent.messages[:] = [original_system, *log.replay().messages]

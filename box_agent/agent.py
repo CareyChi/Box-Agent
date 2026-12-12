@@ -720,6 +720,7 @@ class Agent:
             self.tools["goal_read"] = _GoalReadTool(self)
             self.tools["goal_write"] = _GoalWriteTool(self)
         self.session_log = session_log
+        self.code_checkpoints = None
         self.image_context = ImageContext(session_log, image_context, restore=False)
         self._pending_skill_restore: list[dict[str, Any]] = []
         self._skill_persistence_pending = False
@@ -1649,6 +1650,7 @@ class Agent:
         session_step: int | None = None
         session_turn_open = False
         session_step_open = False
+        checkpoint_capture = None
         if self._pending_skill_catalog is not None:
             self.messages.append(self._pending_skill_catalog)
             self._pending_skill_catalog = None
@@ -1847,6 +1849,11 @@ class Agent:
                     self._persist_unlogged_messages(turn=session_turn, step=None)
 
                 await run_session_write(self.session_log, start_turn)
+                if self.code_checkpoints is not None:
+                    from .file_checkpoints import FileCheckpointEvents
+
+                    checkpoint_capture = await self.code_checkpoints.begin_turn(session_turn)
+                    events = FileCheckpointEvents(events, checkpoint_capture)
             async for event in events:
                 # LLMOutputEvent is emitted only after the kernel has flushed
                 # request/context and invoked the projection commit callback.
@@ -1917,29 +1924,33 @@ class Agent:
                             _log.warning("%s pending write cleanup failed: %s", name, exc)
                 if own_injections is not None:
                     own_injections.end_run()
-                if (
-                    self.session_log is not None
-                    and session_turn is not None
-                    and session_turn_open
-                    and not self.session_log.failed
-                ):
-                    def record_interruption():
-                        self._persist_unlogged_messages(
-                            turn=session_turn,
-                            step=session_step,
-                        )
-                        if session_step_open:
-                            self.session_log.append(
-                                "step/end",
-                                {"turn": session_turn, "step": session_step},
+                try:
+                    if (
+                        self.session_log is not None
+                        and session_turn is not None
+                        and session_turn_open
+                        and not self.session_log.failed
+                    ):
+                        def record_interruption():
+                            self._persist_unlogged_messages(
+                                turn=session_turn,
+                                step=session_step,
                             )
-                        self.session_log.append(
-                            "turn/end",
-                            {"turn": session_turn, "reason": {"kind": "interrupted"}},
-                        )
-                        self.session_log.flush()
+                            if session_step_open:
+                                self.session_log.append(
+                                    "step/end",
+                                    {"turn": session_turn, "step": session_step},
+                                )
+                            self.session_log.append(
+                                "turn/end",
+                                {"turn": session_turn, "reason": {"kind": "interrupted"}},
+                            )
+                            self.session_log.flush()
 
-                    await run_session_write(self.session_log, record_interruption)
+                        await run_session_write(self.session_log, record_interruption)
+                finally:
+                    if checkpoint_capture is not None:
+                        await self.code_checkpoints.end_turn(checkpoint_capture)
 
     # ── Backward-compatible run() ───────────────────────────
 

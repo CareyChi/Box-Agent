@@ -477,6 +477,48 @@ class SessionService:
             projection = log.replay()
         return projection
 
+    async def checkpoints(self, log_or_session: Any, action="list", *, mode="code", turns=1) -> dict[str, Any]:
+        from .file_checkpoints import FileCheckpointStore, CheckpointError
+
+        if action not in {"list", "restore"} or mode not in {"code", "conversation", "both"}:
+            raise ValueError("Invalid checkpoint action or mode")
+        session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
+        if action == "restore" and mode == "conversation":
+            projection = await self.rewind(log_or_session, turns)
+            value = session.agent.session_log if session is not None else log_or_session
+            with self._opened(value) as log:
+                return {"session_id": log.header["id"], "mode": mode, "state": "restored",
+                        "revision_id": log.current_revision(), "checkpoint_ids": [], "target_turn": None,
+                        "files": [], "conflicts": [], "warnings": []}
+        value = session.agent.session_log if session is not None else log_or_session
+
+        async def operate(log):
+            store = getattr(session, "code_checkpoints", None) if session is not None else None
+            if store is None:
+                store = FileCheckpointStore(log, log.header["cwd"])
+                await store.load(agent=session.agent if session is not None else None)
+            if action == "list":
+                return await store.list()
+            try:
+                plan = await store.prepare_restore(mode=mode, turns=turns,
+                                                   agent=session.agent if session is not None else None)
+                return await store.restore(plan, agent=session.agent if session is not None else None)
+            except CheckpointError as error:
+                state = "conflicted" if error.paths or error.code == "HISTORY_CONFLICT" else "unavailable"
+                return {"session_id": log.header["id"], "mode": mode,
+                        "state": "recovery_required" if error.code == "RECOVERY_REQUIRED" else state,
+                        "code": error.code, "checkpoint_ids": [], "target_turn": None,
+                        "revision_id": log.current_revision(), "files": [],
+                        "conflicts": [{"path": path, "code": error.code} for path in error.paths],
+                        "warnings": [str(error)]}
+
+        if session is not None and action == "restore":
+            async with session_configuration_change(session):
+                with self._opened(value) as log:
+                    return await operate(log)
+        with self._opened(value) as log:
+            return await operate(log)
+
     def export(
         self, session_id: str | SessionLog, destination: str | Path, *, format: str = "markdown",
     ) -> Path:

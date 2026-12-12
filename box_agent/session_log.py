@@ -523,6 +523,11 @@ class SessionLog:
                    and event["data"].get("turn_id") == turn_id
                    for event in self._events)
 
+    def has_committed_code_restore(self, operation_id: str) -> bool:
+        """Acknowledge only restore facts in the successfully flushed prefix."""
+        from .session_history import is_code_restore_fact
+        return any(is_code_restore_fact(event, operation_id) for event in self._events[:self._durable_event_count])
+
     @property
     def event_count(self) -> int:
         """Return a stable exclusive cursor without copying session history."""

@@ -101,6 +101,20 @@ class HistoryTransformResult:
     estimated_before: int | None = None
     estimated_after: int | None = None
 
+    def metrics(self) -> dict[str, int]:
+        if self.estimated_before is None or self.estimated_after is None:
+            raise ValueError("Resource shedding has no paired token measurement")
+        return {"tokens_before": self.estimated_before, "tokens_after": self.estimated_after,
+                "tokens_saved": self.estimated_before - self.estimated_after,
+                "transformed": self.transformed_count}
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceSheddingCandidate:
+    index: int
+    source: ContextResourceSource
+    message: Message
+
 
 def classify_read_resource(
     path: str,
@@ -178,6 +192,22 @@ class ContextResourceLedger:
             if self._sources.pop(tool_call_id, None) is not None:
                 invalidated.append(tool_call_id)
         return tuple(invalidated)
+
+    def invalidate_paths(self, paths: Iterable[str | Path]) -> tuple[str, ...]:
+        """Expire coverage and refresh receipts after a committed file restore."""
+        selected = {str(Path(path).resolve()) for path in paths}
+        invalidated = self.invalidate_source_ids(
+            call_id for call_id, source in tuple(self._sources.items())
+            if source.descriptor.resource_id in selected
+        )
+        removed = set(invalidated)
+        for call_id, sources in tuple(self._receipts.items()):
+            if removed.intersection(sources):
+                self._receipts.pop(call_id)
+        self._refreshed_versions.difference_update(
+            version for version in tuple(self._refreshed_versions) if version[0] in selected
+        )
+        return invalidated
 
     def reconcile(self, messages: list[Message]) -> tuple[str, ...]:
         """Remove sources whose complete message no longer survives verbatim."""
@@ -301,13 +331,38 @@ def build_resource_receipt(
     return prefix + label + version + sources + suffix
 
 
-def build_resource_shedding_placeholder(source: ContextResourceSource) -> str:
+def resource_shedding_candidates(
+    messages: list[Message], ledger: ContextResourceLedger | None,
+) -> tuple[ResourceSheddingCandidate, ...]:
+    """Select only exact, complete tool bodies whose trusted read facts survive."""
+    if ledger is None:
+        return ()
+    ledger.reconcile(messages)
+    selected = []
+    for index, message in enumerate(messages):
+        if (message.role != "tool" or message.name != "read_file" or not message.tool_call_id
+                or not isinstance(message.content, str) or len(message.content) <= MAX_RESOURCE_RECEIPT_CHARS):
+            continue
+        source = ledger.source(message.tool_call_id)
+        if (source is None or source.descriptor.resource_class != ResourceClass.RECONSTRUCTABLE
+                or classify_read_resource(source.descriptor.resource_id) == ResourceClass.INSTRUCTION_PINNED):
+            continue
+        selected.append(ResourceSheddingCandidate(index, source, message))
+    return tuple(selected)
+
+
+def build_resource_shedding_placeholder(
+    source: ContextResourceSource, *, recovery: str = "Original result: session history by tool call ID.",
+) -> str:
     """Describe reconstructable content removed under context pressure."""
     descriptor = source.descriptor
-    return (
-        "[Reconstructable read_file content shed from model history]\n"
-        f"Path: {_safe_resource_label(descriptor.resource_id)}\n"
-        f"Version: {descriptor.content_version[:12]} Lines: "
-        f"{descriptor.start_line}-{descriptor.end_line}\n"
-        "Call read_file again to restore exact content."
-    )[:MAX_RESOURCE_RECEIPT_CHARS]
+    prefix = "[read_file body unloaded]\nPath: "
+    suffix = (f"\nVersion: {descriptor.content_version[:12]} Lines: "
+              f"{descriptor.start_line}-{descriptor.end_line}\n{recovery}")
+    room = MAX_RESOURCE_RECEIPT_CHARS - len(prefix + suffix)
+    if room < 4:
+        compact = f"[read_file body unloaded]\n{recovery}"
+        if len(compact) <= MAX_RESOURCE_RECEIPT_CHARS:
+            return compact
+        raise ValueError("The exact recovery locator does not fit a resource placeholder")
+    return prefix + _safe_resource_label(descriptor.resource_id, min(112, room)) + suffix

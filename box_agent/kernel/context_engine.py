@@ -16,6 +16,10 @@ from uuid import uuid4
 
 from ..cache_fingerprint import sha256_fingerprint
 from ..config import OUTPUT_RESERVE_CAP_TOKENS
+from ..context_resources import (
+    ContextResourceLedger, HistoryTransformResult, ResourceSheddingCandidate,
+    build_resource_shedding_placeholder, resource_shedding_candidates,
+)
 from ..events import CompactionDegradation, ErrorEvent
 from ..image_context import limit_projected_image_count
 from ..llm.capabilities import image_input_support, model_context_window
@@ -25,7 +29,7 @@ from ..llm.task_budgets import SMALL_TASK_MAX_OUTPUT_TOKENS, cap_auxiliary_clien
 from ..llm.token_estimator import estimate_text_tokens
 from ..schema import Message
 from ..schema.schema import RequestUsageSnapshot, TokenUsage
-from ..session_log import SessionLog, run_session_write
+from ..session_log import SessionLog, run_session_io, run_session_write
 from ..tools.base import Tool, ToolResult
 from ..tools.engine.contracts import ToolDefinitionView
 from .context_types import CompactedHistoryProjector, CompactionOutcome, CompactionPlan, RequestInputMeasurement
@@ -1388,6 +1392,48 @@ async def _fit_fallback(
     return history, tokens, degradation, cut
 
 
+async def _resource_shedding_edits(
+    candidates: tuple[ResourceSheddingCandidate, ...], *, session_log: SessionLog | None,
+    resource_store: Any, session_id: str,
+) -> tuple[tuple[int, Message], ...]:
+    """Retain exact old bodies before proposing any live-history replacements."""
+    edits = []
+    for candidate in candidates:
+        message = candidate.message
+        if isinstance(session_log, SessionLog) and message._surface_seq is not None:
+            recovery = f"Original result: session log seq {message._surface_seq}. Reread the path for current contents."
+        else:
+            save = getattr(resource_store, "save_full_result", None)
+            if not callable(save):
+                continue
+            path = await run_session_io(save, message.content, candidate.source.tool_call_id,
+                                       session_id=session_id, label="resource-original")
+            if path is None:
+                continue
+            recovery = f"Original result: {path}"
+        try:
+            placeholder = build_resource_shedding_placeholder(candidate.source, recovery=recovery)
+        except ValueError:
+            # Keeping the full body is safer than truncating the recovery location.
+            continue
+        if len(placeholder) < len(message.content):
+            edits.append((candidate.index, message.model_copy(update={
+                "content": placeholder, "tool_result_budget_exempt": True,
+            })))
+    return tuple(edits)
+
+
+def _shed_request_history(
+    history: tuple[Message, ...] | None, edits: tuple[tuple[int, Message], ...],
+) -> tuple[Message, ...] | None:
+    if history is None:
+        return None
+    replacements = {message.tool_call_id: message.content for _, message in edits}
+    return tuple(message.model_copy(update={"content": replacements[message.tool_call_id]})
+                 if message.role == "tool" and message.name == "read_file"
+                 and message.tool_call_id in replacements else message for message in history)
+
+
 async def _maybe_summarize(
     llm,
     messages: list[Message],
@@ -1420,6 +1466,9 @@ async def _maybe_summarize(
     main_request_history: tuple[Message, ...] | None = None,
     required_history_projector: CompactedHistoryProjector | None = None,
     before_compact_async: Callable[[dict[str, Any]], Awaitable[BeforeCompactDecision]] | None = None,
+    resource_ledger: ContextResourceLedger | None = None,
+    resource_store: Any = None,
+    require_summary: bool = False,
 ) -> CompactionOutcome:
     """Compact once when the complete next request exceeds its safe limit."""
     if skip_check:
@@ -1465,11 +1514,16 @@ async def _maybe_summarize(
         if not messages[1].is_model_response or any(m.is_model_response for m in messages[first.stop:]):
             cut = first.stop
 
+    original_effective = messages
+    candidates = resource_shedding_candidates(messages, resource_ledger)
+    if not isinstance(session_log, SessionLog) and not callable(getattr(resource_store, "save_full_result", None)):
+        candidates = ()
+
     if before_compact_async is not None:
         try:
             decision = await before_compact_async({
                 "estimatedTokens": estimated, "tokenLimit": token_limit,
-                "cutIndex": cut, "messageCount": len(messages), "forced": force,
+                "cutIndex": 0 if candidates else cut, "messageCount": len(messages), "forced": force,
             })
             if not isinstance(decision, BeforeCompactDecision):
                 raise ValueError("PreCompact must return BeforeCompactDecision")
@@ -1481,6 +1535,34 @@ async def _maybe_summarize(
                 error_code=decision.code, trigger_source=trigger_source,
                 still_over_limit=estimated >= token_limit,
             )
+
+    resource_edits = await _resource_shedding_edits(
+        candidates, session_log=session_log, resource_store=resource_store, session_id=session_id,
+    )
+    resource_transform = None
+    if resource_edits:
+        shed = list(messages)
+        for index, updated in resource_edits:
+            shed[index] = updated
+        before = _calibrated_context_estimate(messages, budget_tools, llm=llm, calibration=calibration)
+        after = _calibrated_context_estimate(shed, budget_tools, llm=llm, calibration=calibration)
+        if after < before:
+            messages = shed
+            resource_transform = HistoryTransformResult(
+                len(resource_edits), tuple(updated.tool_call_id for _, updated in resource_edits), before, after,
+            )
+            summary_request_history = _shed_request_history(summary_request_history, resource_edits)
+            main_request_history = _shed_request_history(main_request_history, resource_edits)
+            target = max(1, token_limit - max(0, request_headroom_tokens or 0))
+            if after < target and not require_summary:
+                if before_summary is not None:
+                    await run_session_write(session_log, before_summary, estimated)
+                return CompactionOutcome(
+                    messages, estimated, after, mode="resource_shedding", trigger_source=trigger_source,
+                    resource_transform=resource_transform, resource_edits=resource_edits,
+                )
+        else:
+            resource_edits = ()
 
     if before_summary is not None:
         await run_session_write(session_log, before_summary, estimated)
@@ -1643,7 +1725,7 @@ async def _maybe_summarize(
                                  mode="blocked" if estimated >= token_limit else "none",
                                  summary_calls=summary_calls, summary_retries=summary_retries,
                                  summary_path=summary_path, error="No prefix before the protected assistant round")
-    plan, new_messages = _compaction_plan(messages, durable_history, cut, new_messages)
+    plan, new_messages = _compaction_plan(original_effective, durable_history, cut, new_messages)
     if estimated_after > token_limit:
         mode = "blocked"
     _log.info(
@@ -1675,6 +1757,7 @@ async def _maybe_summarize(
         protected_messages=protected_count,
         degradation=degradation,
         plan=plan, summary_input=summary_input, summary_omitted=_sequence_ranges(omitted_seqs),
+        resource_transform=resource_transform, resource_edits=resource_edits,
     )
 
 

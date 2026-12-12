@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from .plugins.runtime import PluginRuntime, PluginSession
     from .session_context import HostBindings, SessionOptions
     from .env_context import EnvContext
+    from .file_checkpoints import FileCheckpointStore
     from .llm import SessionBoundLLM
     from .session_log import SessionLog
     from .session_projection import SessionProjection
@@ -57,6 +58,7 @@ class AgentSession:
     command_hooks: Any | None = field(default=None, kw_only=True)
     project_instructions: Any | None = field(default=None, kw_only=True)
     project_mcp: Any | None = field(default=None, kw_only=True)
+    code_checkpoints: FileCheckpointStore | None = field(default=None, kw_only=True)
     project_service_snapshot: Any | None = field(default=None, kw_only=True, repr=False)
     memory_extractor: Any | None = None
     memory_manager: Any | None = field(default=None, kw_only=True)
@@ -99,6 +101,7 @@ class AgentSession:
         self.agent._input_permission_engine = self.permission_engine
         self.agent._input_allowed_directories = ()
         self.agent._input_allow_full_access = bool(self.config and self.config.tools.allow_full_access)
+        self.agent.code_checkpoints = self.code_checkpoints
         if isinstance(self.inject_queue, InjectionManager):
             self.inject_queue.prepare_input = getattr(self.agent, "prepare_injected_input", None)
         self._run_handle = AgentRunHandle(self)
@@ -251,6 +254,11 @@ class AgentSession:
         if state:
             options = replace(options, state={**options.state, **state})
         context = SessionContext(config, options, host or HostBindings())
+        if options.code_checkpoints:
+            from .session_log import SessionLog
+
+            if not isinstance(context.host.session_log, SessionLog):
+                raise ValueError("code_checkpoints requires a persistent SessionLog")
         owns_runtime = runtime is None
         runtime = runtime if runtime is not None else PluginRuntime()
         opening = runtime.begin_open()
@@ -296,6 +304,12 @@ class AgentSession:
                 session.agent._input_allow_full_access = options.allow_full_access
             session._owns_plugin_runtime = owns_runtime
             plugins.owner = session
+            if options.code_checkpoints:
+                from .file_checkpoints import FileCheckpointStore
+
+                session.code_checkpoints = FileCheckpointStore(session_log, session.agent.workspace_dir)
+                session.agent.code_checkpoints = session.code_checkpoints
+                await session.code_checkpoints.load(agent=session.agent)
             from .session_assembly import finish_session
 
             await finish_session(session, resources)

@@ -13,6 +13,7 @@ from .hook_types import BeforeCompactDecision
 if TYPE_CHECKING:
     from ..tools.engine.contracts import ToolDefinitionView
     from .context_engine import ContextTokenCalibration
+    from ..context_resources import ContextResourceLedger, HistoryTransformResult
 
 
 # Legacy projectors take history alone. The shared projector also accepts
@@ -109,6 +110,9 @@ class CompactionInput:
     # Required host context participates in every summary/fallback fit and plan.
     required_history_projector: CompactedHistoryProjector | None = None
     before_compact_async: Callable[[dict[str, Any]], Awaitable[BeforeCompactDecision]] | None = None
+    resource_ledger: ContextResourceLedger | None = None
+    resource_store: Any = None
+    require_summary: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +155,8 @@ class CompactionOutcome:
     plan: CompactionPlan | None = None
     summary_input: tuple[int, int] | None = None
     summary_omitted: list[tuple[int, int]] = field(default_factory=list)
+    resource_transform: HistoryTransformResult | None = None
+    resource_edits: tuple[tuple[int, Message], ...] = ()
 
     def __post_init__(self) -> None:
         if self.mode == "hook_blocked":

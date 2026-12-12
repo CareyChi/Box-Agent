@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import TypeVar
@@ -13,6 +14,13 @@ class ModelToolContext:
     model: str
     max_output_tokens: int
     session_id: str = ""
+    turn_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolTurnContext:
+    session_id: str
+    turn_id: str
 
 
 _CURRENT_MODEL_TOOL_CONTEXT: ContextVar[ModelToolContext | None] = ContextVar(
@@ -20,6 +28,7 @@ _CURRENT_MODEL_TOOL_CONTEXT: ContextVar[ModelToolContext | None] = ContextVar(
     default=None,
 )
 _CURRENT_TOOL_LLM: ContextVar[object | None] = ContextVar("box_agent_tool_llm", default=None)
+_CURRENT_TOOL_TURN_CONTEXT: ContextVar[ToolTurnContext | None] = ContextVar("box_agent_tool_turn_context", default=None)
 
 _EventT = TypeVar("_EventT")
 
@@ -33,11 +42,20 @@ def current_tool_llm() -> object | None:
     return _CURRENT_TOOL_LLM.get()
 
 
+def current_tool_turn_context() -> ToolTurnContext | None:
+    identity = _CURRENT_TOOL_TURN_CONTEXT.get()
+    if identity is not None:
+        return identity
+    model = current_model_tool_context()
+    return ToolTurnContext(model.session_id, model.turn_id) if model is not None else None
+
+
 def set_model_tool_context(
     *,
     model: object,
     max_output_tokens: object,
     session_id: str = "",
+    turn_id: str = "",
 ) -> Token[ModelToolContext | None]:
     normalized_model = model.strip() if isinstance(model, str) else ""
     normalized_max_tokens = (
@@ -52,6 +70,7 @@ def set_model_tool_context(
             model=normalized_model,
             max_output_tokens=normalized_max_tokens,
             session_id=session_id.strip(),
+            turn_id=turn_id,
         )
         if normalized_model and normalized_max_tokens
         else None
@@ -71,34 +90,49 @@ class _ScopedModelToolIterator(AsyncIterator[_EventT]):
         model: object,
         max_output_tokens: object,
         session_id: str = "",
+        turn_id: str = "",
         llm: object | None = None,
     ) -> None:
         self._events = events.__aiter__()
         self._model = model
         self._max_output_tokens = max_output_tokens
         self._session_id = session_id
+        self._turn_id = turn_id
         self._llm = llm
 
     def __aiter__(self) -> "_ScopedModelToolIterator[_EventT]":
         return self
 
-    async def __anext__(self) -> _EventT:
-        llm_token = _CURRENT_TOOL_LLM.set(self._llm)
-        token = set_model_tool_context(
-            model=self._model,
-            max_output_tokens=self._max_output_tokens,
-            session_id=self._session_id,
+    @contextmanager
+    def _bind(self):
+        identity_token = _CURRENT_TOOL_TURN_CONTEXT.set(
+            ToolTurnContext(self._session_id, self._turn_id),
         )
+        llm_token = _CURRENT_TOOL_LLM.set(self._llm)
         try:
-            return await self._events.__anext__()
+            token = set_model_tool_context(
+                model=self._model,
+                max_output_tokens=self._max_output_tokens,
+                session_id=self._session_id,
+                turn_id=self._turn_id,
+            )
+            try:
+                yield
+            finally:
+                reset_model_tool_context(token)
         finally:
-            reset_model_tool_context(token)
             _CURRENT_TOOL_LLM.reset(llm_token)
+            _CURRENT_TOOL_TURN_CONTEXT.reset(identity_token)
+
+    async def __anext__(self) -> _EventT:
+        with self._bind():
+            return await self._events.__anext__()
 
     async def aclose(self) -> None:
         close = getattr(self._events, "aclose", None)
         if callable(close):
-            await close()
+            with self._bind():
+                await close()
 
 
 def scoped_model_tool_context(
@@ -107,6 +141,7 @@ def scoped_model_tool_context(
     model: object,
     max_output_tokens: object,
     session_id: str = "",
+    turn_id: str = "",
     llm: object | None = None,
 ) -> AsyncIterator[_EventT]:
     return _ScopedModelToolIterator(
@@ -114,14 +149,17 @@ def scoped_model_tool_context(
         model=model,
         max_output_tokens=max_output_tokens,
         session_id=session_id,
+        turn_id=turn_id,
         llm=llm,
     )
 
 
 __all__ = [
     "ModelToolContext",
+    "ToolTurnContext",
     "current_model_tool_context",
     "current_tool_llm",
+    "current_tool_turn_context",
     "reset_model_tool_context",
     "scoped_model_tool_context",
     "set_model_tool_context",

@@ -152,6 +152,9 @@ def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path
     "tests/test_command_entrypoints.py", "tests/test_custom_command_process.py",
     "tests/test_project_mcp.py", "tests/test_project_mcp_process.py", "tests/test_project_mcp_owned_resources.py",
     "tests/test_mcp_configuration.py",
+    "tests/test_file_checkpoints.py", "tests/test_file_checkpoints_recovery.py",
+    "tests/test_checkpoint_session.py", "tests/test_checkpoint_process.py",
+    "tests/test_file_change_receipts.py", "tests/test_resource_shedding.py", "tests/test_bash_output_polling.py",
 ])
 def test_project_configuration_tests_run_in_three_platform_terminal_gate(path):
     test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path)

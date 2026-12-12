@@ -32,7 +32,7 @@ COMMAND_SPECS = (
     CommandSpec("/session", "List, new, use, rename, fork, rewind, or export sessions"),
     CommandSpec("/rename", "Rename the current session"),
     CommandSpec("/branch", "Fork the current session"),
-    CommandSpec("/rewind", "Rewind conversation turns (files are unchanged)"),
+    CommandSpec("/rewind", "Rewind conversation turns; list or restore code/conversation/both checkpoints"),
     CommandSpec("/export", "Export markdown or JSON transcript"),
     CommandSpec("/mcp", "List, add, remove, enable, disable, reconnect MCP servers"),
     CommandSpec("/computer-use", "Computer use status, enable, disable, start, probe", ("/cua",)),

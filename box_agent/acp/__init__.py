@@ -6840,14 +6840,21 @@ class BoxACPAgent:
                         case SummarizationEvent():
                             # Emitted only after the compacted surface is committed.
                             # A bounded, display-only notification must not delay the run.
+                            compaction_output = {
+                                "type": "context_compaction",
+                                "version": 1,
+                                "status": "completed",
+                            }
+                            if event.resource_shedding is not None:
+                                compaction_output.update({
+                                    "mode": event.mode,
+                                    "summary_calls": event.summary_calls,
+                                    "resource_shedding": event.resource_shedding,
+                                })
                             await _send_progress(update_tool_call(
                                 f"context-compaction-{envelope.event_id}",
                                 status="completed",
-                                raw_output={
-                                    "type": "context_compaction",
-                                    "version": 1,
-                                    "status": "completed",
-                                },
+                                raw_output=compaction_output,
                             ))
 
                         case ProgressEvent(step=s, content=text):
