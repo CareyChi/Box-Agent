@@ -171,16 +171,19 @@
 
 | 工作流 | 触发 | 内容 |
 | --- | --- | --- |
-| `ci.yml` | 推送 `main`、拉取请求与手动；只改 `docs/**`、`obsolete/**` 或 Markdown 文件时不触发；同一分支的旧运行被取消 | 一次推送只出现一条运行，所有作业在其中并发。`changes` 作业按改动路径（`general_review/ci/changed_scopes.py`）决定专项作业是否运行；手动触发，或改动 `ci.yml`、`general_review/ci/` 时全部运行，其余作业显示为跳过 |
-| `ci.yml` 的 `test` 作业 | 每次运行 | Ubuntu，Python 3.10、3.12；`bash general_review/ci/test.sh --skip-pty`（主测试集并行运行，不含 POSIX 伪终端用例，另跑 ACP 离线评测） |
+| `ci.yml` | 推送 `main`、拉取请求与手动；只改 `docs/**`、`obsolete/**` 或 Markdown 文件时不触发；同一分支、同一运行模式的旧运行被取消 | 一次推送只出现一条运行，所有作业在其中并发。普通模式的 `changes` 作业按改动路径（`general_review/ci/changed_scopes.py`）决定专项作业是否运行；普通手动触发，或改动 `ci.yml`、`general_review/ci/` 时全部运行，其余作业显示为跳过 |
+| `ci.yml` 的 `test` 作业 | 普通模式每次运行 | Ubuntu，Python 3.10、3.12；`bash general_review/ci/test.sh --skip-pty`（主测试集并行运行，不含 POSIX 伪终端用例，另跑 ACP 离线评测） |
 | `ci.yml` 的 `terminal`、`native-suite`（显示名 `teamwork/local-ci`） | 改动 `box_agent/**` 等终端相关路径 | `terminal`：Ubuntu、Windows、macOS 上的 Python 3.12；安装 ripgrep；运行终端与伪终端测试（POSIX 伪终端用例只在这里运行）；Linux 另跑 `uv build`。`native-suite`：`bash general_review/ci/preflight.sh --skip-tests`（锁定依赖安装、编译检查、构建分发包，不重复运行测试集） |
 | `ci.yml` 的 `code-search`、`ppt-render` | 改动对应路径 | 三平台的代码搜索与演示文稿能力 |
 | `ci.yml` 的 `ppt-design-windows`、`windows-acp` | 改动对应路径 | Windows 上的演示文稿设计与 ACP 控制台中断 |
+| `ci.yml` 的 `windows-baseline` | 手动输入 `windows_baseline=true`，或 `main` 推送的提交消息含 `[windows-baseline]` | Windows x64、Python 3.12；锁定依赖与 ripgrep；原样执行 `general_review/ci/test.sh` 的完整主集及 ACP 离线段。`baseline_ref` 仅为可选手动输入，缺省检出触发提交并在日志记录 SHA。只运行该作业，普通作业跳过 |
 | `upstream-monitor.yml` | 定时（每小时）与手动 | 比对上游提交，有更新时开 “Upstream update” issue（§11） |
 
 - 推送触发的工作流只有 `ci.yml`；新增检查作为 `ci.yml` 的作业加入，不另建推送触发的工作流。
 - 全量测试与门禁由 CI 覆盖；本机按 AGENTS.md「验证与沟通」做最小验证。
 - 不在 CI 中调用真实模型或付费服务。
+
+X03 按需基线的验收：工作流显示实际检出 SHA；日志保留通过、失败、跳过与耗时；脚本失败使作业失败，不使用 `continue-on-error` 或缩减用例。主集失败导致原脚本尚未进入 ACP 离线段时，在 `always()` 条件的独立步骤补跑同一 ACP 命令并分别记录；若脚本已运行 ACP 则不重复。基线模式与普通模式并发组隔离，之后普通推送不能取消基线。Windows Actions 的结果只补齐 X03，不替代 D08 的本机 Office 冒烟（D27）。
 
 ### 10.3 任务
 

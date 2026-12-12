@@ -7,16 +7,79 @@ on:
   pull_request:
     paths-ignore: ['docs/**', 'obsolete/**', '**/*.md']
   workflow_dispatch:
+    inputs:
+      windows_baseline:
+        description: Run only the full Windows x64 baseline
+        type: boolean
+        default: false
+      baseline_ref:
+        description: Optional baseline ref (defaults to the triggering commit)
+        type: string
+        default: ''
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}-${{ ((github.event_name == 'workflow_dispatch' && inputs.windows_baseline) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))) && 'windows-baseline' || 'normal' }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  windows-baseline:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.windows_baseline)
+      || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      PYTEST_ADDOPTS: -ra
+      BOX_AGENT_TEST_REQUIRE_RG: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.baseline_ref || github.sha }}
+      - name: Record baseline commit
+        run: git rev-parse HEAD
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Install Python
+        run: uv python install 3.12
+      - name: Install locked full test dependencies
+        run: uv sync --python 3.12 --all-extras --frozen
+      - name: Install ripgrep
+        shell: pwsh
+        run: |
+          choco install ripgrep -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:ChocolateyInstall\bin" >> $env:GITHUB_PATH
+      - name: Verify ripgrep
+        run: rg --version
+      - name: Run full Windows baseline
+        id: baseline
+        run: |
+          set -o pipefail
+          bash -x general_review/ci/test.sh 2>&1 | tee "$RUNNER_TEMP/windows-baseline-suite.log"
+      - name: Run ACP offline checks when the main suite failed
+        if: ${{ always() && steps.baseline.outcome == 'failure' }}
+        run: |
+          if rg -Fq '+ uv run pytest test_workspace/acp_eval/tests' "$RUNNER_TEMP/windows-baseline-suite.log"; then
+            printf 'ACP offline checks already ran in the baseline script; retaining that result.\n'
+            exit 0
+          fi
+          PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}" \
+            uv run pytest test_workspace/acp_eval/tests -q --tb=short \
+              -n auto --maxprocesses=2 --dist=load --durations=20
   changes:
+    if: >-
+      ${{ !((github.event_name == 'workflow_dispatch' && inputs.windows_baseline)
+      || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -32,6 +95,9 @@ jobs:
       - id: scopes
         run: python3 general_review/ci/changed_scopes.py "${{ github.event_name }}" "${{ github.event.before }}" "${{ github.sha }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
   test:
+    if: >-
+      ${{ !((github.event_name == 'workflow_dispatch' && inputs.windows_baseline)
+      || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
