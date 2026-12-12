@@ -375,3 +375,90 @@ def test_parent_traversal_and_paths_outside_workspace_are_not_listed(tmp_path):
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
+
+
+def test_gitignore_invalid_pattern_is_skipped_without_error(tmp_path):
+    (tmp_path / ".gitignore").write_text("[z-a]\n*.log\n", encoding="utf-8")
+    (tmp_path / "debug.log").write_text("log\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("print(1)\n", encoding="utf-8")
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+
+        pipe.send_text("@")
+        await wait_until(lambda: terminal._file_menu.open)
+        paths = paths_of(terminal._file_menu)
+        assert "app.py" in paths
+        assert "debug.log" not in paths
+
+        pipe.send_text("app")
+        await wait_until(lambda: paths_of(terminal._file_menu) == ["app.py"])
+        assert not pending.done()
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_gitignore_parent_directory_applies_to_nested_subtree(tmp_path):
+    (tmp_path / "pkg" / "sub").mkdir(parents=True)
+    (tmp_path / "pkg" / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    (tmp_path / "pkg" / "sub" / "a.tmp").write_text("tmp\n", encoding="utf-8")
+    (tmp_path / "pkg" / "sub" / "keep.py").write_text("ok\n", encoding="utf-8")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "a.tmp").write_text("tmp\n", encoding="utf-8")
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+
+        pipe.send_text("@pkg/sub/")
+        await wait_until(lambda: terminal._file_menu.open)
+        assert paths_of(terminal._file_menu) == ["pkg/sub/keep.py"]
+
+        pipe.send_text("\x15@other/")
+        await wait_until(lambda: paths_of(terminal._file_menu) == ["other/a.tmp"])
+        assert not pending.done()
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_gitignore_cache_reuses_and_invalidates_on_mtime_change(tmp_path, monkeypatch):
+    import os
+    from box_agent import cli_input
+
+    ignore_file = tmp_path / ".gitignore"
+    ignore_file.write_text("*.log\n", encoding="utf-8")
+    (tmp_path / "a.log").write_text("log\n", encoding="utf-8")
+    (tmp_path / "b.tmp").write_text("tmp\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text("ok\n", encoding="utf-8")
+
+    parse_calls = 0
+    original_parse = cli_input._parse_ignore_file
+
+    def counting_parse(path):
+        nonlocal parse_calls
+        parse_calls += 1
+        return original_parse(path)
+
+    cli_input._IGNORE_CACHE.clear()
+    monkeypatch.setattr(cli_input, "_parse_ignore_file", counting_parse)
+
+    menu = cli_input.FileMenu(tmp_path)
+    menu.update("@")
+    assert "a.log" not in paths_of(menu)
+    assert "b.tmp" in paths_of(menu)
+    assert parse_calls == 1
+
+    menu.update("@m")
+    assert parse_calls == 1
+
+    ignore_file.write_text("*.log\n*.tmp\n", encoding="utf-8")
+    stat = ignore_file.stat()
+    os.utime(ignore_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    menu.update("@")
+    assert parse_calls == 2
+    assert "b.tmp" not in paths_of(menu)

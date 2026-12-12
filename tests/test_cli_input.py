@@ -278,3 +278,31 @@ def test_escape_from_permission_picker_cancels_without_grant(tmp_path):
 
     assert not asyncio.run(TerminalPermissionNegotiator(Picker(), store, cancel).negotiate({"scope": "safety"}))
     assert cancelled == [True]
+
+
+def test_ctrl_c_across_separate_runs_does_not_exit(tmp_path):
+    async def exercise(pipe):
+        terminal = TerminalInput(
+            workspace=tmp_path,
+            history_path=tmp_path / "history",
+            commands={},
+            input=pipe,
+            output=DummyOutput(),
+            todo_panel_formatter=_empty_todo_panel,
+        )
+        terminal.set_busy(True)
+        first = asyncio.create_task(terminal.read(busy=None))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x03")
+        assert await asyncio.wait_for(first, 2) == "/stop"
+        terminal.set_busy(False)
+
+        # 新运行在 1.5 秒内立即开始，再按一次 Ctrl+C 只中断新运行而不退出 CLI
+        terminal.set_busy(True)
+        second = asyncio.create_task(terminal.read(busy=None))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x03")
+        assert await asyncio.wait_for(second, 2) == "/stop"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))

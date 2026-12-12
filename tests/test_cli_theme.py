@@ -110,10 +110,52 @@ def test_windows_terminal_session_enables_24_bit():
 def test_fallback_sequence_uses_nearest_256_color():
     theme = cli_theme.resolve_theme("dark", env={}, stream=FakeTty())
 
-    assert theme.ansi("x", "claude") == "\033[38;5;174mx\033[0m"
-    assert theme.ansi("x", "error", background=True) == "\033[48;5;211mx\033[0m"
-    assert cli_theme.nearest_256((215, 119, 87)) == 174
-    assert cli_theme.nearest_256((255, 107, 128)) == 211
+    assert theme.ansi("x", "claude") == "\033[38;5;173mx\033[0m"
+    assert theme.ansi("x", "error", background=True) == "\033[48;5;204mx\033[0m"
+    assert cli_theme.nearest_256((215, 119, 87)) == 173
+    assert cli_theme.nearest_256((255, 107, 128)) == 204
+
+
+def test_nearest_256_uses_xterm_cube_levels_and_grayscale():
+    assert cli_theme.nearest_256(cli_theme.DARK_TOKENS["diffAdded"]) == 22
+
+    # 独立按 xterm 6x6x6 立方体档位遍历计算 dark diffRemovedWord 最近编号
+    cube_levels = (0, 95, 135, 175, 215, 255)
+    target = cli_theme.DARK_TOKENS["diffRemovedWord"]
+    expected_removed_word = min(
+        (
+            (
+                (target[0] - cube_levels[r]) ** 2
+                + (target[1] - cube_levels[g]) ** 2
+                + (target[2] - cube_levels[b]) ** 2,
+                16 + 36 * r + 6 * g + b,
+            )
+            for r in range(6)
+            for g in range(6)
+            for b in range(6)
+        )
+    )[1]
+    assert cli_theme.nearest_256(target) == expected_removed_word
+
+    # 灰度按 16/231 与 232–255 距离取最近
+    assert cli_theme.nearest_256((0, 0, 0)) == 16
+    assert cli_theme.nearest_256((255, 255, 255)) == 231
+    assert cli_theme.nearest_256((80, 80, 80)) == 239
+
+
+def test_stream_without_isatty_falls_back_to_stdout(monkeypatch):
+    class _PromptToolkitOutputStub:
+        pass
+
+    monkeypatch.setattr(cli_theme.sys, "stdout", FakeTty())
+    enabled_theme = cli_theme.resolve_theme("dark", env={}, stream=_PromptToolkitOutputStub())
+    assert enabled_theme.enabled is True
+    assert enabled_theme.style_rules() != {}
+
+    monkeypatch.setattr(cli_theme.sys, "stdout", io.StringIO())
+    disabled_theme = cli_theme.resolve_theme("dark", env={}, stream=_PromptToolkitOutputStub())
+    assert disabled_theme.enabled is False
+    assert disabled_theme.style_rules() == {}
 
 
 @pytest.mark.parametrize("colorfgbg,expected", [

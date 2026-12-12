@@ -223,7 +223,11 @@ def _parse_ignore_file(path: Path) -> list[tuple[re.Pattern[str], bool, bool, bo
         if line.startswith("/"):
             line = line[1:]
             anchored = True
-        rules.append((re.compile(_glob_to_regex(line)), dir_only, negated, anchored))
+        try:
+            compiled = re.compile(_glob_to_regex(line))
+        except re.error:
+            continue
+        rules.append((compiled, dir_only, negated, anchored))
     return rules
 
 
@@ -249,24 +253,56 @@ class _IgnoreRules:
         return decision
 
 
+_IGNORE_CACHE_MAX_SIZE = 512
+_IGNORE_CACHE: dict[Path, tuple[int | None, _IgnoreRules]] = {}
+_EMPTY_IGNORE_RULES = _IgnoreRules([])
+
+
+def _load_ignore_rules(directory: Path) -> _IgnoreRules:
+    """按目录缓存 .gitignore 解析结果，以文件修改时间作为失效条件。"""
+
+    ignore_file = directory / ".gitignore"
+    try:
+        mtime_ns: int | None = ignore_file.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    cached = _IGNORE_CACHE.get(ignore_file)
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+    rules = _EMPTY_IGNORE_RULES if mtime_ns is None else _IgnoreRules(_parse_ignore_file(ignore_file))
+    if ignore_file not in _IGNORE_CACHE and len(_IGNORE_CACHE) >= _IGNORE_CACHE_MAX_SIZE:
+        _IGNORE_CACHE.pop(next(iter(_IGNORE_CACHE)))
+    _IGNORE_CACHE[ignore_file] = (mtime_ns, rules)
+    return rules
+
+
 class _WorkspaceIgnore:
-    """工作区根与被浏览目录的 .gitignore 规则。"""
+    """从工作区根到被浏览目录沿途每一级的 .gitignore 规则。"""
 
     def __init__(self, workspace: Path, base: Path) -> None:
         self.base = base
-        self.root = _IgnoreRules(_parse_ignore_file(workspace / ".gitignore"))
-        base_text = "" if str(base) == "." else base.as_posix()
-        self.local = (_IgnoreRules(_parse_ignore_file(workspace / base / ".gitignore"))
-                      if base_text else None)
+        workspace_root = workspace.resolve()
+        try:
+            target = (workspace / base).resolve()
+            rel_parts = target.relative_to(workspace_root).parts
+        except (OSError, ValueError):
+            rel_parts = tuple(part for part in base.parts if part not in {"", "."})
+        self._layers: list[tuple[tuple[str, ...], _IgnoreRules]] = []
+        current = workspace_root
+        for index in range(len(rel_parts) + 1):
+            rules = _load_ignore_rules(current)
+            if rules.rules:
+                self._layers.append((rel_parts[index:], rules))
+            if index < len(rel_parts):
+                current = current / rel_parts[index]
 
     def ignored(self, name: str, is_dir: bool) -> bool:
-        base_text = "" if str(self.base) == "." else self.base.as_posix()
-        relative = f"{base_text}/{name}" if base_text else name
-        decision = self.root.ignored(relative, is_dir)
-        if self.local is not None:
-            local = self.local.ignored(name, is_dir)
-            if local is not None:
-                decision = local
+        decision: bool | None = None
+        for suffix_parts, rules in self._layers:
+            relative = "/".join((*suffix_parts, name)) if suffix_parts else name
+            layer_decision = rules.ignored(relative, is_dir)
+            if layer_decision is not None:
+                decision = layer_decision
         return bool(decision)
 
 
@@ -949,9 +985,11 @@ class TerminalInput:
         )
         self._menu = SlashMenu(commands)
         self._file_menu = FileMenu(workspace)
+        self._chat_history = FileHistory(str(history_path))
+        self._shell_history = FileHistory(str(history_path.with_name(f"{history_path.name}.shell")))
         self._bindings = self._key_bindings()
         self.session = PromptSession(
-            history=FileHistory(str(history_path)),
+            history=self._chat_history,
             auto_suggest=AutoSuggestFromHistory(),
             completer=_SlashAwareCompleter(
                 TerminalCompleter(workspace, commands, choices),
@@ -1025,6 +1063,20 @@ class TerminalInput:
         """当前是否处于 shell 模式（`!`）。"""
 
         return self._shell_mode
+
+    def _set_shell_mode(self, enabled: bool) -> None:
+        """切换普通模式与 shell 模式，并同步切换对应的输入历史。"""
+
+        if self._shell_mode == enabled:
+            return
+        self._shell_mode = enabled
+        target = self._shell_history if enabled else self._chat_history
+        self.session.history = target
+        buffer = self.session.default_buffer
+        buffer.history = target
+        buffer.reset(document=buffer.document)
+        if self.session.app.is_running:
+            buffer.load_history_if_not_yet_loaded()
 
     def _border_style(self) -> str:
         return "class:bashborder" if self._shell_mode else "class:promptborder"
@@ -1364,16 +1416,7 @@ class TerminalInput:
 
     def _on_async_cycle_done(self, task: asyncio.Task) -> None:
         if not task.cancelled():
-            exc = task.exception()
-            if exc is not None:
-                try:
-                    asyncio.get_running_loop().call_exception_handler({
-                        "message": "Failed to cycle permission mode",
-                        "exception": exc,
-                        "task": task,
-                    })
-                except RuntimeError:
-                    pass
+            task.exception()
         self.session.app.invalidate()
 
     def _key_bindings(self) -> KeyBindings:
@@ -1397,6 +1440,11 @@ class TerminalInput:
                 buffer.delete_before_cursor(1)
                 buffer.insert_text("\n")
                 return
+            if self._pasted_chunks:
+                expanded = self._expand_pastes(buffer.text)
+                if expanded != buffer.text:
+                    buffer.text = expanded
+                    buffer.cursor_position = len(expanded)
             buffer.validate_and_handle()
 
         @bindings.add("c-j", filter=~is_searching)
@@ -1437,7 +1485,7 @@ class TerminalInput:
             self._clear_transient_state()
             self._close_menus()
             self._show_shortcuts = False
-            self._shell_mode = True
+            self._set_shell_mode(True)
             event.current_buffer.cancel_completion()
             event.app.invalidate()
 
@@ -1449,7 +1497,7 @@ class TerminalInput:
         )
         def exit_shell_mode_backspace(event):
             self._clear_transient_state()
-            self._shell_mode = False
+            self._set_shell_mode(False)
             event.app.invalidate()
 
         @bindings.add(
@@ -1482,7 +1530,7 @@ class TerminalInput:
                 event.app.exit(result="/stop")
             elif self._shell_mode and not event.current_buffer.text:
                 self._clear_transient_state()
-                self._shell_mode = False
+                self._set_shell_mode(False)
                 event.app.invalidate()
             elif self._menu.open:
                 self._clear_transient_state()
@@ -1526,6 +1574,7 @@ class TerminalInput:
             filter=Condition(
                 lambda: not self._menu.open
                 and not self._file_menu.open
+                and not self._shell_mode
                 and not self.session.default_buffer.text
                 and self._pop_queued_message is not None
             ),
@@ -1608,7 +1657,7 @@ class TerminalInput:
             self._clear_transient_state()
             buffer = event.current_buffer
             if self._shell_mode and not buffer.text:
-                self._shell_mode = False
+                self._set_shell_mode(False)
                 event.app.invalidate()
                 return
             before_in_line = buffer.document.current_line_before_cursor
@@ -1659,9 +1708,12 @@ class TerminalInput:
 
     def set_busy(self, busy: bool) -> None:
         """Change turn state without restarting the active input prompt."""
+        was_busy = self._busy
         self._busy = busy
         if busy:
-            self._shell_mode = False
+            self._set_shell_mode(False)
+            if not was_busy:
+                self._last_interrupt = 0.0
         self.session.app.invalidate()
 
     async def read(self, *, busy: bool | None = False) -> str:
@@ -1680,9 +1732,10 @@ class TerminalInput:
             try:
                 result = await prompt
                 was_shell = self._shell_mode
-                self._shell_mode = False
+                self._set_shell_mode(False)
                 expanded = self._expand_pastes(result)
-                self._clear_pastes()
+                if not self._draft:
+                    self._clear_pastes()
                 if was_shell:
                     if not expanded.strip():
                         continue
@@ -1701,7 +1754,7 @@ class TerminalInput:
                 self._clear_transient_state()
                 self._show_shortcuts = False
                 if self._pause_depth == 0:
-                    self._shell_mode = False
+                    self._set_shell_mode(False)
                 if self._prompt_task is prompt:
                     self._prompt_task = None
 
@@ -1773,7 +1826,9 @@ class TerminalInput:
 
     def take_draft(self) -> str:
         draft, self._draft = self._draft, ""
-        return draft
+        expanded = self._expand_pastes(draft)
+        self._clear_pastes()
+        return expanded
 
     def restore_draft(self, draft: str) -> None:
         self._draft = draft

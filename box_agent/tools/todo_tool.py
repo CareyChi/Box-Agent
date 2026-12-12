@@ -12,6 +12,7 @@ Design:
 from __future__ import annotations
 
 import json
+import locale
 from datetime import datetime
 from itertools import count
 from pathlib import Path
@@ -283,7 +284,13 @@ class TodoStore:
         if persist_path is None:
             return
         try:
-            loaded = json.loads(persist_path.read_text(encoding="utf-8"))
+            try:
+                text = persist_path.read_text(encoding="utf-8")
+                encoding_migrated = False
+            except UnicodeDecodeError:
+                text = persist_path.read_text(encoding=locale.getpreferredencoding(False))
+                encoding_migrated = True
+            loaded = json.loads(text)
             _validate_todo_records(loaded)
             candidate_items = [dict(item) for item in loaded]
             migrated = _migrate_legacy_todo_state(candidate_items)
@@ -298,6 +305,8 @@ class TodoStore:
         self._counter = count(max_id + 1)
         if migrated:
             self._save()
+        elif encoding_migrated:
+            persist_path.write_text(text, encoding="utf-8")
 
     def _commit(self, items: list[dict]) -> None:
         _validate_todo_items(items)

@@ -144,3 +144,33 @@ def test_first_chunk_then_read_to_eof(headless):
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+def test_open_pipe_over_limit_exits(headless):
+    start, _ = headless
+    process = start("-p")
+    def write():
+        try:
+            for _ in range(257):
+                process.stdin.write("x" * 65536)
+                process.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    try:
+        process.wait(timeout=30)
+        assert process.returncode == 1
+        assert "16 MiB" in process.stderr.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+        writer.join(timeout=5)
+        process.stdin.close()
+
+
+def test_stringio_stdin(monkeypatch):
+    import io
+    from box_agent.cli import _read_print_stdin
+    monkeypatch.setattr(sys, "stdin", io.StringIO("中文\r\ninput"))
+    assert _read_print_stdin(False, False) == "中文\ninput"

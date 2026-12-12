@@ -68,15 +68,35 @@ def test_cli_renderer_preserves_basic_content_and_cancellation_output(capsys) ->
     renderer.render(ContentEvent("hello"))
     renderer.render(DoneEvent(StopReason.CANCELLED, "ignored"))
 
+    output = capsys.readouterr().out
+    assert "\x1b" not in output
+    assert output == (
+        "\n🤖 Assistant:\n"
+        "hello\n"
+        "\n⚠️  Task cancelled by user.\n"
+    )
+
+
+def test_cli_renderer_respects_explicit_color_theme_and_env(capsys, monkeypatch) -> None:
+    colored = CliRenderer(theme=cli_theme.resolve_theme("auto", color=True))
+    colored.render(ContentEvent("hello"))
+    colored.render(DoneEvent(StopReason.CANCELLED, "ignored"))
     assert capsys.readouterr().out == (
         f"\n{Colors.BOLD}{Colors.BRIGHT_BLUE}🤖 Assistant:{Colors.RESET}\n"
         "hello\n"
         f"\n{Colors.BRIGHT_YELLOW}⚠️  Task cancelled by user.{Colors.RESET}\n"
     )
 
+    monkeypatch.setattr("box_agent.cli_renderer.sys.stdout", _FakeTty())
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert CliRenderer().theme.enabled is False
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("TERM", "dumb")
+    assert CliRenderer().theme.enabled is False
+
 
 def test_cli_renderer_preserves_stream_flush_and_tool_visibility(capsys) -> None:
-    renderer = CliRenderer()
+    renderer = CliRenderer(theme=cli_theme.resolve_theme("auto", color=True))
 
     renderer.render(ContentEvent("stream", _streaming=True))
     assert renderer.streaming_active is True
@@ -264,6 +284,27 @@ def test_terminal_renderer_narrow_table_fits_width(capsys) -> None:
     assert len(lines) == 3
     for line in lines:
         assert calculate_display_width(line) <= 40
+
+
+def test_terminal_renderer_wide_multicolumn_table_falls_back_to_vertical_list(capsys) -> None:
+    renderer = TerminalRenderer(theme="plain", width=40)
+    headers = [f"列{i}" for i in range(1, 16)]
+    values = [f"很长的单元格数值内容{i}_abcdefghij" for i in range(1, 16)]
+    table = (
+        "| " + " | ".join(headers) + " |\n"
+        "| " + " | ".join("---" for _ in headers) + " |\n"
+        "| " + " | ".join(values) + " |\n"
+    )
+    renderer.render(ContentEvent(table, _streaming=False))
+    lines = capsys.readouterr().out.splitlines()
+
+    assert len(lines) >= 15
+    assert all("│" not in line and "─" not in line for line in lines)
+    assert all(calculate_display_width(line) <= 40 for line in lines)
+    joined = "\n".join(lines)
+    assert "列1: 很长的单元格数值内容1" in joined
+    assert "列15:" in joined
+    assert "很长的单元格数值内容15_abcdefghij" in joined
 
 
 def test_terminal_renderer_thinking_collapsed_and_toggle_expand(capsys) -> None:

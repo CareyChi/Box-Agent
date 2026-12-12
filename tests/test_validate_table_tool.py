@@ -1276,3 +1276,9 @@ def test_shared_tool_setup_registers_validator_only_with_file_capability(tmp_pat
         from pathlib import Path
         snapshot = json.loads((Path(__file__).parent / "fixtures/tool_engine/table_validation_schema.json").read_text(encoding="utf-8"))
         assert validators[0].to_schema() == snapshot["validate_table"]["schema"]
+
+
+def test_file_uri_decodes_percent_sequences_once(tmp_path):
+    path = tmp_path / "%41.csv"
+    write_table(path, [row(1)])
+    assert _input_paths([{"uri": path.as_uri()}], ValidateTableTool(str(tmp_path))) == {path}

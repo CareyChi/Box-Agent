@@ -184,6 +184,37 @@ async def test_write_file_accepts_empty_final_chunk_with_or_without_transaction(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["cancel", "conflict", "turn_cleanup"])
+@pytest.mark.parametrize("keep_file", [False, True])
+async def test_write_file_discard_removes_only_created_empty_dirs(tmp_path, action, keep_file):
+    tool = WriteTool(workspace_dir=str(tmp_path))
+    existing = tmp_path / "existing"
+    existing.mkdir()
+    path = "existing/a/b/new.txt"
+    first = await tool.execute(path=path, content="first", chunk_index=0, final=False)
+    assert first.success
+    sibling = existing / "a" / "keep.txt"
+    if keep_file:
+        sibling.write_text("keep")
+
+    if action == "cancel":
+        result = await tool.execute(path=path, content="", cancel=True)
+        assert result.success
+    elif action == "conflict":
+        result = await tool.execute(path=path, content="changed", chunk_index=0, final=False)
+        assert result.raw_output["transaction_discarded"]
+    else:
+        assert tool.cleanup_pending_writes() == [str((tmp_path / path).resolve())]
+
+    assert existing.is_dir()
+    assert not (existing / "a" / "b").exists()
+    if keep_file:
+        assert sibling.read_text() == "keep"
+    else:
+        assert not (existing / "a").exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("existing_target", [False, True])
 async def test_write_file_conflict_discards_pending_write_and_can_restart(
     tmp_path, existing_target,

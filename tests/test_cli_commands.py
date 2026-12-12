@@ -780,3 +780,13 @@ async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session
     assert await controller.cycle_permission_mode() == "acceptEdits"
     assert session.permission_mode == "acceptEdits"
     assert controller.settings.permission_mode == "acceptEdits"
+
+
+def test_during_run_rejects_shell_command_without_queuing(tmp_path, capsys):
+    controller, _ = _controller(tmp_path)
+    controller.session.run_handle = SimpleNamespace()
+
+    asyncio.run(controller.during_run("!ls"))
+
+    assert controller.queued == []
+    assert "Wait for the current run to finish before running shell commands." in capsys.readouterr().out

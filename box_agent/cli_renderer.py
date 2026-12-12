@@ -86,7 +86,7 @@ class CliRenderer:
     """Render structured Agent events to the existing terminal format."""
 
     def __init__(self, theme: cli_theme.Theme | None = None) -> None:
-        self.theme = theme or cli_theme.resolve_theme("auto", color=True)
+        self.theme = theme or cli_theme.resolve_theme("auto", stream=sys.stdout)
         self.streaming_active = False
         self._step_content_rendered = False
 
@@ -616,7 +616,10 @@ def _parse_unified_diff_rows(
     idx = 0
     while idx < len(raw_lines):
         line = raw_lines[idx]
-        if line.startswith(("--- ", "+++ ", "\\ No newline")):
+        if line.startswith("\\ No newline"):
+            idx += 1
+            continue
+        if hunk_count == 0 and line.startswith(("--- ", "+++ ")):
             idx += 1
             continue
         match = _UNIFIED_HUNK_RE.match(line)
@@ -630,12 +633,20 @@ def _parse_unified_diff_rows(
             continue
         if line.startswith("-"):
             del_block: list[tuple[int, str]] = []
-            while idx < len(raw_lines) and raw_lines[idx].startswith("-") and not raw_lines[idx].startswith("--- "):
+            while (
+                idx < len(raw_lines)
+                and raw_lines[idx].startswith("-")
+                and (hunk_count > 0 or not raw_lines[idx].startswith("--- "))
+            ):
                 del_block.append((old_ln, raw_lines[idx][1:]))
                 old_ln += 1
                 idx += 1
             add_block: list[tuple[int, str]] = []
-            while idx < len(raw_lines) and raw_lines[idx].startswith("+") and not raw_lines[idx].startswith("+++ "):
+            while (
+                idx < len(raw_lines)
+                and raw_lines[idx].startswith("+")
+                and (hunk_count > 0 or not raw_lines[idx].startswith("+++ "))
+            ):
                 add_block.append((new_ln, raw_lines[idx][1:]))
                 new_ln += 1
                 idx += 1
@@ -726,7 +737,6 @@ class TerminalRenderer:
         self._thinking_streaming_verbose = False
         self._thinking_finished = True
         self.pending_plan: dict[str, Any] | None = None
-        self.interactive_plan_selector: bool = False
 
     def set_theme(self, theme: str | cli_theme.Theme, *, color: bool | None = None) -> None:
         """切换渲染器主题。"""
@@ -1025,7 +1035,22 @@ class TerminalRenderer:
 
         avail = max(12, self._terminal_width() - 2)
         overhead = 3 * ncols + 1
-        max_content_budget = max(ncols, avail - overhead)
+        if overhead + ncols > avail:
+            if not styled_body:
+                for header in styled_headers:
+                    for segment in _wrap_ansi_text(header, avail):
+                        self._emit_assistant_line(segment)
+                return
+            for row_idx, row in enumerate(styled_body):
+                if row_idx > 0:
+                    self._emit_blank_line()
+                for header, cell in zip(styled_headers, row):
+                    entry = f"{header}: {cell}" if cell else f"{header}:"
+                    for segment in _wrap_ansi_text(entry, avail):
+                        self._emit_assistant_line(segment)
+            return
+
+        max_content_budget = avail - overhead
         total_content = sum(col_widths)
         if total_content > max_content_budget:
             scale = max_content_budget / total_content
@@ -1261,6 +1286,7 @@ class TerminalRenderer:
         start_line: int = 1,
         rejected: bool = False,
         unified_diff_text: str | None = None,
+        max_width: int | None = None,
     ) -> tuple[list[str], int, int]:
         """按 ui.md §4.7 格式化 diff 行，返回 (格式化行列表, additions, removals)。"""
 
@@ -1273,31 +1299,52 @@ class TerminalRenderer:
         if not rows:
             return [], additions, removals
         num_width = max(1, max((len(str(ln)) for _, ln, _, _ in rows if ln is not None), default=1))
+        line_limit = (
+            max(10, self._terminal_width() - len(_RESULT_INDENT))
+            if max_width is None
+            else max(10, max_width)
+        )
+        prefix_width = num_width + 3
+        content_width = max(1, line_limit - prefix_width)
+        blank_ln = " " * num_width
         formatted: list[str] = []
         for kind, line_no, text, paired in rows:
             if kind == "sep":
-                formatted.append(self._style(f"{' ' * num_width} ...", "inactive"))
+                formatted.append(self._style(f"{blank_ln} ...", "inactive"))
                 continue
-            ln_str = f"{line_no:>{num_width}}" if line_no is not None else " " * num_width
+            ln_str = f"{line_no:>{num_width}}" if line_no is not None else blank_ln
             if kind == "ctx":
-                plain_line = f"{ln_str}   {text}"
-                formatted.append(self._style(plain_line, "inactive"))
+                first_prefix = f"{ln_str}   "
+                cont_prefix = f"{blank_ln}   "
+                for seg_idx, segment in enumerate(_wrap_ansi_text(text, content_width)):
+                    prefix = first_prefix if seg_idx == 0 else cont_prefix
+                    formatted.append(self._style(prefix + segment, "inactive"))
             elif kind == "del":
-                prefix = f"{ln_str} - "
+                first_prefix = f"{ln_str} - "
+                cont_prefix = f"{blank_ln} - "
                 if rejected:
-                    formatted.append(self._style(prefix + text, "inactive"))
+                    for seg_idx, segment in enumerate(_wrap_ansi_text(text, content_width)):
+                        prefix = first_prefix if seg_idx == 0 else cont_prefix
+                        formatted.append(self._style(prefix + segment, "inactive"))
                 else:
-                    styled_prefix = self._style(prefix, "diffRemoved", background=True)
                     styled_body = self._style_diff_text_with_words(text, paired, kind="del")
-                    formatted.append(styled_prefix + styled_body)
+                    for seg_idx, segment in enumerate(_wrap_ansi_text(styled_body, content_width)):
+                        prefix = first_prefix if seg_idx == 0 else cont_prefix
+                        styled_prefix = self._style(prefix, "diffRemoved", background=True)
+                        formatted.append(styled_prefix + segment)
             elif kind == "add":
-                prefix = f"{ln_str} + "
+                first_prefix = f"{ln_str} + "
+                cont_prefix = f"{blank_ln} + "
                 if rejected:
-                    formatted.append(self._style(prefix + text, "inactive"))
+                    for seg_idx, segment in enumerate(_wrap_ansi_text(text, content_width)):
+                        prefix = first_prefix if seg_idx == 0 else cont_prefix
+                        formatted.append(self._style(prefix + segment, "inactive"))
                 else:
-                    styled_prefix = self._style(prefix, "diffAdded", background=True)
                     styled_body = self._style_diff_text_with_words(text, paired, kind="add")
-                    formatted.append(styled_prefix + styled_body)
+                    for seg_idx, segment in enumerate(_wrap_ansi_text(styled_body, content_width)):
+                        prefix = first_prefix if seg_idx == 0 else cont_prefix
+                        styled_prefix = self._style(prefix, "diffAdded", background=True)
+                        formatted.append(styled_prefix + segment)
         return formatted, additions, removals
 
     def format_todo_item(self, item: dict[str, Any]) -> str:
@@ -1748,6 +1795,23 @@ class TerminalRenderer:
                 start = self._pending_tools.pop(event.tool_call_id, None)
                 self.last_tool = event
                 self._last_tool_start = start
+                raw = event.raw_output if isinstance(event.raw_output, dict) else None
+                if (
+                    raw is not None
+                    and raw.get("type") == "plan_snapshot"
+                    and isinstance(raw.get("approval"), dict)
+                    and raw["approval"].get("state") == "pending"
+                ):
+                    self._flush_mcp_group()
+                    self._render_completed_tool(start, event, expanded=self.verbose)
+                    self._last_detail_kind = "tool"
+                    self.activity = "plan pending"
+                    self.pending_plan = raw
+                    plan = raw.get("plan")
+                    if isinstance(plan, dict) and plan:
+                        for line in self.format_plan_box(plan):
+                            print(line)
+                    return
                 server_name = event.server_name or (start.server_name if start is not None else None)
                 tool_id = event.tool_id or (start.tool_id if start is not None else None)
                 mcp_identity = _parse_mcp_identity(
@@ -1797,14 +1861,11 @@ class TerminalRenderer:
                 approval_state = (payload.get("approval") or {}).get("state")
                 self.activity = "plan pending" if approval_state == "pending" else "running"
                 plan = payload.get("plan") or {}
-                if plan:
+                if plan and approval_state != "drafting":
                     for line in self.format_plan_box(plan):
                         print(line)
                 if approval_state == "pending":
                     self.pending_plan = payload
-                    if not self.interactive_plan_selector:
-                        for line in self.format_plan_approval_prompt():
-                            print(line)
                 else:
                     self.pending_plan = None
             case ArtifactEvent(filename=name, rel_path=path, size=size):

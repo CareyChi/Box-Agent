@@ -128,12 +128,13 @@ async def test_publication_rejects_missing_and_escaped_paths(tmp_path, path):
     workspace.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("private")
-    try:
-        (workspace / "escape.txt").symlink_to(outside)
-    except OSError as exc:
-        if getattr(exc, "winerror", None) == 1314:
-            pytest.skip(f"symlink requires privilege: {exc}")
-        raise
+    if path == "escape.txt":
+        try:
+            (workspace / "escape.txt").symlink_to(outside)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
+            raise
     result = await PublishArtifactTool(workspace).execute(path)
     assert not result.success
     assert not metadata_path(outside).exists()

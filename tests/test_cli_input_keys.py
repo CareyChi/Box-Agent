@@ -710,3 +710,86 @@ def test_narrow_terminal_cjk_and_no_color(tmp_path):
     with create_pipe_input() as pipe:
         plain_terminal = make_terminal(tmp_path, pipe, theme="plain", columns=50)
         assert plain_terminal.session.style.style_rules == []
+
+
+def test_long_paste_history_up_and_draft_handover_expand_full_text(tmp_path):
+    body = "line1\nline2\nline3\nline4\nline5"
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe, commands={})
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text(f"\x1b[200~{body}\x1b[201~")
+        await wait_until(lambda: terminal.session.default_buffer.text == "[Pasted text #1 +4 lines]")
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == body
+
+        # ↑ 取回上一条历史再提交，模型收到的是全文而不是占位符
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b[A")
+        await wait_until(lambda: terminal.session.default_buffer.text == body)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == body
+
+        # 草稿交接：粘贴 5 行 -> finish_read -> take_draft() -> 新 TerminalInput 提交全文
+        pending = asyncio.create_task(terminal.read(busy=True))
+        await asyncio.sleep(0.05)
+        pipe.send_text(f"\x1b[200~{body}\x1b[201~")
+        await wait_until(lambda: terminal.session.default_buffer.text == "[Pasted text #1 +4 lines]")
+        assert await asyncio.wait_for(terminal.finish_read(pending), 2) is None
+        draft = terminal.take_draft()
+        assert draft == body
+
+        next_terminal = make_terminal(tmp_path, pipe, commands={})
+        next_terminal.restore_draft(draft)
+        pending = asyncio.create_task(next_terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == body
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_shift_tab_async_failure_keeps_input_responsive_and_mode_unchanged(tmp_path):
+    state = {"mode": "acceptEdits"}
+    called = asyncio.Event()
+    loop_exceptions: list[dict] = []
+
+    async def failing_cycle():
+        called.set()
+        raise RuntimeError("permission switch rejected")
+
+    async def exercise(pipe):
+        loop = asyncio.get_running_loop()
+        previous_handler = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, context: loop_exceptions.append(context))
+        try:
+            terminal = make_terminal(
+                tmp_path,
+                pipe,
+                commands={},
+                permission_mode=lambda: state["mode"],
+                cycle_permission_mode=failing_cycle,
+            )
+            pending = asyncio.create_task(terminal.read())
+            await asyncio.sleep(0.05)
+
+            pipe.send_text("\x1b[Z")
+            await asyncio.wait_for(called.wait(), 2)
+            await asyncio.sleep(0.05)
+
+            assert loop_exceptions == []
+            assert terminal._footer_fragments() == [
+                ("class:autoaccept", "⏵⏵ accept edits on"),
+                ("class:subtle", " (shift+tab to cycle)"),
+            ]
+
+            pipe.send_text("still responsive\r")
+            assert await asyncio.wait_for(pending, 2) == "still responsive"
+        finally:
+            loop.set_exception_handler(previous_handler)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))

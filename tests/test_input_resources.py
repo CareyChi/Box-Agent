@@ -42,7 +42,19 @@ def test_invalid_or_remote_uris_are_explicitly_rejected(tmp_path, uri):
         normalize_file_inputs([link(tmp_path / "x", uri=uri)], tmp_path)
 
 
-def test_other_session_symlink_hardlink_and_directory_are_rejected(tmp_path):
+def test_other_session_hardlink_and_directory_are_rejected(tmp_path):
+    owned = tmp_path / "current"
+    owned.mkdir()
+    other = tmp_path / "other.csv"
+    other.write_text("foreign")
+    hardlink = owned / "hard.csv"
+    hardlink.hardlink_to(other)
+    for path in [other, hardlink, owned, owned / "missing"]:
+        with pytest.raises(ValueError, match="INVALID_INPUT_RESOURCE"):
+            normalize_file_inputs([link(path)], owned)
+
+
+def test_other_session_symlink_is_rejected(tmp_path):
     owned = tmp_path / "current"
     owned.mkdir()
     other = tmp_path / "other.csv"
@@ -52,13 +64,10 @@ def test_other_session_symlink_hardlink_and_directory_are_rejected(tmp_path):
         escape.symlink_to(other)
     except OSError as exc:
         if getattr(exc, "winerror", None) == 1314:
-            pytest.skip(f"symlink requires privilege: {exc}")
+            pytest.skip("symlink requires privilege: Windows denied symbolic link creation (WinError 1314)")
         raise
-    hardlink = owned / "hard.csv"
-    hardlink.hardlink_to(other)
-    for path in [other, escape, hardlink, owned, owned / "missing"]:
-        with pytest.raises(ValueError, match="INVALID_INPUT_RESOURCE"):
-            normalize_file_inputs([link(path)], owned)
+    with pytest.raises(ValueError, match="INVALID_INPUT_RESOURCE"):
+        normalize_file_inputs([link(escape)], owned)
 
 
 def test_permission_policy_and_actual_open_are_both_required(tmp_path, monkeypatch):

@@ -10,13 +10,29 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
+
+_ORIGINAL_HOME = {name: os.environ.get(name) for name in ("USERPROFILE", "HOME")}
+_SESSION_HOME = tempfile.mkdtemp(prefix="box-agent-pytest-home-")
+os.environ["USERPROFILE"] = _SESSION_HOME
+os.environ["HOME"] = _SESSION_HOME
+os.environ.pop("BOX_AGENT_HOME", None)
 
 import pytest
 import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def pytest_unconfigure():
+    for name, value in _ORIGINAL_HOME.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    shutil.rmtree(_SESSION_HOME, ignore_errors=True)
 
 
 def pytest_addoption(parser):

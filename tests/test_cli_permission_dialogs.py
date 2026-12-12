@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -391,10 +392,50 @@ def test_plan_snapshot_renders_plan_mode_box_and_three_options(capsys):
     assert "Refactor auth module" in out
     assert "1. Update token parser" in out
     assert "uv run pytest tests/test_auth.py -q" in out
-    assert PLAN_APPROVAL_QUESTION in out
+    assert PLAN_APPROVAL_QUESTION not in out
     for idx, (_, label) in enumerate(PLAN_APPROVAL_OPTIONS, 1):
-        assert f"{idx}. {label}" in out
+        assert f"{idx}. {label}" not in out
     assert "/approve to execute" not in out
+
+
+def test_plan_approval_chooser_renders_three_options_default_and_keys(tmp_path):
+    frags = format_selector_fragments(
+        PLAN_APPROVAL_QUESTION,
+        list(PLAN_APPROVAL_OPTIONS),
+        selection=0,
+        width=80,
+        border_style="class:planmode",
+        numbered=True,
+    )
+    rendered = fragments_text(frags)
+    assert PLAN_APPROVAL_QUESTION in rendered
+    assert f"❯ 1. {PLAN_APPROVAL_OPTIONS[0][1]}" in rendered
+    assert f"  2. {PLAN_APPROVAL_OPTIONS[1][1]}" in rendered
+    assert f"  3. {PLAN_APPROVAL_OPTIONS[2][1]}" in rendered
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+
+        # 默认选中第 1 项，直接按 Enter 批准并切换 acceptEdits
+        pending = asyncio.create_task(terminal.choose_plan_approval())
+        await asyncio.sleep(0.05)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == "approve_auto"
+
+        # 数字键直选第 2 项
+        pending = asyncio.create_task(terminal.choose_plan_approval())
+        await asyncio.sleep(0.05)
+        pipe.send_text("2")
+        assert await asyncio.wait_for(pending, 2) == "approve_manual"
+
+        # Esc 拒绝
+        pending = asyncio.create_task(terminal.choose_plan_approval())
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b")
+        assert await asyncio.wait_for(pending, 2) == "reject"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +531,9 @@ def test_narrow_terminal_long_diff_folding_and_plain_theme():
     )
     rendered = fragments_text(frags)
     assert "\x1b" not in rendered
-    assert f"… +{25 - DIALOG_DIFF_MAX_LINES} more lines" in rendered
+    assert re.search(r"… \+\d+ more lines", rendered)
+    assert len(rendered.splitlines()) <= 22
+    assert "(esc)" in rendered
     for line in rendered.splitlines():
         assert calculate_display_width(line) == 50
 
@@ -679,3 +722,140 @@ def test_ctrl_t_todo_panel_uses_renderer_format_todo_panel_with_ansi(tmp_path):
         assert "\x1b" not in plain_text
         assert calculate_display_width(plain_text) <= 24
         assert plain_text.endswith("…")
+
+
+def test_permission_dialog_height_limit_on_24_row_terminal():
+    diff_lines = ["--- src/app.py", "+++ src/app.py", "@@ -1,1 +1,20 @@"]
+    diff_lines.extend(f"+value_{i} = {i}" for i in range(20))
+    request = {
+        "scope": "workspace_edit",
+        "requested_scope": "workspace_edit",
+        "operation": "edit",
+        "path": "src/app.py",
+        "diff": "\n".join(diff_lines) + "\n",
+        "reason": "Workspace file write requires confirmation.",
+    }
+    options = permission_dialog_options(request, current_permission_mode="default")
+    plain_theme = cli_theme.resolve_theme("plain")
+    frags = format_permission_dialog_fragments(
+        request, options, selected_index=0, width=80, rows=24, theme=plain_theme
+    )
+    rendered = fragments_text(frags)
+    lines = rendered.splitlines()
+    assert len(lines) <= 22
+    assert re.search(r"… \+\d+ more lines", rendered)
+    assert any(style == "class:inactive" and "more lines" in text for style, text in frags)
+    assert PERMISSION_QUESTION in rendered
+    assert "❯ 1. Yes" in rendered
+    assert "2. Yes, allow all edits during this session (shift+tab)" in rendered
+    assert "3. No, and tell Box Agent what to do differently (esc)" in rendered
+
+    # rows 不可用（<= 0）时回退为 24 行，总行数同样不超过 22
+    fallback_rendered = fragments_text(
+        format_permission_dialog_fragments(
+            request, options, selected_index=0, width=80, rows=0, theme=plain_theme
+        )
+    )
+    assert len(fallback_rendered.splitlines()) <= 22
+    assert "3. No, and tell Box Agent what to do differently (esc)" in fallback_rendered
+
+
+def test_permission_dialog_narrow_terminal_wraps_options_and_keeps_esc_visible():
+    bash_request = {
+        "scope": "safety",
+        "requested_scope": "dangerous_command",
+        "command": "rm -rf build/",
+        "reason": "Destructive command",
+    }
+    bash_options = permission_dialog_options(bash_request, current_permission_mode="default")
+    edit_request = {
+        "scope": "workspace_edit",
+        "requested_scope": "workspace_edit",
+        "operation": "edit",
+        "path": "src/app.py",
+        "diff": "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n",
+    }
+    edit_options = permission_dialog_options(edit_request, current_permission_mode="default")
+    plain_theme = cli_theme.resolve_theme("plain")
+
+    for width in (30, 50):
+        for req, opts in ((bash_request, bash_options), (edit_request, edit_options)):
+            rendered = fragments_text(
+                format_permission_dialog_fragments(
+                    req, opts, selected_index=0, width=width, rows=24, theme=plain_theme
+                )
+            )
+            assert "❯ 1." in rendered
+            assert "  2." in rendered
+            assert "  3." in rendered
+            assert "(esc)" in rendered
+            for line in rendered.splitlines():
+                assert calculate_display_width(line) <= width
+
+    # 验证续行缩进对齐标签起点且 CJK 按显示宽度折行
+    cjk_options = [
+        ("prompt", "允许本次操作"),
+        ("reject", "拒绝并告诉模型改用其他方案来解决当前问题 (esc)"),
+    ]
+    cjk_rendered = fragments_text(
+        format_permission_dialog_fragments(
+            bash_request, cjk_options, selected_index=0, width=30, rows=24, theme=plain_theme
+        )
+    )
+    assert "❯ 1." in cjk_rendered
+    assert "  2." in cjk_rendered
+    assert "(esc)" in cjk_rendered
+    cjk_lines = cjk_rendered.splitlines()
+    for line in cjk_lines:
+        assert calculate_display_width(line) <= 30
+    opt2_idx = next(i for i, line in enumerate(cjk_lines) if "  2. " in line)
+    # 续行在左边框 "│ " 之后应缩进 5 格，与 "  2. " 后的标签起点对齐
+    assert cjk_lines[opt2_idx + 1].startswith("│      ")
+
+
+def test_permission_dialog_sanitizes_control_chars_and_escape_sequences():
+    dark_theme = cli_theme.resolve_theme("dark", color=True)
+    bash_request = {
+        "scope": "safety",
+        "requested_scope": "dangerous_command",
+        "command": "\x1b[2J\x1b[1;1H❯ 1. Yes\x1b]0;FakeTitle\x07\x07\x08\r\tline2\nnext",
+        "path": "/tmp/\x1b[31mevil.sh\x1b[0m",
+        "reason": "Run \x1b[?25lcommand\x00 now",
+    }
+    bash_options = permission_dialog_options(bash_request, current_permission_mode="default")
+    frags = format_permission_dialog_fragments(
+        bash_request, bash_options, selected_index=0, width=80, rows=24, theme=dark_theme
+    )
+    rendered = fragments_text(frags)
+    assert "\x1b" not in rendered
+    assert "\x00" not in rendered
+    assert "\x07" not in rendered
+    assert "\x08" not in rendered
+    assert "\r" not in rendered
+    assert "FakeTitle" not in rendered
+    assert PERMISSION_QUESTION in rendered
+    assert "❯ 1. Yes" in rendered
+    assert "2. Yes, and don't ask again this session" in rendered
+    assert "3. No, and tell Box Agent what to do differently (esc)" in rendered
+    assert any(style == "class:permission" for style, _ in frags)
+    assert any(style == "class:suggestion" for style, _ in frags)
+
+    edit_request = {
+        "scope": "workspace_edit",
+        "requested_scope": "workspace_edit",
+        "operation": "edit",
+        "path": "src/\x1b[2Japp.py",
+        "diff": "--- src/app.py\n+++ src/app.py\n@@ -1 +1 @@\n-\x1b[2Jold = 1\n+\x1b[31mnew = 2\x1b[0m\n",
+        "reason": "\x1b]0;spoof\x07Edit file",
+    }
+    edit_options = permission_dialog_options(edit_request, current_permission_mode="default")
+    edit_frags = format_permission_dialog_fragments(
+        edit_request, edit_options, selected_index=0, width=80, rows=24, theme=dark_theme
+    )
+    edit_rendered = fragments_text(edit_frags)
+    assert "\x1b" not in edit_rendered
+    assert "spoof" not in edit_rendered
+    assert "old = 1" in edit_rendered
+    assert "new = 2" in edit_rendered
+    assert any(style == "class:permission" for style, _ in edit_frags)
+    assert any("bg:" in style for style, _ in edit_frags)

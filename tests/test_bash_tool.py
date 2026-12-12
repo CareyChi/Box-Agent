@@ -35,6 +35,26 @@ from box_agent.tools.pptx_safety import (
 )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_env,expected", [
+    ({"BOX_AGENT_TEST_FLAG": "1"}, "1"),
+    (None, "None"),
+])
+async def test_run_foreground_command_runtime_env(tmp_path, monkeypatch, runtime_env, expected):
+    monkeypatch.delenv("BOX_AGENT_TEST_FLAG", raising=False)
+    code = "import os;print(os.environ.get('BOX_AGENT_TEST_FLAG'))"
+    if sys.platform == "win32":
+        command = f"& '{sys.executable.replace(chr(39), chr(39) * 2)}' -c \"{code}\""
+    else:
+        command = f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+    kwargs = {} if runtime_env is None else {"runtime_env": runtime_env}
+    exit_code, output, timed_out = await bash_tool_module.run_foreground_command(
+        command, cwd=tmp_path, timeout=30, **kwargs,
+    )
+    assert exit_code == 0 and not timed_out
+    assert output.strip() == expected
+
+
 @pytest.mark.parametrize("command", [
     "exit 1", "python -c 'raise SystemExit(1)'", "git diff --exit-code",
     "grep missing a && echo done", "false | grep missing", "diff a b | cat",

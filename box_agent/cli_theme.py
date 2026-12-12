@@ -121,19 +121,22 @@ def supports_truecolor(env: Mapping[str, str] | None = None) -> bool:
     return "WT_SESSION" in environment
 
 
+_XTERM_CUBE_LEVELS: tuple[int, ...] = (0, 95, 135, 175, 215, 255)
+
+
 def nearest_256(rgb: tuple[int, int, int]) -> int:
     """把 RGB 映射到最接近的 xterm 256 色编号。"""
 
     red, green, blue = rgb
     if red == green == blue:
-        if red < 8:
-            return 16
-        if red > 248:
-            return 231
-        return 232 + int((red - 8) / 247 * 24 + 0.5)
-    return (16 + 36 * int(red / 255 * 5 + 0.5)
-            + 6 * int(green / 255 * 5 + 0.5)
-            + int(blue / 255 * 5 + 0.5))
+        candidates = [(16, 0), (231, 255)] + [
+            (232 + idx, 8 + 10 * idx) for idx in range(24)
+        ]
+        return min(candidates, key=lambda item: (red - item[1]) ** 2)[0]
+    ri = min(range(6), key=lambda idx: (red - _XTERM_CUBE_LEVELS[idx]) ** 2)
+    gi = min(range(6), key=lambda idx: (green - _XTERM_CUBE_LEVELS[idx]) ** 2)
+    bi = min(range(6), key=lambda idx: (blue - _XTERM_CUBE_LEVELS[idx]) ** 2)
+    return 16 + 36 * ri + 6 * gi + bi
 
 
 def color_code(rgb: tuple[int, int, int], *, background: bool = False,
@@ -149,7 +152,9 @@ def _stream_isatty(stream) -> bool:
     if stream is None:
         return sys.stdout.isatty()
     isatty = getattr(stream, "isatty", None)
-    return bool(isatty()) if callable(isatty) else False
+    if callable(isatty):
+        return bool(isatty())
+    return sys.stdout.isatty()
 
 
 class Theme:

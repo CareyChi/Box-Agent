@@ -74,6 +74,29 @@ async def test_shell_works_without_bash_tool(shell_session):
     assert result.output.strip() == "no bash tool"
 
 
+async def test_shell_uses_current_bash_runtime_environment(shell_session, tmp_path):
+    session, _, workspace = shell_session
+    tool = bash_tool.BashTool(
+        workspace_dir=str(workspace), sandbox_venv_path=str(tmp_path / "venv"),
+        runtime_env={"BOX_AGENT_TEST_FLAG": "1"},
+    )
+    session.agent.tools["bash"] = tool
+    command = python_command("import os; print(os.environ.get('BOX_AGENT_TEST_FLAG')); print(os.environ.get('VIRTUAL_ENV'))")
+    result = await run_shell_command(session, command)
+    assert result.exit_code == 0
+    assert result.output.splitlines() == ["1", str(tmp_path / "venv")]
+
+    tool.update_runtime_env({"BOX_AGENT_TEST_FLAG": "2"})
+    result = await run_shell_command(session, command)
+    assert result.exit_code == 0
+    assert result.output.splitlines() == ["2", str(tmp_path / "venv")]
+
+    tool.update_runtime_env({"BOX_AGENT_TEST_FLAG": None})
+    result = await run_shell_command(session, command)
+    assert result.exit_code == 0
+    assert result.output.splitlines() == ["None", str(tmp_path / "venv")]
+
+
 async def test_timeout_returns_when_grandchild_keeps_pipe_open(shell_session, monkeypatch):
     session, _, workspace = shell_session
     child_code = "import time; time.sleep(90)"

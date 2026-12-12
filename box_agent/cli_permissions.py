@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -23,6 +24,25 @@ PERMISSION_QUESTION = "Do you want to proceed?"
 DIALOG_DIFF_MAX_LINES = 16
 DIALOG_COMMAND_MAX_LINES = 6
 DIALOG_REASON_MAX_LINES = 4
+DEFAULT_DIALOG_ROWS = 24
+
+_ESC_SEQUENCE_RE = re.compile(
+    r"\x1b(?:"
+    r"\[[0-?]*[ -/]*[@-~]"
+    r"|\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+    r"|[PX^_][^\x1b]*(?:\x1b\\)?"
+    r"|[ -/]*[@-~]"
+    r")"
+)
+_C0_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _sanitize_dialog_text(text: str) -> str:
+    """去除文本中的 ESC 序列与 C0 控制字符（保留换行与制表符）。"""
+
+    normalized = text.replace("\r\n", "\n")
+    stripped = _ESC_SEQUENCE_RE.sub("", normalized)
+    return _C0_CONTROL_RE.sub("", stripped)
 
 _OPERATION_LABELS: dict[str, str] = {
     "create": "Create",
@@ -178,6 +198,89 @@ def _wrap_plain_text(text: str, max_width: int) -> list[str]:
     return wrapped or [""]
 
 
+def _wrap_option_label(text: str, max_width: int) -> list[str]:
+    """按显示宽度折行选项文案，优先按空格词边界折行，超长词与 CJK 按显示宽度折行。"""
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    if max_width <= 0:
+        return [""]
+    wrapped: list[str] = []
+    for raw_line in normalized.split("\n"):
+        if not raw_line:
+            wrapped.append("")
+            continue
+        if calculate_display_width(raw_line) <= max_width:
+            wrapped.append(raw_line)
+            continue
+        words = raw_line.split(" ")
+        current = ""
+        current_w = 0
+        for word in words:
+            word_w = calculate_display_width(word)
+            if not current:
+                if word_w <= max_width:
+                    current = word
+                    current_w = word_w
+                else:
+                    chunks = _wrap_plain_text(word, max_width)
+                    wrapped.extend(chunks[:-1])
+                    current = chunks[-1]
+                    current_w = calculate_display_width(current)
+            elif current_w + 1 + word_w <= max_width:
+                current = f"{current} {word}"
+                current_w += 1 + word_w
+            else:
+                wrapped.append(current)
+                if word_w <= max_width:
+                    current = word
+                    current_w = word_w
+                else:
+                    chunks = _wrap_plain_text(word, max_width)
+                    wrapped.extend(chunks[:-1])
+                    current = chunks[-1]
+                    current_w = calculate_display_width(current)
+        if current or not wrapped:
+            wrapped.append(current)
+    return wrapped or [""]
+
+
+def _fit_section_budgets(natural_counts: list[int], total_budget: int) -> list[int]:
+    """在总行数预算内压缩各正文区段行数，优先压缩行数最多的区段。"""
+
+    budgets = list(natural_counts)
+    excess = sum(budgets) - max(0, total_budget)
+    while excess > 0:
+        max_val = max(budgets, default=0)
+        if max_val <= 0:
+            break
+        idx = budgets.index(max_val)
+        budgets[idx] -= 1
+        excess -= 1
+    return budgets
+
+
+def _apply_section_budget(
+    items: list[list[tuple[str, str]]],
+    budget: int,
+    *,
+    default_cap: int,
+    show_ellipsis: bool = True,
+) -> list[list[tuple[str, str]]]:
+    """按分配到的行数预算裁剪区段，超限时在末行使用既有省略号样式标注。"""
+
+    if budget <= 0 or not items:
+        return []
+    if not show_ellipsis:
+        return items[: min(default_cap, budget)]
+    if len(items) <= min(default_cap, budget):
+        return items
+    if budget == 1:
+        return [[("class:inactive", f"  … +{len(items)} more lines")]]
+    visible_count = min(default_cap, budget - 1)
+    hidden = len(items) - visible_count
+    return [*items[:visible_count], [("class:inactive", f"  … +{hidden} more lines")]]
+
+
 def render_bordered_box(
     lines: list[list[tuple[str, str]]],
     *,
@@ -216,6 +319,7 @@ def format_permission_dialog_fragments(
     *,
     selected_index: int = 0,
     width: int = 80,
+    rows: int = DEFAULT_DIALOG_ROWS,
     theme: cli_theme.Theme | None = None,
 ) -> list[tuple[str, str]]:
     """按 ui.md §4.8 构造权限对话的圆角边框片段。"""
@@ -223,73 +327,115 @@ def format_permission_dialog_fragments(
     box_width = max(10, width)
     inner_width = max(4, box_width - 4)
     body_width = max(4, inner_width - 2)
+    effective_rows = rows if isinstance(rows, int) and rows > 0 else DEFAULT_DIALOG_ROWS
+    max_total_lines = max(1, effective_rows - 2)
+    max_inner_lines = max(0, max_total_lines - 2)
     resolved_theme = theme or cli_theme.resolve_theme("auto")
 
-    lines: list[list[tuple[str, str]]] = []
-    title = permission_dialog_title(request)
-    lines.append([("class:permission bold", title)])
+    title = _sanitize_dialog_text(permission_dialog_title(request)).replace("\n", " ")
+    top_lines: list[list[tuple[str, str]]] = [[("class:permission bold", title)]]
+    body_sections: list[tuple[list[list[tuple[str, str]]], int, bool]] = []
 
     if is_workspace_edit_request(request):
         op_label = workspace_edit_operation_label(request)
-        path = str(request.get("path") or "")
+        path = _sanitize_dialog_text(str(request.get("path") or "")).replace("\n", " ")
         header = f"  {op_label}: {path}" if path else f"  {op_label}"
-        lines.append([("class:text bold", header)])
+        top_lines.append([("class:text bold", header)])
         diff_text = request.get("diff")
         if isinstance(diff_text, str) and diff_text.strip():
-            renderer = TerminalRenderer(theme=resolved_theme, width=body_width)
-            diff_lines, _, _ = renderer.format_diff_lines(
-                "", "", unified_diff_text=diff_text
-            )
-            visible_diff = diff_lines[:DIALOG_DIFF_MAX_LINES]
-            for diff_line in visible_diff:
-                lines.append([("", "  "), *_ansi_line_to_fragments(diff_line)])
-            hidden = len(diff_lines) - len(visible_diff)
-            if hidden > 0:
-                lines.append([("class:inactive", f"  … +{hidden} more lines")])
+            clean_diff = _sanitize_dialog_text(diff_text)
+            if clean_diff.strip():
+                renderer = TerminalRenderer(theme=resolved_theme, width=body_width)
+                diff_lines, _, _ = renderer.format_diff_lines(
+                    "", "", unified_diff_text=clean_diff
+                )
+                if diff_lines:
+                    body_sections.append((
+                        [[("", "  "), *_ansi_line_to_fragments(diff_line)] for diff_line in diff_lines],
+                        DIALOG_DIFF_MAX_LINES,
+                        True,
+                    ))
     else:
-        command = str(request.get("command") or "").strip()
+        command = _sanitize_dialog_text(str(request.get("command") or "")).strip()
         if command:
             cmd_lines = _wrap_plain_text(command, body_width)
-            visible_cmd = cmd_lines[:DIALOG_COMMAND_MAX_LINES]
-            for seg in visible_cmd:
-                lines.append([("class:text", "  " + seg)])
-            hidden_cmd = len(cmd_lines) - len(visible_cmd)
-            if hidden_cmd > 0:
-                lines.append([("class:inactive", f"  … +{hidden_cmd} more lines")])
+            body_sections.append((
+                [[("class:text", "  " + seg)] for seg in cmd_lines],
+                DIALOG_COMMAND_MAX_LINES,
+                True,
+            ))
 
-        path = str(request.get("path") or "").strip()
+        path = _sanitize_dialog_text(str(request.get("path") or "")).strip()
         if path:
-            for seg in _wrap_plain_text(path, body_width)[:2]:
-                lines.append([("class:text", "  " + seg)])
+            path_lines = _wrap_plain_text(path, body_width)[:2]
+            body_sections.append((
+                [[("class:text", "  " + seg)] for seg in path_lines],
+                2,
+                False,
+            ))
 
-        url = str(request.get("url") or "").strip()
+        url = _sanitize_dialog_text(str(request.get("url") or "")).strip()
         if url:
-            for seg in _wrap_plain_text(url, body_width)[:2]:
-                lines.append([("class:text", "  " + seg)])
+            url_lines = _wrap_plain_text(url, body_width)[:2]
+            body_sections.append((
+                [[("class:text", "  " + seg)] for seg in url_lines],
+                2,
+                False,
+            ))
 
-    reason = str(request.get("reason") or "").strip()
+    reason = _sanitize_dialog_text(str(request.get("reason") or "")).strip()
     if reason:
         reason_lines = _wrap_plain_text(reason, body_width)
-        visible_reason = reason_lines[:DIALOG_REASON_MAX_LINES]
-        for seg in visible_reason:
-            lines.append([("class:inactive", "  " + seg)])
-        hidden_reason = len(reason_lines) - len(visible_reason)
-        if hidden_reason > 0:
-            lines.append([("class:inactive", f"  … +{hidden_reason} more lines")])
+        body_sections.append((
+            [[("class:inactive", "  " + seg)] for seg in reason_lines],
+            DIALOG_REASON_MAX_LINES,
+            True,
+        ))
 
-    lines.append([])
-    lines.append([("class:text", PERMISSION_QUESTION)])
+    footer_lines: list[list[tuple[str, str]]] = [
+        [],
+        [("class:text", PERMISSION_QUESTION)],
+    ]
 
     clamped = min(max(0, selected_index), max(0, len(options) - 1))
     for idx, (_, label) in enumerate(options):
         num = idx + 1
-        if idx == clamped:
-            lines.append([
-                ("[SetCursorPosition]", ""),
-                ("class:suggestion", f"❯ {num}. {label}"),
-            ])
-        else:
-            lines.append([("class:text", f"  {num}. {label}")])
+        prefix = f"❯ {num}. " if idx == clamped else f"  {num}. "
+        prefix_width = calculate_display_width(prefix)
+        indent = " " * prefix_width
+        label_width = max(1, inner_width - prefix_width)
+        wrapped_label = _wrap_option_label(label, label_width)
+        style = "class:suggestion" if idx == clamped else "class:text"
+        for seg_idx, seg in enumerate(wrapped_label):
+            if seg_idx == 0:
+                if idx == clamped:
+                    footer_lines.append([
+                        ("[SetCursorPosition]", ""),
+                        (style, f"{prefix}{seg}"),
+                    ])
+                else:
+                    footer_lines.append([(style, f"{prefix}{seg}")])
+            else:
+                footer_lines.append([(style, f"{indent}{seg}")])
+
+    natural_counts = [
+        (len(items) if (not show_ellipsis or len(items) <= cap) else cap + 1)
+        for items, cap, show_ellipsis in body_sections
+    ]
+    body_budget = max(0, max_inner_lines - len(top_lines) - len(footer_lines))
+    budgets = _fit_section_budgets(natural_counts, body_budget)
+
+    lines: list[list[tuple[str, str]]] = list(top_lines)
+    for (items, cap, show_ellipsis), budget in zip(body_sections, budgets):
+        lines.extend(
+            _apply_section_budget(
+                items,
+                budget,
+                default_cap=cap,
+                show_ellipsis=show_ellipsis,
+            )
+        )
+    lines.extend(footer_lines)
 
     return render_bordered_box(lines, width=box_width, border_style="class:permission")
 
@@ -311,17 +457,30 @@ async def run_permission_dialog(
     selection = 0
     bindings = KeyBindings()
 
-    def current_width() -> int:
-        if output is not None:
-            return max(10, output.get_size().columns)
-        return max(10, app.output.get_size().columns)
+    def current_size() -> tuple[int, int]:
+        size_output = output if output is not None else app.output
+        cols = 80
+        rows = DEFAULT_DIALOG_ROWS
+        try:
+            size = size_output.get_size()
+        except Exception:
+            return cols, rows
+        raw_cols = getattr(size, "columns", None)
+        raw_rows = getattr(size, "rows", None)
+        if isinstance(raw_cols, int) and raw_cols > 0:
+            cols = max(10, raw_cols)
+        if isinstance(raw_rows, int) and raw_rows > 0:
+            rows = raw_rows
+        return cols, rows
 
     def get_fragments() -> list[tuple[str, str]]:
+        cols, rows = current_size()
         return format_permission_dialog_fragments(
             request,
             options,
             selected_index=selection,
-            width=current_width(),
+            width=cols,
+            rows=rows,
             theme=resolved_theme,
         )
 

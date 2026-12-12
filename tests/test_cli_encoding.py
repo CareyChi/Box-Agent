@@ -55,9 +55,9 @@ def encoding_cli(tmp_path):
            "PROMPT_TOOLKIT_NO_CPR": "1", "BOX_AGENT_SESSION_TRACE_ENABLED": "1",
            "BOX_AGENT_SESSION_TRACE_DIR": str(home / "log" / "sessions")}
 
-    def run(*args):
+    def run(*args, input_bytes=None):
         return subprocess.run([sys.executable, "-m", "box_agent.cli", *args], cwd=workspace,
-                              env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
+                              env=env, input=input_bytes, stdin=subprocess.DEVNULL if input_bytes is None else None, capture_output=True, timeout=45)
 
     def configure():
         config = home / "fixture.yaml"
@@ -134,3 +134,19 @@ def test_verbose_redirected_stderr_keeps_unicode(encoding_cli):
     assert "✅" in stderr
     assert r"\u2705" not in stderr
     assert "UnicodeEncodeError" not in stderr
+
+
+def test_utf8_piped_input(encoding_cli):
+    run, configure, messages, _ = encoding_cli
+    result = run(*configure(), "-p", input_bytes="中文输入".encode("utf-8"))
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+    assert "中文输入" in messages
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_invalid_utf8_piped_input(encoding_cli, stream):
+    run, configure, _, _ = encoding_cli
+    args = ("-p", "--input-format", "stream-json", "--output-format", "stream-json") if stream else ("-p",)
+    result = run(*configure(), *args, input_bytes=b"\xff\n")
+    assert result.returncode == 1
+    assert len(result.stderr.decode("utf-8").splitlines()) == 1

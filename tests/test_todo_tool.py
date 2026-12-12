@@ -879,3 +879,24 @@ def test_todo_write_description_keeps_todo_as_progress_tracker(writer):
     assert "'create'" not in description
     assert "'update'" not in description
     assert "'delete'" not in description
+
+
+def test_persistence_migrates_legacy_gbk_encoding(tmp_path, monkeypatch):
+    path = tmp_path / "todos.json"
+    item = _persisted_item("1", status="in_progress")
+    item["task"] = "中文任务"
+    original = json.dumps([item], ensure_ascii=False)
+    path.write_bytes(original.encode("gbk"))
+    monkeypatch.setattr("box_agent.tools.todo_tool.locale.getpreferredencoding", lambda _: "gbk")
+    assert TodoStore(persist_path=path).list() == [item]
+    assert path.read_bytes() == original.encode("utf-8")
+
+
+def test_persistence_rejects_bytes_invalid_in_both_encodings(tmp_path, monkeypatch):
+    path = tmp_path / "todos.json"
+    path.write_bytes(b"\xff")
+    monkeypatch.setattr("box_agent.tools.todo_tool.locale.getpreferredencoding", lambda _: "gbk")
+    with pytest.raises(ValueError) as error:
+        TodoStore(persist_path=path)
+    assert str(path) in str(error.value)
+    assert path.read_bytes() == b"\xff"

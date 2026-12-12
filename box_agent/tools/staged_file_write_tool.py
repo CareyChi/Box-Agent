@@ -32,6 +32,7 @@ class _StagedWrite:
     expected_chunks: int | None = None
     next_index: int = 0
     size_bytes: int = 0
+    confirmation: dict[str, Any] | None = None
 
 
 class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
@@ -393,6 +394,7 @@ class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
         if target is not None:
             confirmation = self._confirm_workspace_edit(target, read_workspace_edit_before(target), data)
             if confirmation is not None:
+                state.confirmation = confirmation.permission_request
                 return confirmation
         before = await abefore_write(state.target)
         state.target.parent.mkdir(parents=True, exist_ok=True)
@@ -415,6 +417,13 @@ class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
 
         return file_change_result(result, self.workspace_dir.resolve(),
                                   state.target.parent.resolve() / state.target.name, before, digest)
+
+    def reject_permission_request(self, permission_request: dict[str, Any]) -> None:
+        super().reject_permission_request(permission_request)
+        for write_id, state in self._writes.items():
+            if state.confirmation is permission_request:
+                self._abort(write_id)
+                return
 
     def _abort(self, write_id: str | None) -> ToolResult:
         resolved = self._get_write(write_id)

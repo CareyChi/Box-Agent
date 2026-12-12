@@ -6,6 +6,8 @@ import pytest
 
 from box_agent import cli_theme
 from box_agent.cli_renderer import (
+    PLAN_APPROVAL_OPTIONS,
+    PLAN_APPROVAL_QUESTION,
     TOOL_DISPLAY_NAMES,
     TerminalRenderer,
     tool_display_name,
@@ -13,6 +15,7 @@ from box_agent.cli_renderer import (
 from box_agent.events import (
     ContentEvent,
     DoneEvent,
+    PlanSnapshotEvent,
     StopReason,
     SummarizationEvent,
     ToolCallResult,
@@ -462,3 +465,104 @@ def test_plain_and_no_color_output_has_no_escape_sequences(capsys, mode: str) ->
     assert "  ⎿  2.0k → 800 tokens (ctrl+o to see full summary)" in output
     panel = renderer.format_todo_panel()
     assert panel == ["☐ step 1"]
+
+
+def test_plan_write_tool_result_renders_plan_box_without_duplicate_options(capsys) -> None:
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, width=60)
+
+    # drafting 状态的 PlanSnapshotEvent 不打印完整计划框
+    renderer.render(
+        PlanSnapshotEvent(
+            payload={
+                "type": "plan_snapshot",
+                "approval": {"state": "drafting", "request_id": "req-1"},
+                "plan": {"id": "pending", "title": "正在制定执行方案", "steps": []},
+            }
+        )
+    )
+    assert capsys.readouterr().out == ""
+
+    # 真实 plan_write 工具结果附带 pending plan_snapshot
+    plan_payload = {
+        "type": "plan_snapshot",
+        "version": 1,
+        "action": "set",
+        "plan": {
+            "id": "1",
+            "title": "重构渲染模块",
+            "steps": [
+                {"id": "1", "title": "修复计划框渲染", "status": "pending"},
+                {"id": "2", "title": "补充单元测试", "status": "pending"},
+            ],
+            "verification": ["pytest tests/test_cli_renderer_tools.py -q"],
+        },
+        "approval": {"state": "pending", "request_id": "req-1", "plan_id": "1"},
+    }
+    renderer.render(ToolCallStart("p1", "plan_write", {"action": "set", "title": "重构渲染模块"}))
+    renderer.render(
+        ToolCallResult(
+            "p1",
+            "plan_write",
+            True,
+            "Set plan #1: 重构渲染模块",
+            raw_output=plan_payload,
+        )
+    )
+
+    out = capsys.readouterr().out
+    plain = _strip_ansi(out)
+    assert "╭" in plain and "╰" in plain
+    assert "重构渲染模块" in plain
+    assert "1. 修复计划框渲染" in plain
+    assert "2. 补充单元测试" in plain
+    assert "Verification" in plain
+    assert "pytest tests/test_cli_renderer_tools.py -q" in plain
+    assert PLAN_APPROVAL_QUESTION not in plain
+    for _, label in PLAN_APPROVAL_OPTIONS:
+        assert label not in plain
+    assert renderer.pending_plan == plan_payload
+    assert renderer.activity == "plan pending"
+
+
+def test_unified_diff_preserves_triple_dash_and_plus_body_lines() -> None:
+    renderer = TerminalRenderer(theme="plain", width=80)
+    diff_text = (
+        "--- a.sql\n"
+        "+++ a.sql\n"
+        "@@ -1,3 +1,3 @@\n"
+        "--- TODO fix\n"
+        "+++ added\n"
+        "\\ No newline at end of file\n"
+        " keep\n"
+    )
+    diff_lines, adds, rems = renderer.format_diff_lines("", "", unified_diff_text=diff_text)
+    assert (adds, rems) == (1, 1)
+    assert diff_lines == [
+        "1 - -- TODO fix",
+        "1 + ++ added",
+        "2   keep",
+    ]
+
+
+def test_diff_lines_wrap_to_narrow_width_with_cjk_and_no_ansi_leak(capsys) -> None:
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, width=40)
+    long_old = "旧内容前缀_" + "中文测试片段" * 20 + "_" + "a" * 80
+    long_new = "新内容前缀_" + "中文更新片段" * 20 + "_" + "b" * 80
+
+    renderer.render(
+        ToolCallStart("e-wrap", "edit_file", {"path": "long.txt", "old_str": long_old, "new_str": long_new})
+    )
+    renderer.render(ToolCallResult("e-wrap", "edit_file", True, "Successfully edited long.txt"))
+
+    raw_lines = capsys.readouterr().out.splitlines()
+    diff_raw = [line for line in raw_lines[2:] if not _strip_ansi(line).lstrip().startswith("…")]
+    assert len(diff_raw) >= 4
+    for line in diff_raw:
+        assert calculate_display_width(line) <= 40
+        plain = _strip_ansi(line)
+        assert plain.startswith("     ")
+        assert (" - " in plain[:10]) or (" + " in plain[:10])
+        if "\x1b[" in line:
+            assert line.endswith(cli_theme.RESET_CODE)

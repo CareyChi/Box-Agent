@@ -123,6 +123,49 @@ async def test_workspace_edit_through_permission_chain(tmp_path, tool_cls, grant
         assert target.read_bytes() == b"old\n"
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_denied_write_cleans_new_directories_and_allows_fresh_retry(tmp_path, chunked):
+    tool = WriteTool(tmp_path)
+    tool.confirm_workspace_edits = True
+    path = "a/b/new.txt"
+    target = tmp_path / path
+    requests = []
+
+    class Negotiator:
+        async def negotiate(self, request):
+            requests.append(request)
+            return len(requests) == 2
+
+    async def submit(content, index):
+        arguments = dict(path=path, content=content, chunk_index=index, final=True)
+        initial = await tool.execute(**arguments)
+        records = [record async for record in stream_tool_permission_chain(
+            result=initial,
+            permission_negotiator=Negotiator(),
+            tool_name=tool.name,
+            tool=tool,
+            arguments=arguments,
+            retry_offer_error=lambda: None,
+        )]
+        return records[-1]
+
+    if chunked:
+        first = await tool.execute(path, "first\n", chunk_index=0, final=False)
+        assert first.success and first.permission_request is None
+    denied = await submit("last\n", 1 if chunked else 0)
+    assert denied.policy_decision["decision"] == "denied"
+    assert not denied.result.success
+    assert not (tmp_path / "a").exists()
+    assert not list(tmp_path.rglob("*.part"))
+    assert not tool._pending_edit_digests
+
+    retry = await submit("replacement\n", 0)
+    assert retry.result.success, retry.result.error
+    assert len(requests) == 2
+    assert requests[1]["diff"].endswith("+replacement\n")
+    assert target.read_bytes() == b"replacement\n"
+
+
 @pytest.mark.parametrize("tool_cls", TOOLS)
 async def test_outside_workspace_retains_existing_permission_request(tmp_path, tool_cls):
     workspace = tmp_path / "workspace"

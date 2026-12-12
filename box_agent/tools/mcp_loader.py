@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import date
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -873,11 +874,11 @@ class ManagedHttpServerProcess:
                     continue
                 if "Listening on" in text:
                     self._listening.set()
-                _warn(prefix + text)
+                _info(prefix + text)
         except (asyncio.CancelledError, ValueError):
             pass
         except Exception as error:  # noqa: BLE001
-            _warn(f"{prefix}stderr drain stopped: {error}")
+            _info(f"{prefix}stderr drain stopped: {error}")
 
     async def _port_open(self) -> bool:
         try:
@@ -1899,6 +1900,7 @@ class MCPServerConnection:
         self._tool_calls_drained = asyncio.Event()
         self._tool_calls_drained.set()
         # Connection state
+        self._stderr_tail = bytearray()
         self.last_error: str | None = None
         self.last_auth_status: int | None = None
         self._connect_error: BaseException | None = None
@@ -2060,6 +2062,9 @@ class MCPServerConnection:
                 _warn(f"[mcp] disconnect:failed server={self.name!r} error={error}")
             finally:
                 if not ready.done():
+                    stderr = bytes(self._stderr_tail).decode("utf-8", errors="replace").strip()
+                    if stderr and self.last_error:
+                        self.last_error += f"\n{stderr}"
                     ready.set_result(False)
                 else:
                     if unexpected_stop:
@@ -2428,7 +2433,24 @@ class MCPServerConnection:
             cwd=tempfile.gettempdir(),
         )
         if _quiet_mcp.get():
-            errlog = self.exit_stack.enter_context(open(os.devnull, "w"))
+            self._stderr_tail.clear()
+            read_fd, write_fd = os.pipe()
+            errlog = os.fdopen(write_fd, "w", encoding="utf-8")
+
+            def drain() -> None:
+                with os.fdopen(read_fd, "rb", buffering=0) as reader:
+                    while chunk := reader.read(4096):
+                        self._stderr_tail.extend(chunk)
+                        del self._stderr_tail[:-8192]
+
+            thread = threading.Thread(target=drain, daemon=True)
+            thread.start()
+
+            def close_stderr() -> None:
+                errlog.close()
+                thread.join(timeout=1)
+
+            self.exit_stack.callback(close_stderr)
             return await self.exit_stack.enter_async_context(stdio_client(server_params, errlog=errlog))
         return await self.exit_stack.enter_async_context(stdio_client(server_params))
 
@@ -2668,6 +2690,7 @@ _mcp_initial_connections: dict[str, asyncio.Task[None]] = {}
 _mcp_initial_connections_ready: asyncio.Event | None = None
 _mcp_config_path: str | None = None
 _mcp_sources: tuple[McpConfigSource, ...] = ()
+_mcp_runtime_sources: tuple[dict[str, dict], ...] = ()
 _mcp_server_definitions: dict[str, ResolvedMcpServer] = {}
 _mcp_source_overrides: dict[str, dict[str, dict]] = {}
 _mcp_runtime_credentials: dict[str | tuple[str, str], dict[str, str]] = {}
@@ -3143,7 +3166,7 @@ def register_cua_service(service, config_path=None):
         # Session assembly may finish before background MCP discovery starts.
         service.mcp_disabled = True
         try:
-            _resolve_registered_sources(str(config_path))
+            _resolve_registered_sources(str(config_path), _mcp_runtime_sources)
         except (ValueError, OSError) as exc:
             _warn(f"Desktop control disabled until MCP configuration can be read: {exc}")
     return service
@@ -3301,7 +3324,7 @@ async def load_mcp_tools_async(
         List of Tool objects representing MCP tools
     """
     global _mcp_connections, _mcp_status, _mcp_loading, _mcp_config_path
-    global _mcp_server_definitions
+    global _mcp_server_definitions, _mcp_runtime_sources
     global _mcp_auth_file, _mcp_auth_token
     _mcp_loading = True
     catalog = get_mcp_tool_catalog()
@@ -3309,6 +3332,7 @@ async def load_mcp_tools_async(
     connections_ready = _mcp_initial_connections_ready
     # Remember the auth inputs so reconnect_mcp_server() can rebuild the same
     # dynamic bearer / Authorization headers it would have used on cold start.
+    _mcp_runtime_sources = runtime_sources
     _mcp_auth_file = auth_file
     _mcp_auth_token = auth_token
     try:
@@ -3454,7 +3478,7 @@ async def load_mcp_tools_async(
 
 async def cleanup_mcp_connections():
     """Clean up all MCP connections."""
-    global _mcp_connections, _mcp_server_definitions, _mcp_sources, _cua_service
+    global _mcp_connections, _mcp_server_definitions, _mcp_sources, _mcp_runtime_sources, _cua_service
     global _mcp_network_online, _mcp_network_epoch
     _mcp_network_online = None
     _mcp_network_epoch += 1
@@ -3493,6 +3517,7 @@ async def cleanup_mcp_connections():
     _mcp_reconnect_locks.clear()
     _mcp_server_definitions = {}
     _mcp_sources = ()
+    _mcp_runtime_sources = ()
     _retired_cua_servers.clear()
     _mcp_source_overrides.clear()
     _mcp_credential_targets.clear()
@@ -3578,7 +3603,7 @@ async def reconnect_mcp_server(
             try:
                 # Reading another server's new credential version does not mean
                 # its existing connection has used it. Update this server only.
-                current = _resolve_registered_sources(_mcp_config_path)
+                current = _resolve_registered_sources(_mcp_config_path, _mcp_runtime_sources)
                 if name in current:
                     _mcp_server_definitions[name] = current[name]
                 else:
@@ -3790,7 +3815,7 @@ async def _reconcile_mcp_sources_locked(
 
     previous = dict(_mcp_server_definitions)
     try:
-        current = _resolve_registered_sources(_mcp_config_path)
+        current = _resolve_registered_sources(_mcp_config_path, _mcp_runtime_sources)
     except Exception as error:
         return {"success": False, "error": str(error)}
 

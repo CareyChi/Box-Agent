@@ -124,8 +124,8 @@ async def runtime_no_platform_gate(tmp_path):
 
 @pytest.fixture
 async def runtime(request):
-    if sys.platform != "darwin":
-        pytest.skip("mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
+    if os.name != "posix":
+        pytest.skip("mac_cua worker requires pass_fds and select on pipes")
     return request.getfixturevalue("runtime_no_platform_gate")
 
 
@@ -1205,7 +1205,7 @@ async def test_cancelled_cell_does_not_leave_running_worker(runtime):
     assert (await js(runtime, "nodeRepl.write('new cell')")).content == "new cell"
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="mac_cua worker is macOS-only: pass_fds and select-on-pipe are unsupported on Windows")
+@pytest.mark.skipif(os.name != "posix", reason="native driver requires select on subprocess pipes")
 @pytest.mark.parametrize("delay,owner_budget,backend_budget,outcome", [
     (0.01, 1, 1, "ready"), (0.6, 1, 1, "closed"),
     (1.2, 1, 2, "expired"), (0.01, -1, 1, "expired"),

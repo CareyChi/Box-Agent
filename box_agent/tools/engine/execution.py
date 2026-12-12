@@ -20,7 +20,7 @@ from ..bash_tool import BashTool
 from ..delegated_budget import current_budgets
 from ..schema_validation import validate_tool_arguments, ToolSchemaValidationError
 from ..chat_references import bind_chat_references
-from ..tool_rules import ToolRule, matching_tool_rule
+from ..tool_rules import ToolRule, matching_denied_tool_rule, matching_tool_rule
 
 if TYPE_CHECKING:
     from .scheduler import ToolEngineRecord
@@ -71,7 +71,7 @@ async def invoke_tool_once(
         arguments = tool.normalize_arguments(arguments)
     rules = invocation_tool_rules.get()
     if rules is not None:
-        denied = matching_tool_rule(tool, arguments, rules.workspace, rules.denied)
+        denied = matching_denied_tool_rule(tool, arguments, rules.workspace, rules.denied)
         if denied is not None:
             result = ToolResult(
                 success=False, error=f"Tool call denied by --disallowedTools: {denied.text}",
@@ -274,6 +274,22 @@ def _approve_tool_permission(tool: Tool, permission_request: dict[str, Any]) -> 
         )
 
 
+def _reject_tool_permission(tool: Tool | None, permission_request: dict[str, Any]) -> None:
+    reject = getattr(tool, "reject_permission_request", None)
+    if not callable(reject):
+        return
+    try:
+        reject(permission_request)
+    except SessionLogDurabilityError:
+        raise
+    except Exception as exc:
+        _log.warning(
+            "tool/permission_rejection_hook_failed tool=%s error=%s",
+            getattr(tool, "name", type(tool).__name__),
+            exc,
+        )
+
+
 def _policy_decision_payload(
     *,
     tool_name: str,
@@ -387,6 +403,7 @@ async def stream_tool_permission_chain(
             break
 
         if not granted:
+            _reject_tool_permission(tool, permission_request)
             policy_decision = _policy_decision_payload(
                 tool_name=tool_name,
                 permission_request=permission_request,

@@ -165,3 +165,57 @@ def test_added_directory_file_and_bash_permissions(cli, tmp_path):
     assert not (outside / "shell-denied.txt").exists()
     for output in outputs[5:]:
         assert "denied" in output["content"].lower()
+
+
+@pytest.mark.asyncio
+async def test_quiet_stdio_failure_retains_bounded_stderr(tmp_path, capsys):
+    from box_agent.tools.mcp_loader import MCPServerConnection, quiet_mcp_output
+    script = tmp_path / "failure.py"
+    script.write_text("import sys\nsys.stderr.write('x' * 9000 + '\\nstartup reason\\n')\nsys.exit(1)\n", encoding="utf-8")
+    connection = MCPServerConnection("failed", command=sys.executable, args=[str(script)])
+    with quiet_mcp_output():
+        assert not await connection.connect()
+    assert "startup reason" in connection.last_error
+    assert len(connection.last_error) < 8400
+    assert "startup reason" not in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_verbose_stdio_failure_forwards_stderr(tmp_path, monkeypatch):
+    from box_agent.tools import mcp_loader
+    from box_agent.tools.mcp_loader import MCPServerConnection
+    original = mcp_loader.stdio_client
+    options = []
+    def observe(*args, **kwargs):
+        options.append(kwargs)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(mcp_loader, "stdio_client", observe)
+    script = tmp_path / "failure.py"
+    script.write_text("import sys\nsys.stderr.write('verbose reason')\nsys.exit(1)\n", encoding="utf-8")
+    connection = MCPServerConnection("failed", command=sys.executable, args=[str(script)])
+    assert not await connection.connect()
+    assert options == [{}]
+    assert "verbose reason" not in connection.last_error
+
+
+@pytest.mark.asyncio
+async def test_managed_http_stderr_obeys_quiet_mode(capsys):
+    import asyncio
+    from types import SimpleNamespace
+    from box_agent.tools.mcp_loader import ManagedHttpServerProcess, quiet_mcp_output
+    async def drain(quiet):
+        stream = asyncio.StreamReader()
+        stream.feed_data(b"Listening on fixture\n")
+        stream.feed_eof()
+        process = ManagedHttpServerProcess("fixture", "unused", [], None)
+        process.process = SimpleNamespace(stderr=stream)
+        if quiet:
+            with quiet_mcp_output():
+                await process._drain_stderr()
+        else:
+            await process._drain_stderr()
+        assert process._listening.is_set()
+    await drain(True)
+    assert "Listening on fixture" not in capsys.readouterr().err
+    await drain(False)
+    assert "Listening on fixture" in capsys.readouterr().err

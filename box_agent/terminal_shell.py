@@ -26,8 +26,11 @@ async def run_shell_command(
             "A turn is running; wait for it to finish before running a shell command."
         )
 
+    bash_tool = session.agent.tools.get("bash")
     exit_code, output, timed_out = await run_foreground_command(
         command, cwd=session.agent.workspace_dir, timeout=timeout,
+        sandbox_venv_path=bash_tool.sandbox_venv_path if bash_tool else None,
+        runtime_env=bash_tool.runtime_env if bash_tool else None,
     )
     truncated = len(output) > 30000
     if truncated:

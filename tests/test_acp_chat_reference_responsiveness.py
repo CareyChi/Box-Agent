@@ -6,7 +6,6 @@ from acp.schema import RequestPermissionRequest
 import asyncio
 import threading
 import shlex
-import sys
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -120,12 +119,14 @@ async def test_acp_scratch_reference_and_concurrent_goal_survive_log_reopen(tmp_
         assert references[0]["seq"] < goals[0]["seq"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="rm -rf cleanup requires a POSIX shell")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("direct_bash", [False, True])
 async def test_slow_cleanup_check_keeps_other_session_execution_and_updates_responsive(tmp_path, monkeypatch, direct_bash):
     import box_agent.tools.chat_references as references
 
+    tool = BashTool(workspace_dir=str(tmp_path), bypass_dangerous_command_approval=True)
+    if not tool.command_is_posix:
+        pytest.skip("rm -rf cleanup requires a POSIX shell; BashTool is using PowerShell")
     command_text = "rm -rf cache"
     entered, release = threading.Event(), threading.Event()
     original_mutations = references.mutations
@@ -161,7 +162,6 @@ async def test_slow_cleanup_check_keeps_other_session_execution_and_updates_resp
     session = await agent.new_session(**acp_params(SimpleNamespace(cwd=None, field_meta={"session_mode": "general"})))
     old_session = await agent.new_session(**acp_params(SimpleNamespace(cwd=None, field_meta={"session_mode": "general"})))
     (tmp_path / "cache").mkdir()
-    tool = BashTool(workspace_dir=str(tmp_path), bypass_dangerous_command_approval=True)
     command = {"command": command_text}
     cleanup = asyncio.create_task(
         tool.execute(**command) if direct_bash else agent.prompt(**acp_params(SimpleNamespace(

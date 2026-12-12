@@ -7,6 +7,31 @@ from box_agent.tools.staged_file_write_tool import StagedFileWriteTool
 
 
 @pytest.mark.asyncio
+async def test_staged_write_rejection_discards_only_requested_transaction(tmp_path: Path):
+    tool = StagedFileWriteTool(workspace_dir=str(tmp_path))
+    tool.confirm_workspace_edits = True
+    target = tmp_path / "existing.txt"
+    target.write_bytes(b"old")
+    begin = await tool.execute(action="begin", path=target.name, expected_chunks=1)
+    write_id = begin.raw_output["write_id"]
+    await tool.execute(action="append_text", write_id=write_id, chunk_index=0, content="new")
+    request = (await tool.execute(action="commit", write_id=write_id)).permission_request
+    assert request is not None
+    staging = tmp_path / ".box-agent-staging"
+    tool.reject_permission_request(dict(request))
+    assert (staging / f"{write_id}.part").exists()
+    tool.reject_permission_request(request)
+    assert not list(staging.glob("*.part"))
+    assert target.read_bytes() == b"old"
+    assert not tool._pending_edit_digests
+
+    retry = await tool.execute(action="begin", path=target.name)
+    assert retry.success
+    tool.reject_permission_request(request)
+    assert tool.cleanup_pending_writes() == [retry.raw_output["write_id"]]
+
+
+@pytest.mark.asyncio
 async def test_staged_write_commits_chunks_atomically(tmp_path: Path):
     target = tmp_path / "large.html"
     target.write_text("old", encoding="utf-8")

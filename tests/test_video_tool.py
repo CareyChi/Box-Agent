@@ -305,7 +305,15 @@ async def test_invalid_ranges_and_frame_budgets_are_rejected(tmp_path, media, ar
     assert not any(call[0] == "ffmpeg" for call in media.calls)
 
 
-async def test_outside_path_and_symlink_are_rejected_before_decoding(tmp_path, media):
+async def test_outside_path_is_rejected_before_decoding(tmp_path, media):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    result = await make_tool(workspace).invoke({"path": str(media.source), "instruction": "Read"})
+    assert not result.success
+    assert media.calls == []
+
+
+async def test_symlink_is_rejected_before_decoding(tmp_path, media):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     try:
@@ -315,9 +323,8 @@ async def test_outside_path_and_symlink_are_rejected_before_decoding(tmp_path, m
             pytest.skip("Windows symlink privilege not held (WinError 1314)")
         raise
     tool = make_tool(workspace)
-    for path in (str(media.source), "linked.mp4"):
-        result = await tool.invoke({"path": path, "instruction": "Read"})
-        assert not result.success
+    result = await tool.invoke({"path": "linked.mp4", "instruction": "Read"})
+    assert not result.success
     assert media.calls == []
 
 

@@ -1479,6 +1479,8 @@ class BashTool(_ShellProcessRunner, Tool):
         self._skill_scratch_dir = skill_scratch_dir
         self.default_timeout_seconds = default_timeout_seconds
         self.max_timeout_seconds = max_timeout_seconds
+        self.sandbox_venv_path = sandbox_venv_path
+        self.runtime_env = dict(runtime_env or {})
         self._init_shell_process(workspace_dir, sandbox_venv_path, runtime_env, skill_scratch_dir)
         self.workspace_dir = workspace_dir
         self.owned_file_cleanup = OwnedFileCleanup(workspace_dir or ".")
@@ -1503,11 +1505,14 @@ class BashTool(_ShellProcessRunner, Tool):
             if key == "BOX_AGENT_OUTPUT_DIR":
                 log.warning("BOX_AGENT_OUTPUT_DIR is deprecated and ignored")
                 self._subprocess_env.pop(key, None)
+                self.runtime_env.pop(key, None)
                 continue
             if value is None:
                 self._subprocess_env.pop(key, None)
+                self.runtime_env.pop(key, None)
             elif isinstance(value, str):
                 self._subprocess_env[key] = value
+                self.runtime_env[key] = value
         if not self.is_windows and isinstance(values.get("PATH"), str):
             prefixes = (
                 values["PATH"].split(os.pathsep)
@@ -1516,6 +1521,7 @@ class BashTool(_ShellProcessRunner, Tool):
             self._subprocess_env["BOX_AGENT_SKILL_PATH_PREFIX"] = os.pathsep.join(
                 dict.fromkeys(path for path in prefixes if path)
             )
+            self.runtime_env["BOX_AGENT_SKILL_PATH_PREFIX"] = self._subprocess_env["BOX_AGENT_SKILL_PATH_PREFIX"]
         if self.is_windows and "BOX_AGENT_BUNDLED_BASH" in values:
             self._refresh_windows_shell(self._subprocess_env)
 
@@ -2228,10 +2234,12 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
 
 async def run_foreground_command(
     command: str, *, cwd: str | Path, timeout: float,
+    sandbox_venv_path: str | None = None,
+    runtime_env: dict[str, str] | None = None,
 ) -> tuple[int | None, str, bool]:
     """直接执行命令，合并输出并在超时或取消时回收进程树。"""
     runner = _ShellProcessRunner()
-    runner._init_shell_process(str(cwd), None, None, None)
+    runner._init_shell_process(str(cwd), sandbox_venv_path, runtime_env, None)
     process = await runner._create_subprocess(command, merge_stderr=True)
     chunks: list[bytes] = []
 

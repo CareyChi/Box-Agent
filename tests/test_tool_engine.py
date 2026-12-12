@@ -19,6 +19,7 @@ from box_agent.kernel.tool_engine import (
 from box_agent.run_control import RunControl
 from box_agent.session_log import SessionLogDurabilityError
 from box_agent.tools.base import EventEmittingTool, Tool, ToolResult, current_tool_run_control
+from box_agent.tools.engine.execution import stream_tool_permission_chain
 
 
 class _TestTool(Tool):
@@ -62,6 +63,38 @@ def _engine(
         web_search_tool_name="web_search",
         passthrough_exceptions=(SessionLogDurabilityError,),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_hook", [True, False])
+async def test_permission_denial_calls_optional_hook_once(with_hook: bool) -> None:
+    rejected = []
+
+    class Deny:
+        async def negotiate(self, request):
+            return False
+
+    class RequestTool(_TestTool):
+        name = "request"
+
+        async def execute(self, **kwargs: Any) -> ToolResult:
+            return ToolResult(success=False, error="denied", permission_request={"path": "test.txt"})
+
+    class RejectTool(RequestTool):
+        def reject_permission_request(self, request):
+            rejected.append(request)
+
+    tool = RejectTool() if with_hook else RequestTool()
+    result = await tool.execute()
+    chain = stream_tool_permission_chain(
+        result=result, permission_negotiator=Deny(), tool_name=tool.name,
+        tool=tool, arguments={}, retry_offer_error=lambda: None,
+    )
+    completed = await anext(chain)
+    assert rejected == ([result.permission_request] if with_hook else [])
+    assert completed.policy_decision["decision"] == "denied"
+    assert completed.result is result
+    assert await anext(chain, None) is None
 
 
 @pytest.mark.asyncio

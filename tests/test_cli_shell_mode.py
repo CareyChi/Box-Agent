@@ -445,3 +445,73 @@ def test_interactive_cli_shell_mode_runs_command_without_starting_model(
     assert "… +2 lines (ctrl+o to expand)" in out
     assert "     row-4" in out
     assert "     row-5" in out
+
+
+def test_shell_mode_uses_isolated_history_file_and_reverse_search(tmp_path):
+    received: list[str] = []
+
+    async def exercise(pipe):
+        terminal = make_terminal(
+            tmp_path,
+            pipe,
+            commands={},
+            on_shell_command=lambda cmd: received.append(cmd),
+        )
+        # 1. 普通模式提交聊天消息
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("chat message\r")
+        assert await asyncio.wait_for(pending, 2) == "chat message"
+
+        # 2. 进入 shell 模式，按 ↑ 不取回聊天消息
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("!")
+        await wait_until(lambda: terminal.shell_mode)
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b[A")
+        await asyncio.sleep(0.05)
+        assert terminal.session.default_buffer.text == ""
+
+        # 3. 执行 shell 命令，不带 ! 前缀写入独立的 shell 历史文件
+        pipe.send_text("echo from-shell\r")
+        await wait_until(lambda: received == ["echo from-shell"])
+        await wait_until(lambda: not terminal.shell_mode)
+        await asyncio.sleep(0.05)
+
+        # 4. 退出到普通模式后，按 ↑ 只取回聊天消息，不取回 shell 命令
+        pipe.send_text("\x1b[A")
+        await wait_until(lambda: terminal.session.default_buffer.text == "chat message")
+        pipe.send_text("\x15")
+        await wait_until(lambda: terminal.session.default_buffer.text == "")
+
+        # 5. 再次进入 shell 模式，↑ 与 Ctrl+R 只取 shell 历史
+        pipe.send_text("!")
+        await wait_until(lambda: terminal.shell_mode)
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b[A")
+        await wait_until(lambda: terminal.session.default_buffer.text == "echo from-shell")
+        # 退出并重新进入 shell 模式，测试 Ctrl+R 反向搜索只命中 shell 历史
+        pipe.send_text("\x15")
+        await wait_until(lambda: terminal.session.default_buffer.text == "")
+        pipe.send_text("\x1b")
+        await wait_until(lambda: not terminal.shell_mode)
+        pipe.send_text("!")
+        await wait_until(lambda: terminal.shell_mode)
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x12from-shell\r")
+        await wait_until(lambda: terminal.session.default_buffer.text == "echo from-shell")
+
+        await terminal.stop_reading()
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+    shell_history_file = tmp_path / "history.shell"
+    assert shell_history_file.exists()
+    shell_history_text = shell_history_file.read_text(encoding="utf-8")
+    assert "+echo from-shell" in shell_history_text
+    assert "!echo from-shell" not in shell_history_text
+    assert "chat message" not in shell_history_text

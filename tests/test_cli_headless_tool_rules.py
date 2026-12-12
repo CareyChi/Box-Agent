@@ -28,6 +28,18 @@ def test_headless_allow_is_additive_and_approves_only_matching_calls(cli, tmp_pa
     assert (workspace / "blocked.txt").is_file()
 
 
+def test_headless_echo_allow_does_not_approve_chained_removal(cli, tmp_path):
+    run, requests, calls, _ = cli
+    target = tmp_path / "workspace" / "keep.txt"
+    target.write_text("fixture", encoding="utf-8")
+    calls.append(("bash", {"command": "echo hi && rm keep.txt"}))
+    result = run("-p", "hello", "--allowedTools", "Bash(echo:*)")
+    assert result.returncode == 0, result.stderr
+    output, = _tool_outputs(requests)
+    assert "requires approval" in output
+    assert target.read_text(encoding="utf-8") == "fixture"
+
+
 def test_whole_bash_deny_removes_the_tool_from_model_requests(cli):
     run, requests, _, _ = cli
     result = run("-p", "hello", "--allowedTools", "Bash", "--disallowedTools", "Bash")

@@ -920,6 +920,8 @@ class CommandController:
             await self.session.run_handle.send(ControlCommand.inject_message(value))
         elif text.startswith("/queue"):
             await self.dispatch(text)
+        elif text.startswith("!"):
+            print("Wait for the current run to finish before running shell commands.")
         elif text.strip():
             self.queued.append(text)
             print(f"Queued message {len(self.queued)} · /steer TEXT to update the active run")

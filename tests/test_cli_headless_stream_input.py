@@ -115,11 +115,14 @@ def test_invalid_line_stops_after_completed_turn(cli, invalid):
     assert len(requests) == 1
 
 
-def test_empty_stdin(cli):
+@pytest.mark.parametrize("data", ["", "\n  \n"])
+def test_empty_stdin(cli, data):
     run, requests = cli
-    result = run("\n  \n", *STREAM_ARGS)
+    result = run(data, *STREAM_ARGS)
     assert result.returncode == 1
-    assert len(result.stderr.splitlines()) == 1
+    assert result.stderr.strip() == "--print needs a prompt or piped input"
+    output = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [item["type"] for item in output] == ["system", "error", "result"]
     assert not requests
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from threading import Event
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from ...session_log import run_session_write
@@ -47,7 +47,7 @@ def _input_paths(content: Any, tool: ReadTool) -> set[Path]:
             parsed = urlsplit(value)
             if parsed.scheme not in {"file", "local-file"} or parsed.netloc not in {"", "localhost"}:
                 continue
-            value = url2pathname(unquote(parsed.path))
+            value = url2pathname(parsed.path)
         try:
             path = tool._resolve_file_path(value).resolve()
             if path.is_file():

@@ -1559,3 +1559,24 @@ def test_runtime_headers_override_case_insensitively_in_http_requests(monkeypatc
     request = httpx.Request("POST", config["url"], headers=headers)
     assert request.headers.get_list("authorization") == ["Bearer new-mock"]
     assert request.headers.get_list("x-project") == ["keep", "also-keep"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_sources_survive_reconnect_and_reconcile(monkeypatch, isolated_connector_runtime):
+    path = Path(mcp_loader._mcp_config_path)
+    _write(path, {"shared": {"url": "https://example.com/default"}})
+    runtime = ({"shared": {"url": "https://example.com/runtime"},
+                "runtime-only": {"url": "https://example.com/only"}},)
+    monkeypatch.setattr(mcp_loader, "_mcp_retiring_connections", {})
+    monkeypatch.setattr(mcp_loader, "_mcp_runtime_sources", ())
+    async def connect(connection):
+        return True
+    monkeypatch.setattr(mcp_loader.MCPServerConnection, "connect", connect)
+    await mcp_loader.load_mcp_tools_async(str(path), runtime_sources=runtime)
+    try:
+        assert (await mcp_loader.reconnect_mcp_server("shared"))["success"]
+        assert (await mcp_loader.reconcile_mcp_sources())["success"]
+        assert mcp_loader._mcp_server_definitions["shared"].config["url"] == "https://example.com/runtime"
+        assert mcp_loader._mcp_server_definitions["runtime-only"].config["url"] == "https://example.com/only"
+    finally:
+        await mcp_loader.cleanup_mcp_connections()

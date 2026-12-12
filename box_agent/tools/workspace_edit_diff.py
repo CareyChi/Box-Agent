@@ -74,6 +74,18 @@ class WorkspaceEditConfirmationMixin:
             # 批准与引擎重试处于同一个任务，不与其他工具调用共享。
             _approval.set((self, path, pending[1]))
 
+    def _take_pending_edit(self, permission_request: dict[str, Any]) -> str | None:
+        if permission_request.get("scope") == permission_request.get("requested_scope") == _SCOPE:
+            path = permission_request["path"]
+            pending = self._pending_edit_digests.get(path)
+            if pending is not None and pending[0] is permission_request:
+                del self._pending_edit_digests[path]
+                return path
+        return None
+
+    def reject_permission_request(self, permission_request: dict[str, Any]) -> None:
+        self._take_pending_edit(permission_request)
+
     def _workspace_edit_path(self, target: Path, *, replace: bool = False) -> Path | None:
         if not self.confirm_workspace_edits:
             return None

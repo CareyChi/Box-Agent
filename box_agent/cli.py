@@ -1877,7 +1877,7 @@ def _doctor_browser_status() -> dict[str, Any]:
     except subprocess.TimeoutExpired:
         return _doctor_check(
             "warning",
-            "playwright dry-run timed out",
+            "unknown (timed out)",
             npx=npx,
             browsers_path=browsers_path,
         )
@@ -2246,6 +2246,7 @@ async def run_agent(
     config_file: str | Path | None = None,
     pending_input: "PendingTerminalState | None" = None,
     stream_input: bool = False,
+    replay_history: bool = True,
 ) -> int:
     """Run Agent in interactive or non-interactive mode.
 
@@ -2811,7 +2812,7 @@ async def run_agent(
             if not task and not stream_input and output is None:
                 if terminal_settings is not None:
                     _print_terminal_header(agent_session, terminal_settings, workspace_dir, logical_session_id)
-                    if session_open.resumed:
+                    if session_open.resumed and replay_history:
                         _replay_resumed_session(agent, agent._cli_renderer)
                 else:
                     print_banner()
@@ -2827,9 +2828,13 @@ async def run_agent(
                     if stream_input:
                         line = await asyncio.to_thread(sys.stdin.readline)
                         if not line:
-                            output.stream_input_done = True
                             if not seen_input:
-                                print("--print needs a prompt or piped input", file=sys.stderr)
+                                message = "--print needs a prompt or piped input"
+                                print(message, file=sys.stderr)
+                                output.error(message)
+                                output.input_error_reported = True
+                            else:
+                                output.stream_input_done = True
                             return exit_code
                         if not line.strip():
                             continue
@@ -4187,7 +4192,8 @@ def main() -> int:
         if output is not None and not output.stream_input_done:
             if exit_code and output.last_result is None:
                 summary = summary or {"error": "Session initialization failed; see stderr for details"}
-                output.error(summary["error"])
+                if not getattr(output, "input_error_reported", False):
+                    output.error(summary["error"])
             output.finish(exit_code=exit_code, summary=summary)
     return exit_code
 
@@ -4217,11 +4223,22 @@ def _read_print_stdin(has_prompt: bool, verbose: bool) -> str:
     ready = threading.Event()
     chunks: list[bytes] = []
     errors: list[Exception] = []
-    fd = sys.stdin.fileno()
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return sys.stdin.read().replace("\r\n", "\n").replace("\r", "\n")
+    stop = threading.Event()
+    limit = 16 * 1024 * 1024
 
     def read_stdin() -> None:
         try:
+            size = 0
             while chunk := os.read(fd, 65536):
+                if stop.is_set():
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise ValueError("stdin exceeds 16 MiB limit")
                 chunks.append(chunk)
                 ready.set()
         except Exception as exc:
@@ -4232,13 +4249,14 @@ def _read_print_stdin(has_prompt: bool, verbose: bool) -> str:
     reader = threading.Thread(target=read_stdin, daemon=True)
     reader.start()
     if not ready.wait(3 if has_prompt else None):
+        stop.set()
         if verbose:
             print("No stdin data received within 3 seconds; continuing with TEXT.", file=sys.stderr)
         return ""
     reader.join()
     if errors:
         raise errors[0]
-    return b"".join(chunks).decode(sys.stdin.encoding, sys.stdin.errors).replace("\r\n", "\n").replace("\r", "\n")
+    return b"".join(chunks).decode("utf-8", "strict").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: Path | None = None) -> int:
@@ -4282,8 +4300,6 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             if getattr(args, "workspace", None) and saved_workspace.resolve() != workspace_dir.resolve():
                 raise ValueError(f"Session belongs to {saved_workspace}. Resume without --workspace, or use /workspace PATH to start a new session.")
             session_id, workspace_dir = info.session_id, saved_workspace
-            if args.fork_session:
-                session_id = sessions.fork(session_id)
 
     # Ensure user config exists; run setup wizard on first launch
     explicit_config = getattr(args, "config_file", None)
@@ -4330,6 +4346,12 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     except WorkspaceRegistryError as exc:
         print(f"{Colors.RED}❌ Workspace config error: {exc}{Colors.RESET}")
         return 1
+    if args.fork_session:
+        session_id = sessions.fork(session_id)
+    if args.input_format == "stream-json":
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="strict")
     # Run the agent (config always loaded from package directory)
     options = {key: getattr(args, key, None) for key in (
         "agent", "model", "model_profile_revision", "effort", "permission_mode", "auto_compact",
@@ -4346,6 +4368,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     force_plan_start = args.force_plan_start
     attachments = tuple(getattr(args, "attach", ()))
     pending_input = None
+    replay_history = True
     while True:
         try:
             return asyncio.run(
@@ -4366,9 +4389,11 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 config_file=config_path,
                 pending_input=pending_input,
                 stream_input=args.input_format == "stream-json",
+                replay_history=replay_history,
             )
         )
         except SessionSwitch as switch:
+            replay_history = False
             session_id = switch.session_id
             if switch.config_file is not None:
                 config_path = switch.config_file

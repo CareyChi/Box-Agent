@@ -51,18 +51,10 @@ class ToolRule:
         if not self.matches_name(name, server=server, remote=remote):
             return False
         specifier = self.specifier
+        if name == "bash":
+            return _match_bash(arguments.get("command"), (self,), deny=False) is not None
         if specifier is None:
             return True
-        if name == "bash":
-            command = arguments.get("command")
-            if not isinstance(command, str):
-                return False
-            if not specifier.endswith(":*"):
-                return command == specifier
-            prefix = specifier[:-2]
-            return command == prefix or (
-                command.startswith(prefix) and command[len(prefix)].isspace()
-            )
         if name in _PATH_TOOLS:
             raw_path = arguments.get("path")
             if not isinstance(raw_path, str) or not raw_path:
@@ -86,6 +78,101 @@ class ToolRule:
                 return False
             return hostname is not None and hostname.rstrip(".") == specifier[7:].lower().rstrip(".")
         return False
+
+
+def _split_commands(command: str) -> list[tuple[int, int]] | None:
+    """用栈保存外层命令和引号，嵌套替换只记录区间，不复制整段文本。"""
+    parts = []
+    stack = []
+    quote = closing = ""
+    start = i = 0
+
+    def finish(end: int) -> None:
+        left = start
+        while left < end and command[left].isspace():
+            left += 1
+        while end > left and command[end - 1].isspace():
+            end -= 1
+        if left < end:
+            parts.append((left, end))
+
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if ch == quote:
+            quote = ""
+        elif not quote and ch in "'\"":
+            quote = ch
+        elif not quote and ch == closing:
+            finish(i)
+            outer_start, quote, closing = stack.pop()
+            start = i + 1 if outer_start is None else outer_start
+        elif quote != "'" and (
+            ch == "`" or command.startswith("$(", i)
+            or (not quote and command.startswith(("<(", ">("), i))
+        ):
+            stack.append((start, quote, closing))
+            quote = ""
+            closing = "`" if ch == "`" else ")"
+            i += 1 if ch == "`" else 2
+            start = i
+            continue
+        elif not quote and ch == "(":
+            finish(i)
+            stack.append((None, quote, closing))
+            closing = ")"
+            start = i + 1
+        elif not quote and ch == ")":
+            return None
+        elif not quote and ch in ";&|\n":
+            finish(i)
+            start = i + 1
+        i += 1
+    if quote or stack or i > len(command):
+        return None
+    finish(i)
+    return parts
+
+
+def _match_bash(
+    command: Any, rules: tuple[ToolRule, ...], *, deny: bool,
+) -> ToolRule | None:
+    if not rules:
+        return None
+    whole = next((rule for rule in rules if rule.specifier is None), None)
+    if not isinstance(command, str):
+        return whole if deny else None
+    parts = _split_commands(command)
+    if whole:
+        return whole if deny or parts else None
+    if parts is None:
+        if not deny:
+            return None
+        parts = [(0, len(command))]
+
+    def matches(rule: ToolRule, span: tuple[int, int]) -> bool:
+        spec = rule.specifier
+        assert spec is not None
+        if not spec.endswith(":*"):
+            return parts == [(0, len(command))] and command == spec
+        left, right = span
+        prefix = spec[:-2]
+        end = left + len(prefix)
+        return command.startswith(prefix, left, right) and (
+            end == right or command[end].isspace()
+        )
+
+    if deny:
+        return next((r for r in rules if any(matches(r, p) for p in parts)), None)
+    first = None
+    for part in parts:
+        hit = next((r for r in rules if matches(r, part)), None)
+        if hit is None:
+            return None
+        first = first or hit
+    return first
 
 
 def _split_rules(value: str) -> Iterable[str]:
@@ -150,7 +237,19 @@ def tool_is_hidden(tool: Any, denied: Iterable[ToolRule]) -> bool:
 def matching_tool_rule(
     tool: Any, arguments: Mapping[str, Any], workspace: Path, rules: Iterable[ToolRule],
 ) -> ToolRule | None:
+    if tool.name == "bash":
+        applicable = tuple(rule for rule in rules if matches_tool_name(rule, tool))
+        return _match_bash(arguments.get("command"), applicable, deny=False)
     return next((rule for rule in rules if rule.matches(
         tool.name, arguments, workspace, server=getattr(tool, "server_name", None),
         remote=getattr(tool, "remote_name", None),
     )), None)
+
+
+def matching_denied_tool_rule(
+    tool: Any, arguments: Mapping[str, Any], workspace: Path, rules: Iterable[ToolRule],
+) -> ToolRule | None:
+    if tool.name == "bash":
+        applicable = tuple(rule for rule in rules if matches_tool_name(rule, tool))
+        return _match_bash(arguments.get("command"), applicable, deny=True)
+    return matching_tool_rule(tool, arguments, workspace, rules)

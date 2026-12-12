@@ -1179,6 +1179,20 @@ async def _run_agent_loop_impl(
             skill_subjects=tuple(s for s in subjects if s.kind == "skill"), workspace=workspace_dir or "",
         )
 
+    def tool_policy_error(name: str, arguments: dict[str, Any]) -> str | None:
+        nonlocal plan_write_requires_approval
+        error = browser_intent_policy.tool_call_error(name, arguments)
+        if error or step_budget_exhausted:
+            return error
+        gated = organic_plan_approval_gate_enabled or (
+            requires_plan_approval() and not latest_user_is_short_non_task
+        )
+        if name == "plan_write":
+            plan_write_requires_approval = gated
+        elif gated:
+            return _PLAN_APPROVAL_SKIP_MESSAGE
+        return None
+
     tool_run_context = ToolRunContext(
         messages=messages, hooks=hook_mgr, result_storage=result_storage,
         hook_dispatch=_services.hook_dispatch, hook_context=_services.hook_context,
@@ -1187,7 +1201,7 @@ async def _run_agent_loop_impl(
         flush_calls=tool_messages.flush_calls,
         commit_result=tool_messages.commit_result,
         validate_followup=validate_followup,
-        policy_error=browser_intent_policy.tool_call_error,
+        policy_error=tool_policy_error,
         managed_browser_click_requested=browser_intent_policy.managed_browser_click_requested,
         session_log=session_log,
         completion_gates=completion_checks.gates,
@@ -1234,9 +1248,11 @@ async def _run_agent_loop_impl(
     plan_approval_approved = _plan_approval_is_approved(plan_approval)
 
     def requires_plan_approval() -> bool:
+        if "plan_write" not in tools:
+            return False
         provider = getattr(tool_exposure_manager, "require_plan_approval_provider", None)
         if provider is None:
-            return require_plan_approval and not plan_approval_approved and "plan_write" in tools
+            return require_plan_approval and not plan_approval_approved
         return provider() and not (
             require_plan_approval and plan_approval_approved and provider is initial_plan_provider
         )
@@ -3224,16 +3240,17 @@ async def _run_agent_loop_impl(
 
         # The kernel decides the conversation boundary. The engine owns all
         # per-call preparation, scheduling, permission continuation and results.
-        plan_approval_gate_enabled = requires_plan_approval() and not latest_user_is_short_non_task
         step_contains_plan_write = any(tc.function.name == "plan_write" for tc in execution_tool_calls)
         organic_plan_approval_gate_enabled = (
             pause_after_plan_write and not plan_approval_approved
-            and not plan_approval_gate_enabled and has_plan_tool and step_contains_plan_write
+            and has_plan_tool and step_contains_plan_write
         )
-        plan_approval_gate_active = plan_approval_gate_enabled or organic_plan_approval_gate_enabled
+        plan_write_requires_approval = False
 
         def decorate_control_result(name: str, result: ToolResult) -> ToolResult:
-            if plan_approval_gate_active and name == "plan_write" and result.success:
+            nonlocal plan_approval_gate_completed
+            if plan_write_requires_approval and name == "plan_write" and result.success:
+                plan_approval_gate_completed = True
                 return result.model_copy(update={"raw_output": _attach_plan_approval_payload(
                     result.raw_output, request_id=plan_approval_request_id,
                 )})
@@ -3241,8 +3258,7 @@ async def _run_agent_loop_impl(
 
         control = ToolStepControl(
             step=step + 1,
-            allowed_names=(frozenset() if step_budget_exhausted else
-                           frozenset({"plan_write"}) if plan_approval_gate_active else None),
+            allowed_names=frozenset() if step_budget_exhausted else None,
             blocked_reason=(near_limit_wrapup_text(step, max_steps) if step_budget_exhausted
                             else _PLAN_APPROVAL_SKIP_MESSAGE),
             result_transform=decorate_control_result,
@@ -3274,9 +3290,6 @@ async def _run_agent_loop_impl(
         visible_tool_call_total += tool_summary.visible_calls
         completed_turn_ending_tool = tool_summary.completed_turn_ending_tool
         plan_write_succeeded = plan_write_succeeded or "plan_write" in tool_summary.successful_tools
-        plan_approval_gate_completed = plan_approval_gate_completed or (
-            plan_approval_gate_active and "plan_write" in tool_summary.successful_tools
-        )
         pending_transient_followup_blocks.extend(tool_summary.transient_blocks)
         pending_transient_followup_tokens += tool_summary.transient_tokens
         if tool_summary.repair_guidance:

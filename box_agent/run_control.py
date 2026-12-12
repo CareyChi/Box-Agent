@@ -347,6 +347,7 @@ class PermissionBroker:
                     persistent_label=str(request.get("persistent_label") or ""),
                     command=str(request.get("command") or ""),
                     risk=str(request.get("risk") or ""),
+                    **{key: request[key] for key in ("operation", "diff") if key in request},
                     request_id=request_id,
                 ))
             else:

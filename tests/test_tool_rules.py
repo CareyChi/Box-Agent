@@ -3,7 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from box_agent.tools.tool_rules import matching_tool_rule, parse_tool_rules, tool_is_hidden
+from box_agent.tools.tool_rules import (
+    matching_denied_tool_rule, matching_tool_rule, parse_tool_rules, tool_is_hidden,
+)
 
 
 def test_parse_multiple_values_and_preserve_specifier():
@@ -67,6 +69,55 @@ def test_bash_matching(tmp_path, rule, command, expected):
     assert not parsed.matches("bash_output", {"command": command}, tmp_path)
 
 
+@pytest.mark.parametrize(("command", "allowed", "denied"), [
+    ("echo hi && rm -rf ./x", False, True),
+    ("echo x && rm -rf ./x", False, True),
+    ("echo a; rm x", False, True),
+    ("echo a | sh", False, False),
+    ("echo a || rm x", False, True),
+    ("echo a & rm x", False, True),
+    ("echo a\nrm x", False, True),
+    ("echo $(rm x)", False, True),
+    ("echo `rm x`", False, True),
+    ('echo "$(echo $(rm x))"', False, True),
+    ('echo "`rm x`"', False, True),
+    ("echo <(echo a | rm x)", False, True),
+    ("echo >(rm x)", False, True),
+    ("echo a && echo b", True, False),
+    ("echo $(echo b)", True, False),
+    ('echo "a && b"', True, False),
+    ("echo '$(rm x) && `rm x`'", True, False),
+])
+def test_bash_subcommand_rules(tmp_path, command, allowed, denied):
+    tool = SimpleNamespace(name="bash")
+    args = {"command": command}
+    allow, deny = parse_tool_rules(["Bash(echo:*) Bash(rm:*)"])
+    assert allow.matches("bash", args, tmp_path) is allowed
+    assert (matching_denied_tool_rule(tool, args, tmp_path, (deny,)) is deny) is denied
+
+
+@pytest.mark.parametrize("command", [
+    'echo "unfinished', "echo 'unfinished", "echo $(rm x", "echo `rm x", "echo a)",
+    "echo a && rm 'unfinished",
+])
+def test_incomplete_bash_command_only_uses_whole_command_denial(tmp_path, command):
+    tool = SimpleNamespace(name="bash")
+    args = {"command": command}
+    echo, rm = parse_tool_rules(["Bash(echo:*) Bash(rm:*)"])
+    assert matching_tool_rule(tool, args, tmp_path, (echo, rm)) is None
+    assert matching_denied_tool_rule(tool, args, tmp_path, (rm,)) is None
+    assert matching_denied_tool_rule(tool, args, tmp_path, (echo,)) is echo
+
+
+@pytest.mark.parametrize("command", ["echo a && echo b", "echo $(echo b)"])
+def test_exact_bash_rule_requires_a_simple_command(tmp_path, command):
+    tool = SimpleNamespace(name="bash")
+    args = {"command": command}
+    rules = parse_tool_rules([f"Bash({command}) Bash(echo b)"])
+    assert matching_tool_rule(tool, args, tmp_path, rules) is None
+    assert matching_denied_tool_rule(tool, args, tmp_path, rules) is None
+
+
 def test_path_glob_uses_workspace_and_normalized_paths(tmp_path):
     read, edit, native = parse_tool_rules(["Read(src/**/*.txt), Edit(src/*)", "write_file(src/*)"])
     path = {"path": str(tmp_path / "src" / "nested" / "test.txt")}
@@ -93,6 +144,45 @@ def test_whole_tool_filter_leaves_specifier_denial_for_invocation(tmp_path):
     assert [tool for tool in (bash, output, kill, read) if not tool_is_hidden(tool, denied)] == [read]
     args = {"path": "private/data.txt"}
     assert matching_tool_rule(read, args, tmp_path, denied) == denied[1]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_compound_calls_keep_independent_rules(tmp_path):
+    from box_agent.tools.base import ToolResult
+    from box_agent.tools.engine.execution import (
+        InvocationToolRules, invocation_tool_rules, invoke_tool_once,
+    )
+    from box_agent.tools.setup import _RuleAwareBashTool
+
+    command = "echo hi && rm keep.txt"
+    request = {
+        "scope": "safety", "requested_scope": "dangerous_command",
+        "command": command, "risk": "fixture",
+    }
+
+    class ApprovalProbe(_RuleAwareBashTool):
+        async def invoke(self, arguments):
+            await asyncio.sleep(0)
+            if self._has_safety_approval(command, "fixture"):
+                return ToolResult(success=True)
+            return ToolResult(success=False, permission_request=request)
+
+    tool = ApprovalProbe(workspace_dir=str(tmp_path))
+
+    async def call(allowed, denied=()):
+        token = invocation_tool_rules.set(InvocationToolRules(tmp_path, allowed, denied))
+        try:
+            return await invoke_tool_once(tool, {"command": command})
+        finally:
+            invocation_tool_rules.reset(token)
+
+    both = parse_tool_rules(["Bash(echo:*) Bash(rm:*)"])
+    approved, pending, rejected, repeated = await asyncio.gather(
+        call(both), call(both[:1]), call(both, both[1:]), call(both[:1]),
+    )
+    assert approved.success
+    assert pending.permission_request == repeated.permission_request == request
+    assert rejected.error == "Tool call denied by --disallowedTools: Bash(rm:*)"
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -327,7 +328,6 @@ async def test_local_stdio_fixture_delays_catalog_then_executes_real_echo(tmp_pa
     await asyncio.wait_for(exercise(), timeout=15)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file permission bits cannot be asserted on Windows")
 def test_live_driver_uses_standard_acp_entry_and_removes_private_config(tmp_path, monkeypatch):
     config = tmp_path / "source.yaml"
     config.write_text("api_key: do-not-archive\nprovider: openai\n")
@@ -341,7 +341,8 @@ def test_live_driver_uses_standard_acp_entry_and_removes_private_config(tmp_path
         assert env["BOX_AGENT_HOME"] == str(profile)
         assert command[command.index("--parallelism") + 1] == "1"
         assert command[command.index("--rate-limit-retries") + 1] == "0"
-        assert (profile / "config/config.yaml").stat().st_mode & 0o777 == 0o600
+        if os.name != "nt":
+            assert (profile / "config/config.yaml").stat().st_mode & 0o777 == 0o600
         isolated_profiles.append(profile)
         raise OSError("simulated launcher failure")
     monkeypatch.setattr(driver, "launch", launch)
@@ -357,5 +358,5 @@ def test_live_driver_uses_standard_acp_entry_and_removes_private_config(tmp_path
     assert len(isolated_profiles) == 1 and not isolated_profiles[0].exists()
     evidence = next((tmp_path / "test_workspace/outputs").iterdir())
     assert {"selection.json", "manifest.json", "summary.json", "cache-context.json", "evidence-index.json"} <= {p.name for p in evidence.iterdir()}
-    assert all("do-not-archive" not in p.read_text() for p in evidence.rglob("*") if p.is_file())
+    assert all("do-not-archive" not in p.read_text(encoding="utf-8") for p in evidence.rglob("*") if p.is_file())
     cache.verify_evidence(evidence)

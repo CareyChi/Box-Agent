@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -701,6 +702,7 @@ class _PendingTextWrite:
 
     target: Path
     temporary: Path
+    created_dirs: list[Path] = field(default_factory=list)
     next_index: int = 0
     size_bytes: int = 0
     chunk_hashes: dict[int, str] = field(default_factory=dict)
@@ -943,23 +945,51 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
         return digest.hexdigest()
 
     def _start(self, target: Path) -> _PendingTextWrite:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        missing = []
+        for parent in target.parents:
+            if parent.exists():
+                break
+            missing.append(parent)
         temporary = target.parent / f".{target.name}.box-agent-{uuid.uuid4().hex}.part"
+        state = _PendingTextWrite(target=target, temporary=temporary)
         try:
+            for parent in reversed(missing):
+                try:
+                    parent.mkdir()
+                except FileExistsError:
+                    if not parent.is_dir():
+                        raise
+                else:
+                    state.created_dirs.append(parent)
             self._write_bytes(temporary, b"", append=False)
         except OSError:
-            temporary.unlink(missing_ok=True)
+            self._discard(state)
             raise
-        state = _PendingTextWrite(target=target, temporary=temporary)
         self._committed.pop(target, None)
         self._pending[target] = state
         return state
+
+    def reject_permission_request(self, permission_request: dict[str, Any]) -> None:
+        path = self._take_pending_edit(permission_request)
+        if path is not None:
+            state = self._pending.get(Path(path))
+            if state is not None and state.confirmation_chunk_index is not None:
+                self._discard(state)
 
     def _discard(self, state: _PendingTextWrite) -> str | None:
         """End a transaction even when its internal temp file cannot be removed."""
         cleanup_error: str | None = None
         try:
             state.temporary.unlink(missing_ok=True)
+            for parent in reversed(state.created_dirs):
+                try:
+                    parent.rmdir()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                        break
+                    raise
         except OSError as exc:
             cleanup_error = str(exc)
             _log.warning(
