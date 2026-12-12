@@ -1871,6 +1871,8 @@ def _doctor_browser_status() -> dict[str, Any]:
             [npx, "-y", "playwright", "install", "--dry-run", "chromium"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             env=execution_env,
         )
