@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager, redirect_stdout, redirect_stderr
 from datetime import datetime
@@ -45,6 +46,8 @@ from box_agent.agent_session import AgentSession
 from box_agent.agent_service import AgentService
 from box_agent.api import RunRequest, UserInput
 from box_agent.session_context import HostBindings, SessionOptions
+from box_agent.tools.engine.execution import InvocationToolRules, invocation_tool_rules
+from box_agent.tools.tool_rules import parse_tool_rules, tool_is_hidden
 from box_agent.cli_renderer import render_agent_events
 from box_agent.agent_runtime import (
     build_agent,
@@ -65,7 +68,7 @@ from box_agent.agent import (
 )
 from box_agent.config import AgentConfig, Config
 from box_agent.memory import memory_user_turn, uses_local_memory
-from box_agent.events import StopReason
+from box_agent.events import ContentEvent, DoneEvent, StopReason
 from box_agent.runtime import invoke_tool_with_permissions
 from box_agent.goal_runtime import (
     GoalAutopilotController,
@@ -79,7 +82,7 @@ from box_agent.payload_privacy import DiagnosticFormatter, private_payload_scope
 from box_agent.tools.base import Tool
 from box_agent.tools.browser_runtime_scope import set_browser_session_key
 from box_agent.tools.jupyter_tool import JupyterSandboxTool, SandboxStatusTool
-from box_agent.tools.mcp_loader import cleanup_mcp_connections
+from box_agent.tools.mcp_loader import cleanup_mcp_connections, quiet_mcp_output
 from box_agent.tools.skill_preload import (
     resolve_explicit_skill_invocation,
 )
@@ -108,7 +111,7 @@ from box_agent.tools.skill_execution_env import (
 )
 from box_agent.tools.skill_scratch import acleanup_skill_scratch_dir
 from box_agent.trace_viewer import launch_trace_viewer
-from box_agent.utils import calculate_display_width
+from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 from box_agent.project_context import (
     PROJECT_WORKSPACE_MODE_PROMPT,
     append_prompt_segment,
@@ -1258,16 +1261,28 @@ Examples:
     parser.add_argument("--resume", dest="resume_session_id", nargs="?", const="latest", default=None,
                         help="Resume an existing session by ID or unique prefix; omit ID for the latest workspace session")
     parser.add_argument("--print", "-p", dest="print_prompt", nargs="?", const="", default=None,
-                        help="Print a response and exit; omit TEXT to read the prompt from stdin")
+                        help="Print a response and exit; ignore terminal stdin. Piped input precedes TEXT; with TEXT, wait up to 3 seconds for data, then read to EOF. Without TEXT, read stdin to EOF")
     parser.add_argument("--output-format", choices=("text", "json", "stream-json"), default="text")
+    parser.add_argument("--input-format", choices=("text", "stream-json"), default="text")
     parser.add_argument("--continue", "-c", dest="continue_session", action="store_true",
                         help="Continue the latest session in this workspace")
+    parser.add_argument("--fork-session", action="store_true", help="Fork the resumed session")
+    parser.add_argument("--max-turns", metavar="N", help="Limit the step budget for this run")
+    parser.add_argument("--append-system-prompt", metavar="TEXT", help="Append working instructions")
     parser.add_argument("--agent", help="Select the main-session agent profile")
     parser.add_argument("--default-agent", help="Save the default agent profile before starting")
     parser.add_argument("--model", help="Override the model for this session")
     parser.add_argument("--model-profile", dest="model_profile_revision", help="Select a saved provider profile revision")
     parser.add_argument("--effort", help="Provider-supported effort or Raccoon thinking level")
     parser.add_argument("--permission-mode", choices=PERMISSION_MODES)
+    parser.add_argument("--mcp-config", action="append", default=[], metavar="PATH_OR_JSON",
+                        help="Add MCP servers from a JSON file or string (repeatable)")
+    parser.add_argument("--allowedTools", action="append", default=[], metavar="RULES",
+                        help="Approve matching tool calls without confirmation")
+    parser.add_argument("--disallowedTools", action="append", default=[], metavar="RULES",
+                        help="Deny matching tool calls")
+    parser.add_argument("--add-dir", action="append", default=[], metavar="PATH",
+                        help="Allow access to an additional directory (repeatable)")
     parser.add_argument("--approve-plan", action="store_true", help="Approve the saved pending plan when resuming a session")
     parser.add_argument("--auto-compact", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--compact-threshold", type=float)
@@ -2230,6 +2245,7 @@ async def run_agent(
     attachments: tuple[str, ...] = (),
     config_file: str | Path | None = None,
     pending_input: "PendingTerminalState | None" = None,
+    stream_input: bool = False,
 ) -> int:
     """Run Agent in interactive or non-interactive mode.
 
@@ -2322,6 +2338,8 @@ async def run_agent(
         }
         config.tools.allow_full_access = terminal_settings.permission_mode == "full"
 
+    quiet = (bool(task) or stream_input) and not (terminal_settings and terminal_settings.verbose)
+
     try:
         workspace_profile = WorkspaceRegistry().get(workspace_dir)
     except WorkspaceRegistryError as exc:
@@ -2330,7 +2348,7 @@ async def run_agent(
     code_workspace = bool(
         workspace_profile is not None and workspace_profile.task_type == "code"
     )
-    if code_workspace:
+    if code_workspace and not quiet:
         print(f"{Colors.GREEN}✅ Workspace type: code{Colors.RESET}")
 
     # 2. Initialize LLM client
@@ -2368,6 +2386,14 @@ async def run_agent(
         return client
 
     try:
+        if quiet:
+            memory_log_scope.enter_context(warnings.catch_warnings())
+            warnings.simplefilter("ignore")
+            root_logger = logging.getLogger()
+            previous_level = root_logger.level
+            root_logger.setLevel(logging.WARNING)
+            memory_log_scope.callback(root_logger.setLevel, previous_level)
+            memory_log_scope.enter_context(quiet_mcp_output())
         memory_log_scope.enter_context(_skill_scratch_file_logging())
         if config.agent.enable_memory:
             memory_log_scope.enter_context(_memory_file_logging())
@@ -2389,11 +2415,13 @@ async def run_agent(
         # Set retry callback
         if config.llm.retry.enabled:
             llm_client.retry_callback = on_retry
-            print(f"{Colors.GREEN}✅ LLM retry mechanism enabled (max {config.llm.retry.max_retries} retries){Colors.RESET}")
+            if not quiet:
+                print(f"{Colors.GREEN}✅ LLM retry mechanism enabled (max {config.llm.retry.max_retries} retries){Colors.RESET}")
 
         # 2.5 Verify API connectivity with a lightweight test call (no retry)
         if verify_api and terminal_settings is None:
-            print(f"{Colors.DIM}Verifying API connection...{Colors.RESET}", end=" ", flush=True)
+            if not quiet:
+                print(f"{Colors.DIM}Verifying API connection...{Colors.RESET}", end=" ", flush=True)
             try:
                 from box_agent.retry import RetryConfig as VerifyRetryConfig
                 # Use a temporary client with retry disabled to avoid long waits
@@ -2411,7 +2439,8 @@ async def run_agent(
                     reasoning_effort_when_disabled=config.llm.reasoning_effort_when_disabled,
                 )
                 await _probe_llm_api(_verify_client)
-                print(f"{Colors.GREEN}OK{Colors.RESET}")
+                if not quiet:
+                    print(f"{Colors.GREEN}OK{Colors.RESET}")
             except Exception as e:
                 err_str = str(e)
                 print(f"{Colors.RED}FAILED{Colors.RESET}")
@@ -2479,15 +2508,18 @@ async def run_agent(
                         return 1
                 else:
                     return 1
-        elif not verify_api:
+        elif not verify_api and not quiet:
             print(f"{Colors.DIM}Skipping startup API verification (--no-verify-api).{Colors.RESET}")
+
+        if cli_options is not None and cli_options.get("max_turns") is not None:
+            config.agent.max_steps = cli_options["max_turns"]
 
         if terminal_settings is not None:
             from box_agent.llm.llm_wrapper import SessionBoundLLM
             llm_client = SessionBoundLLM(llm_client)
 
         # The CLI owns connectivity and UI; Session plugins prepare capabilities.
-        non_interactive = task is not None
+        non_interactive = task is not None or stream_input
         allow_full_access = config.tools.allow_full_access
         cli_env_context = build_cli_env_context()
         logical_session_id = (session_id or "").strip() or f"cli-{uuid4().hex}"
@@ -2502,31 +2534,60 @@ async def run_agent(
             from box_agent.terminal_extensions import ExtensionRegistry
             extensions = ExtensionRegistry(workspace_dir)
             terminal_runtime = extensions.create_runtime()
+        def quiet_output(message: str = "") -> None:
+            pass
+
+        from functools import partial
+        quiet_output.warning = partial(print, file=sys.stderr)
+        session_options = SessionOptions(
+            profile="cli", workspace_dir=workspace_dir, sandbox_mode=sandbox_mode,
+            resume_session_log=session_open.resumed,
+            non_interactive=non_interactive,
+            auto_resolve_decisions=non_interactive,
+            session_mode="code_agent" if code_workspace else None,
+            shell_python_path=resolve_cli_shell_python(),
+            extra_allowed_directories=tuple((cli_options or {}).get("extra_allowed_directories", ())),
+            extra_mcp_sources=tuple((cli_options or {}).get("extra_mcp_sources", ())),
+            allowed_tool_rules=tuple((cli_options or {}).get("allowed_tool_rules", ())),
+            disallowed_tool_rules=tuple((cli_options or {}).get("disallowed_tool_rules", ())),
+            permission_mode={"full": "full_access", "acceptEdits": "default"}.get(
+                terminal_settings.permission_mode, terminal_settings.permission_mode,
+            ) if terminal_settings else None,
+        )
+        if session_options.allowed_tool_rules or session_options.disallowed_tool_rules:
+            rules = InvocationToolRules(
+                workspace_dir, session_options.allowed_tool_rules, session_options.disallowed_tool_rules,
+            )
+            memory_log_scope.callback(invocation_tool_rules.reset, invocation_tool_rules.set(rules))
         agent_session = await AgentSession.open(
             config=config, agent_factory=Agent,
             **({"runtime": terminal_runtime} if terminal_runtime is not None else {}),
-            options=SessionOptions(
-                profile="cli", workspace_dir=workspace_dir, sandbox_mode=sandbox_mode,
-                resume_session_log=session_open.resumed,
-                non_interactive=non_interactive,
-                auto_resolve_decisions=non_interactive,
-                session_mode="code_agent" if code_workspace else None,
-                shell_python_path=resolve_cli_shell_python(),
-                permission_mode={"full": "full_access", "acceptEdits": "default"}.get(
-                    terminal_settings.permission_mode, terminal_settings.permission_mode,
-                ) if terminal_settings else None,
-            ),
+            options=session_options,
             host=HostBindings(
                 llm_client=llm_client, session_log=session_log,
-                base_tools_factory=initialize_base_tools,
+                base_tools_factory=partial(initialize_base_tools, quiet=True) if quiet else initialize_base_tools,
                 workspace_tools_factory=add_workspace_tools,
-                output=print,
+                output=quiet_output if quiet else print,
             ),
             thinking_enabled=deep_think, env_context=cli_env_context,
             session_id=logical_session_id,
             force_plan_start=force_plan_start,
         )
         try:
+            manager = agent_session.agent.mcp_tool_exposure
+            if manager is not None and session_options.disallowed_tool_rules:
+                base_filter = manager.model_tool_filter
+
+                def allowed_mcp_tool(tool):
+                    return (
+                        not tool_is_hidden(tool, session_options.disallowed_tool_rules)
+                        and (base_filter is None or base_filter(tool))
+                    )
+
+                manager.model_tool_filter = allowed_mcp_tool
+                search = agent_session.agent.tools.get("tool_search")
+                if search is not None:
+                    search.model_tool_filter = allowed_mcp_tool
             if terminal_settings is not None:
                 from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile, validate_permission_mode
                 from box_agent.context_control import configure_context
@@ -2579,12 +2640,15 @@ async def run_agent(
                 if terminal_settings.effort and not effort_applied:
                     set_effort(agent_session, terminal_settings.effort)
                 if verify_api:
-                    print("Verifying the selected model...", end=" ", flush=True)
+                    if not quiet:
+                        print("Verifying the selected model...", end=" ", flush=True)
                     await _probe_llm_api(agent_session.agent.llm)
-                    print("OK")
+                    if not quiet:
+                        print("OK")
                 await set_permission_mode(agent_session, terminal_settings.permission_mode,
                                           interactive_terminal=not non_interactive)
                 agent_session.force_plan_start = agent_session.force_plan_start or force_plan_start
+                agent_session._profile_additional_instructions = cli_options.get("append_system_prompt") or ""
                 await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
                 set_execution_profile(agent_session, terminal_settings.execution_profile)
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
@@ -2595,8 +2659,10 @@ async def run_agent(
                     resolved_metadata["model_reset_pending"] = False
                 session_service.record_metadata(session_log, resolved_metadata)
                 agent_session._terminal_settings = terminal_settings
-                agent_session.agent._cli_renderer = TerminalRenderer(verbose=terminal_settings.verbose,
-                    color=False if terminal_settings.theme == "plain" else None)
+                agent_session.agent._cli_renderer = TerminalRenderer(
+                    verbose=terminal_settings.verbose,
+                    theme=terminal_settings.theme,
+                )
                 if output is not None:
                     output.start(session_id=logical_session_id, workspace=str(workspace_dir),
                                  agent=terminal_settings.agent, model=agent_session.config.llm.model)
@@ -2607,22 +2673,23 @@ async def run_agent(
             skill_loader = agent_session.skill_loader
             mcp_task = resources.mcp_task
             grant_store = agent_session.grant_store
-            if not allow_full_access:
+            if not quiet and not allow_full_access:
                 print(f"{Colors.YELLOW}🔒 Safety mode: tools restricted to workspace ({workspace_dir}){Colors.RESET}")
-            if non_interactive:
+            if non_interactive and not quiet:
                 print(f"{Colors.YELLOW}🔒 Non-interactive mode: commands requiring safety approval will be rejected{Colors.RESET}")
-            if skill_loader:
+            if skill_loader and not quiet:
                 print(f"{Colors.GREEN}✅ {len(skill_loader.loaded_skills)} skills available (injected per-turn via keyword filter){Colors.RESET}")
-            if sandbox_mode:
+            if sandbox_mode and not quiet:
                 print(f"{Colors.GREEN}✅ Sandbox mode enabled with execute_code tool{Colors.RESET}")
-            if cli_env_context is not None:
+            if cli_env_context is not None and not quiet:
                 print(f"{Colors.GREEN}✅ Loaded CLI environment context{Colors.RESET}")
-            if agent_session.memory_block:
+            if agent_session.memory_block and not quiet:
                 print(f"{Colors.GREEN}✅ Loaded memory context{Colors.RESET}")
             agent = agent_session.agent
 
             agent_session.source_text = bind_user_source_text(agent.tools, "", "")
-            print(f"{Colors.DIM}Session: {logical_session_id}{Colors.RESET}")
+            if not quiet:
+                print(f"{Colors.DIM}Session: {logical_session_id}{Colors.RESET}")
             restored_goal = agent.goal
             if legacy_goal_file and not session_open.resumed:
                 restored_goal = _restore_cli_goal(agent, workspace_dir)
@@ -2641,7 +2708,28 @@ async def run_agent(
             # Wire CLI permission negotiator (parity with ACP in-band negotiation)
             if grant_store is not None and not non_interactive:
                 from box_agent.cli_permissions import CLIPermissionNegotiator
-                agent.set_permission_negotiator(CLIPermissionNegotiator(grant_store))
+
+                async def _set_cli_permission_mode(mode: str) -> None:
+                    from box_agent.agent_profiles import set_permission_mode as apply_permission_mode
+
+                    try:
+                        await apply_permission_mode(agent_session, mode, interactive_terminal=True)
+                    except Exception as exc:
+                        cli_renderer = getattr(agent, "_cli_renderer", None)
+                        if cli_renderer is not None and hasattr(cli_renderer, "_render_error_lines"):
+                            cli_renderer._render_error_lines(str(exc))
+                        else:
+                            print(f"Error: {exc}")
+                        raise
+
+                agent.set_permission_negotiator(
+                    CLIPermissionNegotiator(
+                        grant_store,
+                        permission_mode=lambda: getattr(agent_session, "permission_mode", "default"),
+                        set_permission_mode=_set_cli_permission_mode,
+                        theme=getattr(getattr(agent, "_cli_renderer", None), "theme", "auto"),
+                    )
+                )
 
             # Wire memory extractor
             if memory_extractor:
@@ -2649,7 +2737,7 @@ async def run_agent(
 
             # Wire memory promotion negotiator (interactive prompts).
             # Non-interactive `--task` mode skips it to avoid blocking on stdin.
-            if uses_local_memory(memory_mgr) and agent_session.config.agent.memory_promotion_proposal_enabled and not task:
+            if uses_local_memory(memory_mgr) and agent_session.config.agent.memory_promotion_proposal_enabled and not task and not stream_input:
                 from box_agent.cli_memory_proposal import CLIMemoryProposalNegotiator
                 agent.set_memory_proposal_negotiator(CLIMemoryProposalNegotiator(memory_mgr))
 
@@ -2720,9 +2808,11 @@ async def run_agent(
             )
 
             # 8. Display welcome information
-            if not task:
+            if not task and not stream_input and output is None:
                 if terminal_settings is not None:
                     _print_terminal_header(agent_session, terminal_settings, workspace_dir, logical_session_id)
+                    if session_open.resumed:
+                        _replay_resumed_session(agent, agent._cli_renderer)
                 else:
                     print_banner()
                     print_session_info(agent, workspace_dir, agent_session.config.llm.model)
@@ -2730,182 +2820,207 @@ async def run_agent(
                     print(f"{Colors.DIM}Loaded workspace goal: {restored_goal.status} — {restored_goal.objective}{Colors.RESET}\n")
 
             # 8.5 Non-interactive mode: execute task and exit
-            if task:
-                print(f"\n{Colors.BRIGHT_BLUE}Agent{Colors.RESET} {Colors.DIM}›{Colors.RESET} {Colors.DIM}Executing task...{Colors.RESET}\n")
-                # Block on MCP only when user is actually about to run
-                await _complete_cli_mcp_loading(agent_session, mcp_task)
-                await _select_cli_skills(task)
-                _apply_skill_filter(task)
-                agent_session.source_text = bind_user_source_text(
-                    agent.tools, agent_session.source_text, task,
-                )
-                ok = True
-                error: str | None = None
-                final_content = ""
-                # Last report_execution_result across this task's turns
-                # (goal continuations included): the model's own verdict.
-                reported: dict[str, Any] = {}
+            if task or stream_input:
+                exit_code = 1
+                seen_input = False
+                while True:
+                    if stream_input:
+                        line = await asyncio.to_thread(sys.stdin.readline)
+                        if not line:
+                            output.stream_input_done = True
+                            if not seen_input:
+                                print("--print needs a prompt or piped input", file=sys.stderr)
+                            return exit_code
+                        if not line.strip():
+                            continue
+                        try:
+                            task = _parse_stream_input(line)
+                        except ValueError as exc:
+                            output.error(str(exc))
+                            output.stream_input_done = True
+                            return 1
+                        seen_input = True
+                    if not quiet:
+                        print(f"\n{Colors.BRIGHT_BLUE}Agent{Colors.RESET} {Colors.DIM}›{Colors.RESET} {Colors.DIM}Executing task...{Colors.RESET}\n")
+                    # Block on MCP only when user is actually about to run
+                    await _complete_cli_mcp_loading(agent_session, mcp_task)
+                    await _select_cli_skills(task)
+                    _apply_skill_filter(task)
+                    agent_session.source_text = bind_user_source_text(
+                        agent.tools, agent_session.source_text, task,
+                    )
+                    ok = True
+                    error: str | None = None
+                    final_content = ""
+                    # Last report_execution_result across this task's turns
+                    # (goal continuations included): the model's own verdict.
+                    reported: dict[str, Any] = {}
 
-                def _keep_execution_result(result: Any) -> None:
-                    if result.execution_result is not None:
-                        reported["value"] = dict(result.execution_result)
+                    def _keep_execution_result(result: Any) -> None:
+                        if result.execution_result is not None:
+                            reported["value"] = dict(result.execution_result)
 
-                auto_enabled = (
-                    goal_autopilot_enabled
-                    and agent_session.config.agent.goal_autopilot_enabled
-                    and agent_session.config.agent.goal_autopilot_max_turns > 0
-                )
-                auto_started = perf_counter()
-                autopilot = GoalAutopilotController(
-                    started_at=auto_started,
-                    max_turns=agent_session.config.agent.goal_autopilot_max_turns,
-                    max_seconds=agent_session.config.agent.goal_autopilot_max_seconds,
-                    no_progress_limit=agent_session.config.agent.goal_autopilot_no_progress_turns,
-                )
-                try:
-                    with _cli_traced_turn(
-                        trace_writer, content=task,
-                        desktop=agent_session.config.agent.memory_backend_type == "desktop",
-                    ) as traced_turn:
-                        async with memory_user_turn(
-                            agent_session, user_text=task, session_id=logical_session_id,
-                            turn_id=traced_turn.turn_id,
-                        ):
-                            if terminal_settings is not None:
-                                from box_agent.cli_input import prepare_input
-                                task_input = prepare_input(task, workspace_dir, attachments)
-                            else:
-                                task_input = task
-                            final_content = await _run_session_turn(
-                                agent_session,
-                                user_message=task_input,
-                                session_id=logical_session_id,
+                    auto_enabled = (
+                        goal_autopilot_enabled
+                        and agent_session.config.agent.goal_autopilot_enabled
+                        and agent_session.config.agent.goal_autopilot_max_turns > 0
+                    )
+                    auto_started = perf_counter()
+                    autopilot = GoalAutopilotController(
+                        started_at=auto_started,
+                        max_turns=agent_session.config.agent.goal_autopilot_max_turns,
+                        max_seconds=agent_session.config.agent.goal_autopilot_max_seconds,
+                        no_progress_limit=agent_session.config.agent.goal_autopilot_no_progress_turns,
+                    )
+                    try:
+                        with _cli_traced_turn(
+                            trace_writer, content=task,
+                            desktop=agent_session.config.agent.memory_backend_type == "desktop",
+                        ) as traced_turn:
+                            async with memory_user_turn(
+                                agent_session, user_text=task, session_id=logical_session_id,
                                 turn_id=traced_turn.turn_id,
-                                force_plan_start=agent_session.force_plan_start,
-                                current_turn_text=task,
-                                on_result=_keep_execution_result,
-                            )
-                            while (auto_enabled and not agent_session.pending_plan_approval
-                                   and should_continue_goal_autopilot(agent, agent.last_stop_reason)):
-                                if autopilot.budget_exhausted_at(perf_counter()):
-                                    break
-                                if agent.goal is None:
-                                    break
-                                autopilot.begin_continuation()
-                                print(
-                                    f"\n{Colors.DIM}Goal autopilot continuing "
-                                    f"{autopilot.continuations}/{agent_session.config.agent.goal_autopilot_max_turns}...{Colors.RESET}\n"
-                                )
-                                continuation = goal_autopilot_prompt(
-                                    agent.goal,
-                                    autopilot.continuations,
-                                    agent_session.config.agent.goal_autopilot_max_turns,
-                                )
-                                before_signature = goal_autopilot_progress_signature(agent.goal)
+                            ):
+                                if terminal_settings is not None:
+                                    from box_agent.cli_input import prepare_input
+                                    task_input = prepare_input(task, workspace_dir, attachments)
+                                else:
+                                    task_input = task
                                 final_content = await _run_session_turn(
-                                    agent_session, user_message=continuation,
+                                    agent_session,
+                                    user_message=task_input,
                                     session_id=logical_session_id,
                                     turn_id=traced_turn.turn_id,
-                                    synthetic_continuation=True,
+                                    force_plan_start=agent_session.force_plan_start,
+                                    current_turn_text=task,
                                     on_result=_keep_execution_result,
                                 )
-                                after_signature = goal_autopilot_progress_signature(agent.goal)
-                                if should_continue_goal_autopilot(agent, agent.last_stop_reason):
-                                    if autopilot.record_progress(before_signature, after_signature):
+                                while (auto_enabled and not agent_session.pending_plan_approval
+                                       and should_continue_goal_autopilot(agent, agent.last_stop_reason)):
+                                    if autopilot.budget_exhausted_at(perf_counter()):
                                         break
-                        traced_turn.content = final_content
-                        traced_turn.stop_reason = agent.last_stop_reason
-                    if agent.last_stop_reason == StopReason.ERROR.value:
+                                    if agent.goal is None:
+                                        break
+                                    autopilot.begin_continuation()
+                                    if not quiet:
+                                        print(
+                                            f"\n{Colors.DIM}Goal autopilot continuing "
+                                            f"{autopilot.continuations}/{agent_session.config.agent.goal_autopilot_max_turns}...{Colors.RESET}\n"
+                                        )
+                                    continuation = goal_autopilot_prompt(
+                                        agent.goal,
+                                        autopilot.continuations,
+                                        agent_session.config.agent.goal_autopilot_max_turns,
+                                    )
+                                    before_signature = goal_autopilot_progress_signature(agent.goal)
+                                    final_content = await _run_session_turn(
+                                        agent_session, user_message=continuation,
+                                        session_id=logical_session_id,
+                                        turn_id=traced_turn.turn_id,
+                                        synthetic_continuation=True,
+                                        on_result=_keep_execution_result,
+                                    )
+                                    after_signature = goal_autopilot_progress_signature(agent.goal)
+                                    if should_continue_goal_autopilot(agent, agent.last_stop_reason):
+                                        if autopilot.record_progress(before_signature, after_signature):
+                                            break
+                            traced_turn.content = final_content
+                            traced_turn.stop_reason = agent.last_stop_reason
+                        if agent.last_stop_reason == StopReason.ERROR.value:
+                            ok = False
+                            error = final_content.strip() or "Agent execution failed."
+                    except Exception as e:
                         ok = False
-                        error = final_content.strip() or "Agent execution failed."
-                except Exception as e:
-                    ok = False
-                    error = str(e)
-                    print(f"\n{Colors.RED}❌ Error: {e}{Colors.RESET}")
-                finally:
-                    if autopilot.budget_exhausted and agent.goal is not None and agent.goal.status == "active":
-                        print(
-                            f"\n{Colors.YELLOW}⚠️  Goal autopilot stopped after "
-                            f"{autopilot.continuations} continuation(s); goal remains active.{Colors.RESET}"
-                        )
-                    if autopilot.no_progress_exhausted and agent.goal is not None and agent.goal.status == "active":
-                        print(
-                            f"\n{Colors.YELLOW}⚠️  Goal autopilot stopped after "
-                            f"{autopilot.no_progress_turns} continuation(s) without recorded goal progress.{Colors.RESET}"
-                        )
-                    _save_cli_goal()
-                    if agent_session.skill_scratch_dir is not None:
-                        try:
-                            await acleanup_skill_scratch_dir(agent_session.skill_scratch_dir)
-                        except Exception as cleanup_error:
+                        error = str(e)
+                        print(f"\n{Colors.RED}❌ Error: {e}{Colors.RESET}")
+                    finally:
+                        if autopilot.budget_exhausted and agent.goal is not None and agent.goal.status == "active":
                             print(
-                                f"{Colors.YELLOW}⚠️  Failed to clean Skill scratch: "
-                                f"{cleanup_error}{Colors.RESET}",
+                                f"\n{Colors.YELLOW}⚠️  Goal autopilot stopped after "
+                                f"{autopilot.continuations} continuation(s); goal remains active.{Colors.RESET}"
+                            )
+                        if autopilot.no_progress_exhausted and agent.goal is not None and agent.goal.status == "active":
+                            print(
+                                f"\n{Colors.YELLOW}⚠️  Goal autopilot stopped after "
+                                f"{autopilot.no_progress_turns} continuation(s) without recorded goal progress.{Colors.RESET}"
+                            )
+                        _save_cli_goal()
+                        if agent_session.skill_scratch_dir is not None:
+                            try:
+                                await acleanup_skill_scratch_dir(agent_session.skill_scratch_dir)
+                            except Exception as cleanup_error:
+                                print(
+                                    f"{Colors.YELLOW}⚠️  Failed to clean Skill scratch: "
+                                    f"{cleanup_error}{Colors.RESET}",
+                                    file=sys.stderr,
+                                )
+                        if not quiet:
+                            print_stats(agent, session_start)
+                        if agent.last_stop_reason == StopReason.WAITING_FOR_USER.value:
+                            print(
+                                f"\n{Colors.YELLOW}⚠️  Task paused waiting for user input; nothing more "
+                                f"will run unattended. Answer with: box-agent --resume "
+                                f"{logical_session_id} --task \"<your answer>\"{Colors.RESET}",
                                 file=sys.stderr,
                             )
-                    print_stats(agent, session_start)
-                    if agent.last_stop_reason == StopReason.WAITING_FOR_USER.value:
-                        print(
-                            f"\n{Colors.YELLOW}⚠️  Task paused waiting for user input; nothing more "
-                            f"will run unattended. Answer with: box-agent --resume "
-                            f"{logical_session_id} --task \"<your answer>\"{Colors.RESET}",
-                            file=sys.stderr,
+                        execution_result = reported.get("value")
+                        run_status = cli_task_run_status(
+                            ok=ok,
+                            waiting_for_user=agent.last_stop_reason == StopReason.WAITING_FOR_USER.value,
+                            execution_result=execution_result,
                         )
-                    execution_result = reported.get("value")
-                    run_status = cli_task_run_status(
-                        ok=ok,
-                        waiting_for_user=agent.last_stop_reason == StopReason.WAITING_FOR_USER.value,
-                        execution_result=execution_result,
-                    )
-                    if terminal_settings is not None:
-                        if ok and agent_session.pending_plan_approval is not None:
-                            run_status = "waiting_for_user"
-                            print(f"Plan awaits approval: box-agent --resume {logical_session_id} "
-                                  '--approve-plan -p "execute the approved plan"', file=sys.stderr)
-                        elif agent.last_stop_reason in {"max_steps", "max_tokens"}:
-                            run_status = "incomplete"
-                        elif agent.last_stop_reason in {"cancelled", "interrupted"}:
-                            run_status = agent.last_stop_reason
-                        if output is not None:
-                            output.task_summary = {
-                                "ok": ok, "runStatus": run_status, "task_status": run_status,
-                                "completed": _terminal_task_exit_code(run_status, agent.last_stop_reason) == 0,
+                        if terminal_settings is not None:
+                            if ok and agent_session.pending_plan_approval is not None:
+                                run_status = "waiting_for_user"
+                                print(f"Plan awaits approval: box-agent --resume {logical_session_id} "
+                                      '--approve-plan -p "execute the approved plan"', file=sys.stderr)
+                            elif agent.last_stop_reason in {"max_steps", "max_tokens"}:
+                                run_status = "incomplete"
+                            elif agent.last_stop_reason in {"cancelled", "interrupted"}:
+                                run_status = agent.last_stop_reason
+                            if output is not None:
+                                output.task_summary = {
+                                    "ok": ok, "runStatus": run_status, "task_status": run_status,
+                                    "completed": _terminal_task_exit_code(run_status, agent.last_stop_reason) == 0,
+                                    "executionResult": _execution_result_summary(execution_result),
+                                    "workspace": str(workspace_dir), "goal": goal_payload(agent.goal),
+                                    "pending_plan_approval": agent_session.pending_plan_approval,
+                                }
+                        if run_status in _UNFINISHED_REPORTED_STATUSES:
+                            summary = str((execution_result or {}).get("summary") or "").strip()
+                            print(
+                                f"\n{Colors.YELLOW}⚠️  The agent reported this task as "
+                                f"{run_status}, not completed"
+                                + (f": {summary}" if summary else ".")
+                                + f"{Colors.RESET}",
+                                file=sys.stderr,
+                            )
+                        if json_summary and output is None:
+                            _json_print({
+                                "ok": ok,
+                                "error": error,
+                                "runStatus": run_status,
+                                "completed": run_status == "completed",
                                 "executionResult": _execution_result_summary(execution_result),
-                                "workspace": str(workspace_dir), "goal": goal_payload(agent.goal),
-                                "pending_plan_approval": agent_session.pending_plan_approval,
-                            }
-                    if run_status in _UNFINISHED_REPORTED_STATUSES:
-                        summary = str((execution_result or {}).get("summary") or "").strip()
-                        print(
-                            f"\n{Colors.YELLOW}⚠️  The agent reported this task as "
-                            f"{run_status}, not completed"
-                            + (f": {summary}" if summary else ".")
-                            + f"{Colors.RESET}",
-                            file=sys.stderr,
-                        )
-                    if json_summary and output is None:
-                        _json_print({
-                            "ok": ok,
-                            "error": error,
-                            "runStatus": run_status,
-                            "completed": run_status == "completed",
-                            "executionResult": _execution_result_summary(execution_result),
-                            "workspace": str(workspace_dir),
-                            "task": task,
-                            "goal": goal_payload(agent.goal),
-                            "goalAutopilot": {
-                                "enabled": auto_enabled,
-                                "continuations": autopilot.continuations,
-                                "budgetExhausted": autopilot.budget_exhausted,
-                                "noProgressExhausted": autopilot.no_progress_exhausted,
-                                "noProgressTurns": autopilot.no_progress_turns,
-                                "lastStopReason": agent.last_stop_reason,
-                            },
-                            "stats": _session_stats(agent, session_start),
-                        })
+                                "workspace": str(workspace_dir),
+                                "task": task,
+                                "goal": goal_payload(agent.goal),
+                                "goalAutopilot": {
+                                    "enabled": auto_enabled,
+                                    "continuations": autopilot.continuations,
+                                    "budgetExhausted": autopilot.budget_exhausted,
+                                    "noProgressExhausted": autopilot.no_progress_exhausted,
+                                    "noProgressTurns": autopilot.no_progress_turns,
+                                    "lastStopReason": agent.last_stop_reason,
+                                },
+                                "stats": _session_stats(agent, session_start),
+                            })
 
-                return (_terminal_task_exit_code(run_status, agent.last_stop_reason)
-                        if terminal_settings is not None else cli_task_exit_code(run_status))
+                    exit_code = (_terminal_task_exit_code(run_status, agent.last_stop_reason)
+                                 if terminal_settings is not None else cli_task_exit_code(run_status))
+                    if not stream_input:
+                        return exit_code
+                    output.finish_turn(exit_code=exit_code)
 
             if terminal_settings is not None:
                 return await _run_interactive_terminal(
@@ -3305,14 +3420,231 @@ async def run_agent(
                     memory_log_scope.close()
 
 
-def _print_terminal_header(session, settings, workspace: Path, session_id: str) -> None:
-    branch = subprocess.run(["git", "branch", "--show-current"], cwd=workspace,
-                            capture_output=True, text=True).stdout.strip() if shutil.which("git") else ""
-    print(f"\n{Colors.BOLD}{Colors.BRIGHT_YELLOW}╭─ Box Agent {__version__}{Colors.RESET}")
-    print(f"│  {settings.agent} · {session.config.llm.model or 'provider default'} · {settings.permission_mode} permissions")
-    print(f"│  {workspace}" + (f" · {branch}" if branch else ""))
-    print(f"╰─ {session_id}\n")
-    print("  /help commands · @file attach · Ctrl+J newline · Esc interrupt\n")
+def _wrap_welcome_words(text: str, max_width: int) -> list[str]:
+    if max_width <= 0:
+        return [""]
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        if not current:
+            if calculate_display_width(word) <= max_width:
+                current = word
+            else:
+                lines.append(truncate_with_ellipsis(word, max_width))
+            continue
+        candidate = f"{current} {word}"
+        if calculate_display_width(candidate) <= max_width:
+            current = candidate
+        else:
+            lines.append(current)
+            if calculate_display_width(word) <= max_width:
+                current = word
+            else:
+                lines.append(truncate_with_ellipsis(word, max_width))
+                current = ""
+    if current:
+        lines.append(current)
+    return lines or [""]
+
+
+def format_welcome_box(workspace: str | Path, *, theme, width: int | None = None) -> str:
+    """按 ui.md §4.2 格式化圆角欢迎框（宽度为 min(终端宽度, 60)）。"""
+
+    columns = width if width is not None else shutil.get_terminal_size(fallback=(80, 24)).columns
+    box_width = min(max(4, columns), 60)
+    inner_width = box_width - 2
+    border_v = theme.ansi("│", "claude")
+
+    def frame_line(rendered: str, plain_width: int) -> str:
+        pad = max(0, inner_width - plain_width)
+        return f"{border_v}{rendered}{' ' * pad}{border_v}"
+
+    if inner_width >= 24:
+        title_rendered = (
+            " " + theme.ansi("✻", "claude") + " "
+            + theme.ansi("Welcome to Box Agent!", "text", bold=True)
+        )
+        title_width = 24
+    elif inner_width >= 4:
+        short_title = truncate_with_ellipsis("Welcome to Box Agent!", inner_width - 3)
+        title_rendered = (
+            " " + theme.ansi("✻", "claude") + " "
+            + theme.ansi(short_title, "text", bold=True)
+        )
+        title_width = 3 + calculate_display_width(short_title)
+    else:
+        short_mark = truncate_with_ellipsis("✻", inner_width)
+        title_rendered = theme.ansi(short_mark, "claude")
+        title_width = calculate_display_width(short_mark)
+
+    indent = "   " if inner_width >= 8 else " "
+    indent_w = len(indent)
+    avail = max(1, inner_width - indent_w - 1)
+    hint_lines = _wrap_welcome_words("/help for help, /status for your current setup", avail)
+    cwd_text = truncate_with_ellipsis(f"cwd: {workspace}", avail)
+
+    lines = [
+        theme.ansi("╭" + "─" * inner_width + "╮", "claude"),
+        frame_line(title_rendered, title_width),
+        frame_line("", 0),
+        *(
+            frame_line(indent + theme.ansi(segment, "inactive"), indent_w + calculate_display_width(segment))
+            for segment in hint_lines
+        ),
+        frame_line("", 0),
+        frame_line(indent + theme.ansi(cwd_text, "inactive"), indent_w + calculate_display_width(cwd_text)),
+        theme.ansi("╰" + "─" * inner_width + "╯", "claude"),
+    ]
+    return "\n".join(lines)
+
+
+def _print_terminal_header(session, settings, workspace: Path, session_id: str, *, width: int | None = None) -> None:
+    renderer = getattr(session.agent, "_cli_renderer", None)
+    theme = getattr(renderer, "theme", None)
+    if theme is None:
+        from box_agent import cli_theme
+        theme = cli_theme.resolve_theme(settings.theme, stream=sys.stdout)
+    print(format_welcome_box(workspace, theme=theme, width=width))
+
+
+def _print_terminal_exit(renderer, session_id: str) -> None:
+    theme = getattr(renderer, "theme", None)
+    text = f"Resume this session with: box-agent --resume {session_id}"
+    print(theme.ansi(text, "inactive") if theme is not None else text)
+
+
+def _extract_message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+        ]
+        return "\n".join(part for part in parts if part)
+    return ""
+
+
+def _replay_resumed_session(agent, renderer) -> None:
+    """按 ui.md §4.2、§4.4 重放恢复会话的历史消息。"""
+
+    if renderer is None:
+        return
+    for message in getattr(agent, "messages", ()):
+        role = getattr(message.role, "value", str(message.role))
+        if role == "system":
+            continue
+        if getattr(message, "runtime_kind", None) is not None or getattr(message, "source", "user") == "runtime":
+            continue
+        text = _extract_message_text(getattr(message, "content", ""))
+        if not text:
+            continue
+        if role == "user":
+            renderer.render_user_echo(text)
+        elif role == "assistant":
+            renderer.render(ContentEvent(content=text))
+            renderer.render(DoneEvent(StopReason.END_TURN, ""))
+
+
+def _read_compaction_summary(session, compaction) -> str | None:
+    """读取压缩摘要全文：优先读取有效文件路径，否则从会话压缩锚点消息取 summary_body。"""
+
+    summary_path = getattr(compaction, "summary_path", None)
+    if summary_path and summary_path not in {"shared", "independent", "deterministic"}:
+        candidate = Path(summary_path)
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+    agent = getattr(session, "agent", None)
+    messages = getattr(agent, "messages", ()) if agent is not None else ()
+    for message in reversed(messages):
+        if getattr(message, "compaction_node", None) in {"summary_head", "fallback_head"}:
+            body = getattr(message, "summary_body", None)
+            if isinstance(body, str) and body.strip():
+                return body
+            content = getattr(message, "content", None)
+            if isinstance(content, str) and content.strip():
+                return content
+    return None
+
+
+def _toggle_terminal_details(renderer, session) -> None:
+    """Ctrl+O 展开接线：压缩事件展开时读取摘要全文交给渲染器显示。"""
+
+    if (not renderer.verbose
+            and getattr(renderer, "_last_detail_kind", None) == "compaction"
+            and getattr(renderer, "_last_compaction", None) is not None):
+        try:
+            summary = _read_compaction_summary(session, renderer._last_compaction)
+        except OSError as exc:
+            renderer.verbose = True
+            renderer._emit_result_lines([f"Error: {exc}"], token="error", expanded=True)
+            return
+        if summary:
+            renderer.verbose = True
+            renderer._emit_result_lines(summary.splitlines(), token="inactive", expanded=True)
+            return
+    renderer.toggle_details()
+
+
+async def _run_shell_mode_command(session, terminal, renderer, command: str) -> None:
+    """按 ui.md §3.1 在工作区直接执行 shell 模式命令并渲染回显与折叠输出。"""
+
+    from box_agent import terminal_shell
+
+    cleaned = command.strip()
+    if not cleaned:
+        return
+    if session.turn_active or session.run_handle.is_active:
+        renderer._render_error_lines(
+            "A turn is running; wait for it to finish before running a shell command."
+        )
+        return
+    renderer.render_shell_command(cleaned)
+    renderer.activity = "running"
+    shell_task = asyncio.create_task(
+        terminal_shell.run_shell_command(session, cleaned, timeout=120.0)
+    )
+    interrupt_task = asyncio.create_task(terminal.wait_for_interrupt())
+    try:
+        done, _ = await asyncio.wait(
+            {shell_task, interrupt_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if interrupt_task in done and shell_task not in done:
+            interrupted = False
+            try:
+                interrupted = bool(interrupt_task.result())
+            except BaseException:
+                interrupted = True
+            if interrupted:
+                shell_task.cancel()
+                await asyncio.gather(shell_task, return_exceptions=True)
+                renderer.render_shell_interrupted()
+                return
+            result = await shell_task
+            renderer.render_shell_result(result)
+            return
+        if not interrupt_task.done():
+            interrupt_task.cancel()
+        await asyncio.gather(interrupt_task, return_exceptions=True)
+        result = await shell_task
+        renderer.render_shell_result(result)
+    except asyncio.CancelledError:
+        if not shell_task.done():
+            shell_task.cancel()
+            await asyncio.gather(shell_task, return_exceptions=True)
+        if not interrupt_task.done():
+            interrupt_task.cancel()
+            await asyncio.gather(interrupt_task, return_exceptions=True)
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        renderer._render_error_lines(str(exc))
+    finally:
+        if not interrupt_task.done():
+            interrupt_task.cancel()
+            await asyncio.gather(interrupt_task, return_exceptions=True)
+        renderer.activity = "ready"
 
 
 async def _run_interactive_terminal(
@@ -3323,20 +3655,66 @@ async def _run_interactive_terminal(
 ) -> int:
     from prompt_toolkit.patch_stdout import patch_stdout
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
-    from box_agent.cli_input import TerminalInput, PausingNegotiator, TerminalPermissionNegotiator, prepare_input
+    from box_agent.cli_input import (
+        PausingNegotiator,
+        TerminalInput,
+        TerminalPermissionNegotiator,
+        apply_plan_approval_choice,
+        prepare_input,
+    )
 
     agent = session.agent
     renderer = agent._cli_renderer
     terminal = TerminalInput(workspace=workspace_dir, history_path=state_path(".history"),
                              commands=COMMANDS, theme=settings.theme,
-                             toggle_details=renderer.toggle_details)
+                             toggle_details=lambda: _toggle_terminal_details(renderer, session),
+                             todo_panel_formatter=renderer.format_todo_panel,
+                             indicator=renderer.indicator_fragments)
     controller = CommandController(session=session, workspace=workspace_dir, settings=settings,
                                    terminal=terminal, renderer=renderer, config_path=config_path,
                                    session_id=session_id, pending_input=pending_input)
+    async def _set_permission_mode(mode: str) -> None:
+        try:
+            await controller.apply_setting("permission_mode", mode)
+        except Exception as exc:
+            renderer._render_error_lines(str(exc))
+            raise
+        terminal.session.app.invalidate()
+
+    async def _cycle_permission_mode() -> str:
+        try:
+            mode = await controller.cycle_permission_mode()
+        except Exception as exc:
+            renderer._render_error_lines(str(exc))
+            raise
+        terminal.session.app.invalidate()
+        return mode
+
+    terminal.configure_host(
+        permission_mode=lambda: controller.settings.permission_mode,
+        set_permission_mode=_set_permission_mode,
+        cycle_permission_mode=_cycle_permission_mode,
+        context_info=controller.context_info,
+        queued_messages=lambda: tuple(controller.queued),
+        pop_queued_message=controller.pop_queued_message,
+        tasks_provider=controller.todo_snapshot,
+        todo_panel_formatter=renderer.format_todo_panel,
+        on_shell_command=lambda command: _run_shell_mode_command(
+            session, terminal, renderer, command
+        ),
+    )
     terminal._status = controller.footer
     terminal.session.completer.choices = controller.choices
     if agent._permission_negotiator is not None:
-        agent.set_permission_negotiator(TerminalPermissionNegotiator(terminal, session.grant_store, session.run_handle.cancel))
+        agent.set_permission_negotiator(
+            TerminalPermissionNegotiator(
+                terminal,
+                session.grant_store,
+                session.run_handle.cancel,
+                permission_mode=lambda: controller.settings.permission_mode,
+                set_permission_mode=_set_permission_mode,
+            )
+        )
     if agent._proposal_negotiator is not None:
         agent.set_memory_proposal_negotiator(PausingNegotiator(terminal, agent._proposal_negotiator))
 
@@ -3359,8 +3737,7 @@ async def _run_interactive_terminal(
                 user_text = user_text.strip()
                 if not user_text:
                     continue
-                if user_text in {"?", "/?"}:
-                    user_text = "/help"
+                submitted_text = user_text
                 if user_text.lower() in {"exit", "quit", "q", "/exit", "/quit", "/q"}:
                     break
                 if user_text.startswith("/"):
@@ -3443,8 +3820,8 @@ async def _run_interactive_terminal(
                 controller.last_attachments = tuple(controller.attachments)
                 controller.attachments.clear()
                 session.cancelled = False
+                renderer.render_user_echo(submitted_text)
                 renderer.activity = "thinking"
-                print()
                 input_task = None
                 agent_task = None
                 try:
@@ -3463,18 +3840,19 @@ async def _run_interactive_terminal(
                             while True:
                                 done, _ = await asyncio.wait({agent_task, input_task}, return_when=asyncio.FIRST_COMPLETED)
                                 if input_task in done:
+                                    completed_input, input_task = input_task, None
                                     try:
-                                        next_input = input_task.result()
+                                        next_input = completed_input.result()
                                     except (EOFError, KeyboardInterrupt):
                                         if session.run_handle.is_active:
                                             await session.run_handle.cancel()
                                         await agent_task
+                                        _print_terminal_exit(renderer, session_id)
                                         return 0
                                     try:
                                         await controller.during_run(next_input)
                                     except (ValueError, OSError, RuntimeError) as exc:
                                         print(f"Error: {exc}")
-                                    input_task = None
                                     if agent_task not in done:
                                         input_task = asyncio.create_task(terminal.read(busy=None))
                                 if agent_task in done:
@@ -3482,32 +3860,41 @@ async def _run_interactive_terminal(
                             traced_turn.content = await agent_task
                             traced_turn.stop_reason = agent.last_stop_reason
                 finally:
-                    if (agent_task is not None and agent_task.done()
-                            and input_task is not None and not input_task.done()
-                            and not controller.queued and sys.exc_info()[0] is None):
-                        terminal.set_busy(False)
-                        idle_input_task = input_task
-                    else:
-                        try:
-                            submitted = await terminal.finish_read(input_task)
-                        except (EOFError, KeyboardInterrupt):
-                            controller.queued.append("/exit")
+                    try:
+                        if (agent_task is not None and agent_task.done()
+                                and input_task is not None and not input_task.done()
+                                and not controller.queued
+                                and session.pending_plan_approval is None
+                                and sys.exc_info()[0] is None):
+                            terminal.set_busy(False)
+                            idle_input_task = input_task
                         else:
-                            if submitted is not None:
-                                try:
-                                    await controller.during_run(submitted)
-                                except (ValueError, OSError, RuntimeError) as exc:
-                                    print(f"Error: {exc}")
-                    if agent_task is not None and not agent_task.done():
-                        if session.run_handle.is_active:
-                            await session.run_handle.cancel()
-                        await asyncio.gather(agent_task, return_exceptions=True)
-                    session.cancelled = False
-                    renderer.activity = "ready"
-                    save_goal()
-                    if session.skill_scratch_dir is not None:
-                        await acleanup_skill_scratch_dir(session.skill_scratch_dir)
+                            try:
+                                submitted = await terminal.finish_read(input_task)
+                            except (EOFError, KeyboardInterrupt):
+                                controller.queued.append("/exit")
+                            else:
+                                if submitted is not None:
+                                    try:
+                                        await controller.during_run(submitted)
+                                    except (ValueError, OSError, RuntimeError) as exc:
+                                        print(f"Error: {exc}")
+                    finally:
+                        if agent_task is not None and not agent_task.done():
+                            if session.run_handle.is_active:
+                                await session.run_handle.cancel()
+                            await asyncio.gather(agent_task, return_exceptions=True)
+                        session.cancelled = False
+                        renderer.activity = "ready"
+                        save_goal()
+                        if session.skill_scratch_dir is not None:
+                            await acleanup_skill_scratch_dir(session.skill_scratch_dir)
                 print()
+                if session.pending_plan_approval is not None and "/exit" not in controller.queued:
+                    choice = await terminal.choose_plan_approval()
+                    outcome = await apply_plan_approval_choice(choice, controller)
+                    if outcome.prompt is not None:
+                        controller.queued.insert(0, outcome.prompt)
             except SessionSwitch as switch:
                 try:
                     submitted = await terminal.finish_read(idle_input_task)
@@ -3522,7 +3909,7 @@ async def _run_interactive_terminal(
                 break
             except (ValueError, KeyError, OSError, RuntimeError) as exc:
                 print(f"Error: {exc}")
-    print(f"\nSession saved: {session_id}")
+    _print_terminal_exit(renderer, session_id)
     return 0
 
 
@@ -3629,8 +4016,52 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
 @_cli_stderr_logging()
 def main() -> int:
     """Main entry point for CLI"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            if stream.isatty():
+                reconfigure(errors="replace")
+            else:
+                reconfigure(encoding="utf-8", errors="strict")
     # Parse command line arguments
     args = parse_args()
+    from box_agent.tools.mcp_sources import _copy_servers
+
+    try:
+        if args.input_format == "stream-json":
+            if args.print_prompt is None or args.output_format != "stream-json":
+                raise ValueError("--input-format stream-json requires -p and --output-format stream-json")
+            if args.print_prompt or args.task is not None:
+                raise ValueError("--input-format stream-json cannot be combined with a prompt or --task")
+        if args.max_turns is not None:
+            try:
+                args.max_turns = int(args.max_turns)
+            except ValueError:
+                raise ValueError("--max-turns must be a positive integer") from None
+            if args.max_turns < 1:
+                raise ValueError("--max-turns must be a positive integer")
+        if args.fork_session and args.resume_session_id is None and not args.continue_session:
+            raise ValueError("--fork-session requires --resume or --continue")
+        args.allowed_tool_rules = parse_tool_rules(args.allowedTools)
+        args.disallowed_tool_rules = parse_tool_rules(args.disallowedTools)
+        extra_mcp_sources = []
+        for value in args.mcp_config:
+            raw = value if value.lstrip().startswith(("{", "[")) else Path(value).expanduser().read_text(encoding="utf-8")
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or "mcpServers" not in payload:
+                raise ValueError("MCP config must contain an mcpServers object")
+            extra_mcp_sources.append(_copy_servers(payload["mcpServers"], "--mcp-config"))
+        extra_allowed_directories = []
+        for value in args.add_dir:
+            path = Path(value).expanduser().resolve()
+            if not path.is_dir():
+                raise ValueError(f"Not an existing directory: {value}")
+            extra_allowed_directories.append(str(path))
+    except (OSError, ValueError, UnicodeError) as exc:
+        print(f"Invalid session option: {str(exc).splitlines()[0]}", file=sys.stderr)
+        return 1
+    args.extra_mcp_sources = tuple(extra_mcp_sources)
+    args.extra_allowed_directories = tuple(extra_allowed_directories)
     config_path = _resolve_terminal_config_path(getattr(args, "config_file", None))
 
     # Handle log subcommand
@@ -3753,12 +4184,61 @@ def main() -> int:
             print(f"Error: {exc}", file=sys.stderr)
             exit_code = 1
             summary = {"error": str(exc)}
-        if output is not None:
+        if output is not None and not output.stream_input_done:
             if exit_code and output.last_result is None:
                 summary = summary or {"error": "Session initialization failed; see stderr for details"}
                 output.error(summary["error"])
             output.finish(exit_code=exit_code, summary=summary)
     return exit_code
+
+
+def _parse_stream_input(line: str) -> str:
+    try:
+        value = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Invalid stream-json input") from exc
+    if not isinstance(value, dict) or value.get("type") != "user":
+        raise ValueError("Invalid stream-json user message")
+    message = value.get("message")
+    if not isinstance(message, dict) or message.get("role") != "user" or "content" not in message:
+        raise ValueError("Invalid stream-json user message")
+    content = message["content"]
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list) or any(
+        not isinstance(block, dict) or block.get("type") != "text" or not isinstance(block.get("text"), str)
+        for block in content
+    ):
+        raise ValueError("Invalid stream-json content")
+    return "\n".join(block["text"] for block in content)
+
+
+def _read_print_stdin(has_prompt: bool, verbose: bool) -> str:
+    ready = threading.Event()
+    chunks: list[bytes] = []
+    errors: list[Exception] = []
+    fd = sys.stdin.fileno()
+
+    def read_stdin() -> None:
+        try:
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+                ready.set()
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            ready.set()
+
+    reader = threading.Thread(target=read_stdin, daemon=True)
+    reader.start()
+    if not ready.wait(3 if has_prompt else None):
+        if verbose:
+            print("No stdin data received within 3 seconds; continuing with TEXT.", file=sys.stderr)
+        return ""
+    reader.join()
+    if errors:
+        raise errors[0]
+    return b"".join(chunks).decode(sys.stdin.encoding, sys.stdin.errors).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: Path | None = None) -> int:
@@ -3773,14 +4253,15 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
 
     task = args.task
     print_prompt = getattr(args, "print_prompt", None)
-    if print_prompt is not None:
+    if print_prompt is not None and args.input_format != "stream-json":
         if task is not None:
             raise ValueError("Use either --task or --print")
-        piped = sys.stdin.read().strip() if not sys.stdin.isatty() else ""
-        task = "\n\n".join(part for part in (piped, print_prompt) if part).strip()
+        piped = _read_print_stdin(bool(print_prompt), bool(args.verbose)) if not sys.stdin.isatty() else ""
+        piped = piped.rstrip("\n")
+        task = "\n\n".join(part for part in (piped, print_prompt) if part)
         if not task:
             raise ValueError("--print needs a prompt or piped input")
-    if output is not None and task is None:
+    if output is not None and task is None and args.input_format != "stream-json":
         raise ValueError("JSON output requires --print or --task")
 
     resume_session_id = getattr(args, "resume_session_id", None)
@@ -3801,6 +4282,8 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             if getattr(args, "workspace", None) and saved_workspace.resolve() != workspace_dir.resolve():
                 raise ValueError(f"Session belongs to {saved_workspace}. Resume without --workspace, or use /workspace PATH to start a new session.")
             session_id, workspace_dir = info.session_id, saved_workspace
+            if args.fork_session:
+                session_id = sessions.fork(session_id)
 
     # Ensure user config exists; run setup wizard on first launch
     explicit_config = getattr(args, "config_file", None)
@@ -3817,7 +4300,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             unconfigured = (not credentials["credential_present"]
                             or credentials["status"] == "expired" and not credentials["refresh_available"])
         if unconfigured:
-            if task is not None or not sys.stdin.isatty():
+            if task is not None or args.input_format == "stream-json" or not sys.stdin.isatty():
                 print("No usable login is available. Sign in to Office Raccoon, then run `box-agent login`; use `box-agent setup` for another provider.", file=sys.stderr)
                 return 1
             print(f"{Colors.BRIGHT_CYAN}First-time setup detected. Let's configure Box Agent.{Colors.RESET}\n")
@@ -3826,7 +4309,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 return 1
             config_path = selected_config
     except Exception as exc:
-        if explicit_config or task is not None or not sys.stdin.isatty():
+        if explicit_config or task is not None or args.input_format == "stream-json" or not sys.stdin.isatty():
             print(f"Cannot load configuration {config_path}: {exc}", file=sys.stderr)
             return 1
         # Config can't be parsed or key is missing — run wizard
@@ -3851,7 +4334,12 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     options = {key: getattr(args, key, None) for key in (
         "agent", "model", "model_profile_revision", "effort", "permission_mode", "auto_compact",
         "compact_threshold", "token_budget", "execution_profile", "theme", "verbose",
+        "max_turns", "append_system_prompt",
     )}
+    options["extra_mcp_sources"] = args.extra_mcp_sources
+    options["extra_allowed_directories"] = args.extra_allowed_directories
+    options["allowed_tool_rules"] = args.allowed_tool_rules
+    options["disallowed_tool_rules"] = args.disallowed_tool_rules
     if getattr(args, "approve_plan", False):
         options["approve_plan"] = True
     initial_goal = args.goal
@@ -3877,6 +4365,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 attachments=attachments,
                 config_file=config_path,
                 pending_input=pending_input,
+                stream_input=args.input_format == "stream-json",
             )
         )
         except SessionSwitch as switch:
@@ -3885,7 +4374,12 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 config_path = switch.config_file
             if switch.workspace is not None:
                 workspace_dir = switch.workspace
-            options = {}
+            options = {"extra_mcp_sources": args.extra_mcp_sources,
+                       "extra_allowed_directories": args.extra_allowed_directories,
+                       "allowed_tool_rules": args.allowed_tool_rules,
+                       "disallowed_tool_rules": args.disallowed_tool_rules,
+                       "max_turns": args.max_turns,
+                       "append_system_prompt": args.append_system_prompt}
             initial_goal = None
             force_plan_start = False
             attachments = ()

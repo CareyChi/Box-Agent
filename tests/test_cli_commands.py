@@ -32,27 +32,48 @@ def _controller(tmp_path):
 
 def test_model_picker_preserves_provider_revision_and_effort_reset(tmp_path, monkeypatch):
     import box_agent.terminal_models as models
+    from box_agent.cli_input import ModelSelection
+
     controller, writes = _controller(tmp_path)
 
-    async def choose(title, values, current):
+    async def choose_model(title, values, *, current=None, effort_options=None, current_effort=None):
         assert values == [("0", "same (provider A)"), ("1", "same (provider B)")]
-        return "1"
+        assert current == "0"
+        return ModelSelection(value="1", effort=None, save_default=False)
 
-    controller.terminal = SimpleNamespace(choose=choose)
+    controller.terminal = SimpleNamespace(choose_model=choose_model)
     controller.settings = replace(controller.settings, effort="high")
     monkeypatch.setattr(models, "model_options", lambda *args: [
         {"id": "same", "label": "same (provider A)", "selected": True, "profile_revision": "rev-a"},
         {"id": "same", "label": "same (provider B)", "selected": False, "profile_revision": "rev-b"},
     ])
+    monkeypatch.setattr(models, "effort_options", lambda *args: [])
     calls = []
 
-    def select(session, model, *, profile_revision=None):
-        calls.append((model, profile_revision))
-        return {"model": model, "profile_revision": profile_revision, "effort": "default", "effort_reset": True}
+    class FakePrepared:
+        def __init__(self, model, profile_revision, effort):
+            self._receipt = {
+                "model": model,
+                "profile_revision": profile_revision,
+                "effort": "default",
+                "effort_reset": True,
+            }
 
-    monkeypatch.setattr(models, "set_model", select)
+        def commit(self, *, before_bind=None):
+            if before_bind is not None:
+                before_bind(dict(self._receipt))
+            return dict(self._receipt)
+
+        async def aclose(self):
+            return None
+
+    async def prepare(session, model=None, *, profile_revision=None, effort=None, effort_explicit=False, **kwargs):
+        calls.append((model, profile_revision, effort))
+        return FakePrepared(model, profile_revision, effort)
+
+    monkeypatch.setattr(models, "prepare_model_selection", prepare)
     asyncio.run(controller.dispatch("/model"))
-    assert calls == [("same", "rev-b")]
+    assert calls == [("same", "rev-b", None)]
     assert writes[-1] == {"model": "same", "model_profile_revision": "rev-b", "effort": None}
 
 
@@ -634,3 +655,128 @@ def test_session_delete_cannot_remove_current_writer(tmp_path):
         assert controller.sessions.info(controller.session_id).session_id == controller.session_id
     finally:
         log.close()
+
+
+@pytest.mark.asyncio
+async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_path, monkeypatch):
+    import box_agent.terminal_models as models
+    from box_agent.cli_input import ModelSelection
+    from tests.test_terminal_models import make_session
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    session, raw = make_session(tmp_path / "state")
+    controller.session = session
+    controller.settings = replace(controller.settings, model="gpt-5", effort="medium")
+    monkeypatch.setattr(models, "model_options", lambda *args: [
+        {"id": "gpt-5", "label": "gpt-5", "selected": True, "profile_revision": None},
+        {"id": "gpt-4o", "label": "gpt-4o", "selected": False, "profile_revision": None},
+    ])
+    recorded_calls = []
+
+    async def choose_save_default(title, values, *, current=None, effort_options=None, current_effort=None):
+        recorded_calls.append((title, values, current, effort_options, current_effort))
+        return ModelSelection(value="0", effort="high", save_default=True)
+
+    controller.terminal = SimpleNamespace(choose_model=choose_save_default)
+    try:
+        await controller.dispatch("/model")
+        assert recorded_calls[0][0] == "Model"
+        assert "high" in recorded_calls[0][3]
+        assert recorded_calls[0][4] == "medium"
+        assert session.config.llm.model == "gpt-5"
+        assert session.reasoning_effort == "high"
+        assert controller.settings.effort == "high"
+        saved = json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+        assert saved["model"] == "gpt-5"
+        assert saved["effort"] == "high"
+
+        async def choose_session_only(title, values, *, current=None, effort_options=None, current_effort=None):
+            return ModelSelection(value="1", effort="low", save_default=False)
+
+        controller.terminal = SimpleNamespace(choose_model=choose_session_only)
+        await controller.dispatch("/model")
+        assert session.config.llm.model == "gpt-4o"
+        assert session.reasoning_effort == "low"
+        assert controller.settings.model == "gpt-4o"
+        assert controller.settings.effort == "low"
+        assert writes[-1] == {"model": "gpt-4o", "model_profile_revision": None, "effort": "low"}
+        # 仅本会话选择不覆盖用户默认设置文件
+        saved_after = json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+        assert saved_after["model"] == "gpt-5"
+        assert saved_after["effort"] == "high"
+    finally:
+        await raw.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session_mode(tmp_path, monkeypatch):
+    import box_agent.cli_commands as cli_commands
+
+    session = SimpleNamespace(
+        permission_mode="default",
+        agent=SimpleNamespace(workspace_dir=str(tmp_path), session_log=object()),
+        config=SimpleNamespace(llm=SimpleNamespace(model="fixture")),
+    )
+    controller = CommandController(
+        session=session,
+        workspace=tmp_path,
+        settings=CLISettings(permission_mode="default"),
+        terminal=SimpleNamespace(),
+        renderer=SimpleNamespace(usage={}, verbose=False),
+        config_path=tmp_path / "config.yaml",
+        session_id="session-cycle",
+    )
+    monkeypatch.setattr(cli_commands, "_cyclable_permission_modes", lambda _sess: ["default", "acceptEdits", "plan"])
+
+    first_committed_session = asyncio.Event()
+    release_first = asyncio.Event()
+    requested_modes: list[str] = []
+
+    async def delayed_switch(sess, mode: str):
+        requested_modes.append(mode)
+        sess.permission_mode = mode
+        if len(requested_modes) == 1:
+            first_committed_session.set()
+            await release_first.wait()
+        else:
+            await asyncio.sleep(0.01)
+        return {"permission_mode": mode}
+
+    monkeypatch.setattr(cli_commands, "switch_permission_mode", delayed_switch)
+
+    first_task = asyncio.create_task(controller.cycle_permission_mode())
+    await asyncio.wait_for(first_committed_session.wait(), timeout=2)
+    # 在 session 已更新但 settings 尚未更新的提交窗口内触发第二次切换
+    assert controller.settings.permission_mode == "default"
+    second_task = asyncio.create_task(controller.cycle_permission_mode())
+    await asyncio.sleep(0.02)
+    assert requested_modes == ["acceptEdits"]
+
+    release_first.set()
+    first_result, second_result = await asyncio.gather(first_task, second_task)
+    assert (first_result, second_result) == ("acceptEdits", "plan")
+    assert requested_modes == ["acceptEdits", "plan"]
+    assert session.permission_mode == "plan"
+    assert controller.settings.permission_mode == "plan"
+
+    # settings 落后于 session 权威模式时，以 session.permission_mode 为准
+    controller.settings = CLISettings(permission_mode="default")
+    assert await controller.cycle_permission_mode() == "default"
+    assert session.permission_mode == "default"
+    assert controller.settings.permission_mode == "default"
+
+    # 切换失败时异常上抛且释放锁，不影响后续切换
+    async def failing_once(sess, mode: str):
+        raise RuntimeError("switch failed")
+
+    monkeypatch.setattr(cli_commands, "switch_permission_mode", failing_once)
+    with pytest.raises(RuntimeError, match="switch failed"):
+        await controller.cycle_permission_mode()
+    assert session.permission_mode == "default"
+    assert controller.settings.permission_mode == "default"
+
+    monkeypatch.setattr(cli_commands, "switch_permission_mode", delayed_switch)
+    assert await controller.cycle_permission_mode() == "acceptEdits"
+    assert session.permission_mode == "acceptEdits"
+    assert controller.settings.permission_mode == "acceptEdits"

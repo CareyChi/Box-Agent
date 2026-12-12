@@ -23,6 +23,11 @@ from box_agent.user_paths import state_path
 logger = logging.getLogger(__name__)
 
 
+def _warn_log_unavailable(error: OSError) -> None:
+    reason = " ".join(str(error).splitlines())
+    logger.warning("Agent run log unavailable: %s: %s", type(error).__name__, reason)
+
+
 class AgentLogger:
     """Agent run logger
 
@@ -63,8 +68,8 @@ class AgentLogger:
                 f.write(f"Agent Run Log - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
                 f.write("=" * 80 + "\n\n")
             self.log_file = candidate
-        except OSError:
-            logger.warning("Agent run log unavailable", exc_info=True)
+        except OSError as exc:
+            _warn_log_unavailable(exc)
 
     def log_request(
         self,
@@ -260,9 +265,9 @@ class AgentLogger:
 
         try:
             handle = open_private_log(self.log_file, "a")
-        except PermissionError:
+        except PermissionError as exc:
             self.log_file = None
-            logger.warning("Agent run log unavailable", exc_info=True)
+            _warn_log_unavailable(exc)
             return
 
         with handle as f:

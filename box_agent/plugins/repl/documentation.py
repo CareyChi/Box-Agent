@@ -11,7 +11,7 @@ def manual(capability: str, mode: str | None) -> str:
               "Use cua.rewriteDocumentation() to read this manual again.\n")
     if capability == "cua" or mode == "managed":
         from box_agent._vendor import mac_cua
-        source = Path(mac_cua.__file__).with_name("cua_api.md").read_text()
+        source = Path(mac_cua.__file__).with_name("cua_api.md").read_text(encoding="utf-8")
         # Include the pinned parser contract without exposing upstream browser-harness APIs.
         shortcuts = source.split("## CUA API\n\n", 1)[1].split("All methods are asynchronous:", 1)[0]
         if mode == "managed":

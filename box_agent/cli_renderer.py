@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
+import shutil
 import sys
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any
 
 from box_agent import cli_theme
@@ -17,21 +20,28 @@ from box_agent.events import (
     DoneEvent,
     ErrorEvent,
     InjectedMessageEvent,
+    LLMActivityEvent,
+    LLMOutputEvent,
     LogFileEvent,
     MemoryProposalEvent,
     PermissionRequestEvent,
+    PlanSnapshotEvent,
     StepEnd,
     StepStart,
     StopReason,
     SubAgentEvent,
     SummarizationEvent,
     ThinkingEvent,
+    TokenUsageEvent,
     ToolCallResult,
     ToolCallStart,
-    LLMOutputEvent,
-    PlanSnapshotEvent,
 )
-from box_agent.utils import calculate_display_width
+from box_agent.utils.terminal_utils import (
+    ANSI_ESCAPE_RE,
+    calculate_display_width,
+    pad_to_width,
+    truncate_with_ellipsis,
+)
 
 if TYPE_CHECKING:
     from box_agent.agent import Agent
@@ -274,72 +284,875 @@ class CliRenderer:
             print(self._style(f"🧠 Matched memories: none for {query}", "inactive"))
 
 
+SPINNER_FRAMES: tuple[str, ...] = ("·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢")
+SPINNER_STATIC = "✻"
+SPINNER_INTERVAL_SECONDS = 0.12
+
+_ACTIVITY_VERBS: dict[str, str] = {
+    "thinking": "Thinking",
+    "responding": "Responding",
+    "running": "Running",
+    "compacting": "Compacting conversation",
+}
+_IDLE_ACTIVITIES: frozenset[str] = frozenset({"ready", "approval required", "plan pending"})
+
+_INLINE_MD_RE = re.compile(
+    r"`(?P<code>[^`\n]+)`"
+    r"|\[(?P<link_label>[^\]\n]+)\]\((?P<link_url>[^)\n]+)\)"
+    r"|\*\*(?P<bold_star>[^*\n]+?)\*\*"
+    r"|__(?P<bold_under>[^_\n]+?)__"
+    r"|(?<!\*)\*(?P<italic_star>[^*\n]+?)\*(?!\*)"
+    r"|(?<!\w)_(?P<italic_under>[^_\n]+?)_(?!\w)"
+)
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
+_LIST_ITEM_RE = re.compile(r"^(\s*)([-*+]|\d+\.)\s+(.*)$")
+_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
+_HR_RE = re.compile(r"^\s*([-*_])\1{2,}\s*$")
+_TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?$")
+
+
+def _format_token_count(count: int) -> str:
+    """按 ui.md §4.5 格式化 token 数：超过 1000 显示为 1.2k。"""
+
+    if count > 1000:
+        return f"{count / 1000:.1f}k"
+    return str(max(0, count))
+
+
+def _is_table_candidate(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2
+
+
+def _split_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
+
+
+def _wrap_ansi_text(text: str, max_width: int) -> list[str]:
+    """按终端显示宽度折行，兼容 ANSI 序列与 CJK 宽字符。"""
+
+    if max_width <= 0 or not text or calculate_display_width(text) <= max_width:
+        return [text]
+
+    tokens: list[tuple[bool, str]] = []
+    pos = 0
+    for match in ANSI_ESCAPE_RE.finditer(text):
+        if match.start() > pos:
+            for ch in text[pos:match.start()]:
+                tokens.append((False, ch))
+        tokens.append((True, match.group(0)))
+        pos = match.end()
+    if pos < len(text):
+        for ch in text[pos:]:
+            tokens.append((False, ch))
+
+    lines: list[str] = []
+    current: list[str] = []
+    current_width = 0
+    active_ansi: list[str] = []
+
+    last_space_idx: int | None = None
+    ansi_after_space: list[str] = []
+
+    def emit_current() -> None:
+        nonlocal current, current_width, last_space_idx, ansi_after_space
+        line_str = "".join(current)
+        if active_ansi:
+            line_str += cli_theme.RESET_CODE
+        lines.append(line_str)
+        current = list(active_ansi)
+        current_width = 0
+        last_space_idx = None
+        ansi_after_space = []
+
+    for is_ansi, token in tokens:
+        if is_ansi:
+            current.append(token)
+            if token == cli_theme.RESET_CODE:
+                active_ansi.clear()
+            else:
+                active_ansi.append(token)
+            continue
+
+        ch_width = calculate_display_width(token)
+        if current_width + ch_width <= max_width:
+            if token == " ":
+                last_space_idx = len(current)
+                ansi_after_space = list(active_ansi)
+            current.append(token)
+            current_width += ch_width
+            continue
+
+        if token == " ":
+            emit_current()
+            continue
+
+        if ch_width == 1 and last_space_idx is not None:
+            head = current[:last_space_idx]
+            tail = current[last_space_idx + 1:]
+            head_str = "".join(head)
+            if ansi_after_space:
+                head_str += cli_theme.RESET_CODE
+            lines.append(head_str)
+            current = list(ansi_after_space) + tail
+            current_width = calculate_display_width("".join(tail))
+            last_space_idx = None
+            ansi_after_space = []
+            if current_width + ch_width <= max_width:
+                current.append(token)
+                current_width += ch_width
+                continue
+
+        if current_width > 0:
+            emit_current()
+        current.append(token)
+        current_width += ch_width
+
+    if current:
+        tail = "".join(current)
+        if calculate_display_width(tail) > 0 or not lines:
+            lines.append(tail)
+    elif not lines:
+        lines.append("")
+    return lines
+
+
+def _is_context_limit_error(event: ErrorEvent) -> bool:
+    if event.error_category in {"context_length_exceeded", "context_limit"}:
+        return True
+    lowered = event.message.lower()
+    return "context" in lowered and any(
+        keyword in lowered for keyword in ("limit", "full", "too long", "exceed", "window")
+    )
+
+
+TOOL_DISPLAY_NAMES: dict[str, str] = {
+    "bash": "Bash",
+    "read_file": "Read",
+    "write_file": "Write",
+    "write": "Write",
+    "edit_file": "Update",
+    "edit": "Update",
+    "append_file": "Update",
+    "staged_file_write": "Update",
+    "search_files": "Search",
+    "grep": "Search",
+    "glob": "Search",
+    "web_search": "Web Search",
+    "web_fetch": "Fetch",
+    "web_extract": "Fetch",
+    "sub_agent": "Task",
+    "todo_write": "Update Todos",
+}
+
+_RESULT_PREFIX = "  ⎿  "
+_RESULT_INDENT = "     "
+_DEFAULT_COLLAPSED_LINES = 3
+_WRITE_PREVIEW_LINES = 10
+_DIFF_COLLAPSED_LINES = 20
+_DIFF_CONTEXT_LINES = 3
+_TODO_PANEL_MAX_ITEMS = 5
+_READ_TOOLS = frozenset({"read_file"})
+_WRITE_TOOLS = frozenset({"write_file", "write"})
+_EDIT_TOOLS = frozenset({"edit_file", "edit", "append_file", "staged_file_write"})
+_SEARCH_TOOLS = frozenset({"search_files", "grep", "glob"})
+_COMMAND_TOOLS = frozenset({"bash", "execute_code"})
+_TODO_WRITE_TOOLS = frozenset({"todo_write"})
+_DIFF_WORD_RE = re.compile(r"\w+|\s+|[^\w\s]")
+_UNIFIED_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+PLAN_APPROVAL_QUESTION = "Would you like to proceed?"
+PLAN_APPROVAL_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("approve_auto", "Yes, and auto-accept edits"),
+    ("approve_manual", "Yes, manually approve edits"),
+    ("reject", "No, keep planning"),
+)
+
+
+def _parse_mcp_identity(
+    tool_name: str,
+    *,
+    server_name: str | None = None,
+    tool_id: str | None = None,
+) -> tuple[str, str] | None:
+    """识别非内置网页工具的 MCP 调用，返回 (server_name, remote_tool_name)。"""
+
+    if tool_name in TOOL_DISPLAY_NAMES:
+        return None
+    resolved_server = server_name.strip() if isinstance(server_name, str) and server_name.strip() else None
+    remote_name: str | None = None
+    if isinstance(tool_id, str) and tool_id.startswith("mcp:"):
+        body = tool_id[4:]
+        if "/" in body:
+            parsed_server, parsed_remote = body.split("/", 1)
+            if not resolved_server and parsed_server.strip():
+                resolved_server = parsed_server.strip()
+            if parsed_remote.strip():
+                remote_name = parsed_remote.strip()
+    if not resolved_server:
+        return None
+    if not remote_name:
+        prefix = f"mcp__{resolved_server}__"
+        if tool_name.startswith(prefix):
+            remote_name = tool_name[len(prefix):]
+        else:
+            remote_name = tool_name
+    return resolved_server, remote_name
+
+
+def tool_display_name(
+    tool_name: str,
+    *,
+    server_name: str | None = None,
+    tool_id: str | None = None,
+) -> str:
+    """按 ui.md §4.6 把注册工具名映射为终端显示名。"""
+
+    if tool_name in TOOL_DISPLAY_NAMES:
+        return TOOL_DISPLAY_NAMES[tool_name]
+    mcp_identity = _parse_mcp_identity(tool_name, server_name=server_name, tool_id=tool_id)
+    if mcp_identity is not None:
+        mcp_server, remote_tool = mcp_identity
+        return f"{mcp_server} - {remote_tool} (MCP)"
+    return tool_name
+
+
+def _extract_tool_main_arg(tool_name: str, arguments: dict[str, Any] | None) -> str:
+    """按 ui.md §4.6 提取工具调用主参数，并将换行替换为空格。"""
+
+    if not arguments or tool_name in _TODO_WRITE_TOOLS:
+        return ""
+    if tool_name in _COMMAND_TOOLS:
+        keys = ("command", "cmd", "code")
+    elif tool_name in _READ_TOOLS or tool_name in _WRITE_TOOLS or tool_name in _EDIT_TOOLS:
+        keys = ("path", "file_path")
+    elif tool_name in _SEARCH_TOOLS:
+        keys = ("pattern", "query", "path")
+    elif tool_name == "web_search":
+        keys = ("query", "q")
+    elif tool_name in {"web_fetch", "web_extract"}:
+        keys = ("url", "urls")
+    elif tool_name == "sub_agent":
+        keys = ("task", "description", "prompt")
+    else:
+        keys = ("command", "cmd", "path", "file_path", "pattern", "query", "url", "urls", "task")
+    for key in keys:
+        if key not in arguments or arguments[key] is None:
+            continue
+        raw_val = arguments[key]
+        if isinstance(raw_val, list):
+            if not raw_val:
+                continue
+            raw_val = raw_val[0]
+        text = str(raw_val).replace("\r\n", " ").replace("\r", " ").replace("\n", " ").strip()
+        if text:
+            return text
+    return ""
+
+
+def _compute_diff_rows(
+    old_text: str,
+    new_text: str,
+    *,
+    start_line: int = 1,
+    context: int = _DIFF_CONTEXT_LINES,
+) -> tuple[list[tuple[str, int | None, str, str | None]], int, int]:
+    """根据新旧文本生成带 3 行上下文、块分隔与行内配对的 diff 行。"""
+
+    old_lines = old_text.splitlines() if old_text else []
+    new_lines = new_text.splitlines() if new_text else []
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    groups = list(matcher.get_grouped_opcodes(context))
+    rows: list[tuple[str, int | None, str, str | None]] = []
+    additions = 0
+    removals = 0
+    for group_idx, group in enumerate(groups):
+        if group_idx > 0:
+            rows.append(("sep", None, "...", None))
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                for offset in range(i2 - i1):
+                    rows.append(("ctx", start_line + j1 + offset, new_lines[j1 + offset], None))
+            elif tag == "delete":
+                for offset in range(i2 - i1):
+                    rows.append(("del", start_line + i1 + offset, old_lines[i1 + offset], None))
+                    removals += 1
+            elif tag == "insert":
+                for offset in range(j2 - j1):
+                    rows.append(("add", start_line + j1 + offset, new_lines[j1 + offset], None))
+                    additions += 1
+            elif tag == "replace":
+                old_chunk = old_lines[i1:i2]
+                new_chunk = new_lines[j1:j2]
+                pair_count = min(len(old_chunk), len(new_chunk))
+                for offset, old_line in enumerate(old_chunk):
+                    paired = new_chunk[offset] if offset < pair_count else None
+                    rows.append(("del", start_line + i1 + offset, old_line, paired))
+                    removals += 1
+                for offset, new_line in enumerate(new_chunk):
+                    paired = old_chunk[offset] if offset < pair_count else None
+                    rows.append(("add", start_line + j1 + offset, new_line, paired))
+                    additions += 1
+    return rows, additions, removals
+
+
+def _parse_unified_diff_rows(
+    diff_text: str,
+) -> tuple[list[tuple[str, int | None, str, str | None]], int, int]:
+    """解析 unified diff 文本为与 _compute_diff_rows 相同的行结构。"""
+
+    rows: list[tuple[str, int | None, str, str | None]] = []
+    additions = 0
+    removals = 0
+    old_ln = 1
+    new_ln = 1
+    hunk_count = 0
+    raw_lines = diff_text.splitlines()
+    idx = 0
+    while idx < len(raw_lines):
+        line = raw_lines[idx]
+        if line.startswith(("--- ", "+++ ", "\\ No newline")):
+            idx += 1
+            continue
+        match = _UNIFIED_HUNK_RE.match(line)
+        if match:
+            if hunk_count > 0:
+                rows.append(("sep", None, "...", None))
+            hunk_count += 1
+            old_ln = int(match.group(1))
+            new_ln = int(match.group(2))
+            idx += 1
+            continue
+        if line.startswith("-"):
+            del_block: list[tuple[int, str]] = []
+            while idx < len(raw_lines) and raw_lines[idx].startswith("-") and not raw_lines[idx].startswith("--- "):
+                del_block.append((old_ln, raw_lines[idx][1:]))
+                old_ln += 1
+                idx += 1
+            add_block: list[tuple[int, str]] = []
+            while idx < len(raw_lines) and raw_lines[idx].startswith("+") and not raw_lines[idx].startswith("+++ "):
+                add_block.append((new_ln, raw_lines[idx][1:]))
+                new_ln += 1
+                idx += 1
+            pair_count = min(len(del_block), len(add_block))
+            for pos, (ln, content) in enumerate(del_block):
+                paired = add_block[pos][1] if pos < pair_count else None
+                rows.append(("del", ln, content, paired))
+                removals += 1
+            for pos, (ln, content) in enumerate(add_block):
+                paired = del_block[pos][1] if pos < pair_count else None
+                rows.append(("add", ln, content, paired))
+                additions += 1
+            continue
+        if line.startswith("+"):
+            rows.append(("add", new_ln, line[1:], None))
+            new_ln += 1
+            additions += 1
+            idx += 1
+            continue
+        if line.startswith(" "):
+            rows.append(("ctx", new_ln, line[1:], None))
+            old_ln += 1
+            new_ln += 1
+            idx += 1
+            continue
+        idx += 1
+    return rows, additions, removals
+
+
+def _is_rejected_tool_result(event: ToolCallResult) -> bool:
+    """判断失败的工具结果是否由拒绝编辑/审批导致。"""
+
+    if event.success:
+        return False
+    policy = event.policy_decision or {}
+    decision = str(policy.get("decision") or policy.get("action") or "").lower()
+    if decision in {"deny", "denied", "reject", "rejected"}:
+        return True
+    error_text = str(event.error or "").lower()
+    return any(word in error_text for word in ("denied", "rejected", "declined", "拒绝"))
+
+
 class TerminalRenderer:
     """Compact terminal presentation without changing the agent event stream."""
 
-    def __init__(self, *, verbose: bool = False, color: bool | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        verbose: bool = False,
+        color: bool | None = None,
+        theme: str | cli_theme.Theme = "auto",
+        width: int | None = None,
+        prefers_reduced_motion: bool = False,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self.verbose = verbose
-        self.theme = cli_theme.resolve_theme("auto", stream=sys.stdout, color=color)
-        self.color = self.theme.enabled
+        self._width = width
+        self.prefers_reduced_motion = prefers_reduced_motion
+        self._clock = clock or time.monotonic
+        self.set_theme(theme, color=color)
         self.streaming_active = False
-        self.activity = "ready"
+        self._activity = "ready"
+        self._run_started_at: float | None = None
+        self._input_tokens = 0
+        self._output_tokens = 0
+        self._total_tokens = 0
         self.usage: dict[str, Any] = {}
         self.last_tool: ToolCallResult | None = None
+        self._pending_tools: dict[str, ToolCallStart] = {}
+        self._last_tool_start: ToolCallStart | None = None
+        self._mcp_group_server: str | None = None
+        self._mcp_group: list[tuple[ToolCallStart | None, ToolCallResult]] = []
+        self._last_mcp_group: tuple[str, list[tuple[ToolCallStart | None, ToolCallResult]]] | None = None
+        self._last_detail_kind: str | None = None
+        self._last_compaction: SummarizationEvent | None = None
+        self._last_shell_result: Any = None
+        self._todos: list[dict[str, Any]] = []
         self._line = ""
         self._code: list[str] | None = None
         self._language = ""
+        self._table_lines: list[str] = []
         self._rendered = False
+        self._assistant_started = False
+        self._last_line_blank = False
         self._thinking = False
+        self._thinking_buffer: list[str] = []
+        self._thinking_shown_collapsed = False
+        self._thinking_streaming_verbose = False
+        self._thinking_finished = True
+        self.pending_plan: dict[str, Any] | None = None
+        self.interactive_plan_selector: bool = False
 
-    def _style(self, value: str, token: str, *, bold: bool = False) -> str:
-        return self.theme.ansi(value, token, bold=bold)
+    def set_theme(self, theme: str | cli_theme.Theme, *, color: bool | None = None) -> None:
+        """切换渲染器主题。"""
+
+        if isinstance(theme, cli_theme.Theme):
+            self.theme = theme
+        else:
+            self.theme = cli_theme.resolve_theme(theme, stream=sys.stdout, color=color)
+        self.color = self.theme.enabled
+
+    @property
+    def activity(self) -> str:
+        return self._activity
+
+    @activity.setter
+    def activity(self, value: str) -> None:
+        previous = self._activity
+        self._activity = value
+        if value == "ready":
+            self._run_started_at = None
+            self._input_tokens = 0
+            self._output_tokens = 0
+            self._total_tokens = 0
+        elif value not in _IDLE_ACTIVITIES and (
+            previous in _IDLE_ACTIVITIES or self._run_started_at is None
+        ):
+            self._run_started_at = self._clock()
+
+    def _terminal_width(self) -> int:
+        if self._width is not None:
+            return max(20, self._width)
+        return max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
+
+    def _style(
+        self,
+        value: str,
+        token: str,
+        *,
+        background: bool = False,
+        bold: bool = False,
+        italic: bool = False,
+        underline: bool = False,
+        strikethrough: bool = False,
+        blink: bool = False,
+    ) -> str:
+        return self.theme.ansi(
+            value,
+            token,
+            background=background,
+            bold=bold,
+            italic=italic,
+            underline=underline,
+            strikethrough=strikethrough,
+            blink=blink,
+        )
+
+    def render_user_echo(self, text: str) -> None:
+        """按 ui.md §4.4 回显用户消息：`> ` 前缀、续行缩进两格、`inactive` 色。"""
+
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        raw_lines = normalized.split("\n") if normalized else [""]
+        content_width = max(10, self._terminal_width() - 2)
+        first = True
+        for raw_line in raw_lines:
+            wrapped = _wrap_ansi_text(raw_line, content_width)
+            for segment in wrapped:
+                prefix = "> " if first else "  "
+                first = False
+                print(self._style(f"{prefix}{segment}", "inactive"))
+
+    def render_shell_command(self, command: str) -> None:
+        """按 ui.md §3.1 回显 shell 模式命令：`! <命令>`（`bashBorder` 色）。"""
+
+        normalized = command.replace("\r\n", "\n").replace("\r", "\n")
+        raw_lines = normalized.split("\n") if normalized else [""]
+        content_width = max(10, self._terminal_width() - 2)
+        first = True
+        for raw_line in raw_lines:
+            wrapped = _wrap_ansi_text(raw_line, content_width)
+            for segment in wrapped:
+                prefix = "! " if first else "  "
+                first = False
+                print(self._style(f"{prefix}{segment}", "bashBorder"))
+
+    def _render_shell_result_body(self, result: Any, *, expanded: bool = False) -> None:
+        """按 ui.md §3.1 与 §4.6 渲染 shell 命令输出并按 3 行折叠。"""
+
+        raw_output = str(getattr(result, "output", "") or "")
+        normalized = raw_output.replace("\r\n", "\n").replace("\r", "\n")
+        exit_code = getattr(result, "exit_code", 0)
+        timed_out = bool(getattr(result, "timed_out", False))
+        has_output = bool(normalized.strip())
+
+        if timed_out:
+            error_line = "Error: Command timed out"
+            if has_output:
+                self._emit_result_lines(
+                    normalized.splitlines(),
+                    max_lines=_DEFAULT_COLLAPSED_LINES,
+                    expanded=expanded,
+                )
+                print(self._style(f"{_RESULT_INDENT}{error_line}", "error"))
+            else:
+                self._emit_result_lines(
+                    [error_line],
+                    token="error",
+                    max_lines=_DEFAULT_COLLAPSED_LINES,
+                    expanded=expanded,
+                )
+            return
+
+        if exit_code not in (None, 0):
+            error_line = f"Error: Exit code {exit_code}"
+            if has_output:
+                self._emit_result_lines(
+                    normalized.splitlines(),
+                    max_lines=_DEFAULT_COLLAPSED_LINES,
+                    expanded=expanded,
+                )
+                print(self._style(f"{_RESULT_INDENT}{error_line}", "error"))
+            else:
+                self._emit_result_lines(
+                    [error_line],
+                    token="error",
+                    max_lines=_DEFAULT_COLLAPSED_LINES,
+                    expanded=expanded,
+                )
+            return
+
+        if not has_output:
+            self._emit_result_lines(["(No content)"], token="inactive", expanded=True)
+            return
+        self._emit_result_lines(
+            normalized.splitlines(),
+            max_lines=_DEFAULT_COLLAPSED_LINES,
+            expanded=expanded,
+        )
+
+    def render_shell_result(
+        self,
+        result: Any,
+        *,
+        command: str | None = None,
+        expanded: bool | None = None,
+    ) -> None:
+        """渲染 shell 命令结果并登记为最近可展开项（支持 Ctrl+O）。"""
+
+        if command is not None:
+            self.render_shell_command(command)
+        self._last_shell_result = result
+        self._last_detail_kind = "shell"
+        self._render_shell_result_body(
+            result,
+            expanded=self.verbose if expanded is None else expanded,
+        )
+
+    def render_shell_interrupted(self) -> None:
+        """按 ui.md §4.4 输出 shell 命令被用户中断的提示。"""
+
+        print(self._style(f"{_RESULT_PREFIX}Interrupted by user", "error"))
+
+    def _indicator_verb(self) -> str:
+        if self._activity in _ACTIVITY_VERBS:
+            return _ACTIVITY_VERBS[self._activity]
+        lowered = self._activity.lower()
+        if lowered.startswith("thinking"):
+            return "Thinking"
+        if lowered.startswith("responding"):
+            return "Responding"
+        if lowered.startswith("compacting"):
+            return "Compacting conversation"
+        return "Running"
+
+    def _indicator_token_segment(self) -> str:
+        if self._activity in {"thinking", "compacting"} or self._activity.lower().startswith("thinking"):
+            if self._input_tokens > 0:
+                return f"↑ {_format_token_count(self._input_tokens)} tokens"
+            if self._output_tokens > 0:
+                return f"↓ {_format_token_count(self._output_tokens)} tokens"
+            if self._total_tokens > 0:
+                return f"↓ {_format_token_count(self._total_tokens)} tokens"
+            return ""
+        if self._output_tokens > 0:
+            return f"↓ {_format_token_count(self._output_tokens)} tokens"
+        if self._total_tokens > 0:
+            return f"↓ {_format_token_count(self._total_tokens)} tokens"
+        if self._input_tokens > 0:
+            return f"↑ {_format_token_count(self._input_tokens)} tokens"
+        return ""
+
+    def _indicator_parts(self, *, now: float | None = None) -> tuple[str, str] | None:
+        if self._activity in _IDLE_ACTIVITIES or self._run_started_at is None:
+            return None
+        current_time = self._clock() if now is None else now
+        elapsed = max(0.0, current_time - self._run_started_at)
+        if self.prefers_reduced_motion or not self.color:
+            symbol = SPINNER_STATIC
+        else:
+            frame_index = int((elapsed + 1e-9) / SPINNER_INTERVAL_SECONDS) % len(SPINNER_FRAMES)
+            symbol = SPINNER_FRAMES[frame_index]
+        verb = self._indicator_verb()
+        meta_parts = [f"{int(elapsed)}s"]
+        token_segment = self._indicator_token_segment()
+        if token_segment:
+            meta_parts.append(token_segment)
+        meta_parts.append("esc to interrupt")
+        return f"{symbol} {verb}…", f"({' · '.join(meta_parts)})"
+
+    def format_indicator(self, *, now: float | None = None) -> str:
+        """按 ui.md §4.5 返回运行中指示器行；空闲或等待确认时返回空串。"""
+
+        parts = self._indicator_parts(now=now)
+        if parts is None:
+            return ""
+        lead, meta = parts
+        return f"{self._style(lead, 'claude')} {self._style(meta, 'inactive')}"
+
+    def indicator_fragments(self, *, now: float | None = None) -> list[tuple[str, str]]:
+        """供 prompt_toolkit 输入框上方区域直接消费的运行中指示器片段。"""
+
+        parts = self._indicator_parts(now=now)
+        if parts is None:
+            return []
+        lead, meta = parts
+        return [("class:claude", lead), ("", " "), ("class:inactive", meta)]
+
+    def _emit_assistant_line(self, line: str) -> None:
+        if not self._assistant_started:
+            prefix = self._style("● ", "text")
+            self._assistant_started = True
+        else:
+            prefix = "  "
+        print(prefix + line)
+        self._last_line_blank = False
+
+    def _emit_blank_line(self) -> None:
+        if self._assistant_started and not self._last_line_blank:
+            print()
+            self._last_line_blank = True
+
+    def _render_inline(self, text: str) -> str:
+        def replace(match: re.Match[str]) -> str:
+            code = match.group("code")
+            if code is not None:
+                return self._style(code, "permission")
+            link_label = match.group("link_label")
+            if link_label is not None:
+                link_url = match.group("link_url") or ""
+                rendered_label = self._style(link_label, "text", underline=True)
+                if link_url and link_url != link_label:
+                    return rendered_label + self._style(f" ({link_url})", "inactive")
+                return rendered_label
+            bold = match.group("bold_star") or match.group("bold_under")
+            if bold is not None:
+                return self._style(bold, "text", bold=True)
+            italic = match.group("italic_star") or match.group("italic_under")
+            if italic is not None:
+                return self._style(italic, "text", italic=True)
+            return match.group(0)
+
+        return _INLINE_MD_RE.sub(replace, text)
+
+    def _flush_table(self) -> None:
+        if not self._table_lines:
+            return
+        lines = self._table_lines
+        self._table_lines = []
+        if len(lines) < 2 or not _TABLE_SEP_RE.match(lines[1].strip()):
+            for raw in lines:
+                self._markdown_non_table(raw)
+            return
+
+        header_cells = _split_table_row(lines[0])
+        body_rows = [_split_table_row(row) for row in lines[2:]]
+        ncols = max([len(header_cells), *(len(row) for row in body_rows)])
+        if ncols == 0:
+            return
+
+        def normalize_row(cells: list[str]) -> list[str]:
+            if len(cells) < ncols:
+                return cells + [""] * (ncols - len(cells))
+            return cells[:ncols]
+
+        styled_headers = [
+            self._style(cell, "text", bold=True) for cell in normalize_row(header_cells)
+        ]
+        styled_body = [
+            [self._render_inline(cell) for cell in normalize_row(row)]
+            for row in body_rows
+        ]
+        all_rows = [styled_headers, *styled_body]
+        col_widths = [
+            max(1, max(calculate_display_width(row[i]) for row in all_rows))
+            for i in range(ncols)
+        ]
+
+        avail = max(12, self._terminal_width() - 2)
+        overhead = 3 * ncols + 1
+        max_content_budget = max(ncols, avail - overhead)
+        total_content = sum(col_widths)
+        if total_content > max_content_budget:
+            scale = max_content_budget / total_content
+            col_widths = [max(1, int(w * scale)) for w in col_widths]
+            while sum(col_widths) > max_content_budget:
+                widest = max(range(ncols), key=lambda idx: col_widths[idx])
+                if col_widths[widest] <= 1:
+                    break
+                col_widths[widest] -= 1
+
+        pipe = self._style("│", "subtle")
+
+        def format_row(row: list[str], *, is_header: bool = False) -> str:
+            formatted_cells: list[str] = []
+            for cell, target_w in zip(row, col_widths):
+                if calculate_display_width(cell) > target_w:
+                    cell = truncate_with_ellipsis(cell, target_w)
+                    if is_header:
+                        cell = self._style(cell, "text", bold=True)
+                formatted_cells.append(" " + pad_to_width(cell, target_w) + " ")
+            return pipe + pipe.join(formatted_cells) + pipe
+
+        self._emit_assistant_line(format_row(styled_headers, is_header=True))
+        sep = "│" + "│".join("─" * (w + 2) for w in col_widths) + "│"
+        self._emit_assistant_line(self._style(sep, "subtle"))
+        for row in styled_body:
+            self._emit_assistant_line(format_row(row))
+
+    def _markdown_non_table(self, line: str) -> None:
+        if not line.strip():
+            self._emit_blank_line()
+            return
+
+        avail = max(10, self._terminal_width() - 2)
+
+        heading = _HEADING_RE.match(line)
+        if heading:
+            rendered = self._style(heading.group(2).strip(), "text", bold=True)
+            for segment in _wrap_ansi_text(rendered, avail):
+                self._emit_assistant_line(segment)
+            return
+
+        if _HR_RE.match(line):
+            rule = self._style("─" * min(40, avail), "subtle")
+            self._emit_assistant_line(rule)
+            return
+
+        quote = _BLOCKQUOTE_RE.match(line)
+        if quote:
+            quote_prefix = self._style("▎ ", "inactive")
+            inner = self._render_inline(quote.group(1))
+            for segment in _wrap_ansi_text(inner, max(8, avail - 2)):
+                self._emit_assistant_line(quote_prefix + segment)
+            return
+
+        list_item = _LIST_ITEM_RE.match(line)
+        if list_item:
+            raw_indent, marker, body = list_item.groups()
+            level = len(raw_indent.replace("\t", "  ")) // 2
+            indent = "  " * level
+            normalized_marker = "-" if marker in {"-", "*", "+"} else marker
+            item_prefix = f"{indent}{normalized_marker} "
+            cont_prefix = f"{indent}{' ' * (len(normalized_marker) + 1)}"
+            inner = self._render_inline(body)
+            item_width = max(8, avail - calculate_display_width(item_prefix))
+            for idx, segment in enumerate(_wrap_ansi_text(inner, item_width)):
+                self._emit_assistant_line((item_prefix if idx == 0 else cont_prefix) + segment)
+            return
+
+        rendered = self._render_inline(line)
+        for segment in _wrap_ansi_text(rendered, avail):
+            self._emit_assistant_line(segment)
 
     def _markdown(self, line: str) -> None:
-        if line.startswith("```"):
+        if line.lstrip().startswith("```"):
+            self._flush_table()
             if self._code is None:
                 self._code = []
-                self._language = line[3:].strip()
-                print(self._style(f"  ┌ {self._language or 'code'}", "subtle"))
+                self._language = line.lstrip()[3:].strip()
             else:
                 self._finish_code()
             return
         if self._code is not None:
             self._code.append(line)
             return
-        if self.color:
-            line = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: self._style(m[2], "text", bold=True), line)
-            line = re.sub(r"\*\*(.+?)\*\*", lambda m: self._style(m[1], "text", bold=True), line)
-            line = re.sub(r"`([^`]+)`", lambda m: self._style(m[1], "permission"), line)
-        print(line)
+        if _is_table_candidate(line):
+            self._table_lines.append(line)
+            return
+        if self._table_lines:
+            self._flush_table()
+        self._markdown_non_table(line)
 
     def _finish_code(self) -> None:
         if self._code is None:
             return
         code = "\n".join(self._code)
+        self._code = None
         if self.color and code:
             from pygments import highlight
             from pygments.formatters import Terminal256Formatter
-            from pygments.lexers import get_lexer_by_name, TextLexer
+            from pygments.lexers import TextLexer, get_lexer_by_name
             from pygments.util import ClassNotFound
 
             try:
                 lexer = get_lexer_by_name(self._language)
             except ClassNotFound:
                 lexer = TextLexer()
-            code = highlight(code, lexer, Terminal256Formatter(style=self.theme.pygments_style())).rstrip("\n")
-        for line in code.splitlines():
-            print("  │ " + line)
-        print(self._style("  └", "subtle"))
-        self._code = None
+            code = highlight(
+                code,
+                lexer,
+                Terminal256Formatter(style=self.theme.pygments_style()),
+            ).rstrip("\n")
+        self._emit_blank_line()
+        for code_line in code.splitlines():
+            self._emit_assistant_line(code_line)
+        self._emit_blank_line()
 
     def _flush(self) -> None:
         if self._line:
             self._markdown(self._line)
             self._line = ""
+        self._flush_table()
         self._finish_code()
         self.streaming_active = False
 
     def _content(self, text: str) -> None:
+        text = text.replace("\r\n", "\n")
         self._rendered |= bool(text.strip())
         self._line += text
         while "\n" in self._line:
@@ -347,81 +1160,665 @@ class TerminalRenderer:
             self._markdown(line)
         self.streaming_active = True
 
+    def _update_tokens_from_usage(self, usage: dict[str, Any]) -> None:
+        prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+        completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+        total_tokens = usage.get("total_tokens") or 0
+        if isinstance(prompt_tokens, int) and prompt_tokens > 0:
+            self._input_tokens = prompt_tokens
+        if isinstance(completion_tokens, int) and completion_tokens > 0:
+            self._output_tokens = completion_tokens
+        if isinstance(total_tokens, int) and total_tokens > 0:
+            self._total_tokens = total_tokens
+
+    def _render_error_lines(self, message: str) -> None:
+        lines = (message.strip() or "Unknown error").splitlines()
+        avail = max(10, self._terminal_width() - 2)
+        first = True
+        for raw_line in lines:
+            for segment in _wrap_ansi_text(raw_line, avail):
+                prefix = "● " if first else "  "
+                first = False
+                print(self._style(prefix + segment, "error"))
+
+    def format_tool_call_line(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        status: str = "running",
+        server_name: str | None = None,
+        tool_id: str | None = None,
+    ) -> str:
+        """按 ui.md §4.6 格式化工具调用行：`● <显示名>(<主参数>)`。"""
+
+        display = tool_display_name(tool_name, server_name=server_name, tool_id=tool_id)
+        if status == "success":
+            dot = self._style("●", "success")
+        elif status == "error":
+            dot = self._style("●", "error")
+        else:
+            dot = self._style("●", "inactive", blink=not self.prefers_reduced_motion)
+        styled_name = self._style(display, "text", bold=True)
+        main_arg = _extract_tool_main_arg(tool_name, arguments)
+        if not main_arg:
+            return f"{dot} {styled_name}"
+        prefix_width = calculate_display_width(f"● {display}()")
+        avail = max(4, self._terminal_width() - prefix_width)
+        if calculate_display_width(main_arg) > avail:
+            main_arg = truncate_with_ellipsis(main_arg, avail)
+        return f"{dot} {styled_name}({main_arg})"
+
+    def running_tool_lines(self) -> list[str]:
+        """返回当前执行中的工具调用行列表（圆点 `inactive` 闪烁）。"""
+
+        return [
+            self.format_tool_call_line(
+                call.tool_name,
+                call.arguments,
+                status="running",
+                server_name=call.server_name,
+                tool_id=call.tool_id,
+            )
+            for call in self._pending_tools.values()
+        ]
+
+    def _style_diff_text_with_words(
+        self,
+        text: str,
+        other_text: str | None,
+        *,
+        kind: str,
+    ) -> str:
+        bg_token = "diffAdded" if kind == "add" else "diffRemoved"
+        word_token = "diffAddedWord" if kind == "add" else "diffRemovedWord"
+        if not self.color:
+            return text
+        if other_text is None:
+            return self._style(text, bg_token, background=True)
+        a_tokens = _DIFF_WORD_RE.findall(other_text if kind == "add" else text)
+        b_tokens = _DIFF_WORD_RE.findall(text if kind == "add" else other_text)
+        matcher = difflib.SequenceMatcher(None, a_tokens, b_tokens, autojunk=False)
+        parts: list[str] = []
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if kind == "add":
+                segment = "".join(b_tokens[j1:j2])
+                is_changed = tag in {"replace", "insert"}
+            else:
+                segment = "".join(a_tokens[i1:i2])
+                is_changed = tag in {"replace", "delete"}
+            if not segment:
+                continue
+            token = word_token if is_changed else bg_token
+            parts.append(self._style(segment, token, background=True))
+        return "".join(parts)
+
+    def format_diff_lines(
+        self,
+        old_text: str,
+        new_text: str,
+        *,
+        start_line: int = 1,
+        rejected: bool = False,
+        unified_diff_text: str | None = None,
+    ) -> tuple[list[str], int, int]:
+        """按 ui.md §4.7 格式化 diff 行，返回 (格式化行列表, additions, removals)。"""
+
+        if unified_diff_text:
+            rows, additions, removals = _parse_unified_diff_rows(unified_diff_text)
+        else:
+            rows, additions, removals = _compute_diff_rows(
+                old_text, new_text, start_line=start_line, context=_DIFF_CONTEXT_LINES
+            )
+        if not rows:
+            return [], additions, removals
+        num_width = max(1, max((len(str(ln)) for _, ln, _, _ in rows if ln is not None), default=1))
+        formatted: list[str] = []
+        for kind, line_no, text, paired in rows:
+            if kind == "sep":
+                formatted.append(self._style(f"{' ' * num_width} ...", "inactive"))
+                continue
+            ln_str = f"{line_no:>{num_width}}" if line_no is not None else " " * num_width
+            if kind == "ctx":
+                plain_line = f"{ln_str}   {text}"
+                formatted.append(self._style(plain_line, "inactive"))
+            elif kind == "del":
+                prefix = f"{ln_str} - "
+                if rejected:
+                    formatted.append(self._style(prefix + text, "inactive"))
+                else:
+                    styled_prefix = self._style(prefix, "diffRemoved", background=True)
+                    styled_body = self._style_diff_text_with_words(text, paired, kind="del")
+                    formatted.append(styled_prefix + styled_body)
+            elif kind == "add":
+                prefix = f"{ln_str} + "
+                if rejected:
+                    formatted.append(self._style(prefix + text, "inactive"))
+                else:
+                    styled_prefix = self._style(prefix, "diffAdded", background=True)
+                    styled_body = self._style_diff_text_with_words(text, paired, kind="add")
+                    formatted.append(styled_prefix + styled_body)
+        return formatted, additions, removals
+
+    def format_todo_item(self, item: dict[str, Any]) -> str:
+        """按 ui.md §4.7 格式化单条任务项：待办 / 进行中 / 完成。"""
+
+        text = str(item.get("task") or item.get("content") or "").replace("\r\n", " ").replace("\n", " ").strip()
+        status = str(item.get("status") or "pending").lower()
+        if status == "completed":
+            return self._style(f"☒ {text}", "inactive", strikethrough=True)
+        if status == "in_progress":
+            return self._style(f"☐ {text}", "text", bold=True)
+        return self._style(f"☐ {text}", "text")
+
+    def format_todo_panel(
+        self,
+        items: list[dict[str, Any]] | None = None,
+        *,
+        max_items: int = _TODO_PANEL_MAX_ITEMS,
+    ) -> list[str]:
+        """按 ui.md §4.7 格式化 Ctrl+T 任务列表面板（最多 5 项，超出末行 `… +N more`）。"""
+
+        source = self._todos if items is None else items
+        if not source:
+            return []
+        visible = source[:max_items]
+        lines = [self.format_todo_item(item) for item in visible]
+        remaining = len(source) - len(visible)
+        if remaining > 0:
+            lines.append(self._style(f"… +{remaining} more", "inactive"))
+        return lines
+
+    def format_plan_box(self, plan: dict[str, Any]) -> list[str]:
+        """按 ui.md §4.7 用 `planMode` 圆角边框格式化计划正文（Markdown）。"""
+
+        width = self._terminal_width()
+        inner_width = max(10, width - 4)
+        raw_lines: list[str] = []
+        title = str(plan.get("title") or "").strip()
+        if title:
+            raw_lines.append(self._style(title, "text", bold=True))
+        for body_key in ("markdown", "body", "summary"):
+            body = plan.get(body_key)
+            if isinstance(body, str) and body.strip():
+                if raw_lines:
+                    raw_lines.append("")
+                for line in body.replace("\r\n", "\n").splitlines():
+                    raw_lines.append(self._render_inline(line) if line.strip() else "")
+                break
+        steps = plan.get("steps") or ()
+        if steps:
+            if raw_lines:
+                raw_lines.append("")
+            for index, step in enumerate(steps, 1):
+                if isinstance(step, dict):
+                    step_title = str(step.get("title") or "").strip()
+                    step_status = str(step.get("status") or "pending").strip()
+                    step_text = f"{index}. {self._render_inline(step_title)}"
+                    if step_status:
+                        step_text += self._style(f" · {step_status}", "inactive")
+                else:
+                    step_text = f"{index}. {self._render_inline(str(step))}"
+                raw_lines.append(step_text)
+        verification = plan.get("verification") or ()
+        if verification:
+            if raw_lines:
+                raw_lines.append("")
+            raw_lines.append(self._style("Verification", "text", bold=True))
+            for check in verification:
+                raw_lines.append(f"- {self._render_inline(str(check))}")
+        if not raw_lines:
+            raw_lines.append("")
+
+        top = self._style("╭" + "─" * (width - 2) + "╮", "planMode")
+        bottom = self._style("╰" + "─" * (width - 2) + "╯", "planMode")
+        left_edge = self._style("│ ", "planMode")
+        right_edge = self._style(" │", "planMode")
+        boxed = [top]
+        for line in raw_lines:
+            wrapped = _wrap_ansi_text(line, inner_width) if line else [""]
+            for segment in wrapped:
+                boxed.append(f"{left_edge}{pad_to_width(segment, inner_width)}{right_edge}")
+        boxed.append(bottom)
+        return boxed
+
+    def format_plan_approval_prompt(self, *, selected_index: int = 0) -> list[str]:
+        """按 ui.md §4.7 格式化计划框下的三选项批准提示。"""
+
+        width = self._terminal_width()
+        lines = [self._style(truncate_with_ellipsis(PLAN_APPROVAL_QUESTION, width), "text")]
+        for idx, (_, label) in enumerate(PLAN_APPROVAL_OPTIONS):
+            prefix = "❯ " if idx == selected_index else "  "
+            text = truncate_with_ellipsis(f"{prefix}{idx + 1}. {label}", width)
+            token = "suggestion" if idx == selected_index else "text"
+            lines.append(self._style(text, token))
+        return lines
+
+    def _emit_result_lines(
+        self,
+        lines: list[str],
+        *,
+        token: str | None = None,
+        max_lines: int | None = None,
+        expanded: bool = False,
+        wrap: bool = True,
+    ) -> None:
+        """以 `  ⎿  ` 首行与 5 格续行缩进输出工具结果行，超出时折叠。"""
+
+        visible = lines if (expanded or max_lines is None) else lines[:max_lines]
+        avail = max(10, self._terminal_width() - 5)
+        first = True
+        for raw_line in visible:
+            segments = _wrap_ansi_text(raw_line, avail) if wrap else [raw_line]
+            for segment in segments:
+                prefix = _RESULT_PREFIX if first else _RESULT_INDENT
+                first = False
+                if token is not None:
+                    print(self._style(prefix + segment, token))
+                else:
+                    print(prefix + segment)
+        if not expanded and max_lines is not None and len(lines) > max_lines:
+            hidden = len(lines) - max_lines
+            print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+
+    def _extract_todo_items(
+        self,
+        start: ToolCallStart | None,
+        result: ToolCallResult,
+    ) -> list[dict[str, Any]]:
+        raw = result.raw_output or {}
+        if isinstance(raw, dict) and isinstance(raw.get("items"), list):
+            return [item for item in raw["items"] if isinstance(item, dict)]
+        args = start.arguments if start is not None else {}
+        if isinstance(args, dict) and isinstance(args.get("todos"), list):
+            return [item for item in args["todos"] if isinstance(item, dict)]
+        return []
+
+    def _render_tool_result_body(
+        self,
+        start: ToolCallStart | None,
+        result: ToolCallResult,
+        *,
+        expanded: bool = False,
+    ) -> None:
+        tool_name = result.tool_name
+        args = start.arguments if start is not None and isinstance(start.arguments, dict) else {}
+        raw = result.raw_output if isinstance(result.raw_output, dict) else {}
+
+        if not result.success:
+            err_msg = str(result.error or result.content or "Unknown error").strip()
+            if err_msg.startswith("Error:"):
+                err_msg = "Error: " + err_msg[len("Error:"):].lstrip()
+            else:
+                err_msg = f"Error: {err_msg}"
+            err_lines = err_msg.splitlines() or ["Error: Unknown error"]
+            self._emit_result_lines(
+                err_lines,
+                token="error",
+                max_lines=_DEFAULT_COLLAPSED_LINES,
+                expanded=expanded,
+            )
+            if tool_name in _EDIT_TOOLS and _is_rejected_tool_result(result):
+                unified_diff = raw.get("diff") if isinstance(raw.get("diff"), str) else None
+                old_str = str(args.get("old_str") or "")
+                new_str = str(args.get("new_str") if "new_str" in args else args.get("content") or "")
+                start_line = raw.get("start_line") if isinstance(raw.get("start_line"), int) else 1
+                if unified_diff or old_str or new_str:
+                    diff_lines, _, _ = self.format_diff_lines(
+                        old_str,
+                        new_str,
+                        start_line=start_line,
+                        rejected=True,
+                        unified_diff_text=unified_diff,
+                    )
+                    visible_diff = diff_lines if expanded else diff_lines[:_DIFF_COLLAPSED_LINES]
+                    for diff_line in visible_diff:
+                        print(_RESULT_INDENT + diff_line)
+                    if not expanded and len(diff_lines) > _DIFF_COLLAPSED_LINES:
+                        hidden = len(diff_lines) - _DIFF_COLLAPSED_LINES
+                        print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+            return
+
+        if tool_name in _TODO_WRITE_TOOLS:
+            items = self._extract_todo_items(start, result)
+            if items:
+                self._todos = [dict(item) for item in items]
+                todo_lines = [self.format_todo_item(item) for item in items]
+                self._emit_result_lines(todo_lines, max_lines=None, expanded=True, wrap=True)
+                return
+            self._todos = []
+            self._emit_result_lines(["(No content)"], token="inactive", expanded=True)
+            return
+
+        if tool_name in _READ_TOOLS:
+            if isinstance(raw.get("selected_line_count"), int):
+                line_count = raw["selected_line_count"]
+            elif isinstance(raw.get("total_lines"), int):
+                line_count = raw["total_lines"]
+            else:
+                line_count = len(result.content.splitlines()) if result.content else 0
+            print(self._style(f"{_RESULT_PREFIX}Read {line_count} lines", "inactive"))
+            if expanded and result.content:
+                for line in result.content.splitlines():
+                    print(_RESULT_INDENT + line)
+            return
+
+        if tool_name in _WRITE_TOOLS:
+            path = str(args.get("path") or args.get("file_path") or raw.get("path") or "")
+            written = args.get("content")
+            if isinstance(written, str):
+                written_lines = written.splitlines()
+                print(self._style(f"{_RESULT_PREFIX}Wrote {len(written_lines)} lines to {path}", "inactive"))
+                visible = written_lines if expanded else written_lines[:_WRITE_PREVIEW_LINES]
+                avail = max(10, self._terminal_width() - 5)
+                for line in visible:
+                    for segment in _wrap_ansi_text(line, avail):
+                        print(_RESULT_INDENT + segment)
+                if not expanded and len(written_lines) > _WRITE_PREVIEW_LINES:
+                    hidden = len(written_lines) - _WRITE_PREVIEW_LINES
+                    print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+                return
+            summary = f"Wrote 0 lines to {path}" if path else (result.content or "(No content)")
+            print(self._style(f"{_RESULT_PREFIX}{summary}", "inactive"))
+            return
+
+        if tool_name in _EDIT_TOOLS:
+            path = str(args.get("path") or args.get("file_path") or raw.get("path") or "")
+            unified_diff = raw.get("diff") if isinstance(raw.get("diff"), str) else None
+            start_line = raw.get("start_line") if isinstance(raw.get("start_line"), int) else 1
+            if tool_name == "append_file":
+                old_str = ""
+                new_str = str(args.get("content") or "")
+            else:
+                old_str = str(args.get("old_str") or "")
+                new_str = str(args.get("new_str") or "")
+            diff_lines, additions, removals = self.format_diff_lines(
+                old_str,
+                new_str,
+                start_line=start_line,
+                rejected=False,
+                unified_diff_text=unified_diff,
+            )
+            print(
+                self._style(
+                    f"{_RESULT_PREFIX}Updated {path} with {additions} additions and {removals} removals",
+                    "inactive",
+                )
+            )
+            visible_diff = diff_lines if expanded else diff_lines[:_DIFF_COLLAPSED_LINES]
+            for diff_line in visible_diff:
+                print(_RESULT_INDENT + diff_line)
+            if not expanded and len(diff_lines) > _DIFF_COLLAPSED_LINES:
+                hidden = len(diff_lines) - _DIFF_COLLAPSED_LINES
+                print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+            return
+
+        if tool_name in _SEARCH_TOOLS:
+            is_files = (
+                tool_name == "glob"
+                or raw.get("target") == "files"
+                or args.get("target") == "files"
+                or args.get("output_mode") == "files_only"
+            )
+            if is_files:
+                if isinstance(raw.get("returned_files"), int):
+                    count = raw["returned_files"]
+                elif isinstance(raw.get("returned_matches"), int):
+                    count = raw["returned_matches"]
+                elif isinstance(raw.get("files"), list):
+                    count = len(raw["files"])
+                else:
+                    stripped = result.content.strip()
+                    count = 0 if stripped in {"", "No files found.", "No matches found."} else len(stripped.splitlines())
+                summary = f"Found {count} files"
+            else:
+                if isinstance(raw.get("returned_matches"), int):
+                    count = raw["returned_matches"]
+                elif isinstance(raw.get("matches"), list):
+                    count = len(raw["matches"])
+                else:
+                    stripped = result.content.strip()
+                    count = 0 if stripped in {"", "No matches found.", "No files found."} else len(stripped.splitlines())
+                summary = f"Found {count} lines"
+            print(self._style(f"{_RESULT_PREFIX}{summary}", "inactive"))
+            if expanded and result.content:
+                for line in result.content.splitlines():
+                    print(_RESULT_INDENT + line)
+            return
+
+        text = result.content or ""
+        if not text.strip():
+            self._emit_result_lines(["(No content)"], token="inactive", expanded=True)
+            return
+        lines = text.splitlines()
+        self._emit_result_lines(
+            lines,
+            token="inactive" if tool_name not in _COMMAND_TOOLS else None,
+            max_lines=_DEFAULT_COLLAPSED_LINES,
+            expanded=expanded,
+        )
+
+    def _render_completed_tool(
+        self,
+        start: ToolCallStart | None,
+        result: ToolCallResult,
+        *,
+        expanded: bool = False,
+    ) -> None:
+        server_name = result.server_name or (start.server_name if start is not None else None)
+        tool_id = result.tool_id or (start.tool_id if start is not None else None)
+        args = start.arguments if start is not None else None
+        status = "success" if result.success else "error"
+        print(
+            self.format_tool_call_line(
+                result.tool_name,
+                args,
+                status=status,
+                server_name=server_name,
+                tool_id=tool_id,
+            )
+        )
+        self._render_tool_result_body(start, result, expanded=expanded)
+
+    def _flush_mcp_group(self) -> None:
+        if not self._mcp_group:
+            self._mcp_group_server = None
+            return
+        server = self._mcp_group_server or ""
+        group = list(self._mcp_group)
+        self._mcp_group = []
+        self._mcp_group_server = None
+        if len(group) == 1:
+            start, result = group[0]
+            self._render_completed_tool(start, result, expanded=self.verbose)
+            self._last_detail_kind = "tool"
+            return
+        self._last_mcp_group = (server, group)
+        self._last_detail_kind = "mcp_group"
+        all_ok = all(result.success for _, result in group)
+        dot = self._style("●", "success" if all_ok else "error")
+        label = self._style(f"Called {server} {len(group)} times", "text", bold=True)
+        print(f"{dot} {label}")
+
     def toggle_details(self) -> None:
         self.verbose = not self.verbose
-        print(self._style(f"Tool details {'on' if self.verbose else 'off'}", "inactive"))
-        if self.verbose and self.last_tool is not None:
-            print(self.last_tool.content if self.last_tool.success else self.last_tool.error)
+        if not self.verbose:
+            return
+        if self._thinking_buffer:
+            full_thinking = "".join(self._thinking_buffer)
+            for line in full_thinking.splitlines():
+                print(self._style(line, "inactive", italic=True))
+        if self._mcp_group:
+            server = self._mcp_group_server or ""
+            group = list(self._mcp_group)
+            self._mcp_group = []
+            self._mcp_group_server = None
+            self._last_mcp_group = (server, group)
+            for start, result in group:
+                self._render_completed_tool(start, result, expanded=True)
+            return
+        if self._last_detail_kind == "mcp_group" and self._last_mcp_group is not None:
+            _, group = self._last_mcp_group
+            for start, result in group:
+                self._render_completed_tool(start, result, expanded=True)
+            return
+        if self._last_detail_kind == "compaction" and self._last_compaction is not None:
+            compaction = self._last_compaction
+            details = [f"mode: {compaction.mode}"]
+            if compaction.summary_path:
+                details.append(f"summary: {compaction.summary_path}")
+            self._emit_result_lines(details, token="inactive", expanded=True)
+            return
+        if self._last_detail_kind == "shell" and self._last_shell_result is not None:
+            self._render_shell_result_body(self._last_shell_result, expanded=True)
+            return
+        if self.last_tool is not None:
+            self._render_tool_result_body(self._last_tool_start, self.last_tool, expanded=True)
 
     def render(self, event: AgentEvent) -> None:
         if not isinstance(event, ContentEvent):
             self._flush()
+        if not isinstance(
+            event,
+            (StepStart, StepEnd, ToolCallStart, ToolCallResult, LLMOutputEvent, TokenUsageEvent, LLMActivityEvent),
+        ):
+            self._flush_mcp_group()
         match event:
-            case StepStart(step=step):
-                self.activity = f"thinking · step {step}"
+            case StepStart():
+                self.activity = "thinking"
                 self._thinking = False
+                self._thinking_shown_collapsed = False
+                self._thinking_streaming_verbose = False
                 self._rendered = False
+                self._assistant_started = False
+                self._last_line_blank = False
             case ThinkingEvent(content=text):
                 self.activity = "thinking"
-                if self.verbose and text:
-                    print(self._style(text, "inactive"), end="" if event._streaming else "\n", flush=True)
-                    self._thinking = True
+                if self._thinking_finished:
+                    self._thinking_buffer = []
+                    self._thinking_shown_collapsed = False
+                    self._thinking_finished = False
+                if event._header and not text:
+                    if not self.verbose and not self._thinking_shown_collapsed:
+                        print(self._style("✻ Thinking…", "inactive", italic=True))
+                        self._thinking_shown_collapsed = True
+                elif text:
+                    self._thinking_buffer.append(text)
+                    if self.verbose:
+                        print(
+                            self._style(text, "inactive", italic=True),
+                            end="" if event._streaming else "\n",
+                            flush=True,
+                        )
+                        self._thinking = True
+                        self._thinking_streaming_verbose = bool(event._streaming)
+                    elif not self._thinking_shown_collapsed:
+                        print(self._style("✻ Thinking…", "inactive", italic=True))
+                        self._thinking_shown_collapsed = True
             case ContentEvent(content=text):
+                self._flush_mcp_group()
                 self.activity = "responding"
+                self._thinking_finished = True
+                if self._thinking_streaming_verbose:
+                    print()
+                    self._thinking_streaming_verbose = False
                 if event._header:
-                    if self._thinking:
-                        print()
-                    print(self._style("● Box Agent", "text", bold=True))
+                    pass
                 elif event._streaming:
                     self._content(text)
                 else:
-                    if not self._rendered:
-                        print(self._style("● Box Agent", "text", bold=True))
                     self._content(text)
                     self._flush()
-            case ToolCallStart(tool_name=name, arguments=arguments, user_visible=True):
-                self.activity = name
-                detail = next((str(arguments[key]) for key in
-                               ("command", "path", "file_path", "query", "url", "task")
-                               if key in arguments), "")
-                label = detail.replace("\n", " ")
-                if len(label) > 96:
-                    label = label[:93] + "…"
-                print(self._style(f"● {name}", "warning") + (f"  {label}" if label else ""))
-                if self.verbose:
-                    print(json.dumps(arguments, indent=2, ensure_ascii=False))
-            case ToolCallResult(success=ok, content=content, error=error, user_visible=True):
+            case ToolCallStart(user_visible=True):
+                mcp_identity = _parse_mcp_identity(
+                    event.tool_name,
+                    server_name=event.server_name,
+                    tool_id=event.tool_id,
+                )
+                if mcp_identity is None or (
+                    self._mcp_group_server is not None and mcp_identity[0] != self._mcp_group_server
+                ):
+                    self._flush_mcp_group()
+                self._pending_tools[event.tool_call_id] = event
+                self.activity = "running"
+                self._thinking_finished = True
+                self._assistant_started = False
+                self._last_line_blank = False
+            case ToolCallResult(user_visible=True):
+                start = self._pending_tools.pop(event.tool_call_id, None)
                 self.last_tool = event
-                text = content if ok else str(error or content)
-                lines = text.splitlines()
-                visible = lines if self.verbose else lines[:3]
-                for line in visible:
-                    print(self._style("  ⎿ " + line, "inactive" if ok else "error"))
-                if not self.verbose and len(lines) > 3:
-                    print(self._style(f"    … {len(lines) - 3} more lines · Ctrl+O to expand", "inactive"))
+                self._last_tool_start = start
+                server_name = event.server_name or (start.server_name if start is not None else None)
+                tool_id = event.tool_id or (start.tool_id if start is not None else None)
+                mcp_identity = _parse_mcp_identity(
+                    event.tool_name,
+                    server_name=server_name,
+                    tool_id=tool_id,
+                )
+                if mcp_identity is not None and not self.verbose:
+                    mcp_server = mcp_identity[0]
+                    if self._mcp_group_server is not None and self._mcp_group_server != mcp_server:
+                        self._flush_mcp_group()
+                    self._mcp_group_server = mcp_server
+                    self._mcp_group.append((start, event))
+                    self._last_detail_kind = "mcp_group"
+                else:
+                    self._flush_mcp_group()
+                    self._render_completed_tool(start, event, expanded=self.verbose)
+                    self._last_detail_kind = "tool"
             case LLMOutputEvent(usage=usage):
                 if usage:
                     self.usage = dict(usage)
-            case SummarizationEvent(estimated_tokens=before, estimated_after=after, mode=mode):
+                    self._update_tokens_from_usage(usage)
+            case TokenUsageEvent(total_tokens=total_tokens):
+                if total_tokens > 0:
+                    self._total_tokens = total_tokens
+            case LLMActivityEvent(payload=payload):
+                if isinstance(payload, dict):
+                    self._update_tokens_from_usage(payload)
+            case SummarizationEvent(estimated_tokens=before, api_tokens=api_tokens, estimated_after=after, mode=mode, error=err):
                 self.activity = "compacting"
-                print(self._style(f"◌ Context compacted · {before:,} → {after:,} tokens · {mode}", "warning"))
+                self._last_compaction = event
+                self._last_detail_kind = "compaction"
+                if err or mode in {"blocked", "error", "failed"}:
+                    message = err or "Context limit reached · /compact or /clear to continue"
+                    self._render_error_lines(message)
+                else:
+                    before_tokens = before if before > 0 else api_tokens
+                    print(self._style("● Compacted conversation", "text"))
+                    print(
+                        self._style(
+                            f"{_RESULT_PREFIX}{_format_token_count(before_tokens)} → "
+                            f"{_format_token_count(after)} tokens (ctrl+o to see full summary)",
+                            "inactive",
+                        )
+                    )
             case PlanSnapshotEvent(payload=payload):
-                self.activity = "plan updated"
+                approval_state = (payload.get("approval") or {}).get("state")
+                self.activity = "plan pending" if approval_state == "pending" else "running"
                 plan = payload.get("plan") or {}
                 if plan:
-                    print(self._style(f"◇ Plan: {plan.get('title', '')}", "text", bold=True))
-                    for index, step in enumerate(plan.get("steps", ()), 1):
-                        print(f"  {index}. {step.get('title', '')} · {step.get('status', 'pending')}")
-                    for check in plan.get("verification", ()):
-                        print(f"  Verify: {check}")
-                if (payload.get("approval") or {}).get("state") == "pending":
-                    print(self._style("  Waiting for approval · /approve to execute · /deny to reject", "warning"))
+                    for line in self.format_plan_box(plan):
+                        print(line)
+                if approval_state == "pending":
+                    self.pending_plan = payload
+                    if not self.interactive_plan_selector:
+                        for line in self.format_plan_approval_prompt():
+                            print(line)
+                else:
+                    self.pending_plan = None
             case ArtifactEvent(filename=name, rel_path=path, size=size):
                 print(self._style(f"↳ {name} · {_format_size(size)} · {path}", "text"))
             case SubAgentEvent(event=inner, title=title, task_preview=preview):
+                self.activity = "running"
                 label = (title or preview)[:48]
                 if isinstance(inner, ToolCallStart) and inner.user_visible:
-                    print(self._style(f"  ┊ {label} · {inner.tool_name}", "inactive"))
+                    inner_name = tool_display_name(
+                        inner.tool_name,
+                        server_name=inner.server_name,
+                        tool_id=inner.tool_id,
+                    )
+                    print(self._style(f"  ┊ {label} · {inner_name}", "inactive"))
                 elif isinstance(inner, DoneEvent):
                     print(self._style(f"  ┊ {label} · {inner.stop_reason.value}", "inactive"))
             case PermissionRequestEvent(reason=reason):
@@ -429,17 +1826,55 @@ class TerminalRenderer:
                 print(self._style(f"◇ {reason}", "warning"))
             case InjectedMessageEvent(content=text, user_visible=True):
                 print(self._style(f"↪ Steering accepted: {text[:120]}", "inactive"))
-            case ErrorEvent(message=message):
-                print(self._style(f"✗ {message}", "error"))
+            case ErrorEvent():
+                self._thinking_finished = True
+                if _is_context_limit_error(event):
+                    self._render_error_lines("Context limit reached · /compact or /clear to continue")
+                else:
+                    self._render_error_lines(event.message)
             case DoneEvent(stop_reason=reason, final_content=content):
                 self.activity = "ready"
+                self._thinking_finished = True
+                if reason in {StopReason.CANCELLED, StopReason.INTERRUPTED} and self._pending_tools:
+                    for pending in self._pending_tools.values():
+                        print(
+                            self.format_tool_call_line(
+                                pending.tool_name,
+                                pending.arguments,
+                                status="error",
+                                server_name=pending.server_name,
+                                tool_id=pending.tool_id,
+                            )
+                        )
+                self._pending_tools.clear()
                 if not self._rendered and content:
                     self._content(content)
                     self._flush()
-                if reason in {StopReason.CANCELLED, StopReason.MAX_STEPS, StopReason.WAITING_FOR_USER}:
-                    print(self._style(f"◌ {reason.value.replace('_', ' ')}", "warning"))
+                self._assistant_started = False
+                self._last_line_blank = False
+                if reason in {StopReason.CANCELLED, StopReason.INTERRUPTED}:
+                    print(self._style("  ⎿  Interrupted by user", "error"))
+                elif reason == StopReason.MAX_TOKENS:
+                    self._render_error_lines("Context limit reached · /compact or /clear to continue")
+                elif reason == StopReason.MAX_STEPS:
+                    self._render_error_lines("Step limit reached · send a follow-up message to continue")
             case _:
                 pass
 
 
-__all__ = ["CliRenderer", "TerminalRenderer", "Colors", "_format_size", "render_agent_events"]
+__all__ = [
+    "CliRenderer",
+    "Colors",
+    "PLAN_APPROVAL_OPTIONS",
+    "PLAN_APPROVAL_QUESTION",
+    "SPINNER_FRAMES",
+    "SPINNER_INTERVAL_SECONDS",
+    "SPINNER_STATIC",
+    "TOOL_DISPLAY_NAMES",
+    "TerminalRenderer",
+    "_format_size",
+    "_format_token_count",
+    "_wrap_ansi_text",
+    "render_agent_events",
+    "tool_display_name",
+]

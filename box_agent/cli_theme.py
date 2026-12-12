@@ -15,6 +15,7 @@ __all__ = [
     "Colors",
     "DARK_TOKENS",
     "LIGHT_TOKENS",
+    "RESET_CODE",
     "TOKEN_NAMES",
     "Theme",
     "color_code",
@@ -89,6 +90,7 @@ RESET_CODE = "\033[0m"
 BOLD_CODE = "\033[1m"
 ITALIC_CODE = "\033[3m"
 UNDERLINE_CODE = "\033[4m"
+BLINK_CODE = "\033[5m"
 STRIKETHROUGH_CODE = "\033[9m"
 
 
@@ -189,9 +191,15 @@ class Theme:
 
         return "default" if self.name == "light" else "monokai"
 
+    @property
+    def truecolor(self) -> bool:
+        """当前环境是否启用 24 位色输出。"""
+
+        return supports_truecolor(self.env)
+
     def code(self, name: str, *, background: bool = False,
              bold: bool = False, italic: bool = False, underline: bool = False,
-             strikethrough: bool = False) -> str:
+             strikethrough: bool = False, blink: bool = False) -> str:
         """生成颜色的 ANSI 前缀序列，不受颜色开关影响。"""
 
         rgb = self.tokens[name]
@@ -203,6 +211,8 @@ class Theme:
             parts.append(ITALIC_CODE)
         if underline:
             parts.append(UNDERLINE_CODE)
+        if blink:
+            parts.append(BLINK_CODE)
         if strikethrough:
             parts.append(STRIKETHROUGH_CODE)
         parts.append(color_code(rgb, background=background, truecolor=truecolor))
@@ -210,13 +220,13 @@ class Theme:
 
     def ansi(self, text: str, name: str, *, background: bool = False,
              bold: bool = False, italic: bool = False, underline: bool = False,
-             strikethrough: bool = False) -> str:
+             strikethrough: bool = False, blink: bool = False) -> str:
         """给文本套上令牌颜色；无颜色时只返回原文。"""
 
         if not self.enabled:
             return text
         prefix = self.code(name, background=background, bold=bold, italic=italic,
-                           underline=underline, strikethrough=strikethrough)
+                           underline=underline, strikethrough=strikethrough, blink=blink)
         return prefix + text + RESET_CODE
 
     def style_rules(self) -> dict[str, str]:

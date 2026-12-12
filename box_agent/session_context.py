@@ -8,6 +8,7 @@ from typing import Any, Callable, TYPE_CHECKING, TypedDict
 from uuid import uuid4
 
 from .config import Config
+from .tools.tool_rules import ToolRule
 
 if TYPE_CHECKING:
     from .agent import Agent, AgentRunOptions
@@ -40,6 +41,10 @@ class SessionOptions:
     session_mode: str | None = None
     allow_full_access: bool | None = None
     permission_mode: str | None = None
+    extra_allowed_directories: tuple[str, ...] = field(default=(), kw_only=True)
+    extra_mcp_sources: tuple[dict[str, dict], ...] = field(default=(), kw_only=True)
+    allowed_tool_rules: tuple[ToolRule, ...] = field(default=(), kw_only=True)
+    disallowed_tool_rules: tuple[ToolRule, ...] = field(default=(), kw_only=True)
     effective_policy: Any = None
     workspace_layout: Any = None
     process_owner_id: str | None = None

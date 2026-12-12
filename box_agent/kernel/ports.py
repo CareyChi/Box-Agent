@@ -259,7 +259,11 @@ class ToolExposureResultPort(Protocol):
 
 @runtime_checkable
 class ToolExposurePort(Protocol):
-    """Per-step dynamic tool exposure and stale-offer validation."""
+    """Per-step dynamic tool exposure and stale-offer validation.
+
+    终端会话可提供 ``require_plan_approval_provider: Callable[[], bool]``，
+    供内核读取当前计划审批要求。未提供时沿用回合参数。
+    """
 
     def prepare_tools(self, candidates: list[Tool]) -> ToolExposureResultPort: ...
 

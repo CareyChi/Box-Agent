@@ -13,6 +13,7 @@ from box_agent.api import UserInput
 from box_agent.cli_input import (
     TerminalCompleter, TerminalInput, TerminalPermissionNegotiator, prepare_input,
 )
+from box_agent.cli_renderer import TerminalRenderer
 from box_agent.tools.permissions import GrantStore
 
 
@@ -48,10 +49,50 @@ def test_command_option_and_quoted_path_completion(tmp_path):
     assert paths == ['"space name.py"']
 
 
+def test_completer_rejects_paths_outside_workspace(tmp_path):
+    (tmp_path / "outside.txt").write_text("outside", encoding="utf-8")
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    (workspace / "inside.txt").write_text("inside", encoding="utf-8")
+    completer = TerminalCompleter(workspace, {})
+    assert list(completer.get_completions(Document("@../"), CompleteEvent())) == []
+    assert list(completer.get_completions(Document("@../out"), CompleteEvent())) == []
+
+
+def _empty_todo_panel(_items) -> list[str]:
+    return []
+
+
+def test_tasks_fragments_requires_injected_formatter(tmp_path):
+    with create_pipe_input() as pipe:
+        with pytest.raises(TypeError, match="todo_panel_formatter"):
+            TerminalInput(
+                workspace=tmp_path,
+                history_path=tmp_path / "history",
+                commands={},
+                input=pipe,
+                output=DummyOutput(),
+                tasks_provider=lambda: [{"task": "Pending item", "status": "pending"}],
+            )
+        renderer = TerminalRenderer(color=False)
+        terminal = TerminalInput(
+            workspace=tmp_path,
+            history_path=tmp_path / "history",
+            commands={},
+            input=pipe,
+            output=DummyOutput(),
+            tasks_provider=lambda: [{"task": "Pending item", "status": "pending"}],
+            todo_panel_formatter=renderer.format_todo_panel,
+        )
+        terminal._show_tasks = True
+        assert "Pending item" in "".join(text for _, text in terminal._tasks_fragments())
+
+
 def test_multiline_and_interrupt_use_one_prompt(tmp_path):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                                 commands={}, input=pipe, output=DummyOutput())
+                                 commands={}, input=pipe, output=DummyOutput(),
+                                 todo_panel_formatter=_empty_todo_panel)
         pending = asyncio.create_task(terminal.read())
         await asyncio.sleep(0.05)
         pipe.send_text("first\nsecond\r")
@@ -74,7 +115,8 @@ def test_multiline_and_interrupt_use_one_prompt(tmp_path):
 def test_turn_completion_keeps_prompt_and_accepts_draft_edits(tmp_path):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                                 commands={}, input=pipe, output=DummyOutput())
+                                 commands={}, input=pipe, output=DummyOutput(),
+                                 todo_panel_formatter=_empty_todo_panel)
         terminal.set_busy(True)
         pending = asyncio.create_task(terminal.read(busy=None))
 
@@ -97,7 +139,8 @@ def test_turn_completion_keeps_prompt_and_accepts_draft_edits(tmp_path):
 def test_permission_pause_releases_stdin_and_retains_draft(tmp_path):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                                 commands={}, input=pipe, output=DummyOutput())
+                                 commands={}, input=pipe, output=DummyOutput(),
+                                 todo_panel_formatter=_empty_todo_panel)
         pending = asyncio.create_task(terminal.read(busy=True))
         await asyncio.sleep(0.05)
         pipe.send_text("queued draft")
@@ -118,7 +161,8 @@ def test_permission_pause_releases_stdin_and_retains_draft(tmp_path):
 def test_prompt_transition_keeps_input_submitted_during_teardown(tmp_path, transition):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                                 commands={}, input=pipe, output=DummyOutput())
+                                 commands={}, input=pipe, output=DummyOutput(),
+                                 todo_panel_formatter=_empty_todo_panel)
         pending = asyncio.create_task(terminal.read(busy=True))
         await asyncio.sleep(0.05)
         terminal.session.default_buffer.text = "next submitted turn"
@@ -139,7 +183,8 @@ def test_prompt_transition_keeps_input_submitted_during_teardown(tmp_path, trans
 def test_reopen_finishes_the_old_reader_before_restoring_draft(tmp_path, submitted):
     async def exercise(pipe):
         old = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                            commands={}, input=pipe, output=DummyOutput())
+                            commands={}, input=pipe, output=DummyOutput(),
+                            todo_panel_formatter=_empty_todo_panel)
         reading = asyncio.create_task(old.read(busy=True))
         await asyncio.sleep(0.05)
         old.session.default_buffer.text = "input at the reopen boundary"
@@ -151,7 +196,8 @@ def test_reopen_finishes_the_old_reader_before_restoring_draft(tmp_path, submitt
         draft = old.take_draft()
         assert old.take_draft() == ""
         new = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                            commands={}, input=pipe, output=DummyOutput())
+                            commands={}, input=pipe, output=DummyOutput(),
+                            todo_panel_formatter=_empty_todo_panel)
         new.restore_draft(draft)
         reading = asyncio.create_task(new.read())
         await asyncio.sleep(0.05)
@@ -166,7 +212,8 @@ def test_reopen_finishes_the_old_reader_before_restoring_draft(tmp_path, submitt
 def test_reopen_settles_a_reader_paused_for_exclusive_input(tmp_path):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                                 commands={}, input=pipe, output=DummyOutput())
+                                 commands={}, input=pipe, output=DummyOutput(),
+                                 todo_panel_formatter=_empty_todo_panel)
         reading = asyncio.create_task(terminal.read(busy=True))
         await asyncio.sleep(0.05)
         terminal.session.default_buffer.text = "paused draft"
@@ -182,7 +229,8 @@ def test_reopen_settles_a_reader_paused_for_exclusive_input(tmp_path):
 def test_picker_filters_confirms_and_cancels_with_one_keypress(tmp_path):
     async def exercise(pipe):
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
-                                 commands={}, input=pipe, output=DummyOutput())
+                                 commands={}, input=pipe, output=DummyOutput(),
+                                 todo_panel_formatter=_empty_todo_panel)
         choices = [("a", "Alpha provider"), ("b", "Beta provider")]
         pending = asyncio.create_task(terminal.choose("Model", choices, "a"))
         await asyncio.sleep(0.05)

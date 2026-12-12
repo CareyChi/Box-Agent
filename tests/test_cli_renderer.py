@@ -1,18 +1,38 @@
 from __future__ import annotations
 
+import io
+
 import pytest
 
+from box_agent import cli_theme
 from box_agent.agent import Agent, Colors as AgentColors
-from box_agent.cli_renderer import CliRenderer, Colors, _format_size
+from box_agent.cli_renderer import (
+    CliRenderer,
+    Colors,
+    SPINNER_FRAMES,
+    SPINNER_STATIC,
+    TerminalRenderer,
+    _format_size,
+    _format_token_count,
+)
 from box_agent.events import (
     ContentEvent,
     DoneEvent,
+    ErrorEvent,
+    LLMOutputEvent,
+    PermissionRequestEvent,
+    PlanSnapshotEvent,
     StepEnd,
     StepStart,
     StopReason,
+    SubAgentEvent,
+    SummarizationEvent,
+    ThinkingEvent,
+    TokenUsageEvent,
     ToolCallResult,
     ToolCallStart,
 )
+from box_agent.utils.terminal_utils import ANSI_ESCAPE_RE, calculate_display_width
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -105,3 +125,289 @@ def test_agent_legacy_renderer_entrypoint_delegates_to_cli_renderer(capsys) -> N
 
     assert "compatibility" in capsys.readouterr().out
     assert AgentColors is Colors
+
+
+class _FakeTty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _make_theme(
+    name: str = "dark",
+    *,
+    env: dict[str, str] | None = None,
+    color: bool | None = None,
+) -> cli_theme.Theme:
+    base_env = {"COLORTERM": "truecolor"} if env is None else env
+    return cli_theme.resolve_theme(name, env=base_env, stream=_FakeTty(), color=color)
+
+
+def _strip_ansi(text: str) -> str:
+    return ANSI_ESCAPE_RE.sub("", text)
+
+
+def test_terminal_renderer_user_echo_multiline_and_tokens(capsys) -> None:
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, width=80)
+
+    renderer.render_user_echo("第一行\n第二行")
+    output = capsys.readouterr().out.splitlines()
+
+    assert output == [
+        theme.ansi("> 第一行", "inactive"),
+        theme.ansi("  第二行", "inactive"),
+    ]
+
+
+def test_terminal_renderer_user_echo_plain_no_escape(capsys) -> None:
+    renderer = TerminalRenderer(theme="plain", width=40)
+
+    renderer.render_user_echo("hello\nworld")
+    output = capsys.readouterr().out
+
+    assert "\x1b" not in output
+    assert output.splitlines() == ["> hello", "  world"]
+
+
+def test_terminal_renderer_markdown_elements_and_tokens(capsys) -> None:
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, width=80)
+
+    md = (
+        "# Heading\n"
+        "Use **bold**, *italic*, `code`, and [Docs](https://example.com).\n"
+        "> Quoted text\n"
+        "- item one\n"
+        "  - nested item\n"
+        "1. first\n"
+    )
+    renderer.render(ContentEvent(md, _streaming=False))
+    raw = capsys.readouterr().out
+    lines = raw.splitlines()
+
+    assert lines[0] == theme.ansi("● ", "text") + theme.ansi("Heading", "text", bold=True)
+    assert theme.ansi("bold", "text", bold=True) in lines[1]
+    assert theme.ansi("italic", "text", italic=True) in lines[1]
+    assert theme.ansi("code", "permission") in lines[1]
+    assert theme.ansi("Docs", "text", underline=True) in lines[1]
+    assert theme.ansi(" (https://example.com)", "inactive") in lines[1]
+    assert lines[2].startswith("  " + theme.ansi("▎ ", "inactive"))
+    assert _strip_ansi(lines[2]) == "  ▎ Quoted text"
+    assert _strip_ansi(lines[3]) == "  - item one"
+    assert _strip_ansi(lines[4]) == "    - nested item"
+    assert _strip_ansi(lines[5]) == "  1. first"
+
+
+def test_terminal_renderer_streaming_chunks_code_block_and_table(capsys) -> None:
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, width=80)
+
+    chunks = [
+        "Intro **bo",
+        "ld**\n```py",
+        "thon\nx = ",
+        "1 + 2\n``",
+        "`\n| 名称 | 值 |\n| --- | --- |\n| 数量 | ",
+        "42 |\nTail.",
+    ]
+    for chunk in chunks:
+        renderer.render(ContentEvent(chunk, _streaming=True))
+    renderer.render(DoneEvent(StopReason.END_TURN, ""))
+
+    raw = capsys.readouterr().out
+    plain_lines = [_strip_ansi(line) for line in raw.splitlines()]
+
+    assert plain_lines[0] == "● Intro bold"
+    # 代码块不画边框，前后各空一行
+    assert "┌" not in raw and "└" not in raw
+    code_idx = next(i for i, line in enumerate(plain_lines) if "x = 1 + 2" in line)
+    assert plain_lines[code_idx - 1] == ""
+    assert plain_lines[code_idx + 1] == ""
+    assert plain_lines[code_idx].startswith("  ")
+    # 表格使用 │ 与 ─ 绘制
+    table_lines = [line for line in plain_lines if "│" in line]
+    assert len(table_lines) == 3
+    assert "名称" in table_lines[0] and "值" in table_lines[0]
+    assert "─" in table_lines[1]
+    assert "数量" in table_lines[2] and "42" in table_lines[2]
+    assert plain_lines[-1] == "  Tail."
+
+
+@pytest.mark.parametrize("width", [40, 60, 80])
+def test_terminal_renderer_cjk_wrapping_respects_terminal_width(capsys, width: int) -> None:
+    renderer = TerminalRenderer(theme="plain", width=width)
+    cjk_text = "这是一段用于测试中文宽字符与ASCII混排折行效果的长文本示例1234567890继续追加更多内容以触发多行折叠。"
+
+    renderer.render(ContentEvent(cjk_text, _streaming=False))
+    lines = capsys.readouterr().out.splitlines()
+
+    assert len(lines) >= 2
+    assert lines[0].startswith("● ")
+    for line in lines[1:]:
+        assert line.startswith("  ")
+    for line in lines:
+        assert calculate_display_width(line) <= width
+    rejoined = "".join(line[2:] for line in lines)
+    assert rejoined == cjk_text
+
+
+def test_terminal_renderer_narrow_table_fits_width(capsys) -> None:
+    renderer = TerminalRenderer(theme="plain", width=40)
+    table = (
+        "| 非常长的中文表头一 | 非常长的中文表头二 |\n"
+        "| --- | --- |\n"
+        "| 第一列超长单元格内容示例 | 第二列超长单元格内容示例 |\n"
+    )
+    renderer.render(ContentEvent(table, _streaming=False))
+    lines = capsys.readouterr().out.splitlines()
+
+    assert len(lines) == 3
+    for line in lines:
+        assert calculate_display_width(line) <= 40
+
+
+def test_terminal_renderer_thinking_collapsed_and_toggle_expand(capsys) -> None:
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, width=80)
+
+    renderer.render(StepStart(step=1, max_steps=3))
+    renderer.render(ThinkingEvent("", _streaming=True, _header=True))
+    renderer.render(ThinkingEvent("step one\n", _streaming=True))
+    renderer.render(ThinkingEvent("step two", _streaming=True))
+    renderer.render(ContentEvent("Answer", _streaming=False))
+
+    out = capsys.readouterr().out.splitlines()
+    collapsed_line = theme.ansi("✻ Thinking…", "inactive", italic=True)
+    assert out.count(collapsed_line) == 1
+    assert "step one" not in "\n".join(out)
+
+    renderer.toggle_details()
+    expanded = capsys.readouterr().out.splitlines()
+    assert theme.ansi("step one", "inactive", italic=True) in expanded
+    assert theme.ansi("step two", "inactive", italic=True) in expanded
+
+
+def test_terminal_renderer_interrupt_and_error_lines(capsys) -> None:
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, width=80)
+
+    renderer.render(ErrorEvent("API timeout · retry or check /status"))
+    renderer.render(ErrorEvent("context length exceeded", error_category="context_length_exceeded"))
+    renderer.render(DoneEvent(StopReason.CANCELLED, ""))
+    renderer.render(DoneEvent(StopReason.END_TURN, ""))
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == theme.ansi("● API timeout · retry or check /status", "error")
+    assert lines[1] == theme.ansi(
+        "● Context limit reached · /compact or /clear to continue", "error"
+    )
+    assert lines[2] == theme.ansi("  ⎿  Interrupted by user", "error")
+    assert len(lines) == 3
+
+
+def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens() -> None:
+    now = [100.0]
+    theme = _make_theme("dark")
+    renderer = TerminalRenderer(theme=theme, clock=lambda: now[0])
+
+    # 空闲时指示器为空
+    assert renderer.format_indicator() == ""
+    assert renderer.indicator_fragments() == []
+
+    # 思考中：无 token 数据时省略 token 段
+    renderer.render(StepStart(step=1, max_steps=5))
+    now[0] = 100.0
+    assert renderer.format_indicator() == (
+        f"{theme.ansi(f'{SPINNER_FRAMES[0]} Thinking…', 'claude')} "
+        f"{theme.ansi('(0s · esc to interrupt)', 'inactive')}"
+    )
+
+    # 每 120ms 切换一帧，循环后反向
+    now[0] = 100.12
+    assert SPINNER_FRAMES[1] in _strip_ansi(renderer.format_indicator())
+    now[0] = 100.0 + 0.12 * 6
+    assert SPINNER_FRAMES[6] == "✻"
+    assert SPINNER_FRAMES[6] in _strip_ansi(renderer.format_indicator())
+
+    # 输入 token（↑）与 >1000 格式化为 1.2k
+    renderer.render(LLMOutputEvent(step=1, content="", usage={"prompt_tokens": 1200}))
+    now[0] = 103.2
+    assert _strip_ansi(renderer.format_indicator()) == (
+        f"{SPINNER_FRAMES[int(3.2 / 0.12) % len(SPINNER_FRAMES)]} Thinking… "
+        "(3s · ↑ 1.2k tokens · esc to interrupt)"
+    )
+
+    # 生成正文：Responding + 输出 token（↓）
+    renderer.render(LLMOutputEvent(step=1, content="", usage={"completion_tokens": 450}))
+    renderer.render(ContentEvent("hi", _streaming=True))
+    assert "Responding…" in _strip_ansi(renderer.format_indicator())
+    assert "↓ 450 tokens" in _strip_ansi(renderer.format_indicator())
+    assert renderer.indicator_fragments()[0][0] == "class:claude"
+    assert renderer.indicator_fragments()[2][0] == "class:inactive"
+
+    # 工具执行与子代理：Running
+    renderer.render(ToolCallStart("t1", "bash", {"command": "ls"}))
+    assert "Running…" in _strip_ansi(renderer.format_indicator())
+    renderer.render(
+        SubAgentEvent(
+            parent_tool_call_id="p1",
+            task_preview="sub",
+            event=StepStart(1, 2),
+            sub_agent_id="s1",
+        )
+    )
+    assert "Running…" in _strip_ansi(renderer.format_indicator())
+
+    # 压缩：Compacting conversation
+    renderer.render(SummarizationEvent(estimated_tokens=5000, api_tokens=5000, token_limit=8000))
+    assert "Compacting conversation…" in _strip_ansi(renderer.format_indicator())
+
+    # 等待权限 / 计划待批准：指示器隐藏
+    renderer.render(
+        PermissionRequestEvent(tool_call_id="t1", scope="tool", requested_scope="bash", reason="run")
+    )
+    assert renderer.format_indicator() == ""
+    renderer.render(PlanSnapshotEvent(payload={"approval": {"state": "pending"}}))
+    assert renderer.format_indicator() == ""
+
+    # 结束后消失
+    renderer.render(DoneEvent(StopReason.END_TURN, ""))
+    assert renderer.format_indicator() == ""
+
+
+def test_terminal_renderer_indicator_reduced_motion_and_no_color() -> None:
+    now = [10.0]
+    theme = _make_theme("dark")
+    reduced = TerminalRenderer(theme=theme, prefers_reduced_motion=True, clock=lambda: now[0])
+    reduced.render(StepStart(step=1, max_steps=1))
+    now[0] = 10.36
+    assert _strip_ansi(reduced.format_indicator()).startswith(f"{SPINNER_STATIC} Thinking…")
+
+    plain = TerminalRenderer(theme="plain", clock=lambda: now[0])
+    plain.render(StepStart(step=1, max_steps=1))
+    plain.render(TokenUsageEvent(total_tokens=1500))
+    now[0] = 12.5
+    plain_indicator = plain.format_indicator()
+    assert "\x1b" not in plain_indicator
+    assert plain_indicator == "✻ Thinking… (2s · ↓ 1.5k tokens · esc to interrupt)"
+    assert _format_token_count(1000) == "1000"
+    assert _format_token_count(1200) == "1.2k"
+
+
+def test_terminal_renderer_theme_param_and_no_color_env(capsys) -> None:
+    light = TerminalRenderer(theme="light", color=True, width=80)
+    assert light.theme.name == "light"
+    assert light.theme.pygments_style() == "default"
+
+    no_color_theme = cli_theme.resolve_theme("dark", env={"NO_COLOR": "1"}, stream=_FakeTty())
+    plain_renderer = TerminalRenderer(theme=no_color_theme, width=80)
+    plain_renderer.render_user_echo("hello")
+    plain_renderer.render(ContentEvent("**bold** `code`", _streaming=False))
+    plain_renderer.render(ErrorEvent("boom"))
+    plain_renderer.render(DoneEvent(StopReason.CANCELLED, ""))
+    output = capsys.readouterr().out
+    assert "\x1b" not in output
+    assert "> hello" in output
+    assert "● bold code" in output
+    assert "● boom" in output
+    assert "  ⎿  Interrupted by user" in output

@@ -804,6 +804,10 @@ async def _run_agent_loop_impl(
     hook_mgr = _services.hook_bus
     tools = _services.tool_catalog
     tool_exposure_manager = _services.tool_exposure
+    initial_plan_provider = getattr(tool_exposure_manager, "require_plan_approval_provider", None)
+    force_plan_independently = force_plan_start and not (
+        require_plan_approval and initial_plan_provider is not None
+    )
     tool_result_storage = _services.tool_result_store
     compact_engine = _services.compact_engine
     if compact_engine is None:
@@ -1228,6 +1232,15 @@ async def _run_agent_loop_impl(
     forced_plan_guidance_injected = False
     forced_plan_retry_injected = False
     plan_approval_approved = _plan_approval_is_approved(plan_approval)
+
+    def requires_plan_approval() -> bool:
+        provider = getattr(tool_exposure_manager, "require_plan_approval_provider", None)
+        if provider is None:
+            return require_plan_approval and not plan_approval_approved and "plan_write" in tools
+        return provider() and not (
+            require_plan_approval and plan_approval_approved and provider is initial_plan_provider
+        )
+
     plan_approval_gate_completed = False
     plan_approval_request_id = "plan-" + hashlib.sha1(
         f"{run_start}:{_latest_user_text(messages)}".encode("utf-8", errors="ignore")
@@ -1526,13 +1539,8 @@ async def _run_agent_loop_impl(
         has_plan_tool = "plan_write" in tools
         latest_user_text = _latest_user_text(messages)
         latest_user_is_short_non_task = text_is_short_non_task_reply(latest_user_text)
-        plan_approval_gate_enabled = (
-            require_plan_approval
-            and not plan_approval_approved
-            and has_plan_tool
-            and not latest_user_is_short_non_task
-        )
-        force_plan_for_turn = (force_plan_start or plan_approval_gate_enabled) and has_plan_tool
+        plan_approval_gate_enabled = requires_plan_approval() and not latest_user_is_short_non_task
+        force_plan_for_turn = (force_plan_independently or plan_approval_gate_enabled) and has_plan_tool
         if force_plan_for_turn and not forced_plan_guidance_injected:
             forced_plan_guidance_injected = True
             guidance = (
@@ -2959,6 +2967,10 @@ async def _run_agent_loop_impl(
 
         # ── No tool calls → done (or continue if injected) ──
         if not response.tool_calls:
+            force_plan_for_turn = (
+                force_plan_independently
+                or (requires_plan_approval() and not latest_user_is_short_non_task)
+            ) and has_plan_tool
             if (
                 force_plan_for_turn
                 and not step_budget_exhausted
@@ -3212,6 +3224,7 @@ async def _run_agent_loop_impl(
 
         # The kernel decides the conversation boundary. The engine owns all
         # per-call preparation, scheduling, permission continuation and results.
+        plan_approval_gate_enabled = requires_plan_approval() and not latest_user_is_short_non_task
         step_contains_plan_write = any(tc.function.name == "plan_write" for tc in execution_tool_calls)
         organic_plan_approval_gate_enabled = (
             pause_after_plan_write and not plan_approval_approved

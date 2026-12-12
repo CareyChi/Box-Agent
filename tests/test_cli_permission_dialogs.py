@@ -1,0 +1,681 @@
+"""权限对话、编辑确认、计划批准与选择器的 pipe-input 与渲染测试（U07）。"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
+from box_agent import cli_theme
+from box_agent.cli_commands import CommandOutcome
+from box_agent.cli_input import (
+    ModelSelection,
+    TerminalInput,
+    TerminalPermissionNegotiator,
+    apply_plan_approval_choice,
+    format_selector_fragments,
+)
+from box_agent.cli_permissions import (
+    CLIPermissionNegotiator,
+    DIALOG_DIFF_MAX_LINES,
+    PERMISSION_QUESTION,
+    format_permission_dialog_fragments,
+    permission_dialog_options,
+    permission_dialog_title,
+)
+from box_agent.cli_renderer import (
+    PLAN_APPROVAL_OPTIONS,
+    PLAN_APPROVAL_QUESTION,
+    TerminalRenderer,
+)
+from box_agent.events import PlanSnapshotEvent
+from box_agent.tools.permissions import GrantStore
+from box_agent.utils import calculate_display_width
+
+
+class FixedSizeOutput(DummyOutput):
+    """固定列数的终端输出，用于窄终端与边框宽度断言。"""
+
+    def __init__(self, columns: int = 80) -> None:
+        super().__init__()
+        self.columns = columns
+
+    def get_size(self) -> Size:
+        return Size(rows=24, columns=self.columns)
+
+
+def make_terminal(
+    tmp_path: Path,
+    pipe,
+    *,
+    columns: int = 80,
+    theme: str = "dark",
+    todo_panel_formatter=lambda items: [],
+    **kwargs,
+) -> TerminalInput:
+    return TerminalInput(
+        workspace=tmp_path,
+        history_path=tmp_path / "history",
+        commands={},
+        theme=theme,
+        input=pipe,
+        output=FixedSizeOutput(columns),
+        todo_panel_formatter=todo_panel_formatter,
+        **kwargs,
+    )
+
+
+def fragments_text(fragments: list[tuple[str, str]]) -> str:
+    return "".join(text for _, text in fragments)
+
+
+# ---------------------------------------------------------------------------
+# 权限对话：数字键直选、↑/↓ + Enter、Esc 等同拒绝、与 CLIPermissionNegotiator 统一
+# ---------------------------------------------------------------------------
+
+
+def test_permission_dialog_digit_key_direct_select_and_session_grant(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        store = GrantStore()
+        cancelled: list[bool] = []
+
+        async def cancel():
+            cancelled.append(True)
+
+        negotiator = TerminalPermissionNegotiator(terminal, store, cancel)
+        target = tmp_path / "notes" / "todo.md"
+        request = {
+            "scope": "filesystem",
+            "requested_scope": "read",
+            "path": str(target),
+            "reason": "Read file outside workspace",
+        }
+        pending = asyncio.create_task(negotiator.negotiate(request))
+        await asyncio.sleep(0.05)
+        # 按数字键 2 直选“本会话不再询问”
+        pipe.send_text("2")
+        granted = await asyncio.wait_for(pending, 2)
+        assert granted is True
+        assert store.has_filesystem_dir_grant(target)
+        assert not cancelled
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_permission_dialog_arrows_enter_and_escape_equals_reject(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        store = GrantStore()
+        cancelled: list[bool] = []
+
+        async def cancel():
+            cancelled.append(True)
+
+        negotiator = TerminalPermissionNegotiator(terminal, store, cancel)
+        request = {
+            "scope": "safety",
+            "requested_scope": "dangerous_command",
+            "command": "rm -rf build/",
+            "reason": "Destructive shell command",
+            "persistent_supported": False,
+        }
+
+        # ↓ 移到选项 2（拒绝）后按 Enter
+        pending = asyncio.create_task(negotiator.negotiate(request))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b[B\r")
+        assert await asyncio.wait_for(pending, 2) is False
+        assert not cancelled
+
+        # Esc 等同选项 3（拒绝本次调用，不取消整个运行）
+        pending = asyncio.create_task(negotiator.negotiate(request))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b")
+        assert await asyncio.wait_for(pending, 2) is False
+        assert not cancelled
+
+        # ↑ 循环或默认选中 1. Yes 直接 Enter 允许本次
+        pending = asyncio.create_task(negotiator.negotiate(request))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) is True
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_cli_permission_negotiator_shares_unified_dialog_and_non_interactive_guard(tmp_path, monkeypatch):
+    async def exercise(pipe):
+        store = GrantStore()
+        negotiator = CLIPermissionNegotiator(
+            store,
+            theme="plain",
+            input=pipe,
+            output=FixedSizeOutput(72),
+        )
+        request = {
+            "scope": "safety",
+            "requested_scope": "dangerous_command",
+            "command": "echo hi",
+            "reason": "Run command",
+            "persistent_supported": False,
+        }
+        pending = asyncio.create_task(negotiator.negotiate(request))
+        await asyncio.sleep(0.05)
+        pipe.send_text("1")
+        assert await asyncio.wait_for(pending, 2) is True
+
+        pending = asyncio.create_task(negotiator.negotiate(request))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b")
+        assert await asyncio.wait_for(pending, 2) is False
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+    # 非交互 stdin（无注入 input 且非 TTY）不弹对话直接拒绝
+    fake_stdin = SimpleNamespace(isatty=lambda: False)
+    monkeypatch.setattr("box_agent.cli_permissions.sys.stdin", fake_stdin)
+    headless = CLIPermissionNegotiator(GrantStore())
+    assert asyncio.run(headless.negotiate({"scope": "safety", "command": "ls"})) is False
+
+
+# ---------------------------------------------------------------------------
+# 编辑确认（workspace_edit）：更新带 diff、新建显示、本会话允许全部编辑
+# ---------------------------------------------------------------------------
+
+
+def test_workspace_edit_dialog_displays_update_with_diff_and_create():
+    update_request = {
+        "scope": "workspace_edit",
+        "requested_scope": "workspace_edit",
+        "operation": "edit",
+        "path": "src/app.py",
+        "diff": "--- src/app.py\n+++ src/app.py\n@@ -1,2 +1,2 @@\n-old_value = 1\n+new_value = 2\n keep = True\n",
+        "reason": "Workspace file write requires confirmation.",
+        "temporary_supported": True,
+        "persistent_supported": False,
+    }
+    assert permission_dialog_title(update_request) == "Edit file"
+    update_options = permission_dialog_options(update_request, current_permission_mode="default")
+    assert [opt[0] for opt in update_options] == ["prompt", "accept_edits", "reject"]
+    assert update_options[1][1] == "Yes, allow all edits during this session (shift+tab)"
+
+    dark_theme = cli_theme.resolve_theme("dark", color=True)
+    update_frags = format_permission_dialog_fragments(
+        update_request, update_options, selected_index=0, width=80, theme=dark_theme
+    )
+    update_text = fragments_text(update_frags)
+    assert "╭" in update_text and "╰" in update_text
+    assert "Edit file" in update_text
+    assert "Update: src/app.py" in update_text
+    assert "old_value = 1" in update_text
+    assert "new_value = 2" in update_text
+    assert PERMISSION_QUESTION in update_text
+    assert "❯ 1. Yes" in update_text
+    assert "2. Yes, allow all edits during this session (shift+tab)" in update_text
+    assert "3. No, and tell Box Agent what to do differently (esc)" in update_text
+    assert any(style == "class:permission" for style, _ in update_frags)
+    assert any(style == "class:suggestion" for style, _ in update_frags)
+
+    create_request = {
+        "scope": "workspace_edit",
+        "requested_scope": "workspace_edit",
+        "operation": "create",
+        "path": "src/new_module.py",
+        "diff": "--- src/new_module.py\n+++ src/new_module.py\n@@ -0,0 +1,2 @@\n+def hello():\n+    return 'world'\n",
+        "reason": "Workspace file write requires confirmation.",
+    }
+    assert permission_dialog_title(create_request) == "Create file"
+    create_options = permission_dialog_options(create_request, current_permission_mode="default")
+    create_text = fragments_text(
+        format_permission_dialog_fragments(
+            create_request, create_options, selected_index=0, width=80, theme=dark_theme
+        )
+    )
+    assert "Create file" in create_text
+    assert "Create: src/new_module.py" in create_text
+    assert "def hello():" in create_text
+
+
+def test_workspace_edit_accept_all_switches_to_accept_edits_and_skips_future_prompts(tmp_path):
+    async def exercise(pipe):
+        current_mode = ["default"]
+        switched_modes: list[str] = []
+
+        async def set_mode(mode: str) -> None:
+            switched_modes.append(mode)
+            current_mode[0] = mode
+
+        terminal = make_terminal(
+            tmp_path,
+            pipe,
+            permission_mode=lambda: current_mode[0],
+            set_permission_mode=set_mode,
+        )
+        store = GrantStore()
+        negotiator = TerminalPermissionNegotiator(terminal, store, lambda: asyncio.sleep(0))
+
+        first_request = {
+            "scope": "workspace_edit",
+            "requested_scope": "workspace_edit",
+            "operation": "edit",
+            "path": str(tmp_path / "a.py"),
+            "diff": "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n",
+        }
+        pending = asyncio.create_task(negotiator.negotiate(first_request))
+        await asyncio.sleep(0.05)
+        # 选项 2：本会话允许全部编辑
+        pipe.send_text("2")
+        assert await asyncio.wait_for(pending, 2) is True
+        assert switched_modes == ["acceptEdits"]
+        assert current_mode[0] == "acceptEdits"
+
+        # 后续编辑不再询问（无需任何键盘输入即放行）
+        second_request = {
+            "scope": "workspace_edit",
+            "requested_scope": "workspace_edit",
+            "operation": "create",
+            "path": str(tmp_path / "b.py"),
+            "diff": "--- b.py\n+++ b.py\n@@ -0,0 +1 @@\n+b = 1\n",
+        }
+        assert await asyncio.wait_for(negotiator.negotiate(second_request), 0.5) is True
+
+        # 已在 acceptEdits 模式时不显示“本会话允许全部编辑”选项
+        opts_in_accept = permission_dialog_options(
+            second_request, current_permission_mode="acceptEdits"
+        )
+        assert [opt[0] for opt in opts_in_accept] == ["prompt", "reject"]
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+# ---------------------------------------------------------------------------
+# 计划批准（ui.md §4.7）：三选项选择器与控制器结果映射、planMode 边框渲染
+# ---------------------------------------------------------------------------
+
+
+def test_plan_approval_three_options_and_controller_mapping(tmp_path):
+    class StubController:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        async def apply_setting(self, key: str, value: str) -> None:
+            self.calls.append(("apply_setting", key, value))
+
+        async def dispatch(self, command: str) -> CommandOutcome:
+            self.calls.append(("dispatch", command))
+            if command == "/approve":
+                return CommandOutcome(prompt="Execute the approved plan.")
+            return CommandOutcome()
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+
+        # 选项 1：批准并切换到 acceptEdits
+        c1 = StubController()
+        pending = asyncio.create_task(terminal.choose_plan_approval())
+        await asyncio.sleep(0.05)
+        pipe.send_text("1")
+        choice1 = await asyncio.wait_for(pending, 2)
+        assert choice1 == "approve_auto"
+        outcome1 = await apply_plan_approval_choice(choice1, c1)
+        assert c1.calls == [
+            ("apply_setting", "permission_mode", "acceptEdits"),
+            ("dispatch", "/approve"),
+        ]
+        assert outcome1.prompt == "Execute the approved plan."
+
+        # 选项 2：批准并保持 default
+        c2 = StubController()
+        pending = asyncio.create_task(terminal.choose_plan_approval())
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b[B\r")
+        choice2 = await asyncio.wait_for(pending, 2)
+        assert choice2 == "approve_manual"
+        outcome2 = await apply_plan_approval_choice(choice2, c2)
+        assert c2.calls == [
+            ("apply_setting", "permission_mode", "default"),
+            ("dispatch", "/approve"),
+        ]
+        assert outcome2.prompt == "Execute the approved plan."
+
+        # 选项 3（或 Esc）：拒绝（等同 /deny）
+        c3 = StubController()
+        pending = asyncio.create_task(terminal.choose_plan_approval())
+        await asyncio.sleep(0.05)
+        pipe.send_text("3")
+        choice3 = await asyncio.wait_for(pending, 2)
+        assert choice3 == "reject"
+        outcome3 = await apply_plan_approval_choice(choice3, c3)
+        assert c3.calls == [("dispatch", "/deny")]
+        assert outcome3.prompt is None
+
+        c_esc = StubController()
+        pending = asyncio.create_task(terminal.choose_plan_approval())
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b")
+        choice_esc = await asyncio.wait_for(pending, 2)
+        assert choice_esc == "reject"
+        await apply_plan_approval_choice(choice_esc, c_esc)
+        assert c_esc.calls == [("dispatch", "/deny")]
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_plan_snapshot_renders_plan_mode_box_and_three_options(capsys):
+    renderer = TerminalRenderer(theme="plain", width=60)
+    renderer.render(
+        PlanSnapshotEvent(
+            payload={
+                "approval": {"state": "pending", "request_id": "req-1"},
+                "plan": {
+                    "id": "plan-1",
+                    "title": "Refactor auth module",
+                    "steps": [{"title": "Update token parser", "status": "pending"}],
+                    "verification": ["uv run pytest tests/test_auth.py -q"],
+                },
+            }
+        )
+    )
+    out = capsys.readouterr().out
+    assert "╭" in out and "╰" in out
+    assert "Refactor auth module" in out
+    assert "1. Update token parser" in out
+    assert "uv run pytest tests/test_auth.py -q" in out
+    assert PLAN_APPROVAL_QUESTION in out
+    for idx, (_, label) in enumerate(PLAN_APPROVAL_OPTIONS, 1):
+        assert f"{idx}. {label}" in out
+    assert "/approve to execute" not in out
+
+
+# ---------------------------------------------------------------------------
+# 选择器（ui.md §3.1）：筛选、数字直选、↑/↓、Esc、模型选择器 ←/→ 与 s
+# ---------------------------------------------------------------------------
+
+
+def test_selector_filtering_digit_select_and_model_effort_controls(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        choices = [
+            ("claude-sonnet", "Claude Sonnet 4"),
+            ("gpt-4o", "GPT-4o"),
+            ("deepseek-r1", "DeepSeek R1"),
+        ]
+
+        # 输入筛选后按 Enter 确认
+        pending = asyncio.create_task(terminal.choose("Model", choices, "claude-sonnet"))
+        await asyncio.sleep(0.05)
+        pipe.send_text("deep\r")
+        assert await asyncio.wait_for(pending, 2) == "deepseek-r1"
+
+        # 筛选无结果时 Backspace 恢复，再用数字键直选
+        pending = asyncio.create_task(terminal.choose("Model", choices))
+        await asyncio.sleep(0.05)
+        pipe.send_text("zzz\r\x08\x08\x082")
+        assert await asyncio.wait_for(pending, 2) == "gpt-4o"
+
+        # Esc 取消
+        pending = asyncio.create_task(terminal.choose("Model", choices))
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b")
+        assert await asyncio.wait_for(pending, 2) is None
+
+        # 模型选择器：→ 调 effort，Enter 保存为用户默认
+        pending = asyncio.create_task(
+            terminal.choose_model(
+                "Model",
+                choices,
+                current="claude-sonnet",
+                effort_options=["low", "medium", "high"],
+                current_effort="medium",
+            )
+        )
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b[C\r")
+        result_default = await asyncio.wait_for(pending, 2)
+        assert result_default == ModelSelection(
+            value="claude-sonnet", effort="high", save_default=True
+        )
+
+        # 模型选择器：↓ 选第二项，← 调 effort，s 仅本会话
+        pending = asyncio.create_task(
+            terminal.choose_model(
+                "Model",
+                choices,
+                current="claude-sonnet",
+                effort_options=["low", "medium", "high"],
+                current_effort="medium",
+            )
+        )
+        await asyncio.sleep(0.05)
+        pipe.send_text("\x1b[B\x1b[Ds")
+        result_session = await asyncio.wait_for(pending, 2)
+        assert result_session == ModelSelection(
+            value="gpt-4o", effort="low", save_default=False
+        )
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+# ---------------------------------------------------------------------------
+# 窄终端（≤60 列）、长文本折叠、无颜色输出
+# ---------------------------------------------------------------------------
+
+
+def test_narrow_terminal_long_diff_folding_and_plain_theme():
+    long_diff_lines = ["--- src/very/long/path/module.py", "+++ src/very/long/path/module.py", "@@ -1,1 +1,25 @@"]
+    long_diff_lines.extend(f"+line_{i} = '这是一个很长的中文字符串用于窄终端截断检查_{i}'" for i in range(25))
+    request = {
+        "scope": "workspace_edit",
+        "requested_scope": "workspace_edit",
+        "operation": "edit",
+        "path": "src/very/long/path/with/many/segments/module.py",
+        "diff": "\n".join(long_diff_lines) + "\n",
+        "reason": "Workspace file write requires confirmation.",
+    }
+    options = permission_dialog_options(request, current_permission_mode="default")
+    plain_theme = cli_theme.resolve_theme("plain")
+    frags = format_permission_dialog_fragments(
+        request, options, selected_index=0, width=50, theme=plain_theme
+    )
+    rendered = fragments_text(frags)
+    assert "\x1b" not in rendered
+    assert f"… +{25 - DIALOG_DIFF_MAX_LINES} more lines" in rendered
+    for line in rendered.splitlines():
+        assert calculate_display_width(line) == 50
+
+    sel_frags = format_selector_fragments(
+        "选择一个很长的模型标题用于窄终端测试",
+        [("m1", "模型一 — 超长描述文本会被省略号截断在边框内")],
+        selection=0,
+        width=48,
+    )
+    sel_text = fragments_text(sel_frags)
+    assert any(style == "class:suggestion" for style, _ in sel_frags)
+    for line in sel_text.splitlines():
+        assert calculate_display_width(line) == 48
+
+
+def test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from box_agent import cli, cli_input
+    from box_agent.cli_settings import CLISettings
+    from box_agent.session_log import SessionLog
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    home = tmp_path / "state"
+    home.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    monkeypatch.setattr("prompt_toolkit.patch_stdout.patch_stdout", lambda **kwargs: nullcontext())
+
+    log = SessionLog.create(home / "sessions", session_id="plan-wire-1", cwd=workspace)
+    renderer = TerminalRenderer(theme="plain", width=80)
+    agent = SimpleNamespace(
+        _cli_renderer=renderer,
+        _permission_negotiator=None,
+        _proposal_negotiator=None,
+        session_log=log,
+        tools={},
+        messages=[],
+        last_stop_reason="end_turn",
+    )
+    session = SimpleNamespace(
+        agent=agent,
+        config=SimpleNamespace(
+            llm=SimpleNamespace(model="fixture-model"),
+            agent=SimpleNamespace(memory_backend_type="none"),
+        ),
+        skill_loader=None,
+        skill_scratch_dir=None,
+        source_text="",
+        cancelled=False,
+        force_plan_start=False,
+        pending_plan_approval=None,
+        _terminal_plan_response=None,
+        run_handle=SimpleNamespace(is_active=False, cancel=lambda: asyncio.sleep(0)),
+        grant_store=GrantStore(),
+        permission_mode="plan",
+    )
+
+    prompts_run: list[str] = []
+    switched_modes: list[str] = []
+
+    async def fake_turn(sess, *, user_message, **kwargs):
+        text = user_message.text if hasattr(user_message, "text") else str(user_message)
+        prompts_run.append(text)
+        if len(prompts_run) == 1:
+            sess.pending_plan_approval = {"state": "pending", "request_id": "req-plan-1", "plan_id": "plan-1"}
+            return "plan draft"
+        sess.pending_plan_approval = None
+        sess._terminal_plan_response = None
+        return "executed plan"
+
+    async def fake_switch_mode(sess, mode):
+        switched_modes.append(mode)
+        sess.permission_mode = mode
+        return {"permission_mode": mode}
+
+    monkeypatch.setattr(cli, "_run_session_turn", fake_turn)
+    monkeypatch.setattr("box_agent.cli_commands.switch_permission_mode", fake_switch_mode)
+
+    read_inputs = iter(["build feature", "/exit"])
+    choose_calls: list[str] = []
+
+    class PlanWiringTerminal(cli_input.TerminalInput):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, input=pipe, output=FixedSizeOutput(80))
+            self._idle_event = asyncio.Event()
+            self._idle_event.set()
+
+        def set_busy(self, busy: bool) -> None:
+            super().set_busy(busy)
+            if busy:
+                self._idle_event.clear()
+            else:
+                self._idle_event.set()
+
+        async def read(self, **kwargs):
+            await self._idle_event.wait()
+            return next(read_inputs)
+
+        async def choose_plan_approval(self) -> str:
+            choose_calls.append("called")
+            return "approve_auto"
+
+    monkeypatch.setattr(cli_input, "TerminalInput", PlanWiringTerminal)
+
+    async def noop_async(*args, **kwargs):
+        return None
+
+    with create_pipe_input() as pipe:
+        try:
+            code = asyncio.run(
+                cli._run_interactive_terminal(
+                    session,
+                    workspace_dir=workspace,
+                    config_path=home / "config.yaml",
+                    settings=CLISettings(permission_mode="plan", theme="plain"),
+                    session_id="plan-wire-1",
+                    trace_writer=SimpleNamespace(write=lambda *a, **kw: None),
+                    session_start=0.0,
+                    select_skills=noop_async,
+                    filter_skills=lambda *a, **kw: None,
+                    save_goal=lambda: None,
+                    mcp_task=None,
+                    sandbox_mode=False,
+                )
+            )
+        finally:
+            log.close()
+
+    assert code == 0
+    assert choose_calls == ["called"]
+    assert switched_modes == ["acceptEdits"]
+    assert prompts_run == ["build feature", "Execute the approved plan."]
+
+
+def test_ctrl_t_todo_panel_uses_renderer_format_todo_panel_with_ansi(tmp_path):
+    items = [
+        {"task": "已完成任务", "status": "completed"},
+        {"task": "进行中任务", "status": "in_progress"},
+        {"task": "待办任务三", "status": "pending"},
+        {"task": "待办任务四", "status": "pending"},
+        {"task": "待办任务五", "status": "pending"},
+        {"task": "超出一项的隐藏任务", "status": "pending"},
+    ]
+    dark_renderer = TerminalRenderer(
+        theme=cli_theme.resolve_theme("dark", env={"COLORTERM": "truecolor"}, color=True),
+        width=60,
+    )
+    plain_renderer = TerminalRenderer(
+        theme=cli_theme.resolve_theme("plain", color=False),
+        width=48,
+    )
+    with create_pipe_input() as pipe:
+        terminal = make_terminal(
+            tmp_path,
+            pipe,
+            columns=50,
+            theme="dark",
+            tasks_provider=lambda: items,
+            todo_panel_formatter=dark_renderer.format_todo_panel,
+        )
+        terminal._show_tasks = True
+        frags = terminal._tasks_fragments()
+        text = fragments_text(frags)
+        assert "☒ 已完成任务" in text
+        assert "☐ 进行中任务" in text
+        assert "… +1 more" in text
+        assert "超出一项的隐藏任务" not in text
+        # 保留渲染器输出的颜色/粗体/删除线 ANSI 样式
+        assert any("bold" in style for style, _ in frags)
+        assert any("strike" in style for style, _ in frags)
+        for line in text.splitlines():
+            assert calculate_display_width(line) <= 50
+
+        # 无颜色模式（plain）与窄终端截断
+        plain_terminal = make_terminal(
+            tmp_path,
+            pipe,
+            columns=24,
+            theme="plain",
+            tasks_provider=lambda: [{"task": "这是一条用于验证窄终端截断的超长中文任务", "status": "in_progress"}],
+            todo_panel_formatter=plain_renderer.format_todo_panel,
+        )
+        plain_terminal._show_tasks = True
+        plain_frags = plain_terminal._tasks_fragments()
+        plain_text = fragments_text(plain_frags)
+        assert "\x1b" not in plain_text
+        assert calculate_display_width(plain_text) <= 24
+        assert plain_text.endswith("…")

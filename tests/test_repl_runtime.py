@@ -206,7 +206,7 @@ async def test_confined_worker_denies_direct_host_io_and_keeps_js_bindings(runti
     ):
         denied = await js(runtime, expression)
         assert not denied.success and any(code in denied.error for code in ("EPERM", "EACCES")), denied
-    assert marker.read_text() == "original"
+    assert marker.read_text(encoding="utf-8") == "original"
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -246,7 +246,7 @@ async def test_native_driver_trace_belongs_to_opted_in_session(runtime, tmp_path
     assert (await create_tools(runtime)[0].invoke({"code": code})).success
     if trace and has_log:
         [receipt] = directory.glob("*.jsonl")
-        rows = [json.loads(line) for line in receipt.read_text().splitlines()]
+        rows = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
         assert rows[0]["code"] == code
         assert [(r["phase"], r["tool"]) for r in rows if r.get("tool") == "list_apps"] == [
             ("dispatch", "list_apps"), ("result", "list_apps")]
@@ -709,7 +709,7 @@ async def test_browser_skill_bindings_work_across_modes_and_evaluate_requires_a_
     from box_agent.plugins.repl.documentation import manual
 
     skill = Path(__file__).resolve().parents[1] / "box_agent/skills/browser-use/SKILL.md"
-    example = json.loads(skill.read_text().split("```json\n", 1)[1].split("\n```", 1)[0])
+    example = json.loads(skill.read_text(encoding="utf-8").split("```json\n", 1)[1].split("\n```", 1)[0])
     init = json.loads(example["arguments_json"])["code"]
     for mode in ("user", "managed"):
         code = init.replace("'managed'", repr(mode))
@@ -813,7 +813,7 @@ async def test_managed_page_replacement_requires_rebinding_and_allows_reusing_ma
     guide = manual("browser", "managed").split("## Managed browser workflow", 1)[1]
     example = guide.split("```js\n", 1)[1].split("\n```", 1)[0]
     skill = Path(__file__).resolve().parents[1] / "box_agent/skills/browser-use/SKILL.md"
-    assert "list-and-rebind example" in skill.read_text()
+    assert "list-and-rebind example" in skill.read_text(encoding="utf-8")
     first = await js(runtime, example.replace("https://example.com/", url))
     assert first.success, first.error
     tabs.content = f"- 0: (current) [Search]({url}?redirect=1)"
@@ -874,7 +874,7 @@ async def test_managed_actions_use_existing_tools_and_check_upload_paths(runtime
     assert result.success, result.error
     copied = Path(tools["file_upload"].calls[-1][0]["paths"][0])
     assert copied != runtime.workspace / "fixture.txt"
-    assert copied.name == "fixture.txt" and copied.read_text() == "fixture"
+    assert copied.name == "fixture.txt" and copied.read_text(encoding="utf-8") == "fixture"
     assert copied.parent.parent.stat().st_mode & 0o777 == 0o700
     await runtime.reset("managed")
     assert copied.is_file()
@@ -1316,6 +1316,26 @@ async def test_two_sessions_never_share_js_state(tmp_path, runtime):
         await other.close()
 
 
+@pytest.mark.parametrize(("capability", "mode"), [("cua", None), ("browser", "managed")])
+def test_manual_reads_utf8_resource_with_non_utf8_default(tmp_path, monkeypatch, capability, mode):
+    from box_agent._vendor import mac_cua
+    from box_agent.plugins.repl.documentation import manual
+
+    monkeypatch.setattr(mac_cua, "__file__", str(tmp_path / "__init__.py"))
+    resource = tmp_path / "cua_api.md"
+    resource.write_text("## CUA API\n\n😀\nAll methods are asynchronous:\n## App API\nApp\n", encoding="utf-8")
+    original_open = Path.open
+
+    def open_with_gbk_default(path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+        return original_open(path, mode, buffering, encoding or "gbk", errors, newline)
+
+    monkeypatch.setattr(Path, "open", open_with_gbk_default)
+    assert "😀" in manual(capability, mode)
+    resource.unlink()
+    with pytest.raises(FileNotFoundError):
+        manual(capability, mode)
+
+
 def test_native_recovery_manual_uses_box_agent_reset_and_keeps_app_observations():
     from box_agent.plugins.repl.documentation import manual
 
@@ -1359,7 +1379,7 @@ def test_vendor_matches_its_source_and_patch_manifest():
     import hashlib
     root = Path(__file__).resolve().parents[1]
     vendor = root / "box_agent/_vendor/mac_cua"
-    manifest = json.loads((vendor / "manifest.json").read_text())
+    manifest = json.loads((vendor / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["source_commit"] == "9ef2fa2604968f056326b2cbcc9ca8a3addc5c31"
     assert manifest["driver_commit"].startswith("80bcb204")
     for name, hashes in manifest["files"].items():

@@ -27,6 +27,7 @@ _CONNECTOR_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 class McpConfigSource:
     owner: McpOwner
     path: Path
+    runtime_servers: dict[str, dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,9 @@ def resolve_mcp_sources(
     explicit_disables: set[str] = set()
     for source in sources:
         managed_defaults: set[str] = set()
-        if source_server_overrides is not None and source.owner in source_server_overrides:
+        if source.runtime_servers is not None:
+            servers = _copy_servers(source.runtime_servers, str(source.path))
+        elif source_server_overrides is not None and source.owner in source_server_overrides:
             servers = _copy_servers(
                 source_server_overrides[source.owner],
                 str(source.path),
@@ -191,9 +194,9 @@ def resolve_mcp_sources(
             servers, managed_defaults = _read_servers(source)
         for name, config in servers.items():
             # Preserve user/system opt-outs even when a protected definition wins the name.
-            if source.owner in {"user", "system"} and config.get("disabled") is True:
+            if source.owner in {"user", "system"} and config.get("disabled") is True and not (name in resolved and resolved[name].source_path.startswith("<runtime:cli:")):
                 explicit_disables.add(name)
-            if source.owner == "user" and name in reserved_names:
+            if source.owner == "user" and source.runtime_servers is None and name in reserved_names:
                 conflicts.append(f"user:{name} uses a protected server name")
                 continue
             if name in resolved:

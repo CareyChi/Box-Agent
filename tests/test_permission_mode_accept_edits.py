@@ -20,6 +20,7 @@ from box_agent.plugins.builtins import SessionResources
 from box_agent.session_context import HostBindings, SessionContext, SessionOptions
 from box_agent.session_control import SessionService
 from box_agent.session_log import SessionLog
+from box_agent.tools.bash_tool import BashTool
 from box_agent.tools.file_tools import WriteTool
 
 
@@ -104,7 +105,21 @@ async def test_switch_rebinds_tool_and_input_permissions(terminal_session, inter
         assert resources.state["confirm_workspace_edits"] is confirm
         assert resources.context.options.allow_full_access is full
         assert SessionService.metadata(session.agent.session_log)["permission_mode"] == mode
-        assert (await writer.execute(path=str(workspace / "inside.txt"), content=mode)).success
+        inside = workspace / "inside.txt"
+        if interactive_terminal and mode == "default":
+            write_result = await writer.execute(path=str(inside), content=mode)
+            assert not write_result.success
+            assert write_result.permission_request["scope"] == "workspace_edit"
+            assert inside.read_text(encoding="utf-8") == "full"
+        elif interactive_terminal and mode == "acceptEdits":
+            assert (await writer.execute(path=str(inside), content="default")).success
+            assert inside.read_text(encoding="utf-8") == "default"
+        elif interactive_terminal and mode == "plan":
+            write_result = await writer.execute(path=str(inside), content=mode)
+            writer.approve_permission_request(write_result.permission_request)
+            assert (await writer.execute(path=str(inside), content=mode)).success
+        else:
+            assert (await writer.execute(path=str(inside), content=mode)).success
         assert (await writer.execute(path=str(outside), content=mode)).success is full
         assert outside.read_text(encoding="utf-8") == "full"
 
@@ -164,6 +179,177 @@ async def test_permission_save_rolls_back_user_file_when_session_write_fails(ter
     assert session.plugin_session.resources.state["confirm_workspace_edits"] is True
 
 
+async def test_active_switch_to_accept_edits_keeps_workspace_boundary(terminal_session):
+    session, workspace, writer = terminal_session
+    await switch_permission_mode(session, "default")
+    session.turn_active = True
+    target = workspace / "edit.txt"
+    pending = await writer.execute(path=str(target), content="first edit")
+    assert pending.permission_request["scope"] == "workspace_edit"
+
+    await switch_permission_mode(session, "acceptEdits")
+    log = session.agent.session_log
+    before = list(log.events)
+    await switch_permission_mode(session, "acceptEdits")
+    assert list(log.events) == before
+    assert (await writer.execute(path=str(target), content="first edit")).success
+    assert target.read_text(encoding="utf-8") == "first edit"
+    outside = workspace.parent / "outside.txt"
+    denied = await writer.execute(path=str(outside), content="blocked")
+    assert not denied.success and not outside.exists()
+    with pytest.raises(RuntimeError, match="active turn"):
+        await switch_permission_mode(session, "full")
+
+
+async def test_active_switch_build_failure_preserves_all_bindings_and_can_retry(terminal_session, monkeypatch):
+    from box_agent import agent_runtime
+
+    session, workspace, writer = terminal_session
+    await switch_permission_mode(session, "default")
+    session.turn_active = True
+    config, engine, grants = session.config, session.permission_engine, session.grant_store
+    log = session.agent.session_log
+    before = log.path.read_bytes()
+
+    def fail_build(*args, **kwargs):
+        raise OSError("fixture policy build failed")
+
+    with monkeypatch.context() as overrides:
+        overrides.setattr(agent_runtime, "build_permission_engine", fail_build)
+        with pytest.raises(OSError, match="policy build failed"):
+            await switch_permission_mode(session, "plan")
+
+    assert session.permission_mode == "default"
+    assert not session.force_plan_start and not session.require_plan_approval
+    assert session.config is config and session.grant_store is grants
+    assert writer._perm is session.agent._input_permission_engine is session.permission_engine is engine
+    assert log.path.read_bytes() == before
+    pending = await writer.execute(path=str(workspace / "edit.txt"), content="pending")
+    assert pending.permission_request["scope"] == "workspace_edit"
+    assert (await switch_permission_mode(session, "acceptEdits"))["permission_mode"] == "acceptEdits"
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+async def test_overlapping_active_switches_publish_in_order(terminal_session, monkeypatch, cancel_first):
+    from box_agent import agent_runtime
+
+    session, _, writer = terminal_session
+    await switch_permission_mode(session, "default")
+    session.turn_active = True
+    build = agent_runtime.build_permission_engine
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), Event()
+    second_requested = asyncio.Event()
+
+    def pause_first_build(*args, **kwargs):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return build(*args, **kwargs)
+
+    async def switch_next():
+        second_requested.set()
+        return await switch_permission_mode(session, "acceptEdits")
+
+    with monkeypatch.context() as overrides:
+        overrides.setattr(agent_runtime, "build_permission_engine", pause_first_build)
+        first = asyncio.create_task(switch_permission_mode(session, "plan"))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            overrides.setattr(agent_runtime, "build_permission_engine", build)
+            second = asyncio.create_task(switch_next())
+            await asyncio.wait_for(second_requested.wait(), 5)
+            assert not second.done()
+            assert session.permission_mode == "default" and writer.confirm_workspace_edits
+            if cancel_first:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+        finally:
+            release.set()
+
+    if not cancel_first:
+        assert (await first)["permission_mode"] == "plan"
+    assert (await second)["permission_mode"] == "acceptEdits"
+    modes = [event["data"]["permission_mode"] for event in session.agent.session_log.events
+             if event["type"] == "cli/metadata" and "permission_mode" in event["data"]]
+    assert modes == (["default", "acceptEdits"] if cancel_first else ["default", "plan", "acceptEdits"])
+    assert session.permission_mode == "acceptEdits" and not writer.confirm_workspace_edits
+
+
+async def test_bash_retains_policy_across_await_during_active_switch(terminal_session, monkeypatch):
+    from box_agent import agent_runtime
+
+    session, workspace, _ = terminal_session
+    bash = BashTool(workspace_dir=str(workspace), allow_full_access=False, non_interactive=True)
+    session.agent.tools[bash.name] = bash
+    await switch_permission_mode(session, "default")
+    session.turn_active = True
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), Event()
+    old_paths, new_paths = [], []
+
+    def check_old(*, capability, resource, tool_name):
+        old_paths.append(Path(resource["path"]).name)
+        if len(old_paths) == 1:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            return SimpleNamespace(allowed=True)
+        return SimpleNamespace(allowed=False, reason="old policy", permission_request=None)
+
+    def check_new(*, capability, resource, tool_name):
+        new_paths.append(Path(resource["path"]).name)
+        return SimpleNamespace(allowed=False, reason="new policy", permission_request=None)
+
+    monkeypatch.setattr(bash._perm, "check", check_old)
+    monkeypatch.setattr(agent_runtime, "build_permission_engine",
+                        lambda *args, **kwargs: SimpleNamespace(check=check_new))
+    command = "cat ./first.txt ./second.txt"
+    attempt = asyncio.create_task(bash.execute(command))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        await switch_permission_mode(session, "acceptEdits")
+    finally:
+        release.set()
+        first = await asyncio.wait_for(attempt, 5)
+    assert first.error == "old policy"
+    assert old_paths == ["first.txt", "second.txt"]
+    assert new_paths == []
+    assert (await bash.execute(command)).error == "new policy"
+    assert new_paths == ["first.txt"]
+
+
+async def test_write_retains_policy_across_await_during_active_switch(terminal_session, monkeypatch):
+    from box_agent.tools import file_tools
+
+    session, workspace, writer = terminal_session
+    await switch_permission_mode(session, "acceptEdits")
+    session.turn_active = True
+    started, release = asyncio.Event(), asyncio.Event()
+    before_write = file_tools.abefore_write
+
+    async def pause_before_write(path):
+        started.set()
+        await release.wait()
+        return await before_write(path)
+
+    monkeypatch.setattr(file_tools, "abefore_write", pause_before_write)
+    target = workspace / "edit.txt"
+    attempt = asyncio.create_task(writer.execute(path=str(target), content="first edit"))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        await switch_permission_mode(session, "default")
+    finally:
+        release.set()
+        first = await asyncio.wait_for(attempt, 5)
+
+    assert first.success
+    assert target.read_text(encoding="utf-8") == "first edit"
+    second = await writer.execute(path=str(target), content="second edit")
+    assert not second.success
+    assert second.permission_request["scope"] == "workspace_edit"
+    assert target.read_text(encoding="utf-8") == "first edit"
+
+
 async def test_turn_started_during_preparation_rejects_switch_and_can_retry(terminal_session, monkeypatch):
     from box_agent import agent_runtime
 
@@ -199,7 +385,7 @@ def test_main_process_parses_accept_edits_without_starting_a_session(tmp_path):
     result = subprocess.run(
         [sys.executable, "-m", "box_agent.cli", "--permission-mode", "acceptEdits", "--version"],
         cwd=Path(__file__).resolve().parents[1], env={**os.environ, "BOX_AGENT_HOME": str(tmp_path)},
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, encoding="utf-8", timeout=30,
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("box-agent ")

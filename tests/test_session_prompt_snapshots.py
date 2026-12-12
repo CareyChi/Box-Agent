@@ -160,6 +160,8 @@ async def test_session_prompt_matches_snapshot(name, tmp_path, pinned_environmen
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     actual = _normalize(await _assemble(name, workspace), workspace)
+    if name in POLICY_CASES:
+        actual = actual.replace(str(Path(EXTRA_ALLOWED_DIRECTORY).absolute()), EXTRA_ALLOWED_DIRECTORY)
 
     snapshot = SNAPSHOT_DIR / f"{name}.md"
     if UPDATE:

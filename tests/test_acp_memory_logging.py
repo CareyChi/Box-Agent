@@ -97,10 +97,10 @@ async def test_acp_stream_logs_and_session_trace_with_split_credentials(tmp_path
         logger.close()
 
     trace_file, = trace_dir.glob("*.jsonl")
-    rows = [json.loads(line) for line in trace_file.read_text().splitlines()]
+    rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
     expected = "ordinary opening: password=<redacted> ordinary ending."
     assert any(r["event"] == "llm.response" and r["data"]["content"] == expected for r in rows)
-    for output in (capsys.readouterr().err, logfile.read_text()):
+    for output in (capsys.readouterr().err, logfile.read_text(encoding="utf-8")):
         assert "fixture-part-A" not in output and "fixture-part-B" not in output
         if level == "debug":
             assert "content/stream" in output and expected in output
@@ -119,7 +119,7 @@ def test_command_failure_keeps_arguments_error_and_exit_code(tmp_path, monkeypat
         logger.warn("tool/fail", tool_name="bash", tool_call_id="tc-failure",
                     error="Command failed with exit code 4\nPermission denied\napi_key=fixture-command-secret\n" + "x" * 500,
                     arguments={"command": "printf permission"})
-        output = logfile.read_text()
+        output = logfile.read_text(encoding="utf-8")
         assert "Permission denied" in output and "printf permission" in output
         assert "exit_code" in output and "tc-failure" in output
         assert "fixture-command-secret" not in output
@@ -155,7 +155,7 @@ def test_tool_diagnostics_preserve_bodies_and_redact_only_credentials(
             raise ValueError(body + " api_key=fixture-exception-secret")
         except ValueError as exc:
             logger.exception("tool/fail", exc, tool_name=tool_name, tool_call_id="tc-1")
-        output = logfile.read_text()
+        output = logfile.read_text(encoding="utf-8")
         assert body in output and "tc-1" in output and tool_name in output and "duration_ms" in output
         assert "fixture-tool-secret" not in output
         assert "fixture-error-secret" not in output
@@ -264,8 +264,8 @@ def test_run_and_provider_logs_keep_payload_policy_and_scrub_credentials(
         log_llm_request(provider="openai", mode="utility", api_base="https://model.invalid/v1", params=params)
     finally:
         reset_llm_debug_sink(token)
-    run_output = run_logger.get_log_file_path().read_text()
-    provider_output = provider_file.read_text()
+    run_output = run_logger.get_log_file_path().read_text(encoding="utf-8")
+    provider_output = provider_file.read_text(encoding="utf-8")
     for output in [run_output, provider_output, json.dumps(records)]:
         assert "ordinary request body" in output
         assert "fixture-request-secret" not in output
@@ -298,7 +298,7 @@ def test_log_credentials_are_cleaned_before_preview_and_json_serialization(
     run_logger = AgentLogger()
     run_logger.start_new_run()
     run_logger.log_request([message])
-    logged_request = json.loads(run_logger.get_log_file_path().read_text().split("LLM Request:\n\n", 1)[1])
+    logged_request = json.loads(run_logger.get_log_file_path().read_text(encoding="utf-8").split("LLM Request:\n\n", 1)[1])
     records = []
     token = set_llm_debug_sink(records.append)
     try:

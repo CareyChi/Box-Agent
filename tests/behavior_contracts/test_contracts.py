@@ -28,7 +28,7 @@ async def test_permission_controls_real_external_write(lab, allow):
     try:
         request = await engine.permission()
         assert not target.exists(), 'Side effect happened before permission response'
-        assert str(target) in json.dumps(request)
+        assert json.dumps(str(target)) in json.dumps(request)
         await engine.answer(request, allow=allow)
         result = await pending
         assert result['stopReason'] == 'end_turn'

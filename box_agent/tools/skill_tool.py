@@ -204,6 +204,7 @@ def create_skill_tools(
     skills_dir: Optional[str] = None,
     sources: Optional[List[Tuple[str | Path, SkillSource]]] = None,
     defer_discovery: bool = False,
+    quiet: bool = False,
 ) -> tuple[List[Tool], Optional[SkillLoader]]:
     """Create skill tool for Progressive Disclosure.
 
@@ -230,7 +231,8 @@ def create_skill_tools(
         skills = loader.discover_skills()
         import sys as _sys
 
-        _sys.stderr.write(f"✅ Discovered {len(skills)} Claude Skills\n")
+        if not quiet:
+            _sys.stderr.write(f"✅ Discovered {len(skills)} Claude Skills\n")
 
     from .skill_catalog_tool import ListSkillsTool
 

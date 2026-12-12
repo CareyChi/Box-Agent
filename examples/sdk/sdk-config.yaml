@@ -54,7 +54,8 @@ truncated_tool_call_boost_cap: 32768
 # Memory is session-independent durable state. Set enable_memory: false when
 # the host wants a stateless SDK process.
 enable_memory: true
-memory_dir: "~/.box-agent/memory"
+# 不设置时默认为 <home>/memory；未设置 BOX_AGENT_HOME 时为 ~/.box-agent/memory。
+# memory_dir: "~/.box-agent/memory"
 enable_memory_extraction: true
 memory_extraction_cooldown: 300
 memory_extraction_step_interval: 10

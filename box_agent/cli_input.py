@@ -3,52 +3,102 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import mimetypes
 import re
 from dataclasses import dataclass
 from time import monotonic
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import Application
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Condition, to_filter
+from prompt_toolkit.filters import Condition, is_searching, to_filter
+from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import BufferControl, HSplit, Layout, Window
+from prompt_toolkit.layout import BufferControl, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.containers import ConditionalContainer
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
-from prompt_toolkit.widgets import Frame, Label
 
 from box_agent import cli_theme
 from box_agent.api.input import UserInput
+from box_agent.cli_permissions import (
+    apply_permission_decision,
+    has_existing_permission_grant,
+    permission_dialog_options,
+    permission_dialog_title,
+    render_bordered_box,
+    run_permission_dialog,
+)
+from box_agent.cli_renderer import PLAN_APPROVAL_OPTIONS, PLAN_APPROVAL_QUESTION
+from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 
 
 KEYBINDINGS = {
     "Enter": "Submit; while running, queue the next turn",
-    "Ctrl+J / Alt+Enter": "Insert a newline",
-    "Tab": "Complete commands, choices and @file references",
-    "Up / Down / Ctrl+R": "Browse / search persistent input history",
-    "Esc": "Interrupt the active run; otherwise close completion / clear input",
-    "Ctrl+C": "Clear input or interrupt; press twice during a run to save and exit",
-    "Ctrl+D": "Exit when input is empty",
-    "Ctrl+U / Ctrl+L": "Clear input / clear the visible terminal",
-    "Ctrl+O": "Toggle detailed tool output",
-    "Ctrl+T": "Show tasks",
-    "Shift+Tab": "Choose permission mode",
-    "Alt+M / Alt+E / Alt+A": "Choose model / effort / agent",
+    "\\ + Enter / Shift+Enter / Ctrl+J / Alt+Enter": "Insert a newline",
+    "Up / Down": "Navigate menu, multiline input, history, or pop queued message",
+    "Tab": "Complete commands, arguments, and @file references",
+    "Ctrl+R": "Reverse search input history",
+    "Esc": "Interrupt active run, close menu/selector, or reject permission",
+    "Esc Esc": "Clear non-empty input (saved to history) or open /rewind",
+    "Ctrl+C": "Interrupt active run, clear input, or press twice to exit",
+    "Ctrl+D": "Delete character after cursor, or press twice when empty to exit",
+    "Ctrl+U": "Delete from cursor to start of line",
+    "Ctrl+L": "Redraw screen",
+    "Ctrl+O": "Expand or collapse tool output and thinking",
+    "Ctrl+T": "Show or hide task list",
+    "Shift+Tab": "Cycle permission mode",
+    "Alt+P": "Open model selector",
+    "?": "Show or hide shortcuts panel when input is empty",
+}
+
+PASTE_CHAR_THRESHOLD = 800
+PASTE_LINE_THRESHOLD = 3
+CTRL_C_EXIT_WINDOW = 1.5
+CTRL_D_EXIT_WINDOW = 0.8
+DOUBLE_ESC_WINDOW = 0.6
+TASK_LIST_MAX_ITEMS = 5
+
+SHORTCUT_PANEL_ITEMS = (
+    "! for bash mode",
+    "/ for commands",
+    "@ for file paths",
+    "esc to interrupt",
+    "double tap esc to clear input",
+    "shift + tab to cycle modes",
+    "ctrl + r to search history",
+    "ctrl + o to expand",
+    "ctrl + t to show todos",
+    "\\⏎ for newline",
+    "alt + p to switch model",
+)
+
+_MODE_LABELS: dict[str, tuple[str, str]] = {
+    "acceptEdits": ("class:autoaccept", "⏵⏵ accept edits on"),
+    "plan": ("class:planmode", "⏸ plan mode on"),
+    "full": ("class:error", "⏵⏵ bypass permissions on"),
 }
 
 _FILE_REF = re.compile(r'''(?<![\w\\])@(?:"([^"]+)"|'([^']+)'|([^\s]+))''')
 
 SLASH_MENU_MAX_ROWS = 10
+
+FILE_MENU_MAX_ROWS = 10
+
+SELECTOR_MAX_ROWS = 10
+
+_IGNORED_NAMES = {".git", "node_modules", ".venv"}
+
+_FILE_TOKEN = re.compile(r'''(?:^|\s)@("[^"]*"|'[^']*'|"[^"]*|'[^']*|[^\s]*)\Z''')
 
 _ALIAS_MARKER = re.compile(r"\(alias for (/[^\s)]+)\)")
 
@@ -82,6 +132,144 @@ def prepare_input(text: str, workspace: Path, attachments: Iterable[str | Path] 
     return UserInput(blocks=({"type": "text", "text": text}, *links.values()))
 
 
+class _FileToken(NamedTuple):
+    """光标前的 @ 路径片段：路径值、引号、@ 的位置与片段长度。"""
+
+    value: str
+    quote: str
+    start: int
+    length: int
+
+
+def _file_token(text: str) -> _FileToken | None:
+    """取光标前的 @ 路径片段；引号未闭合时按已输入的部分处理。"""
+
+    match = _FILE_TOKEN.search(text)
+    if match is None:
+        return None
+    raw = match.group(1)
+    quote = raw[:1] if raw[:1] in {'"', "'"} else ""
+    value = raw[1:] if quote else raw
+    if quote and len(raw) > 1 and raw.endswith(quote):
+        value = value[:-1]
+    return _FileToken(value, quote, match.start(1) - 1, len(raw))
+
+
+def _glob_to_regex(pattern: str) -> str:
+    """把 .gitignore 通配模式翻译为正则：** 跨目录，* 与 ? 不跨 /。"""
+
+    result: list[str] = []
+    index = 0
+    length = len(pattern)
+    while index < length:
+        char = pattern[index]
+        index += 1
+        if char == "*":
+            if index < length and pattern[index] == "*":
+                index += 1
+                if index < length and pattern[index] == "/":
+                    index += 1
+                    result.append("(?:.*/)?")
+                else:
+                    result.append(".*")
+            else:
+                result.append("[^/]*")
+        elif char == "?":
+            result.append("[^/]")
+        elif char == "[":
+            end = index
+            if end < length and pattern[end] in "!^":
+                end += 1
+            if end < length and pattern[end] == "]":
+                end += 1
+            while end < length and pattern[end] != "]":
+                end += 1
+            if end >= length:
+                result.append(re.escape(char))
+            else:
+                stuff = pattern[index:end].replace("\\", "\\\\")
+                index = end + 1
+                if stuff.startswith("!"):
+                    stuff = "^" + stuff[1:]
+                result.append("[" + stuff + "]")
+        else:
+            result.append(re.escape(char))
+    return "".join(result)
+
+
+def _parse_ignore_file(path: Path) -> list[tuple[re.Pattern[str], bool, bool, bool]]:
+    """解析 .gitignore：返回 (正则, 仅目录, 取反, 锚定) 列表。"""
+
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return []
+    rules: list[tuple[re.Pattern[str], bool, bool, bool]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        if negated:
+            line = line[1:].strip()
+        elif line.startswith("\\"):
+            line = line[1:]
+        dir_only = line.endswith("/")
+        if dir_only:
+            line = line[:-1]
+        if not line:
+            continue
+        anchored = "/" in line
+        if line.startswith("/"):
+            line = line[1:]
+            anchored = True
+        rules.append((re.compile(_glob_to_regex(line)), dir_only, negated, anchored))
+    return rules
+
+
+class _IgnoreRules:
+    """一组 .gitignore 规则；最后命中的规则决定是否忽略。"""
+
+    def __init__(self, rules: list[tuple[re.Pattern[str], bool, bool, bool]]) -> None:
+        self.rules = rules
+
+    def ignored(self, relative: str, is_dir: bool) -> bool | None:
+        """True 表示忽略，False 表示重新包含，None 表示没有规则命中。"""
+
+        decision: bool | None = None
+        parts = relative.split("/")
+        for regex, dir_only, negated, anchored in self.rules:
+            for index, name in enumerate(parts):
+                ancestor = index < len(parts) - 1
+                if dir_only and not (ancestor or is_dir):
+                    continue
+                target = "/".join(parts[:index + 1]) if anchored else name
+                if regex.fullmatch(target):
+                    decision = not negated
+        return decision
+
+
+class _WorkspaceIgnore:
+    """工作区根与被浏览目录的 .gitignore 规则。"""
+
+    def __init__(self, workspace: Path, base: Path) -> None:
+        self.base = base
+        self.root = _IgnoreRules(_parse_ignore_file(workspace / ".gitignore"))
+        base_text = "" if str(base) == "." else base.as_posix()
+        self.local = (_IgnoreRules(_parse_ignore_file(workspace / base / ".gitignore"))
+                      if base_text else None)
+
+    def ignored(self, name: str, is_dir: bool) -> bool:
+        base_text = "" if str(self.base) == "." else self.base.as_posix()
+        relative = f"{base_text}/{name}" if base_text else name
+        decision = self.root.ignored(relative, is_dir)
+        if self.local is not None:
+            local = self.local.ignored(name, is_dir)
+            if local is not None:
+                decision = local
+        return bool(decision)
+
+
 class TerminalCompleter(Completer):
     def __init__(self, workspace: Path, commands: dict[str, str],
                  choices: Callable[[str], Iterable[str]] | None = None) -> None:
@@ -101,29 +289,44 @@ class TerminalCompleter(Completer):
             for value in self.choices(command):
                 if value.startswith(args):
                     yield Completion(value, start_position=-len(args))
-        match = re.search(r'''(?:^|\s)@("[^"]*|'[^']*|[^\s]*)$''', before)
-        if match is None:
+        token = _file_token(before)
+        if token is None:
             return
-        raw = match.group(1)
-        quote = raw[:1] if raw[:1] in {"'", '"'} else ""
-        value = raw[1:] if quote else raw
+        raw = before[token.start:token.start + token.length]
+        quote = token.quote
+        value = token.value
         candidate = Path(value)
         directory = candidate if value.endswith("/") else candidate.parent
-        parent = self.workspace / directory
+        workspace_root = self.workspace.resolve()
+        try:
+            parent = (self.workspace / directory).resolve()
+        except OSError:
+            return
+        if not parent.is_relative_to(workspace_root):
+            return
         prefix = "" if value.endswith("/") else candidate.name
         try:
             children = sorted(parent.iterdir(), key=lambda item: (not item.is_dir(), item.name.casefold()))
         except OSError:
             return
+        ignore = _WorkspaceIgnore(self.workspace, directory)
         for child in children:
-            if not child.name.startswith(prefix) or child.name in {".git", "node_modules", ".venv"}:
+            if not child.name.startswith(prefix) or child.name in _IGNORED_NAMES:
                 continue
-            relative = str(directory / child.name)
-            if child.is_dir():
+            try:
+                if not child.resolve().is_relative_to(workspace_root):
+                    continue
+            except OSError:
+                continue
+            is_dir = child.is_dir()
+            if ignore.ignored(child.name, is_dir):
+                continue
+            relative = (directory / child.name).as_posix()
+            if is_dir:
                 relative += "/"
             needs_quote = quote or ('"' if " " in relative else "")
-            completed = needs_quote + relative + (needs_quote if not child.is_dir() else "")
-            yield Completion(completed, start_position=-len(raw), display_meta="directory" if child.is_dir() else "file")
+            completed = needs_quote + relative + (needs_quote if not is_dir else "")
+            yield Completion(completed, start_position=-len(raw), display_meta="directory" if is_dir else "file")
 
 
 @dataclass(frozen=True)
@@ -284,12 +487,151 @@ class SlashMenu:
         return result
 
 
-class _SlashAwareCompleter(Completer):
-    """菜单打开时不再给出命令补全，避免与联想菜单同时出现。"""
+@dataclass(frozen=True)
+class FileMenuItem:
+    """文件联想菜单的一行：工作区相对路径、名称与是否为目录。"""
 
-    def __init__(self, inner: Completer, menu: SlashMenu) -> None:
+    path: str
+    name: str
+    is_dir: bool
+
+
+class FileMenu:
+    """文件联想菜单：工作区文件与目录的筛选、选中与渲染。"""
+
+    def __init__(self, workspace: Path) -> None:
+        self.workspace = workspace
+        self.query = ""
+        self.directory = ""
+        self.matches: list[FileMenuItem] = []
+        self.index = 0
+        self.open = False
+
+    @property
+    def selected(self) -> FileMenuItem | None:
+        if not self.matches:
+            return None
+        return self.matches[min(self.index, len(self.matches) - 1)]
+
+    def update(self, text_before_cursor: str) -> bool:
+        """按光标前的输入刷新菜单，返回可见状态是否变化。"""
+
+        previous = (self.open, self.query, [item.path for item in self.matches])
+        token = _file_token(text_before_cursor)
+        if token is None:
+            self.query = ""
+            self.directory = ""
+            self.matches = []
+            self.index = 0
+            self.open = False
+        else:
+            value = token.value
+            self.query = value
+            self.matches = self._collect(value)
+            self.open = bool(self.matches)
+            if value != previous[1] or not self.matches:
+                self.index = 0
+        current = (self.open, self.query, [item.path for item in self.matches])
+        return previous != current
+
+    def _collect(self, value: str) -> list[FileMenuItem]:
+        """列出正在浏览的目录中匹配路径片段的条目。"""
+
+        directory, _, prefix = value.rpartition("/")
+        base = Path(directory) if directory else Path("")
+        self.directory = base.as_posix() if directory else ""
+        workspace_root = self.workspace.resolve()
+        try:
+            target_dir = (self.workspace / base).resolve()
+        except OSError:
+            return []
+        if not target_dir.is_relative_to(workspace_root):
+            return []
+        try:
+            children = list(target_dir.iterdir())
+        except OSError:
+            return []
+        ignore = _WorkspaceIgnore(self.workspace, base)
+        folded = prefix.casefold()
+        result: list[FileMenuItem] = []
+        for child in children:
+            name = child.name
+            if name in _IGNORED_NAMES:
+                continue
+            try:
+                if not child.resolve().is_relative_to(workspace_root):
+                    continue
+            except OSError:
+                continue
+            is_dir = child.is_dir()
+            if ignore.ignored(name, is_dir):
+                continue
+            if folded and not (name.casefold().startswith(folded) or folded in name.casefold()):
+                continue
+            path = (base / name).as_posix() + ("/" if is_dir else "")
+            result.append(FileMenuItem(path, name, is_dir))
+        result.sort(key=lambda item: (not item.is_dir,
+                                      0 if item.name.casefold().startswith(folded) else 1,
+                                      item.name.casefold()))
+        return result
+
+    def move(self, delta: int) -> None:
+        """上下移动选中项，首尾循环。"""
+
+        if not self.matches:
+            return
+        self.index = (self.index + delta) % len(self.matches)
+
+    def close(self) -> None:
+        """关闭菜单并清空选中状态。"""
+
+        self.open = False
+        self.matches = []
+        self.index = 0
+        self.query = ""
+        self.directory = ""
+
+    def rows(self) -> list[tuple[FileMenuItem, bool]]:
+        """可见的行与是否选中；最多十行，随选中项滚动。"""
+
+        if not self.open or not self.matches:
+            return []
+        total = len(self.matches)
+        offset = max(0, min(self.index - FILE_MENU_MAX_ROWS + 1, total - FILE_MENU_MAX_ROWS))
+        visible = self.matches[offset:offset + FILE_MENU_MAX_ROWS]
+        return [(item, offset + position == self.index)
+                for position, item in enumerate(visible)]
+
+    def fragments(self, width: int) -> list[tuple[str, str]]:
+        """每行一个相对路径；超出终端宽度以省略号截断。"""
+
+        rows = self.rows()
+        if not rows:
+            return []
+        result: list[tuple[str, str]] = []
+        for position, (item, selected) in enumerate(rows):
+            style = "class:suggestion" if selected else "class:text"
+            result.append((style, truncate_with_ellipsis(item.path, width)))
+            if position < len(rows) - 1:
+                result.append(("", "\n"))
+        return result
+
+
+class _SlashAwareCompleter(Completer):
+    """菜单打开或处于 shell 模式时不再给出命令补全，避免与联想菜单同时出现。"""
+
+    def __init__(
+        self,
+        inner: Completer,
+        menu: SlashMenu,
+        file_menu: FileMenu,
+        *,
+        shell_mode: Callable[[], bool] | None = None,
+    ) -> None:
         self.inner = inner
         self.menu = menu
+        self.file_menu = file_menu
+        self._shell_mode = shell_mode or (lambda: False)
 
     @property
     def choices(self):
@@ -300,9 +642,256 @@ class _SlashAwareCompleter(Completer):
         self.inner.choices = value
 
     def get_completions(self, document: Document, complete_event):
-        if self.menu.open:
+        if self.menu.open or self.file_menu.open or self._shell_mode():
             return
         yield from self.inner.get_completions(document, complete_event)
+
+
+def _truncate_fragments(fragments: list[tuple[str, str]], max_width: int) -> list[tuple[str, str]]:
+    """按显示宽度截断带样式的片段列表，超出时在末尾加省略号。"""
+
+    if max_width <= 0:
+        return []
+    total = sum(calculate_display_width(text) for _, text in fragments)
+    if total <= max_width:
+        return list(fragments)
+    ellipsis = "…"
+    ellipsis_w = calculate_display_width(ellipsis)
+    if max_width <= ellipsis_w:
+        return [(fragments[0][0], truncate_with_ellipsis(
+            "".join(text for _, text in fragments), max_width))]
+    budget = max_width - ellipsis_w
+    result: list[tuple[str, str]] = []
+    used = 0
+    last_style = fragments[0][0]
+    for style, text in fragments:
+        last_style = style
+        chunk: list[str] = []
+        for char in text:
+            char_w = calculate_display_width(char)
+            if used + char_w > budget:
+                if chunk:
+                    result.append((style, "".join(chunk)))
+                result.append((style, ellipsis))
+                return result
+            chunk.append(char)
+            used += char_w
+        if chunk:
+            result.append((style, "".join(chunk)))
+    result.append((last_style, ellipsis))
+    return result
+
+
+def _context_remaining(info: Mapping[str, Any] | None) -> tuple[int | None, bool]:
+    """从上下文状态字典计算剩余百分比与自动压缩开关。"""
+
+    if not info:
+        return None, True
+    auto_compact = bool(info.get("auto_compact", True))
+    if info.get("remaining_percent") is not None:
+        return max(0, int(info["remaining_percent"])), auto_compact
+    if "estimated_tokens" in info and "input_limit" in info:
+        limit = (info.get("trigger_tokens")
+                 if (auto_compact and info.get("trigger_tokens"))
+                 else info["input_limit"])
+        if limit and limit > 0:
+            ratio = max(0.0, 1.0 - float(info["estimated_tokens"]) / float(limit))
+            return int(round(ratio * 100)), auto_compact
+    if info.get("utilization") is not None:
+        ratio = max(0.0, 1.0 - float(info["utilization"]))
+        return int(round(ratio * 100)), auto_compact
+    return None, auto_compact
+
+
+def format_footer_line(
+    permission_mode: str = "default",
+    *,
+    context_remaining_percent: int | None = None,
+    auto_compact: bool = True,
+    exit_prompt: str | None = None,
+    width: int = 80,
+) -> list[tuple[str, str]]:
+    """按 ui.md §4.3 构造输入框下方状态行：左侧提示/模式标签与右侧上下文提示。"""
+
+    if exit_prompt:
+        left: list[tuple[str, str]] = [("class:subtle", exit_prompt)]
+    elif permission_mode in _MODE_LABELS:
+        style, label = _MODE_LABELS[permission_mode]
+        left = [(style, label), ("class:subtle", " (shift+tab to cycle)")]
+    else:
+        left = [("class:subtle", "? for shortcuts")]
+
+    right: list[tuple[str, str]] = []
+    if context_remaining_percent is not None and context_remaining_percent < 20:
+        pct = max(0, int(context_remaining_percent))
+        if auto_compact:
+            warning = f"Context left until auto-compact: {pct}%"
+        else:
+            warning = f"Context low ({pct}% remaining) · Run /compact to compact & continue"
+        right = [("class:warning", warning)]
+
+    if not right:
+        return _truncate_fragments(left, width)
+
+    left_w = sum(calculate_display_width(text) for _, text in left)
+    right_w = sum(calculate_display_width(text) for _, text in right)
+    if left_w + 2 + right_w <= width:
+        return [*left, ("", " " * (width - left_w - right_w)), *right]
+    return [*_truncate_fragments(left, width), ("", "\n"), *_truncate_fragments(right, width)]
+
+
+def format_shortcuts_panel(width: int) -> list[tuple[str, str]]:
+    """按 ui.md §4.3 构造 `?` 快捷键面板（宽终端三列，窄终端自动降列）。"""
+
+    items = SHORTCUT_PANEL_ITEMS
+    gap = 2
+    chosen_cols = 1
+    chosen_widths: list[int] = []
+    for cols in (3, 2):
+        rows = (len(items) + cols - 1) // cols
+        col_widths = []
+        for col in range(cols):
+            slice_items = items[col * rows:(col + 1) * rows]
+            col_widths.append(max((calculate_display_width(item) for item in slice_items), default=0))
+        if sum(col_widths) + gap * (cols - 1) <= width:
+            chosen_cols = cols
+            chosen_widths = col_widths
+            break
+
+    result: list[tuple[str, str]] = []
+    if chosen_cols == 1:
+        for index, item in enumerate(items):
+            result.append(("class:inactive", truncate_with_ellipsis(item, width)))
+            if index < len(items) - 1:
+                result.append(("", "\n"))
+        return result
+
+    rows = (len(items) + chosen_cols - 1) // chosen_cols
+    for row in range(rows):
+        line_parts: list[str] = []
+        for col in range(chosen_cols):
+            idx = col * rows + row
+            if idx >= len(items):
+                continue
+            item = items[idx]
+            if col < chosen_cols - 1 and (col + 1) * rows + row < len(items):
+                pad = max(0, chosen_widths[col] - calculate_display_width(item))
+                line_parts.append(item + " " * (pad + gap))
+            else:
+                line_parts.append(item)
+        result.append(("class:inactive", "".join(line_parts)))
+        if row < rows - 1:
+            result.append(("", "\n"))
+    return result
+
+
+def format_queued_messages(messages: Iterable[str], width: int) -> list[tuple[str, str]]:
+    """按 ui.md §4.2 构造输入框上方的排队消息列表（每条一行，`inactive` 色）。"""
+
+    items = [str(msg).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+             for msg in messages]
+    if not items:
+        return []
+    result: list[tuple[str, str]] = []
+    for index, text in enumerate(items):
+        result.append(("class:inactive", truncate_with_ellipsis(text, width)))
+        if index < len(items) - 1:
+            result.append(("", "\n"))
+    return result
+
+
+def format_task_list(tasks: Iterable[Mapping[str, Any]], width: int) -> list[tuple[str, str]]:
+    """按 ui.md §4.7 构造 Ctrl+T 任务列表面板（最多 5 项，超出末行 `… +N more`）。"""
+
+    items = list(tasks)
+    if not items:
+        return []
+    visible = items[:TASK_LIST_MAX_ITEMS]
+    overflow = len(items) - len(visible)
+    result: list[tuple[str, str]] = []
+    for index, item in enumerate(visible):
+        content = str(item.get("task") or item.get("content") or "").replace("\n", " ")
+        status = str(item.get("status") or "pending").lower()
+        if status == "completed":
+            style, prefix = "class:inactive strike", "☒ "
+        elif status == "in_progress":
+            style, prefix = "class:text bold", "☐ "
+        else:
+            style, prefix = "class:text", "☐ "
+        result.append((style, truncate_with_ellipsis(prefix + content, width)))
+        if index < len(visible) - 1 or overflow > 0:
+            result.append(("", "\n"))
+    if overflow > 0:
+        result.append(("class:inactive", truncate_with_ellipsis(f"… +{overflow} more", width)))
+    return result
+
+
+@dataclass(frozen=True)
+class ModelSelection:
+    """模型选择器结果：选中项、effort 与是否保存为用户默认。"""
+
+    value: str
+    effort: str | None = None
+    save_default: bool = True
+
+
+def format_selector_fragments(
+    title: str,
+    visible: list[tuple[str, str]],
+    *,
+    selection: int = 0,
+    query: str = "",
+    width: int = 80,
+    border_style: str = "class:promptborder",
+    numbered: bool = True,
+    effort_options: list[str] | None = None,
+    effort_index: int = 0,
+    max_rows: int = SELECTOR_MAX_ROWS,
+) -> list[tuple[str, str]]:
+    """按 ui.md §3.1 构造输入框位置的圆角边框选择器片段。"""
+
+    lines: list[list[tuple[str, str]]] = [[("class:text bold", title)]]
+    if query:
+        lines.append([("class:inactive", f"Filter: {query}")])
+    if effort_options:
+        clamped_effort = effort_options[min(max(0, effort_index), len(effort_options) - 1)]
+        lines.append([
+            ("class:inactive", "Effort: ← "),
+            ("class:suggestion", clamped_effort),
+            ("class:inactive", " →"),
+        ])
+
+    if not visible:
+        lines.append([("class:inactive", "No matching options")])
+    else:
+        total = len(visible)
+        clamped = min(max(0, selection), total - 1)
+        offset = max(0, min(clamped - max_rows + 1, total - max_rows))
+        window = visible[offset:offset + max_rows]
+        for pos, (_, label) in enumerate(window):
+            item_index = offset + pos
+            num_prefix = f"{item_index + 1}. " if numbered else ""
+            if item_index == clamped:
+                lines.append([
+                    ("[SetCursorPosition]", ""),
+                    ("class:suggestion", f"❯ {num_prefix}{label}"),
+                ])
+            else:
+                lines.append([("class:text", f"  {num_prefix}{label}")])
+
+    return render_bordered_box(lines, width=max(10, width), border_style=border_style)
+
+
+async def apply_plan_approval_choice(choice: str | None, controller: Any) -> Any:
+    """按 ui.md §4.7 把计划批准三选项映射到控制器调用（/approve、/deny、权限模式）。"""
+
+    if choice == "approve_auto":
+        await controller.apply_setting("permission_mode", "acceptEdits")
+        return await controller.dispatch("/approve")
+    if choice == "approve_manual":
+        await controller.apply_setting("permission_mode", "default")
+        return await controller.dispatch("/approve")
+    return await controller.dispatch("/deny")
 
 
 class TerminalInput:
@@ -310,7 +899,17 @@ class TerminalInput:
 
     def __init__(self, *, workspace: Path, history_path: Path,
                  commands: dict[str, str], choices=None, status=None,
-                 toggle_details=None, theme: str = "auto", input=None, output=None) -> None:
+                 toggle_details=None, theme: str = "auto", input=None, output=None,
+                 permission_mode: Callable[[], str] | None = None,
+                 set_permission_mode: Callable[[str], Any] | None = None,
+                 cycle_permission_mode: Callable[[], Any] | None = None,
+                 context_info: Callable[[], Mapping[str, Any] | None] | None = None,
+                 queued_messages: Callable[[], Iterable[str]] | None = None,
+                 pop_queued_message: Callable[[], str | None] | None = None,
+                 tasks_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
+                 todo_panel_formatter: Callable[[list[Mapping[str, Any]]], list[str]],
+                 indicator: Callable[[], list[tuple[str, str]]] | None = None,
+                 on_shell_command: Callable[[str], Any] | None = None) -> None:
         history_path.parent.mkdir(parents=True, exist_ok=True)
         self._ready = asyncio.Event()
         self._ready.set()
@@ -318,46 +917,270 @@ class TerminalInput:
         self._prompt_task: asyncio.Task | None = None
         self._draft = ""
         self._busy = False
+        self._shell_mode = False
         self._last_interrupt = 0.0
+        self._last_ctrl_c = 0.0
+        self._last_ctrl_d = 0.0
+        self._last_escape = 0.0
+        self._exit_prompt: str | None = None
+        self._exit_prompt_deadline = 0.0
+        self._exit_prompt_timer: asyncio.TimerHandle | None = None
+        self._show_shortcuts = False
+        self._show_tasks = False
+        self._paste_counter = 0
+        self._pasted_chunks: dict[str, str] = {}
+        self._has_custom_status = status is not None
         self._status = status or (lambda: "")
         self._toggle_details = toggle_details or (lambda: None)
+        self._permission_mode = permission_mode
+        self._set_permission_mode = set_permission_mode
+        self._cycle_permission_mode = cycle_permission_mode
+        self._context_info = context_info
+        self._queued_messages = queued_messages
+        self._pop_queued_message = pop_queued_message
+        self._tasks_provider = tasks_provider
+        self._todo_panel_formatter = todo_panel_formatter
+        self._indicator = indicator
+        self._on_shell_command = on_shell_command
+        self._theme = (
+            theme
+            if isinstance(theme, cli_theme.Theme)
+            else cli_theme.resolve_theme(theme, stream=output)
+        )
         self._menu = SlashMenu(commands)
+        self._file_menu = FileMenu(workspace)
         self._bindings = self._key_bindings()
         self.session = PromptSession(
             history=FileHistory(str(history_path)),
             auto_suggest=AutoSuggestFromHistory(),
-            completer=_SlashAwareCompleter(TerminalCompleter(workspace, commands, choices), self._menu),
+            completer=_SlashAwareCompleter(
+                TerminalCompleter(workspace, commands, choices),
+                self._menu,
+                self._file_menu,
+                shell_mode=lambda: self._shell_mode,
+            ),
             complete_while_typing=True, key_bindings=self._bindings,
-            style=self._style(theme, output), input=input, output=output,
+            style=self._theme.style(), input=input, output=output,
         )
         self.session.default_buffer.on_text_changed += self._on_text_changed
         self.session.default_buffer.on_cursor_position_changed += self._on_cursor_position_changed
-        self._install_slash_menu()
+        self._install_menus()
+
+    def configure_host(
+        self,
+        *,
+        permission_mode: Callable[[], str] | None = None,
+        set_permission_mode: Callable[[str], Any] | None = None,
+        cycle_permission_mode: Callable[[], Any] | None = None,
+        context_info: Callable[[], Mapping[str, Any] | None] | None = None,
+        queued_messages: Callable[[], Iterable[str]] | None = None,
+        pop_queued_message: Callable[[], str | None] | None = None,
+        tasks_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
+        todo_panel_formatter: Callable[[list[Mapping[str, Any]]], list[str]] | None = None,
+        indicator: Callable[[], list[tuple[str, str]]] | None = None,
+        on_shell_command: Callable[[str], Any] | None = None,
+    ) -> None:
+        """接线终端宿主服务与渲染器数据源；只覆盖显式传入的回调。"""
+
+        if permission_mode is not None:
+            self._permission_mode = permission_mode
+        if set_permission_mode is not None:
+            self._set_permission_mode = set_permission_mode
+        if cycle_permission_mode is not None:
+            self._cycle_permission_mode = cycle_permission_mode
+        if context_info is not None:
+            self._context_info = context_info
+        if queued_messages is not None:
+            self._queued_messages = queued_messages
+        if pop_queued_message is not None:
+            self._pop_queued_message = pop_queued_message
+        if tasks_provider is not None:
+            self._tasks_provider = tasks_provider
+        if todo_panel_formatter is not None:
+            self._todo_panel_formatter = todo_panel_formatter
+        if indicator is not None:
+            self._indicator = indicator
+        if on_shell_command is not None:
+            self._on_shell_command = on_shell_command
+
+    def columns(self) -> int:
+        """当前终端列宽。"""
+
+        return max(1, self.session.output.get_size().columns)
 
     @staticmethod
     def _style(theme: str, output=None):
         return cli_theme.resolve_theme(theme, stream=output).style()
 
-    def set_theme(self, theme: str) -> None:
-        self.session.style = self._style(theme, self.session.output)
+    def set_theme(self, theme: str | cli_theme.Theme) -> None:
+        self._theme = (
+            theme
+            if isinstance(theme, cli_theme.Theme)
+            else cli_theme.resolve_theme(theme, stream=self.session.output)
+        )
+        self.session.style = self._theme.style()
 
-    def _install_slash_menu(self) -> None:
-        """把联想菜单插入输入区下方。"""
+    @property
+    def shell_mode(self) -> bool:
+        """当前是否处于 shell 模式（`!`）。"""
+
+        return self._shell_mode
+
+    def _border_style(self) -> str:
+        return "class:bashborder" if self._shell_mode else "class:promptborder"
+
+    def _prompt_fragments(self) -> list[tuple[str, str]]:
+        if self._shell_mode:
+            return [("class:bashborder", "! ")]
+        return [("class:text", "> ")]
+
+    def _top_border_fragments(self) -> list[tuple[str, str]]:
+        width = self.columns()
+        if width < 2:
+            return []
+        return [(self._border_style(), "╭" + "─" * (width - 2) + "╮")]
+
+    def _bottom_border_fragments(self) -> list[tuple[str, str]]:
+        width = self.columns()
+        if width < 2:
+            return []
+        return [(self._border_style(), "╰" + "─" * (width - 2) + "╯")]
+
+    def _queued_fragments(self) -> list[tuple[str, str]]:
+        if self._queued_messages is None:
+            return []
+        return format_queued_messages(self._queued_messages(), self.columns())
+
+    def _tasks_fragments(self) -> list[tuple[str, str]]:
+        if not self._show_tasks or self._tasks_provider is None:
+            return []
+        items = list(self._tasks_provider())
+        if not items:
+            return []
+        lines = self._todo_panel_formatter(items)
+        if not lines:
+            return []
+        width = self.columns()
+        fragments: list[tuple[str, str]] = []
+        for index, line in enumerate(lines):
+            parsed = [(style, text) for style, text, *_ in to_formatted_text(ANSI(line))]
+            fragments.extend(_truncate_fragments(parsed, width))
+            if index < len(lines) - 1:
+                fragments.append(("", "\n"))
+        return fragments
+
+    def _indicator_fragments(self) -> list[tuple[str, str]]:
+        if self._indicator is None:
+            return []
+        return list(self._indicator())
+
+    def _shortcuts_fragments(self) -> list[tuple[str, str]]:
+        if not self._show_shortcuts:
+            return []
+        return format_shortcuts_panel(self.columns())
+
+    def _active_exit_prompt(self) -> str | None:
+        if self._exit_prompt is None:
+            return None
+        if monotonic() > self._exit_prompt_deadline:
+            self._exit_prompt = None
+            self._exit_prompt_deadline = 0.0
+            return None
+        return self._exit_prompt
+
+    def _footer_fragments(self) -> list[tuple[str, str]]:
+        width = self.columns()
+        exit_prompt = self._active_exit_prompt()
+        if self._permission_mode is None and self._context_info is None:
+            raw = self._status()
+            if exit_prompt:
+                right = []
+                if isinstance(raw, list):
+                    right = [(style, text) for style, text in raw if style == "class:warning"]
+                if right:
+                    left = [("class:subtle", exit_prompt)]
+                    left_w = calculate_display_width(exit_prompt)
+                    right_w = sum(calculate_display_width(text) for _, text in right)
+                    if left_w + 2 + right_w <= width:
+                        return [*left, ("", " " * (width - left_w - right_w)), *right]
+                    return [*_truncate_fragments(left, width), ("", "\n"), *_truncate_fragments(right, width)]
+                return _truncate_fragments([("class:subtle", exit_prompt)], width)
+            if isinstance(raw, list) and raw:
+                return raw
+            if isinstance(raw, str) and raw:
+                return [("class:subtle", raw)]
+        mode = self._permission_mode() if self._permission_mode is not None else "default"
+        info = self._context_info() if self._context_info is not None else None
+        remaining, auto_compact = _context_remaining(info)
+        return format_footer_line(
+            mode,
+            context_remaining_percent=remaining,
+            auto_compact=auto_compact,
+            exit_prompt=exit_prompt,
+            width=width,
+        )
+
+    def _install_menus(self) -> None:
+        """按 ui.md §4.2、§4.3 装配输入框上方区域、圆角边框与下方区域。"""
 
         self._reserved_menu_space = self.session.reserve_space_for_menu
         self.session.reserve_space_for_menu = 0
+
+        queued_container = ConditionalContainer(
+            Window(FormattedTextControl(self._queued_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: bool(self._queued_fragments())),
+        )
+        tasks_container = ConditionalContainer(
+            Window(FormattedTextControl(self._tasks_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: self._show_tasks and bool(self._tasks_fragments())),
+        )
+        indicator_container = ConditionalContainer(
+            Window(FormattedTextControl(self._indicator_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: bool(self._indicator_fragments())),
+        )
+
+        children = self.session.layout.container.get_children()
+        main_input = children[0]
+        top_border = Window(FormattedTextControl(self._top_border_fragments), height=1, dont_extend_height=True)
+        bottom_border = Window(FormattedTextControl(self._bottom_border_fragments), height=1, dont_extend_height=True)
+        left_border = Window(width=1, char="│", style=self._border_style)
+        right_border = Window(width=1, char="│", style=self._border_style)
+        framed_input = HSplit([
+            top_border,
+            VSplit([left_border, main_input, right_border]),
+            bottom_border,
+        ])
+
         menu_window = Window(
             FormattedTextControl(self._menu_fragments),
-            height=Dimension(min=0, max=SLASH_MENU_MAX_ROWS),
+            height=Dimension(min=0, max=max(SLASH_MENU_MAX_ROWS, FILE_MENU_MAX_ROWS)),
             dont_extend_height=True,
             wrap_lines=False,
         )
         menu_container = ConditionalContainer(
-            menu_window, filter=Condition(lambda: self._menu.open))
+            menu_window,
+            filter=Condition(lambda: self._menu.open or self._file_menu.open),
+        )
+        shortcuts_container = ConditionalContainer(
+            Window(FormattedTextControl(self._shortcuts_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: self._show_shortcuts and not self._menu.open and not self._file_menu.open),
+        )
+        footer_container = ConditionalContainer(
+            Window(FormattedTextControl(self._footer_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: not self._menu.open and not self._file_menu.open and not self._show_shortcuts),
+        )
         spacer = Window(FormattedTextControl(""), height=self._spacer_height)
-        children = self.session.layout.container.get_children()
-        children.insert(1, menu_container)
-        children.insert(2, spacer)
+
+        children[0:1] = [
+            queued_container,
+            tasks_container,
+            indicator_container,
+            framed_input,
+            menu_container,
+            shortcuts_container,
+            footer_container,
+            spacer,
+        ]
         buffer_window = next(
             window for window in self.session.layout.find_all_windows()
             if isinstance(window.content, BufferControl)
@@ -367,21 +1190,101 @@ class TerminalInput:
     def _spacer_height(self) -> Dimension:
         """保留浮动的补全菜单所需空间；菜单的行数从保留空间中抵消。"""
 
-        if not self._menu.open:
+        if not (self._menu.open or self._file_menu.open):
             reserved = self._reserved_menu_space
         else:
-            reserved = max(0, self._reserved_menu_space - len(self._menu.rows()))
+            rows = len(self._file_menu.rows()) if self._file_menu.open else len(self._menu.rows())
+            reserved = max(0, self._reserved_menu_space - rows)
         return Dimension(min=reserved, max=reserved)
 
     def _menu_fragments(self) -> list[tuple[str, str]]:
-        return self._menu.fragments(self.session.output.get_size().columns)
+        width = self.session.output.get_size().columns
+        if self._file_menu.open:
+            return self._file_menu.fragments(width)
+        return self._menu.fragments(width)
+
+    def _refresh_menus(self, buffer: Buffer) -> bool:
+        """刷新两个联想菜单；同一时刻只显示一个。"""
+
+        if self._shell_mode:
+            was_open = self._menu.open or self._file_menu.open
+            if was_open:
+                self._close_menus()
+                buffer.cancel_completion()
+            return was_open
+        text = buffer.document.text_before_cursor
+        was_open = self._file_menu.open
+        changed = self._file_menu.update(text)
+        if self._file_menu.open:
+            if self._menu.open:
+                self._menu.close()
+                changed = True
+            if not was_open:
+                buffer.cancel_completion()
+        else:
+            changed = self._menu.update(text) or changed
+        return changed
+
+    def _close_menus(self) -> None:
+        """同步关闭斜杠命令与文件联想菜单。"""
+
+        self._menu.close()
+        self._file_menu.close()
+
+    def _clear_pastes(self) -> None:
+        self._paste_counter = 0
+        self._pasted_chunks.clear()
+
+    def _expand_pastes(self, text: str) -> str:
+        if not self._pasted_chunks:
+            return text
+        pattern = re.compile("|".join(re.escape(key) for key in self._pasted_chunks))
+        return pattern.sub(lambda match: self._pasted_chunks[match.group(0)], text)
+
+    def _cancel_exit_prompt_timer(self) -> None:
+        if self._exit_prompt_timer is not None:
+            self._exit_prompt_timer.cancel()
+            self._exit_prompt_timer = None
+
+    def _clear_transient_state(self) -> None:
+        self._cancel_exit_prompt_timer()
+        self._exit_prompt = None
+        self._exit_prompt_deadline = 0.0
+        self._last_ctrl_c = 0.0
+        self._last_ctrl_d = 0.0
+        self._last_escape = 0.0
+
+    def _set_exit_prompt(self, message: str, duration: float) -> None:
+        self._cancel_exit_prompt_timer()
+        self._exit_prompt = message
+        self._exit_prompt_deadline = monotonic() + duration
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._exit_prompt_timer = loop.call_later(duration, self._expire_exit_prompt)
+
+    def _expire_exit_prompt(self) -> None:
+        self._exit_prompt_timer = None
+        if self._exit_prompt is not None and monotonic() >= self._exit_prompt_deadline:
+            self._exit_prompt = None
+            self._exit_prompt_deadline = 0.0
+            self.session.app.invalidate()
 
     def _on_text_changed(self, buffer: Buffer) -> None:
-        if self._menu.update(buffer.document.text_before_cursor):
+        changed = self._refresh_menus(buffer)
+        if buffer.text:
+            if self._show_shortcuts:
+                self._show_shortcuts = False
+                changed = True
+            if self._exit_prompt is not None or self._last_ctrl_c or self._last_ctrl_d or self._last_escape:
+                self._clear_transient_state()
+                changed = True
+        if changed:
             self.session.app.invalidate()
 
     def _on_cursor_position_changed(self, buffer: Buffer) -> None:
-        if self._menu.update(buffer.document.text_before_cursor):
+        if self._refresh_menus(buffer):
             self.session.app.invalidate()
 
     def _requires_argument(self, command: str) -> bool:
@@ -414,67 +1317,310 @@ class TerminalInput:
         if execute and not needs_argument:
             buffer.validate_and_handle()
 
+    def _apply_file_selection(self, event) -> None:
+        """把选中的文件或目录写回输入区；目录保留末尾斜杠并继续下钻。"""
+
+        item = self._file_menu.selected
+        if item is None:
+            return
+        buffer = event.current_buffer
+        buffer.cancel_completion()
+        text = buffer.document.text
+        before = buffer.document.text_before_cursor
+        token = _file_token(before)
+        if token is None:
+            return
+        start = token.start
+        reference = f'@"{item.path}"' if " " in item.path else f"@{item.path}"
+        if not item.is_dir:
+            reference += " "
+        buffer.text = text[:start] + reference + text[len(before):]
+        buffer.cursor_position = start + len(reference)
+        event.app.invalidate()
+
+    def _reset_input(self, event) -> None:
+        """清空输入区并同步关闭斜杠命令与文件联想菜单。"""
+
+        self._close_menus()
+        self._clear_pastes()
+        self._clear_transient_state()
+        self._show_shortcuts = False
+        event.current_buffer.reset()
+        event.current_buffer.load_history_if_not_yet_loaded()
+        event.current_buffer.cancel_completion()
+        event.app.invalidate()
+
+    def _handle_double_escape(self, event) -> None:
+        """Esc Esc：输入非空时清空并存入历史，输入为空时打开回退选择器。"""
+
+        self._clear_transient_state()
+        buffer = event.current_buffer
+        if buffer.text:
+            full_text = self._expand_pastes(buffer.text)
+            buffer.history.append_string(full_text)
+            self._reset_input(event)
+        else:
+            event.app.exit(result="/rewind")
+
+    def _on_async_cycle_done(self, task: asyncio.Task) -> None:
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                try:
+                    asyncio.get_running_loop().call_exception_handler({
+                        "message": "Failed to cycle permission mode",
+                        "exception": exc,
+                        "task": task,
+                    })
+                except RuntimeError:
+                    pass
+        self.session.app.invalidate()
+
     def _key_bindings(self) -> KeyBindings:
         bindings = KeyBindings()
 
-        @bindings.add("enter")
+        @bindings.add("enter", filter=~is_searching)
         def submit(event):
+            if event.data == "\x1b[27;2;13~":
+                newline(event)
+                return
+            self._clear_transient_state()
+            self._show_shortcuts = False
+            if self._file_menu.open and self._file_menu.selected is not None:
+                self._apply_file_selection(event)
+                return
             if self._menu.open and self._menu.selected is not None:
                 self._apply_selection(event, execute=True)
                 return
-            event.current_buffer.validate_and_handle()
+            buffer = event.current_buffer
+            if buffer.document.text_before_cursor.endswith("\\"):
+                buffer.delete_before_cursor(1)
+                buffer.insert_text("\n")
+                return
+            buffer.validate_and_handle()
 
-        @bindings.add("c-j")
-        @bindings.add("escape", "enter")
+        @bindings.add("c-j", filter=~is_searching)
+        @bindings.add("escape", "enter", filter=~is_searching)
+        @bindings.add("escape", "[", "1", "3", ";", "2", "u", filter=~is_searching)
         def newline(event):
+            self._clear_transient_state()
+            self._show_shortcuts = False
             event.current_buffer.insert_text("\n")
 
-        @bindings.add("escape")
+        @bindings.add(Keys.BracketedPaste)
+        def paste(event):
+            self._clear_transient_state()
+            self._show_shortcuts = False
+            raw = event.data.replace("\r\n", "\n").replace("\r", "\n")
+            if not raw:
+                return
+            newline_count = raw.count("\n")
+            line_count = newline_count + 1
+            if len(raw) > PASTE_CHAR_THRESHOLD or line_count > PASTE_LINE_THRESHOLD:
+                self._paste_counter += 1
+                extra_lines = max(1, newline_count)
+                placeholder = f"[Pasted text #{self._paste_counter} +{extra_lines} lines]"
+                self._pasted_chunks[placeholder] = raw
+                event.current_buffer.insert_text(placeholder)
+            else:
+                event.current_buffer.insert_text(raw)
+
+        @bindings.add(
+            "!",
+            filter=Condition(
+                lambda: not self._busy
+                and not self._shell_mode
+                and not self.session.default_buffer.text
+            ) & ~is_searching,
+        )
+        def enter_shell_mode(event):
+            self._clear_transient_state()
+            self._close_menus()
+            self._show_shortcuts = False
+            self._shell_mode = True
+            event.current_buffer.cancel_completion()
+            event.app.invalidate()
+
+        @bindings.add(
+            "backspace",
+            filter=Condition(
+                lambda: self._shell_mode and not self.session.default_buffer.text
+            ) & ~is_searching,
+        )
+        def exit_shell_mode_backspace(event):
+            self._clear_transient_state()
+            self._shell_mode = False
+            event.app.invalidate()
+
+        @bindings.add(
+            "?",
+            filter=Condition(
+                lambda: not self._shell_mode and not self.session.default_buffer.text
+            ) & ~is_searching,
+        )
+        def toggle_shortcuts(event):
+            self._clear_transient_state()
+            self._show_shortcuts = not self._show_shortcuts
+            event.app.invalidate()
+
+        @bindings.add(
+            "escape",
+            "escape",
+            filter=Condition(
+                lambda: not self._busy
+                and not (self._shell_mode and not self.session.default_buffer.text)
+            ) & ~is_searching,
+        )
+        def double_escape(event):
+            self._handle_double_escape(event)
+
+        @bindings.add("escape", filter=~is_searching | Condition(lambda: self._busy))
         def escape(event):
             if self._busy:
+                self._clear_transient_state()
                 self._draft = event.current_buffer.text
                 event.app.exit(result="/stop")
+            elif self._shell_mode and not event.current_buffer.text:
+                self._clear_transient_state()
+                self._shell_mode = False
+                event.app.invalidate()
             elif self._menu.open:
+                self._clear_transient_state()
+                self._last_escape = monotonic()
                 self._menu.close()
                 event.current_buffer.cancel_completion()
                 event.app.invalidate()
-            elif event.current_buffer.complete_state is not None:
+            elif self._file_menu.open:
+                self._clear_transient_state()
+                self._last_escape = monotonic()
+                self._file_menu.close()
                 event.current_buffer.cancel_completion()
+                event.app.invalidate()
+            elif event.current_buffer.complete_state is not None:
+                self._clear_transient_state()
+                self._last_escape = monotonic()
+                event.current_buffer.cancel_completion()
+            elif self._show_shortcuts:
+                self._clear_transient_state()
+                self._last_escape = monotonic()
+                self._show_shortcuts = False
+                event.app.invalidate()
             else:
-                event.current_buffer.reset()
+                now = monotonic()
+                if self._last_escape and (now - self._last_escape) <= DOUBLE_ESC_WINDOW:
+                    self._handle_double_escape(event)
+                else:
+                    self._clear_transient_state()
+                    self._last_escape = now
 
-        @bindings.add("up", filter=Condition(lambda: self._menu.open))
+        @bindings.add("up", filter=Condition(lambda: self._menu.open or self._file_menu.open))
         def previous_item(event):
-            self._menu.move(-1)
+            if self._file_menu.open:
+                self._file_menu.move(-1)
+            else:
+                self._menu.move(-1)
             event.app.invalidate()
 
-        @bindings.add("down", filter=Condition(lambda: self._menu.open))
+        @bindings.add(
+            "up",
+            filter=Condition(
+                lambda: not self._menu.open
+                and not self._file_menu.open
+                and not self.session.default_buffer.text
+                and self._pop_queued_message is not None
+            ),
+        )
+        def pop_queued_or_history(event):
+            self._clear_transient_state()
+            item = self._pop_queued_message() if self._pop_queued_message is not None else None
+            if item is not None:
+                buffer = event.current_buffer
+                buffer.text = item
+                buffer.cursor_position = len(item)
+                event.app.invalidate()
+            else:
+                event.current_buffer.auto_up()
+
+        @bindings.add("down", filter=Condition(lambda: self._menu.open or self._file_menu.open))
         def next_item(event):
-            self._menu.move(1)
+            if self._file_menu.open:
+                self._file_menu.move(1)
+            else:
+                self._menu.move(1)
             event.app.invalidate()
 
-        @bindings.add("tab", filter=Condition(lambda: self._menu.open))
+        @bindings.add("tab", filter=Condition(lambda: self._menu.open or self._file_menu.open))
         def complete_command(event):
-            self._apply_selection(event, execute=False)
+            if self._file_menu.open:
+                self._apply_file_selection(event)
+            else:
+                self._apply_selection(event, execute=False)
 
-        @bindings.add("c-c")
+        @bindings.add("c-c", filter=~is_searching | Condition(lambda: self._busy))
         def interrupt(event):
             if self._busy:
                 self._draft = event.current_buffer.text
                 now = monotonic()
-                if now - self._last_interrupt < 1.5:
+                if now - self._last_interrupt < CTRL_C_EXIT_WINDOW:
+                    self._clear_transient_state()
                     event.app.exit(exception=EOFError)
                 else:
                     self._last_interrupt = now
+                    self._clear_transient_state()
                     event.app.exit(result="/stop")
             elif event.current_buffer.text:
-                event.current_buffer.reset()
+                self._reset_input(event)
             else:
+                now = monotonic()
+                if self._last_ctrl_c and (now - self._last_ctrl_c) <= CTRL_C_EXIT_WINDOW:
+                    self._clear_transient_state()
+                    event.app.exit(exception=EOFError)
+                else:
+                    self._clear_transient_state()
+                    self._last_ctrl_c = now
+                    self._set_exit_prompt("Press Ctrl-C again to exit", CTRL_C_EXIT_WINDOW)
+                    event.app.invalidate()
+
+        @bindings.add("c-d")
+        def delete_or_exit(event):
+            buffer = event.current_buffer
+            if buffer.text:
+                self._clear_transient_state()
+                buffer.delete(1)
+                if not buffer.text:
+                    self._close_menus()
+                    self._clear_pastes()
+                    buffer.cancel_completion()
+                event.app.invalidate()
+                return
+            now = monotonic()
+            if self._last_ctrl_d and (now - self._last_ctrl_d) <= CTRL_D_EXIT_WINDOW:
+                self._clear_transient_state()
                 event.app.exit(exception=EOFError)
+            else:
+                self._clear_transient_state()
+                self._last_ctrl_d = now
+                self._set_exit_prompt("Press Ctrl-D again to exit", CTRL_D_EXIT_WINDOW)
+                event.app.invalidate()
 
         @bindings.add("c-u")
-        def clear_input(event):
-            event.current_buffer.reset()
+        def clear_to_line_start(event):
+            self._clear_transient_state()
+            buffer = event.current_buffer
+            if self._shell_mode and not buffer.text:
+                self._shell_mode = False
+                event.app.invalidate()
+                return
+            before_in_line = buffer.document.current_line_before_cursor
+            if before_in_line:
+                buffer.delete_before_cursor(len(before_in_line))
+            if not buffer.text:
+                self._close_menus()
+                self._clear_pastes()
+                buffer.cancel_completion()
+            else:
+                self._refresh_menus(buffer)
+            event.app.invalidate()
 
         @bindings.add("c-l")
         def clear_screen(event):
@@ -485,22 +1631,37 @@ class TerminalInput:
             self._toggle_details()
             event.app.invalidate()
 
-        for keys, command in (("c-t", "/tasks"), ("s-tab", "/permissions"),
-                              (("escape", "m"), "/model"),
-                              (("escape", "e"), "/effort"),
-                              (("escape", "a"), "/agent")):
-            key_sequence = keys if isinstance(keys, tuple) else (keys,)
+        @bindings.add("c-t")
+        def toggle_tasks(event):
+            self._clear_transient_state()
+            self._show_tasks = not self._show_tasks
+            event.app.invalidate()
 
-            @bindings.add(*key_sequence, filter=Condition(lambda: not self._busy))
-            def select(event, command=command):
-                self._draft = event.current_buffer.text
-                event.app.exit(result=command)
+        @bindings.add("s-tab")
+        def cycle_mode(event):
+            self._clear_transient_state()
+            if self._cycle_permission_mode is None:
+                return
+            result = self._cycle_permission_mode()
+            if inspect.isawaitable(result):
+                task = asyncio.create_task(result)
+                task.add_done_callback(self._on_async_cycle_done)
+            else:
+                event.app.invalidate()
+
+        @bindings.add("escape", "p", filter=Condition(lambda: not self._busy))
+        def open_model_selector(event):
+            self._clear_transient_state()
+            self._draft = event.current_buffer.text
+            event.app.exit(result="/model")
 
         return bindings
 
     def set_busy(self, busy: bool) -> None:
         """Change turn state without restarting the active input prompt."""
         self._busy = busy
+        if busy:
+            self._shell_mode = False
         self.session.app.invalidate()
 
     async def read(self, *, busy: bool | None = False) -> str:
@@ -510,21 +1671,70 @@ class TerminalInput:
             await self._ready.wait()
             draft, self._draft = self._draft, ""
             prompt = asyncio.create_task(self.session.prompt_async(
-                [("class:prompt", "❯ ")], default=draft, multiline=True,
-                prompt_continuation=[("class:prompt", "  ")],
-                bottom_toolbar=lambda: self._status(), refresh_interval=0.25,
+                self._prompt_fragments, default=draft, multiline=True,
+                prompt_continuation=[("class:text", "  ")],
+                bottom_toolbar=None, refresh_interval=0.12,
                 enable_history_search=True,
             ))
             self._prompt_task = prompt
             try:
-                return await prompt
+                result = await prompt
+                was_shell = self._shell_mode
+                self._shell_mode = False
+                expanded = self._expand_pastes(result)
+                self._clear_pastes()
+                if was_shell:
+                    if not expanded.strip():
+                        continue
+                    if self._on_shell_command is not None:
+                        outcome = self._on_shell_command(expanded)
+                        if inspect.isawaitable(outcome):
+                            await outcome
+                        continue
+                    return f"!{expanded}"
+                return expanded
             except asyncio.CancelledError:
                 if self._pause_depth == 0:
                     raise
             finally:
-                self._menu.close()
+                self._close_menus()
+                self._clear_transient_state()
+                self._show_shortcuts = False
+                if self._pause_depth == 0:
+                    self._shell_mode = False
                 if self._prompt_task is prompt:
                     self._prompt_task = None
+
+    async def wait_for_interrupt(self) -> bool:
+        """在 shell 命令执行期间监听 Esc / Ctrl+C 中断并显示运行中指示器。"""
+
+        bindings = KeyBindings()
+
+        @bindings.add("escape")
+        @bindings.add("c-c")
+        def _interrupt(event) -> None:
+            event.app.exit(result=True)
+
+        window = Window(
+            FormattedTextControl(self._indicator_fragments),
+            dont_extend_height=True,
+            wrap_lines=False,
+        )
+        app = Application(
+            layout=Layout(window),
+            key_bindings=bindings,
+            style=self.session.style,
+            erase_when_done=True,
+            refresh_interval=0.12,
+            input=self.session.input,
+            output=self.session.output,
+        )
+        try:
+            return bool(await app.run_async())
+        except asyncio.CancelledError:
+            if not app.is_done:
+                app.exit(result=False)
+            raise
 
     @asynccontextmanager
     async def pause(self):
@@ -568,70 +1778,309 @@ class TerminalInput:
     def restore_draft(self, draft: str) -> None:
         self._draft = draft
 
-    async def choose(self, title: str, values: list[tuple[str, str]], current: str | None = None,
-                     description: str = "↑/↓ select · Enter confirm · Esc cancel · type to filter") -> str | None:
+    async def choose(
+        self,
+        title: str,
+        values: list[tuple[str, str]],
+        current: str | None = None,
+        description: str = "",
+        *,
+        border_style: str = "class:promptborder",
+        numbered: bool = True,
+        filterable: bool = True,
+        escape_result: str | None = None,
+    ) -> str | None:
+        """按 ui.md §3.1 在输入框位置显示带圆角边框的选择器列表。"""
+
         if not values:
             return None
         async with self.pause():
-            selection = next((index for index, item in enumerate(values) if item[0] == current), 0)
+            selection = next(
+                (index for index, item in enumerate(values) if item[0] == current), 0
+            )
             query = ""
             visible = list(values)
             bindings = KeyBindings()
 
-            def fragments():
-                if not visible:
-                    return [("", "No matching options")]
-                result = []
-                for index, (_, label) in enumerate(visible):
-                    if index == selection:
-                        result.append(("[SetCursorPosition]", ""))
-                    result.append(("class:prompt" if index == selection else "",
-                                   ("❯ " if index == selection else "  ") + label + "\n"))
-                return result
+            def refilter() -> None:
+                nonlocal visible, selection
+                folded = query.casefold()
+                visible = [
+                    item for item in values
+                    if folded in item[1].casefold() or folded in item[0].casefold()
+                ]
+                selection = 0
+
+            def fragments() -> list[tuple[str, str]]:
+                return format_selector_fragments(
+                    title,
+                    visible,
+                    selection=selection,
+                    query=query,
+                    width=self.columns(),
+                    border_style=border_style,
+                    numbered=numbered,
+                )
 
             control = FormattedTextControl(fragments, focusable=True)
 
             @bindings.add("up")
             @bindings.add("c-p")
-            def previous(event):
+            def previous(event) -> None:
                 nonlocal selection
                 if visible:
                     selection = (selection - 1) % len(visible)
+                    event.app.invalidate()
 
             @bindings.add("down")
             @bindings.add("c-n")
             @bindings.add("tab")
-            def next_choice(event):
+            def next_choice(event) -> None:
                 nonlocal selection
                 if visible:
                     selection = (selection + 1) % len(visible)
+                    event.app.invalidate()
+
+            if numbered:
+                for digit in range(1, 10):
+                    def _bind_digit(num: int) -> None:
+                        @bindings.add(str(num))
+                        def digit_key(event) -> None:
+                            nonlocal query
+                            if not query and num <= len(visible):
+                                event.app.exit(result=visible[num - 1][0])
+                                return
+                            if filterable:
+                                query += str(num)
+                                refilter()
+                                event.app.invalidate()
+
+                    _bind_digit(digit)
 
             @bindings.add("enter")
-            def accept(event):
+            def accept(event) -> None:
                 if visible:
                     event.app.exit(result=visible[selection][0])
 
             @bindings.add("escape")
             @bindings.add("c-c")
-            def cancel(event):
+            def cancel(event) -> None:
+                event.app.exit(result=escape_result)
+
+            if filterable:
+                @bindings.add("backspace")
+                def backspace(event) -> None:
+                    nonlocal query
+                    if query:
+                        query = query[:-1]
+                        refilter()
+                        event.app.invalidate()
+
+                @bindings.add(Keys.Any)
+                def search(event) -> None:
+                    nonlocal query
+                    if event.data and event.data.isprintable():
+                        query += event.data
+                        refilter()
+                        event.app.invalidate()
+
+            window = Window(control, dont_extend_height=True, wrap_lines=False)
+            dialog = Application(
+                layout=Layout(window, focused_element=control),
+                key_bindings=bindings,
+                style=self.session.style,
+                erase_when_done=True,
+                input=self.session.input,
+                output=self.session.output,
+            )
+            return await dialog.run_async()
+
+    async def choose_model(
+        self,
+        title: str,
+        values: list[tuple[str, str]],
+        *,
+        current: str | None = None,
+        effort_options: list[str] | None = None,
+        current_effort: str | None = None,
+    ) -> ModelSelection | None:
+        """按 ui.md §3.1 运行模型选择器：←/→ 调 effort、Enter 保存默认、s 仅本会话。"""
+
+        if not values:
+            return None
+        efforts = list(effort_options) if effort_options else []
+        effort_index = (
+            efforts.index(current_effort)
+            if current_effort in efforts
+            else 0
+        )
+        async with self.pause():
+            selection = next(
+                (index for index, item in enumerate(values) if item[0] == current), 0
+            )
+            query = ""
+            visible = list(values)
+            bindings = KeyBindings()
+
+            def current_effort_value() -> str | None:
+                return efforts[effort_index] if efforts else None
+
+            def refilter() -> None:
+                nonlocal visible, selection
+                folded = query.casefold()
+                visible = [
+                    item for item in values
+                    if folded in item[1].casefold() or folded in item[0].casefold()
+                ]
+                selection = 0
+
+            def fragments() -> list[tuple[str, str]]:
+                return format_selector_fragments(
+                    title,
+                    visible,
+                    selection=selection,
+                    query=query,
+                    width=self.columns(),
+                    border_style="class:promptborder",
+                    numbered=True,
+                    effort_options=efforts or None,
+                    effort_index=effort_index,
+                )
+
+            control = FormattedTextControl(fragments, focusable=True)
+
+            @bindings.add("up")
+            @bindings.add("c-p")
+            def previous(event) -> None:
+                nonlocal selection
+                if visible:
+                    selection = (selection - 1) % len(visible)
+                    event.app.invalidate()
+
+            @bindings.add("down")
+            @bindings.add("c-n")
+            @bindings.add("tab")
+            def next_choice(event) -> None:
+                nonlocal selection
+                if visible:
+                    selection = (selection + 1) % len(visible)
+                    event.app.invalidate()
+
+            @bindings.add("left")
+            def prev_effort(event) -> None:
+                nonlocal effort_index
+                if efforts:
+                    effort_index = (effort_index - 1) % len(efforts)
+                    event.app.invalidate()
+
+            @bindings.add("right")
+            def next_effort(event) -> None:
+                nonlocal effort_index
+                if efforts:
+                    effort_index = (effort_index + 1) % len(efforts)
+                    event.app.invalidate()
+
+            for digit in range(1, 10):
+                def _bind_digit(num: int) -> None:
+                    @bindings.add(str(num))
+                    def digit_key(event) -> None:
+                        nonlocal query
+                        if not query and num <= len(visible):
+                            event.app.exit(result=ModelSelection(
+                                value=visible[num - 1][0],
+                                effort=current_effort_value(),
+                                save_default=True,
+                            ))
+                            return
+                        query += str(num)
+                        refilter()
+                        event.app.invalidate()
+
+                _bind_digit(digit)
+
+            @bindings.add("s")
+            def session_only(event) -> None:
+                nonlocal query
+                if not query and visible:
+                    event.app.exit(result=ModelSelection(
+                        value=visible[selection][0],
+                        effort=current_effort_value(),
+                        save_default=False,
+                    ))
+                    return
+                query += "s"
+                refilter()
+                event.app.invalidate()
+
+            @bindings.add("enter")
+            def accept_default(event) -> None:
+                if visible:
+                    event.app.exit(result=ModelSelection(
+                        value=visible[selection][0],
+                        effort=current_effort_value(),
+                        save_default=True,
+                    ))
+
+            @bindings.add("escape")
+            @bindings.add("c-c")
+            def cancel(event) -> None:
                 event.app.exit(result=None)
 
             @bindings.add("backspace")
-            @bindings.add(Keys.Any)
-            def search(event):
-                nonlocal query, visible, selection
-                query = query[:-1] if event.key_sequence[-1].key == Keys.ControlH else query + event.data
-                visible = [item for item in values if query.casefold() in item[1].casefold()]
-                selection = 0
+            def backspace(event) -> None:
+                nonlocal query
+                if query:
+                    query = query[:-1]
+                    refilter()
+                    event.app.invalidate()
 
-            frame = Frame(HSplit([
-                Label(lambda: description + (f"\nFilter: {query}" if query else "")),
-                Window(control, height=Dimension(min=1, max=12)),
-            ], padding=1), title=title)
-            dialog = Application(layout=Layout(frame, focused_element=control),
-                key_bindings=bindings, style=self.session.style, erase_when_done=True,
-                input=self.session.input, output=self.session.output)
+            @bindings.add(Keys.Any)
+            def search(event) -> None:
+                nonlocal query
+                if event.data and event.data.isprintable():
+                    query += event.data
+                    refilter()
+                    event.app.invalidate()
+
+            window = Window(control, dont_extend_height=True, wrap_lines=False)
+            dialog = Application(
+                layout=Layout(window, focused_element=control),
+                key_bindings=bindings,
+                style=self.session.style,
+                erase_when_done=True,
+                input=self.session.input,
+                output=self.session.output,
+            )
             return await dialog.run_async()
+
+    async def choose_permission(
+        self,
+        request: Mapping[str, Any],
+        options: list[tuple[str, str]],
+    ) -> str:
+        """暂停主输入并在输入框位置运行统一权限对话。"""
+
+        async with self.pause():
+            return await run_permission_dialog(
+                request,
+                options,
+                theme=self._theme,
+                input=self.session.input,
+                output=self.session.output,
+            )
+
+    async def choose_plan_approval(self) -> str:
+        """按 ui.md §4.7 运行计划批准三选项选择器（Esc 等同拒绝）。"""
+
+        result = await self.choose(
+            PLAN_APPROVAL_QUESTION,
+            list(PLAN_APPROVAL_OPTIONS),
+            border_style="class:planmode",
+            numbered=True,
+            filterable=False,
+            escape_result="reject",
+        )
+        return result or "reject"
 
 
 class PausingNegotiator:
@@ -645,41 +2094,64 @@ class PausingNegotiator:
 
 
 class TerminalPermissionNegotiator:
-    def __init__(self, terminal: TerminalInput, grant_store, cancel_run) -> None:
+    def __init__(
+        self,
+        terminal: TerminalInput,
+        grant_store,
+        cancel_run,
+        *,
+        permission_mode: Callable[[], str] | None = None,
+        set_permission_mode: Callable[[str], Any] | None = None,
+    ) -> None:
         self.terminal = terminal
         self.store = grant_store
         self.cancel_run = cancel_run
+        self._permission_mode = permission_mode
+        self._set_permission_mode = set_permission_mode
+        self._accept_all_edits = False
+
+    def _current_mode(self) -> str:
+        provider = self._permission_mode or getattr(self.terminal, "_permission_mode", None)
+        if provider is None:
+            return "acceptEdits" if self._accept_all_edits else "default"
+        return str(provider() or "default")
+
+    def _mode_setter(self) -> Callable[[str], Any] | None:
+        return self._set_permission_mode or getattr(self.terminal, "_set_permission_mode", None)
 
     async def negotiate(self, request: dict) -> bool:
-        from box_agent.cli_permissions import _derive_grant_dir
-
-        scope = request.get("scope", "")
-        requested_scope = request.get("requested_scope", "")
-        path = request.get("path", "")
-        if scope == "filesystem" and path:
-            if self.store.has_filesystem_dir_grant(Path(path).expanduser().resolve()):
-                return True
-        elif scope != "safety" and self.store.has_grant(scope, requested_scope):
+        mode = self._current_mode()
+        if has_existing_permission_grant(
+            self.store,
+            request,
+            current_permission_mode=mode,
+            accept_all_edits=self._accept_all_edits,
+        ):
             return True
-        choices = []
-        if request.get("temporary_supported", True) is not False:
-            choices.append(("prompt", "Allow once"))
-        if request.get("persistent_supported", True) is not False:
-            choices.append(("session", "Allow for this session"))
-        choices.append(("reject", "Deny"))
-        description = "\n".join(str(value) for value in
-            (request.get("reason"), path, request.get("command")) if value)
-        choice = await self.terminal.choose("Permission required", choices, "reject", description)
+
+        options = permission_dialog_options(request, current_permission_mode=mode)
+        if hasattr(self.terminal, "choose_permission"):
+            choice = await self.terminal.choose_permission(request, options)
+        else:
+            description = "\n".join(
+                str(value)
+                for value in (request.get("reason"), request.get("path"), request.get("command"))
+                if value
+            )
+            choice = await self.terminal.choose(
+                permission_dialog_title(request), options, "reject", description
+            )
+
         if choice is None:
             await self.cancel_run()
             return False
-        if choice == "reject":
-            return False
-        if scope == "filesystem" and path:
-            directory = _derive_grant_dir(path)
-            if directory is None:
-                return False
-            self.store.add_filesystem_dir_grant(directory, choice)
-        elif scope != "safety":
-            self.store.add_grant(scope, requested_scope, choice)
-        return True
+
+        granted, accepted_all = await apply_permission_decision(
+            self.store,
+            request,
+            choice,
+            set_permission_mode=self._mode_setter(),
+        )
+        if accepted_all:
+            self._accept_all_edits = True
+        return granted

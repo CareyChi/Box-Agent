@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -40,11 +41,15 @@ from box_agent.resource_paths import bundled_resource_dir
 from .safety import _SED_SUBST_RE as _SAFETY_SED_SUBST_RE
 from .safety import builtin_skill_write_error
 from .shell_inspection import (
+    _AWK_BOOL_OPTIONS,
+    _AWK_EXECUTABLES,
+    _AWK_FILE_OPTIONS,
+    _AWK_UNSAFE_PROGRAM_RE,
+    _AWK_VALUE_OPTIONS,
+    _OPENSSL_SUBJ_RE,
     UNRESOLVED_DIRECTORY,
     inspect_shell_command,
     mask_data_heredoc_bodies,
-    mask_openssl_subject_args,
-    mask_readonly_awk_programs,
     mask_readonly_sed_programs,
 )
 from .python_shell_inspection import mask_python_non_path_literals
@@ -791,6 +796,13 @@ _WINDOWS_EXIT_SWITCH_RE = re.compile(
 )
 
 
+def _mask_windows_cmd_switches(command: str) -> str:
+    masked = _WINDOWS_EXIT_SWITCH_RE.sub(r'\g<prefix> ', command)
+    if _WINDOWS_CMD_INVOKE_RE.search(command):
+        masked = _WINDOWS_CMD_SWITCH_RE.sub(" ", masked)
+    return masked
+
+
 def _resolve_home_dir(environment: Mapping[str, str] | None = None) -> str:
     """Return HOME from the subprocess environment when set, else Path.home()."""
     if environment is not None:
@@ -817,7 +829,9 @@ def expand_inline_shell_path_variables(
     path_vars: dict[str, str] = {}
     if environment is not None:
         scratch_dir = environment.get("BOX_AGENT_SCRATCH_DIR")
-        if isinstance(scratch_dir, str) and scratch_dir.strip() and os.path.isabs(scratch_dir):
+        if isinstance(scratch_dir, str) and scratch_dir.strip() and (
+            os.path.isabs(scratch_dir) or posixpath.isabs(scratch_dir) or _WIN_DRIVE_RE.match(scratch_dir)
+        ):
             path_vars["BOX_AGENT_SCRATCH_DIR"] = scratch_dir
     home = _resolve_home_dir(environment)
 
@@ -847,7 +861,7 @@ def expand_inline_shell_path_variables(
             expanded = home + expanded[5:]
         elif expanded.startswith("${HOME}/"):
             expanded = home + expanded[7:]
-        if os.path.isabs(expanded):
+        if os.path.isabs(expanded) or posixpath.isabs(expanded) or _WIN_DRIVE_RE.match(expanded):
             path_vars[name] = expanded
 
     return substitute_known(command)
@@ -961,7 +975,7 @@ def extract_relative_shell_paths(
     """
     initial = Path(workspace_dir or Path.cwd()).resolve()
     environment = {**(os.environ if environment is None else environment), "PWD": str(initial)}
-    inspection = inspect_shell_command(command, environment=environment)
+    inspection = inspect_shell_command(_mask_windows_cmd_switches(command), environment=environment)
     absolute_paths = set(extract_absolute_paths(command, environment=environment))
     paths: dict[str, bool] = {}
     directories: dict[tuple[str, ...], tuple[Path, ...]] = {(): (initial,)}
@@ -1012,7 +1026,7 @@ def extract_relative_shell_paths(
         if not value or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", value):
             return
         path = Path(value)
-        if path.is_absolute():
+        if path.is_absolute() or value.startswith("/"):
             # Preserve the absolute scanner's language-specific exclusions
             # (sed/awk programs, PDF keys, etc.) when assigning operand roles.
             if absolute and (force or value in absolute_paths):
@@ -1128,6 +1142,63 @@ def extract_relative_shell_paths(
     return paths
 
 
+def _mask_posix_awk_and_openssl_literals(command: str) -> str:
+    """按 POSIX shell 语法屏蔽可确认的非路径参数。"""
+    for invocation in inspect_shell_command(command, posix=True).invocations:
+        segment = invocation.raw_segment
+        if invocation.indirect or command.count(segment) != 1:
+            continue
+        name = invocation.executable.rsplit("/", 1)[-1]
+        words = invocation.words
+        index = invocation.executable_index + 1
+        candidates: list[tuple[int, str]] = []
+        if name in _AWK_EXECUTABLES:
+            while index < len(words):
+                word = words[index]
+                if word in _AWK_FILE_OPTIONS or word.startswith(("--file=", "-f")):
+                    break
+                if word in _AWK_VALUE_OPTIONS:
+                    index += 2
+                    continue
+                if word.startswith(("--field-separator=", "--assign=")) or (
+                    len(word) > 2 and word[:2] in {"-F", "-v", "-W"}
+                ) or word in _AWK_BOOL_OPTIONS:
+                    index += 1
+                    continue
+                if word == "--":
+                    index += 1
+                elif word.startswith("-"):
+                    break
+                if index < len(words):
+                    candidates.append((index, "awk"))
+                break
+        elif name == "openssl":
+            while index + 1 < len(words):
+                if words[index] == "-subj":
+                    candidates.append((index + 1, "openssl"))
+                    index += 2
+                else:
+                    index += 1
+        for index, kind in candidates:
+            raw = invocation.raw_words[index] if index < len(invocation.raw_words) else None
+            if not raw or segment.count(raw) != 1:
+                continue
+            quoted = len(raw) > 1 and raw[0] == raw[-1] and (
+                (raw[0] == "'" and "'" not in raw[1:-1])
+                or (raw[0] == '"' and "$" not in raw and "`" not in raw)
+            )
+            if kind == "awk":
+                safe = quoted and not _AWK_UNSAFE_PROGRAM_RE.search(words[index])
+            else:
+                literal = quoted or (raw[0] not in {"'", '"'} and "$" not in raw and "`" not in raw)
+                safe = literal and bool(_OPENSSL_SUBJ_RE.fullmatch(words[index]))
+            if safe:
+                masked = segment.replace(raw, " " * len(raw), 1)
+                command = command.replace(segment, masked, 1)
+                segment = masked
+    return command
+
+
 def extract_absolute_paths(
     command: str,
     *,
@@ -1166,17 +1237,12 @@ def extract_absolute_paths(
     )
     sanitized = _SED_SUBST_RE.sub(
         " ",
-        mask_openssl_subject_args(
-            mask_readonly_awk_programs(
-                mask_readonly_sed_programs(mask_python_non_path_literals(command))
-            )
+        _mask_posix_awk_and_openssl_literals(
+            mask_readonly_sed_programs(mask_python_non_path_literals(command))
         ),
     )
 
-    sanitized = _WINDOWS_EXIT_SWITCH_RE.sub(r'\g<prefix> ', sanitized)
-
-    if _WINDOWS_CMD_INVOKE_RE.search(command):
-        sanitized = _WINDOWS_CMD_SWITCH_RE.sub(" ", sanitized)
+    sanitized = _mask_windows_cmd_switches(sanitized)
 
     # Quote-aware pre-pass: extract absolute paths from `"..."` / `'...'`
     # bodies, then replace the entire quoted span (including the quote

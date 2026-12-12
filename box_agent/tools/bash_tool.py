@@ -1657,6 +1657,9 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
         lifetime: str = BASH_LIFETIME_TURN,
         temporary_files: list[str] | None = None,
     ) -> ToolResult:
+        permission_engine = self._perm
+        allow_full_access = self.allow_full_access
+        bypass_dangerous_command_approval = self.bypass_dangerous_command_approval
         # Scratch is optional for a shell command: an access error is logged
         # and the command still runs. A path rejected by a safety check (or
         # not yet validated) is never handed to the command.
@@ -1671,6 +1674,8 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
         return await self._execute_command(
             command, timeout=timeout, run_in_background=run_in_background,
             lifetime=lifetime, temporary_files=temporary_files,
+            permission_engine=permission_engine, allow_full_access=allow_full_access,
+            bypass_dangerous_command_approval=bypass_dangerous_command_approval,
         )
 
     async def _execute_command(
@@ -1680,6 +1685,10 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
         run_in_background: bool = False,
         lifetime: str = BASH_LIFETIME_TURN,
         temporary_files: list[str] | None = None,
+        *,
+        permission_engine: PermissionEngine | None,
+        allow_full_access: bool,
+        bypass_dangerous_command_approval: bool,
     ) -> ToolResult:
         """Execute shell command with optional background execution.
 
@@ -1850,7 +1859,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 danger_reason = None
             if danger_reason:
                 if (
-                    not self.bypass_dangerous_command_approval
+                    not bypass_dangerous_command_approval
                     and not self._has_safety_approval(command, danger_reason)
                 ):
                     return BashOutputResult(
@@ -1877,7 +1886,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     **(permission_env if permission_env is not None else os.environ),
                     SKILL_SCRATCH_ENV: str(self._skill_scratch_dir.path),
                 }
-            if self._perm:
+            if permission_engine:
                 from .permissions import (
                     FILESYSTEM_READ,
                     FILESYSTEM_WRITE,
@@ -1941,7 +1950,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     # fingerprint. Only the check runs in this disk worker;
                     # cancellation must never leave command execution behind.
                     decision = await asyncio.to_thread(
-                        self._perm.check,
+                        permission_engine.check,
                         capability=cap,
                         resource={"path": p},
                         tool_name="bash",
@@ -1964,7 +1973,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                             exit_code=1,
                             permission_request=decision.permission_request,
                         )
-            elif not self.allow_full_access:
+            elif not allow_full_access:
                 from .permissions import extract_relative_shell_paths
 
                 escape_reason = detect_scope_escape(
@@ -1994,13 +2003,13 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
 
             # --- End safety checks ---
             if temporary_files or owned_cleanup_targets:
-                if self._perm:
+                if permission_engine:
                     from .permissions import FILESYSTEM_WRITE
                     paths = owned_cleanup_targets + [
                         self.owned_file_cleanup.path(value) for value in (temporary_files or [])
                     ]
                     for path in paths:
-                        decision = self._perm.check(
+                        decision = permission_engine.check(
                             capability=FILESYSTEM_WRITE, resource={"path": str(path)}, tool_name="bash",
                         )
                         if not decision.allowed:
@@ -2017,7 +2026,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
             # and execution would discard the user's decision and prompt for
             # the same dangerous command again on the next retry.
             if danger_reason:
-                if not self.bypass_dangerous_command_approval:
+                if not bypass_dangerous_command_approval:
                     self._consume_safety_approval(command, danger_reason)
                 # Backups also belong after scope authorization; probing or
                 # copying an out-of-scope target before filesystem approval

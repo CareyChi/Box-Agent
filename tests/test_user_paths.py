@@ -42,6 +42,50 @@ def test_explicit_root_is_authoritative_without_creating_directories(tmp_path, m
     assert AgentConfig().workspace_dir == str(root / "workspace")
 
 
+def test_generated_config_loads_profile_memory_and_rejects_escape(tmp_path, monkeypatch):
+    from box_agent import terminal_auth
+
+    root = tmp_path / "profile"
+    monkeypatch.setenv("BOX_AGENT_HOME", str(root))
+    monkeypatch.setattr(terminal_auth, "office_auth_path", lambda: tmp_path / "auth.json")
+    monkeypatch.setattr(terminal_auth, "_office_model", lambda _path: (None, None))
+
+    config_path = Config._ensure_user_config()
+    assert config_path == root / "config/config.yaml"
+    assert Config.load().agent.memory_dir == str(root / "memory")
+
+    with config_path.open("a", encoding="utf-8") as stream:
+        stream.write(f'\nmemory_dir: "{(tmp_path / "outside").as_posix()}"\n')
+    with pytest.raises(ValueError, match="State path is outside BOX_AGENT_HOME"):
+        Config.load()
+
+
+def test_generated_config_preserves_legacy_memory_default(tmp_path, monkeypatch):
+    from box_agent import terminal_auth
+
+    monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(terminal_auth, "office_auth_path", lambda: tmp_path / "auth.json")
+    monkeypatch.setattr(terminal_auth, "_office_model", lambda _path: (None, None))
+
+    config = Config.from_yaml(Config._ensure_user_config())
+    assert config.agent.memory_dir == "~/.box-agent/memory"
+    assert Path(config.agent.memory_dir).expanduser() == tmp_path / ".box-agent/memory"
+
+
+def test_sdk_example_loads_with_profile_memory_default(tmp_path, monkeypatch):
+    root = tmp_path / "profile"
+    config_path = root / "config/sdk-config.yaml"
+    config_path.parent.mkdir(parents=True)
+    example = Path(__file__).resolve().parents[1] / "examples/sdk/sdk-config.yaml"
+    contents = example.read_text(encoding="utf-8")
+    config_path.write_text(contents.replace("YOUR_API_KEY_HERE", "fixture-key"), encoding="utf-8")
+    monkeypatch.setenv("BOX_AGENT_HOME", str(root))
+
+    assert Config.from_yaml(config_path).agent.memory_dir == str(root / "memory")
+
+
 @pytest.mark.parametrize("override", [None, "browser-cache", "../external-cache", "0"])
 def test_profile_browser_cache_is_stable_across_working_directories(tmp_path, monkeypatch, override):
     root = tmp_path / "profile"

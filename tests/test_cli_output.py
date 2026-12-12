@@ -58,10 +58,19 @@ def test_renderer_streams_complete_markdown_and_collapses_tools(capsys):
     renderer.render(DoneEvent(StopReason.END_TURN, "Done."))
     text = capsys.readouterr().out
     assert text.count("Done.") == 1
-    assert "print(42)" in text and "2 more lines" in text
+    assert "print(42)" in text
+    assert "Read(app.py)" in text
+    assert "Read 5 lines" in text
     assert "\x1b" not in text
     renderer.toggle_details()
-    assert "a\nb\nc\nd\ne" in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines() == [
+        "  ⎿  Read 5 lines",
+        "     a",
+        "     b",
+        "     c",
+        "     d",
+        "     e",
+    ]
 
 
 def test_redirected_plain_stream_removes_ansi():

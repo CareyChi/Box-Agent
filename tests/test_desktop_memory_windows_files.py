@@ -310,9 +310,10 @@ def native_fixture(tmp_path, body=b'{"synthetic":true}'):
     finally:
         api._free(descriptor)
 
-    def grant_world(target):
+    def grant_world(target, *, inheritable=False):
         descriptor = ctypes.c_void_p()
-        assert convert(f"O:{user_text}D:P(A;;FA;;;{user_text})(A;;FR;;;WD)", 1, ctypes.byref(descriptor), None)
+        flags = "OICI" if inheritable else ""
+        assert convert(f"O:{user_text}D:P(A;;FA;;;{user_text})(A;{flags};FR;;;WD)", 1, ctypes.byref(descriptor), None)
         try:
             assert set_security(str(target), 0x80000004, descriptor)
         finally:
@@ -347,9 +348,10 @@ def test_diagnostic_append_requires_private_windows_acl(tmp_path):
     before = path.read_bytes()
     assert before.endswith(b"synthetic diagnostic")
     grant_world(path)
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="Could not verify a private diagnostic file ACL") as error:
         with open_private_log(path, "a") as stream:
             stream.write("must not reach the file")
+    assert str(error.value.__cause__) == "non-private allow ACE"
     assert path.read_bytes() == before
 
 

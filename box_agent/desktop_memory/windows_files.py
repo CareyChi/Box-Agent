@@ -119,8 +119,12 @@ class _FileInformation(ctypes.Structure):
     )]
 
 
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("length", _DWORD), ("descriptor", ctypes.c_void_p), ("inherit", _BOOL)]
+
+
 class WindowsFileAPI:
-    """Documented Win32 APIs; handles are non-inheritable and never converted to CRT FDs."""
+    """通过 Win32 API 打开不可继承的文件句柄。"""
 
     def __init__(self) -> None:
         if os.name != "nt":
@@ -138,6 +142,10 @@ class WindowsFileAPI:
         self._open_token = bind(security, "OpenProcessToken", _BOOL, _HANDLE, _DWORD, ctypes.POINTER(_HANDLE))
         self._token_info = bind(security, "GetTokenInformation", _BOOL, _HANDLE, _DWORD, pointer, _DWORD, ctypes.POINTER(_DWORD))
         self._create = bind(kernel, "CreateFileW", _HANDLE, ctypes.c_wchar_p, _DWORD, _DWORD, pointer, _DWORD, _DWORD, _HANDLE)
+        self._convert_descriptor = bind(
+            security, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            _BOOL, ctypes.c_wchar_p, _DWORD, ctypes.POINTER(pointer), ctypes.POINTER(_DWORD),
+        )
         self._type = bind(kernel, "GetFileType", _DWORD, _HANDLE)
         self._information = bind(kernel, "GetFileInformationByHandle", _BOOL, _HANDLE, ctypes.POINTER(_FileInformation))
         self._security = bind(security, "GetSecurityInfo", _DWORD, _HANDLE, _DWORD, _DWORD,
@@ -183,6 +191,26 @@ class WindowsFileAPI:
         if handle in {None, 0, ctypes.c_void_p(-1).value}:
             raise OSError("Windows private files unavailable")
         return handle
+
+    def open_private_log_handle(self, path: str, exclusive: bool, user: bytes) -> int:
+        """为新文件指定受保护的 DACL，打开已有文件时保留其 ACL。"""
+        authority = int.from_bytes(user[2:8], "big")
+        subauthorities = struct.unpack_from(f"<{user[1]}I", user, 8)
+        owner = f"S-1-{authority}" + "".join(f"-{value}" for value in subauthorities)
+        sddl = f"O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)"
+        descriptor = _HANDLE()
+        if not self._convert_descriptor(sddl, 1, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor.value, 0)
+            # GENERIC_WRITE | READ_CONTROL，允许共享读写，CREATE_NEW 或 OPEN_ALWAYS。
+            handle = self._create(str(path), 0x40020000, 3, ctypes.byref(attributes),
+                                  1 if exclusive else 4, 0x80, None)
+            if handle == _HANDLE(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            return handle
+        finally:
+            self._free(descriptor)
 
     def info(self, handle: int) -> FileInfo:
         if self._type(handle) != 1:  # FILE_TYPE_DISK

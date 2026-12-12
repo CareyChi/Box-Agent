@@ -157,6 +157,23 @@ _MCP_SERVER_INSTRUCTIONS_MAX_CHARS = 2_048
 _INVALID_MODEL_TOOL_NAME_CHARACTER = re.compile(r"[^a-zA-Z0-9_-]")
 
 
+_quiet_mcp: ContextVar[bool] = ContextVar("quiet_mcp", default=False)
+
+
+@contextmanager
+def quiet_mcp_output() -> Iterator[None]:
+    token = _quiet_mcp.set(True)
+    try:
+        yield
+    finally:
+        _quiet_mcp.reset(token)
+
+
+def _info(msg: str) -> None:
+    if not _quiet_mcp.get():
+        _warn(msg)
+
+
 def _warn(msg: str) -> None:
     """Write diagnostic message to stderr (never stdout)."""
     sys.stderr.write(msg + "\n")
@@ -2104,7 +2121,7 @@ class MCPServerConnection:
             if self.connection_type in ("stdio", "stdio_http")
             else ""
         )
-        _warn(
+        _info(
             f"[mcp] connect:start server={self.name!r} transport={self.connection_type} "
             f"timeout_s={connect_timeout}{command_label}"
         )
@@ -2151,7 +2168,7 @@ class MCPServerConnection:
                     read_stream, write_stream = await self._connect_streamable_http()
                     session_options["on_eof"] = partial(self._invalidate_session, "MCP HTTP stream closed")
 
-                _warn(
+                _info(
                     f"[mcp] connect:transport-open server={self.name!r} "
                     f"stage={stage} elapsed_ms={elapsed_ms()}"
                 )
@@ -2170,7 +2187,7 @@ class MCPServerConnection:
                     server_instructions = (
                         server_instructions[:_MCP_SERVER_INSTRUCTIONS_MAX_CHARS - 1].rstrip() + "…"
                     )
-                _warn(
+                _info(
                     f"[mcp] connect:initialized server={self.name!r} "
                     f"elapsed_ms={elapsed_ms()}"
                 )
@@ -2178,7 +2195,7 @@ class MCPServerConnection:
                 # List available tools
                 stage = "list-tools"
                 tools_list = await session.list_tools()
-                _warn(
+                _info(
                     f"[mcp] connect:tools-listed server={self.name!r} "
                     f"elapsed_ms={elapsed_ms()} tool_count={len(tools_list.tools)}"
                 )
@@ -2256,10 +2273,10 @@ class MCPServerConnection:
                     f"pid={self.server_process.pid} per-session contexts, "
                     f"max {self.session_pool.max_clients}"
                 )
-            _warn(f"✓ Connected to MCP server '{self.name}' ({self.connection_type}: {conn_info}) - loaded {len(self.tools)} tools")
+            _info(f"✓ Connected to MCP server '{self.name}' ({self.connection_type}: {conn_info}) - loaded {len(self.tools)} tools")
             for tool in self.tools:
                 desc = tool.description[:60] if len(tool.description) > 60 else tool.description
-                _warn(f"  - {tool.name}: {desc}...")
+                _info(f"  - {tool.name}: {desc}...")
             self.last_error = None
             return True
 
@@ -2410,6 +2427,9 @@ class MCPServerConnection:
             env=env or None,
             cwd=tempfile.gettempdir(),
         )
+        if _quiet_mcp.get():
+            errlog = self.exit_stack.enter_context(open(os.devnull, "w"))
+            return await self.exit_stack.enter_async_context(stdio_client(server_params, errlog=errlog))
         return await self.exit_stack.enter_async_context(stdio_client(server_params))
 
     async def _connect_sse(self):
@@ -2471,7 +2491,7 @@ class MCPServerConnection:
         )
         await self.server_process.start(ready_timeout)
         self.url = self.server_process.url
-        _warn(
+        _info(
             f"[mcp] {self.name}: spawned HTTP MCP server pid={self.server_process.pid} "
             f"url={self.url}"
         )
@@ -3129,16 +3149,20 @@ def register_cua_service(service, config_path=None):
     return service
 
 
-def _resolve_registered_sources(config_path: str) -> dict[str, ResolvedMcpServer]:
+def _resolve_registered_sources(config_path: str, runtime_sources: tuple[dict[str, dict], ...] = ()) -> dict[str, ResolvedMcpServer]:
     global _mcp_sources
-    _mcp_sources = configured_mcp_sources(config_path)
+    _mcp_sources = tuple(
+        McpConfigSource("user", Path(f"<runtime:cli:{index}>"), servers)
+        for index, servers in enumerate(runtime_sources)
+    ) + configured_mcp_sources(config_path)
     if "connector" in _mcp_source_overrides and not any(
         source.owner == "connector" for source in _mcp_sources
     ):
         connector_source = McpConfigSource("connector", Path("<runtime:connector>"))
         sources = list(_mcp_sources)
         user_index = next(
-            (index for index, source in enumerate(sources) if source.owner == "user"),
+            (index for index, source in enumerate(sources)
+             if source.owner == "user" and source.runtime_servers is None),
             len(sources),
         )
         sources.insert(user_index, connector_source)
@@ -3243,6 +3267,7 @@ async def load_mcp_tools_async(
     config_path: str = "mcp.json",
     auth_token: str = "",
     auth_file: str = "",
+    runtime_sources: tuple[dict[str, dict], ...] = (),
 ) -> list[Tool]:
     """
     Load MCP tools from config file.
@@ -3288,7 +3313,7 @@ async def load_mcp_tools_async(
     _mcp_auth_token = auth_token
     try:
         config_file = _resolve_mcp_config_path(config_path)
-        if config_file is None and not any(
+        if config_file is None and not runtime_sources and not any(
             os.environ.get(name, "").strip()
             for name in (
                 "BOX_AGENT_USER_MCP_CONFIG_PATH",
@@ -3301,11 +3326,10 @@ async def load_mcp_tools_async(
 
         effective_path = str(config_file or Path(config_path).expanduser())
         _mcp_config_path = effective_path
-        _mcp_server_definitions = _resolve_registered_sources(effective_path)
+        _mcp_server_definitions = _resolve_registered_sources(effective_path, runtime_sources)
 
         if not _mcp_server_definitions:
-            import sys as _sys
-            _sys.stderr.write("No MCP servers configured\n")
+            _info("No MCP servers configured")
             return []
 
         connections: list[MCPServerConnection] = []
@@ -3316,7 +3340,7 @@ async def load_mcp_tools_async(
             try:
                 server_config = _materialize_server_config(definition)
                 if server_config.get("disabled", False):
-                    _warn(f"Skipping disabled server: {server_name}")
+                    _info(f"Skipping disabled server: {server_name}")
                     _record_status(server_name, "disabled", definition=definition)
                     continue
 
@@ -3410,7 +3434,7 @@ async def load_mcp_tools_async(
         await asyncio.gather(*tasks.values())
 
         all_tools = get_all_mcp_tools()
-        _warn(f"Total MCP tools loaded: {len(all_tools)}")
+        _info(f"Total MCP tools loaded: {len(all_tools)}")
 
         return all_tools
 

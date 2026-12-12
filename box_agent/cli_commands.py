@@ -20,8 +20,13 @@ from urllib.parse import urlsplit
 import yaml
 
 from box_agent.api import ControlCommand
-from box_agent.cli_input import KEYBINDINGS, file_reference, prepare_input
-from box_agent.cli_settings import PERMISSION_MODES, switch_permission_mode, validate_settings
+from box_agent.cli_input import KEYBINDINGS, _context_remaining, file_reference, format_footer_line, prepare_input
+from box_agent.cli_settings import (
+    PERMISSION_MODES,
+    cyclable_permission_modes as _cyclable_permission_modes,
+    switch_permission_mode,
+    validate_settings,
+)
 from box_agent.runtime import invoke_tool_with_permissions
 
 
@@ -329,8 +334,10 @@ class CommandController:
         self.queued: list[str] = []
         self.last_prompt: str | None = None
         self.last_attachments: tuple[str, ...] = ()
+        self._todos: list[dict[str, Any]] = []
         self._context_cache_key = None
         self._context_cache = None
+        self._permission_cycle_lock = asyncio.Lock()
         if pending_input is not None:
             if (pending_input.session_id == session_id
                     and pending_input.workspace == workspace.resolve()):
@@ -396,7 +403,56 @@ class CommandController:
             "/auth": ["status", "refresh"], "/queue": ["clear", "remove "],
         }.get(command, ())
 
-    def footer(self) -> str:
+    def cyclable_permission_modes(self) -> list[str]:
+        """从终端宿主服务获取当前会话可循环切换的权限模式列表。"""
+
+        return _cyclable_permission_modes(self.session)
+
+    async def cycle_permission_mode(self) -> str:
+        """按宿主服务提供的模式列表循环切换权限模式并立即生效。"""
+
+        async with self._permission_cycle_lock:
+            modes = self.cyclable_permission_modes()
+            current = self.session.permission_mode
+            if not modes:
+                return current
+            try:
+                next_index = (modes.index(current) + 1) % len(modes)
+            except ValueError:
+                next_index = 0
+            next_mode = modes[next_index]
+            await self.apply_setting("permission_mode", next_mode)
+            return next_mode
+
+    def pop_queued_message(self) -> str | None:
+        """取回最后一条排队消息供输入框编辑。"""
+
+        return self.queued.pop() if self.queued else None
+
+    def _record_todos(self, raw_output: Any) -> None:
+        """同步记录最近一次 todo_write/todo_read 的待办快照。"""
+
+        if not isinstance(raw_output, dict) or not isinstance(raw_output.get("items"), list):
+            return
+        snapshot = [dict(item) for item in raw_output["items"] if isinstance(item, dict)]
+        self._todos = snapshot
+        if hasattr(self.renderer, "_todos"):
+            self.renderer._todos = [dict(item) for item in snapshot]
+
+    def todo_snapshot(self) -> list[dict[str, Any]]:
+        """返回同步的待办快照，供 Ctrl+T 任务列表面板读取。"""
+
+        source = self.renderer._todos if hasattr(self.renderer, "_todos") else self._todos
+        return [dict(item) for item in source]
+
+    def todo_panel_lines(self) -> list[str]:
+        """用渲染器的 format_todo_panel 格式化当前待办面板。"""
+
+        return self.renderer.format_todo_panel(self.todo_snapshot())
+
+    def context_info(self) -> dict[str, Any]:
+        """返回缓存的上下文状态，供输入框下方状态行消费。"""
+
         from box_agent.context_control import context_status
 
         agent = self.session.agent
@@ -405,13 +461,17 @@ class CommandController:
         if cache_key != self._context_cache_key:
             self._context_cache = context_status(self.session)
             self._context_cache_key = cache_key
-        context = self._context_cache
-        queue = f" · {len(self.queued)} queued" if self.queued else ""
-        mode = self.settings.permission_mode
-        model = self.session.config.llm.model or "provider default"
-        return (f" {self.settings.agent} · {model} · {self.settings.effort or 'default effort'}"
-                f" · {mode} · context {context['utilization']:.0%}{queue}\n"
-                f" {self.renderer.activity} · {'Esc interrupt · Enter queue' if self.session.run_handle.is_active else '? /help · Tab complete · Ctrl+J newline'}")
+        return self._context_cache
+
+    def footer(self) -> list[tuple[str, str]]:
+        remaining, auto_compact = _context_remaining(self.context_info())
+        width = self.terminal.columns() if hasattr(self.terminal, "columns") else 80
+        return format_footer_line(
+            self.settings.permission_mode,
+            context_remaining_percent=remaining,
+            auto_compact=auto_compact,
+            width=width,
+        )
 
     async def _pick(self, title: str, options: list[dict], current: str | None = None) -> str | None:
         return await self.terminal.choose(title, [(item["id"], item.get("label", item["id"])) for item in options], current)
@@ -480,9 +540,8 @@ class CommandController:
         elif key == "execution_profile":
             set_execution_profile(self.session, value)
         elif key == "theme":
+            self.renderer.set_theme(value)
             self.terminal.set_theme(value)
-            self.renderer.color = (value != "plain" and sys.stdout.isatty() and "NO_COLOR" not in os.environ
-                                   and os.environ.get("TERM") != "dumb")
         elif key == "verbose":
             self.renderer.verbose = value
         else:
@@ -497,6 +556,8 @@ class CommandController:
                                                        permission_negotiator=self.session.agent._permission_negotiator)
         if not result.success:
             raise ValueError(result.error or result.content)
+        if name in {"todo_write", "todo_read"}:
+            self._record_todos(result.raw_output)
         if display:
             print(result.content)
         return result
@@ -593,21 +654,46 @@ class CommandController:
             await self.apply_setting("verbose", args[0] == "verbose")
             print(f"Output style: {args[0]}")
         elif command == "/model":
-            from box_agent.terminal_models import model_options, set_model
+            from box_agent.cli_settings import save_settings
+            from box_agent.terminal_models import effort_options, model_options, prepare_model_selection, set_model
             revision = args[1] if len(args) > 1 else None
             if args:
-                selected = args[0]
+                result = set_model(self.session, args[0], profile_revision=revision)
+                print_value(result)
+                self.remember_model(result)
             else:
                 options = model_options(self.session.config, self.session)
                 current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
-                selection = await self.terminal.choose("Model", [(str(index), item["label"])
-                    for index, item in enumerate(options)], current)
-                selected = None if selection is None else options[int(selection)]["id"]
-                revision = None if selection is None else options[int(selection)].get("profile_revision")
-            if selected is not None:
-                result = set_model(self.session, selected, profile_revision=revision)
-                print_value(result)
-                self.remember_model(result)
+                efforts = [item["id"] for item in effort_options(self.session)]
+                effort_choices = ["default", *efforts] if efforts else None
+                current_effort = (self.settings.effort or "default") if effort_choices else None
+                selection = await self.terminal.choose_model(
+                    "Model",
+                    [(str(index), item["label"]) for index, item in enumerate(options)],
+                    current=current,
+                    effort_options=effort_choices,
+                    current_effort=current_effort,
+                )
+                if selection is not None:
+                    chosen = options[int(selection.value)]
+                    prepared = await prepare_model_selection(
+                        self.session,
+                        chosen["id"],
+                        profile_revision=chosen.get("profile_revision"),
+                        effort=selection.effort,
+                        effort_explicit=False,
+                    )
+                    try:
+                        before_bind = (
+                            (lambda receipt: save_settings(self.model_settings(receipt), workspace=self.workspace, scope="user"))
+                            if selection.save_default
+                            else None
+                        )
+                        result = prepared.commit(before_bind=before_bind)
+                    finally:
+                        await prepared.aclose()
+                    print_value(result)
+                    self.remember_model(result)
         elif command == "/effort":
             from box_agent.terminal_models import effort_options, set_effort
             options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]

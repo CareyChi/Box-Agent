@@ -72,7 +72,8 @@ def test_steering_file_error_keeps_the_active_run(steering_workspace, monkeypatc
     original_resolve = Path.resolve
     terminal_class = cli_input.TerminalInput
     invalid_reference = "../outside.txt" if failure == "outside" else guidance.name
-    inputs = ["first request", f"/steer @{invalid_reference}", f"/steer @{guidance.name}",
+    # 空格结束文件联想，再用 Enter 提交完整的文件引用。
+    inputs = ["first request", f"/steer @{invalid_reference} ", f"/steer @{guidance.name} ",
               "next request", "/stop", "after stop", "/exit"]
 
     def resolve(path, strict=False):
@@ -94,7 +95,9 @@ def test_steering_file_error_keeps_the_active_run(steering_workspace, monkeypatc
                 deny_guidance = failure == "denied"
             elif self.input_index == 2:
                 assert self._busy
-                assert "thinking · Esc interrupt · Enter queue" in self._status()
+                indicator = "".join(text for _, text in self._indicator_fragments())
+                assert "Thinking…" in indicator
+                assert "esc to interrupt" in indicator
                 if failure == "missing":
                     guidance.write_text("fixture guidance", encoding="utf-8")
                 deny_guidance = False
@@ -165,3 +168,53 @@ def test_steering_file_error_keeps_the_active_run(steering_workspace, monkeypatc
     assert cleanups == [tuple(turns[:1]), tuple(turns[:2]), tuple(turns)]
     command, = controls
     assert command.payload["input"]["blocks"][1]["uri"] == guidance.as_uri()
+
+
+def test_input_timeout_settles_the_active_run(steering_workspace, monkeypatch, capsys):
+    _, scratch = steering_workspace
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    calls = []
+    inputs = iter(["first request", "timeout", "/exit"])
+
+    class ScriptedTerminal(cli_input.TerminalInput):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, output=DummyOutput(), input=pipe)
+
+        async def read(self, **kwargs):
+            text = next(inputs)
+            if text == "timeout":
+                await asyncio.wait_for(started.wait(), 5)
+                raise TimeoutError("fixture input timeout")
+            return text
+
+    async def record_turn(session, **kwargs):
+        original_handle = session.run_handle
+
+        async def cancel():
+            calls.append("cancel")
+            stopped.set()
+
+        session._run_handle = SimpleNamespace(is_active=True, cancel=cancel)
+        started.set()
+        try:
+            await asyncio.wait_for(stopped.wait(), 5)
+        finally:
+            session._run_handle = original_handle
+            calls.append("settled")
+
+    async def cleanup(directory):
+        assert directory is scratch
+        calls.append("cleanup")
+        return []
+
+    monkeypatch.setattr(cli_input, "TerminalInput", ScriptedTerminal)
+    monkeypatch.setattr(cli, "_run_session_turn", record_turn)
+    monkeypatch.setattr(cli, "acleanup_skill_scratch_dir", cleanup)
+    with create_pipe_input() as pipe:
+        assert cli.main() == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.count("Error: fixture input timeout") == 1
+    assert not captured.err
+    assert calls == ["cancel", "settled", "cleanup"]

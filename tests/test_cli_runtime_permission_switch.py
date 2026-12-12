@@ -1,0 +1,389 @@
+"""运行中权限模式切换与权限对话“本会话允许全部编辑”接线测试（W1）。"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from prompt_toolkit import patch_stdout
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
+from box_agent import agent_profiles, cli, cli_input
+from box_agent.agent import Agent
+from box_agent.agent_session import AgentSession
+from box_agent.cli_renderer import TerminalRenderer
+from box_agent.cli_settings import CLISettings
+from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+from box_agent.plugins.builtins import SessionResources
+from box_agent.session_context import HostBindings, SessionContext, SessionOptions
+from box_agent.session_log import SessionLog
+from box_agent.tools.file_tools import WriteTool
+from box_agent.tools.permissions import GrantStore
+
+
+class FixedSizeOutput(DummyOutput):
+    """固定宽度的测试输出，便于断言页脚内容。"""
+
+    def __init__(self, columns: int = 80) -> None:
+        super().__init__()
+        self.columns = columns
+
+    def get_size(self) -> Size:
+        return Size(rows=24, columns=self.columns)
+
+
+def _fragments_text(fragments: list[tuple[str, str]]) -> str:
+    return "".join(text for _, text in fragments)
+
+
+@asynccontextmanager
+async def _noop_memory_turn(*args, **kwargs):
+    yield
+
+
+async def _wait_for_condition(predicate, timeout: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("Timed out waiting for condition")
+        await asyncio.sleep(0.02)
+
+
+@pytest.fixture
+def interactive_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    monkeypatch.setenv("BOX_AGENT_OBSIDIAN_CONFIG", str(home / "obsidian.json"))
+    monkeypatch.setattr(patch_stdout, "patch_stdout", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(cli, "memory_user_turn", _noop_memory_turn)
+    monkeypatch.setattr(
+        cli,
+        "_cli_traced_turn",
+        lambda *a, **kw: nullcontext(SimpleNamespace(turn_id="turn-1", content=None, stop_reason=None)),
+    )
+
+    async def _noop_mcp(*args, **kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(cli, "_complete_cli_mcp_loading", _noop_mcp)
+
+    writer = WriteTool(workspace, allow_full_access=False)
+    config = Config(llm=LLMConfig(api_key="fixture"), agent=AgentConfig(), tools=ToolsConfig())
+    log = SessionLog.create(tmp_path / "sessions", session_id="w1-session", cwd=workspace)
+    grant_store = GrantStore()
+    try:
+        agent = Agent(
+            object(),
+            "Box-Agent",
+            [writer],
+            workspace_dir=str(workspace),
+            session_log=log,
+            enable_builtin_tools=False,
+        )
+        agent._cli_renderer = TerminalRenderer(theme="plain")
+        agent.set_permission_negotiator(object())
+        session = AgentSession(agent, config=config)
+        session.grant_store = grant_store
+        options = SessionOptions(profile="cli", workspace_dir=workspace)
+        resources = SessionResources(SessionContext(config, options, HostBindings()), tools=[writer])
+        session.plugin_session = SimpleNamespace(resources=resources)
+        asyncio.run(agent_profiles.set_permission_mode(session, "default", interactive_terminal=True))
+        yield session, workspace, writer, home / "config.yaml"
+    finally:
+        log.close()
+
+
+def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
+    interactive_runtime, monkeypatch: pytest.MonkeyPatch
+):
+    session, workspace, writer, config_path = interactive_runtime
+    switched_targets: list[str] = []
+    real_set_permission_mode = agent_profiles.set_permission_mode
+
+    async def spy_set_permission_mode(sess, mode, *, interactive_terminal=False):
+        switched_targets.append(mode)
+        return await real_set_permission_mode(sess, mode, interactive_terminal=interactive_terminal)
+
+    monkeypatch.setattr(agent_profiles, "set_permission_mode", spy_set_permission_mode)
+
+    captured_terminals: list[cli_input.TerminalInput] = []
+    negotiation_results: list[bool] = []
+    footer_after_accept: list[str] = []
+    dialog_started = asyncio.Event()
+
+    async def exercise(pipe):
+        base_terminal = cli_input.TerminalInput
+
+        class PipeTerminal(base_terminal):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs, input=pipe, output=FixedSizeOutput(80))
+                captured_terminals.append(self)
+
+        monkeypatch.setattr(cli_input, "TerminalInput", PipeTerminal)
+
+        request = {
+            "scope": "workspace_edit",
+            "requested_scope": "workspace_edit",
+            "operation": "edit",
+            "path": str(workspace / "app.py"),
+            "diff": "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n",
+            "reason": "Edit file in workspace",
+        }
+
+        async def fake_turn(sess, **kwargs):
+            sess.turn_active = True
+            try:
+                dialog_started.set()
+                granted = await sess.agent._permission_negotiator.negotiate(request)
+                negotiation_results.append(granted)
+                footer_after_accept.append(_fragments_text(captured_terminals[0]._footer_fragments()))
+                # 切到 acceptEdits 后再次遇到工作区编辑请求不再弹窗，直接放行
+                second_granted = await sess.agent._permission_negotiator.negotiate(request)
+                negotiation_results.append(second_granted)
+                return "done"
+            finally:
+                sess.turn_active = False
+
+        monkeypatch.setattr(cli, "_run_session_turn", fake_turn)
+
+        async def driver():
+            await _wait_for_condition(lambda: bool(captured_terminals) and captured_terminals[0]._prompt_task is not None)
+            pipe.send_text("edit file\r")
+            await asyncio.wait_for(dialog_started.wait(), 2)
+            # 等待权限对话暂停主输入并接管 stdin
+            await _wait_for_condition(lambda: captured_terminals[0]._pause_depth > 0)
+            await asyncio.sleep(0.05)
+            # 选择 2. Yes, allow all edits during this session (shift+tab)
+            pipe.send_text("2")
+            await _wait_for_condition(lambda: len(negotiation_results) == 2)
+            await _wait_for_condition(
+                lambda: not captured_terminals[0]._busy and captured_terminals[0]._prompt_task is not None
+            )
+            pipe.send_text("/exit\r")
+
+        async def _noop_async(*args, **kwargs):
+            return None
+
+        driver_task = asyncio.create_task(driver())
+        rc = await asyncio.wait_for(
+            cli._run_interactive_terminal(
+                session,
+                workspace_dir=workspace,
+                config_path=config_path,
+                settings=CLISettings(permission_mode="default", theme="plain"),
+                session_id="w1-session",
+                trace_writer=None,
+                session_start=0.0,
+                select_skills=_noop_async,
+                filter_skills=lambda text: None,
+                save_goal=lambda: None,
+                mcp_task=None,
+                sandbox_mode=False,
+            ),
+            timeout=5,
+        )
+        await asyncio.wait_for(driver_task, 2)
+        assert rc == 0
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+    assert switched_targets == ["acceptEdits"]
+    assert negotiation_results == [True, True]
+    assert session.permission_mode == "acceptEdits"
+    assert writer.confirm_workspace_edits is False
+    assert captured_terminals[0]._permission_mode() == "acceptEdits"
+    assert "accept edits on" in footer_after_accept[0]
+
+
+def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
+    interactive_runtime, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    session, workspace, writer, config_path = interactive_runtime
+
+    async def failing_set_permission_mode(sess, mode, *, interactive_terminal=False):
+        raise RuntimeError("permission switch rejected")
+
+    monkeypatch.setattr(agent_profiles, "set_permission_mode", failing_set_permission_mode)
+
+    captured_terminals: list[cli_input.TerminalInput] = []
+    caught_errors: list[str] = []
+    footer_after_failure: list[str] = []
+    dialog_started = asyncio.Event()
+
+    async def exercise(pipe):
+        base_terminal = cli_input.TerminalInput
+
+        class PipeTerminal(base_terminal):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs, input=pipe, output=FixedSizeOutput(80))
+                captured_terminals.append(self)
+
+        monkeypatch.setattr(cli_input, "TerminalInput", PipeTerminal)
+
+        request = {
+            "scope": "workspace_edit",
+            "requested_scope": "workspace_edit",
+            "operation": "create",
+            "path": str(workspace / "new.py"),
+            "diff": "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+print(1)\n",
+            "reason": "Create file in workspace",
+        }
+
+        async def fake_turn(sess, **kwargs):
+            sess.turn_active = True
+            try:
+                dialog_started.set()
+                try:
+                    await sess.agent._permission_negotiator.negotiate(request)
+                except RuntimeError as exc:
+                    caught_errors.append(str(exc))
+                footer_after_failure.append(_fragments_text(captured_terminals[0]._footer_fragments()))
+                return "done"
+            finally:
+                sess.turn_active = False
+
+        monkeypatch.setattr(cli, "_run_session_turn", fake_turn)
+
+        async def driver():
+            await _wait_for_condition(lambda: bool(captured_terminals) and captured_terminals[0]._prompt_task is not None)
+            pipe.send_text("create file\r")
+            await asyncio.wait_for(dialog_started.wait(), 2)
+            await _wait_for_condition(lambda: captured_terminals[0]._pause_depth > 0)
+            await asyncio.sleep(0.05)
+            pipe.send_text("2")
+            await _wait_for_condition(lambda: len(caught_errors) == 1)
+            await _wait_for_condition(
+                lambda: not captured_terminals[0]._busy and captured_terminals[0]._prompt_task is not None
+            )
+            pipe.send_text("/exit\r")
+
+        async def _noop_async(*args, **kwargs):
+            return None
+
+        driver_task = asyncio.create_task(driver())
+        rc = await asyncio.wait_for(
+            cli._run_interactive_terminal(
+                session,
+                workspace_dir=workspace,
+                config_path=config_path,
+                settings=CLISettings(permission_mode="default", theme="plain"),
+                session_id="w1-session",
+                trace_writer=None,
+                session_start=0.0,
+                select_skills=_noop_async,
+                filter_skills=lambda text: None,
+                save_goal=lambda: None,
+                mcp_task=None,
+                sandbox_mode=False,
+            ),
+            timeout=5,
+        )
+        await asyncio.wait_for(driver_task, 2)
+        assert rc == 0
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+    out = capsys.readouterr().out
+    assert caught_errors == ["permission switch rejected"]
+    assert session.permission_mode == "default"
+    assert writer.confirm_workspace_edits is True
+    assert captured_terminals[0]._permission_mode() == "default"
+    assert not session.grant_store.has_grant("workspace_edit", "workspace_edit")
+    assert "? for shortcuts" in footer_after_failure[0]
+    assert "● permission switch rejected" in out
+
+
+def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
+    interactive_runtime, monkeypatch: pytest.MonkeyPatch
+):
+    session, workspace, writer, config_path = interactive_runtime
+    captured_terminals: list[cli_input.TerminalInput] = []
+    turn_started = asyncio.Event()
+    release_turn = asyncio.Event()
+    observed_states: list[tuple[str, bool, str]] = []
+
+    async def exercise(pipe):
+        base_terminal = cli_input.TerminalInput
+
+        class PipeTerminal(base_terminal):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs, input=pipe, output=FixedSizeOutput(80))
+                captured_terminals.append(self)
+
+        monkeypatch.setattr(cli_input, "TerminalInput", PipeTerminal)
+
+        async def fake_turn(sess, **kwargs):
+            sess.turn_active = True
+            try:
+                turn_started.set()
+                await asyncio.wait_for(release_turn.wait(), 3)
+                return "done"
+            finally:
+                sess.turn_active = False
+
+        monkeypatch.setattr(cli, "_run_session_turn", fake_turn)
+
+        async def driver():
+            await _wait_for_condition(lambda: bool(captured_terminals) and captured_terminals[0]._prompt_task is not None)
+            pipe.send_text("long task\r")
+            await asyncio.wait_for(turn_started.wait(), 2)
+            terminal = captured_terminals[0]
+            await _wait_for_condition(lambda: terminal._busy and terminal._prompt_task is not None)
+
+            for expected_mode in ("acceptEdits", "plan", "default"):
+                pipe.send_text("\x1b[Z")
+                await _wait_for_condition(lambda m=expected_mode: terminal._permission_mode() == m)
+                observed_states.append(
+                    (
+                        session.permission_mode,
+                        writer.confirm_workspace_edits,
+                        _fragments_text(terminal._footer_fragments()),
+                    )
+                )
+
+            release_turn.set()
+            await _wait_for_condition(lambda: not terminal._busy and terminal._prompt_task is not None)
+            pipe.send_text("/exit\r")
+
+        async def _noop_async(*args, **kwargs):
+            return None
+
+        driver_task = asyncio.create_task(driver())
+        rc = await asyncio.wait_for(
+            cli._run_interactive_terminal(
+                session,
+                workspace_dir=workspace,
+                config_path=config_path,
+                settings=CLISettings(permission_mode="default", theme="plain"),
+                session_id="w1-session",
+                trace_writer=None,
+                session_start=0.0,
+                select_skills=_noop_async,
+                filter_skills=lambda text: None,
+                save_goal=lambda: None,
+                mcp_task=None,
+                sandbox_mode=False,
+            ),
+            timeout=5,
+        )
+        await asyncio.wait_for(driver_task, 2)
+        assert rc == 0
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+    assert [state[0] for state in observed_states] == ["acceptEdits", "plan", "default"]
+    assert [state[1] for state in observed_states] == [False, True, True]
+    assert "accept edits on" in observed_states[0][2]
+    assert "plan mode on" in observed_states[1][2]
+    assert "? for shortcuts" in observed_states[2][2]

@@ -48,6 +48,9 @@ def start_terminal(tmp_path, monkeypatch, capsys):
             def __init__(self, **kwargs):
                 self.session = SimpleNamespace(completer=SimpleNamespace())
 
+            def configure_host(self, **kwargs):
+                pass
+
             async def read(self, **kwargs):
                 return next(inputs)
 

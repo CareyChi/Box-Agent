@@ -229,6 +229,8 @@ def _accepts_keyword(func: Any, name: str) -> bool:
 
 
 async def prepare_tools(resources: SessionResources) -> None:
+    from .tools.tool_rules import tool_is_hidden
+
     context = resources.context
     host, options, config = context.host, context.options, context.config
     resources.skill_loader = host.skill_loader or resources.state.get("skill_loader")
@@ -240,6 +242,10 @@ async def prepare_tools(resources: SessionResources) -> None:
 
             # 预装配目录只替换已有的记忆工具，不扩大宿主显式提供的工具集合。
             resources.tools = rebind_memory_tools(host.tools, resources.memory_manager, resources.llm_client)
+        if options.disallowed_tool_rules:
+            resources.tools = [
+                tool for tool in resources.tools if not tool_is_hidden(tool, options.disallowed_tool_rules)
+            ]
         await _bind_skill_runtime(resources)
         return
     expert = resources.state.get("expert_context")
@@ -267,6 +273,7 @@ async def prepare_tools(resources: SessionResources) -> None:
             config, output=host.output,
             memory_manager=resources.memory_manager, llm=resources.llm_client,
             defer_skills=options.profile == "acp", mcp_start_gate=host.mcp_start_gate,
+            **({"runtime_mcp_sources": options.extra_mcp_sources} if options.extra_mcp_sources else {}),
         )
         for task in (resources.mcp_task, resources.skill_task):
             if task is not None:
@@ -295,6 +302,8 @@ async def prepare_tools(resources: SessionResources) -> None:
                       session_workspace_root=str(context.workspace),
                       builtin_skills_dir=managed_builtin_skills_dir(config),
                   ))
+        if options.extra_allowed_directories:
+            policy = policy.with_filesystem_overrides(allowed_directories=list(options.extra_allowed_directories))
         if not policy.session_workspace_root:
             policy = policy.model_copy(update={"session_workspace_root": str(context.workspace)})
         permission_engine = await asyncio.to_thread(
@@ -368,6 +377,10 @@ async def prepare_tools(resources: SessionResources) -> None:
     prepare_native_tools(
         resources, cua_service=get_cua_service() if config.tools.enable_mcp else None,
     )
+    if options.disallowed_tool_rules:
+        resources.tools[:] = [
+            tool for tool in resources.tools if not tool_is_hidden(tool, options.disallowed_tool_rules)
+        ]
     resources.state.update(
         permission_engine=permission_engine, grant_store=grant_store,
         skill_runtime_context=runtime_context, skill_loader=resources.skill_loader,
@@ -422,7 +435,8 @@ async def prepare_prompt(resources: SessionResources) -> None:
         if options.profile == "cli" and host.output is not None:
             from .tools.setup import Colors
             color = Colors.GREEN if success else Colors.YELLOW
-            host.output(f"{color}{message}{Colors.RESET}")
+            emit = host.output if success else getattr(host.output, "warning", host.output)
+            emit(f"{color}{message}{Colors.RESET}")
 
     template = host.system_prompt
     if template is None and options.profile == "acp":
@@ -983,7 +997,7 @@ def create_application_runtime():
     return PluginRuntime()
 
 
-def build_session_permission_policy(config, workspace, permission_mode, filesystem_policy):
+def build_session_permission_policy(config, workspace, permission_mode, filesystem_policy, extra_allowed_directories=()):
     """Compose normalized host filesystem context with configured capabilities."""
     policy = (CapabilityPolicy.from_config(config) if getattr(config.officev3, "_present", False)
               else CapabilityPolicy(builtin_skills_dir=managed_builtin_skills_dir(config)))
@@ -996,6 +1010,8 @@ def build_session_permission_policy(config, workspace, permission_mode, filesyst
         policy = policy.with_filesystem_overrides(
             **filesystem_policy, replace_allowed_directories=permission_mode == "default",
         )
+    if extra_allowed_directories:
+        policy = policy.with_filesystem_overrides(allowed_directories=list(extra_allowed_directories))
     if not policy.session_workspace_root:
         policy = policy.model_copy(update={"session_workspace_root": str(workspace)})
     return policy

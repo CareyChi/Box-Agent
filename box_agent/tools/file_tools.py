@@ -32,12 +32,19 @@ from .argument_limits import MAX_GENERATED_BODY_CHARS
 from .file.path_candidates import home_relative_path_candidates
 from .pptx_safety import detect_pptx_self_check_bypass
 from .safety import backup_file, builtin_skill_write_error, validate_path_in_workspace
+from .workspace_edit_diff import (
+    WorkspaceEditConfirmationMixin,
+    read_workspace_edit_before,
+    workspace_edit_diff,
+    workspace_edit_start_line,
+)
 
 if TYPE_CHECKING:
     from .permissions import PermissionEngine
 
 
 _log = logging.getLogger(__name__)
+_search_permission_engine: ContextVar[PermissionEngine | None] = ContextVar("search_permission_engine")
 
 
 MAX_FILE_TOOL_CONTENT_CHARS = MAX_GENERATED_BODY_CHARS
@@ -309,9 +316,10 @@ class SearchFilesTool(EventEmittingTool):
                 yield root_path / filename
 
     def _file_allowed(self, file_path: Path) -> bool:
-        if not self._perm:
+        permission_engine = _search_permission_engine.get()
+        if not permission_engine:
             return True
-        return self._perm.check(
+        return permission_engine.check(
             capability="filesystem.read",
             resource={"path": str(file_path)},
             tool_name=self.name,
@@ -484,6 +492,7 @@ class SearchFilesTool(EventEmittingTool):
         _parent_tool_call_id: str | None = None,
     ) -> ToolResult:
         """Execute a bounded file-name or content search."""
+        permission_engine = self._perm
         try:
             if not isinstance(pattern, str) or not pattern:
                 return ToolResult(success=False, error="search_files requires a non-empty pattern")
@@ -562,9 +571,10 @@ class SearchFilesTool(EventEmittingTool):
 
             stop_event = threading.Event()
             deadline = time.monotonic() + self.search_timeout_seconds
-            worker = asyncio.create_task(
-                asyncio.to_thread(
-                    self._search_sync,
+            def scan_files() -> dict[str, Any]:
+                # to_thread 提供独立的调用上下文，供扫描期间的逐文件权限检查读取。
+                _search_permission_engine.set(permission_engine)
+                return self._search_sync(
                     pattern=pattern,
                     target=target,
                     search_path=search_path,
@@ -579,7 +589,8 @@ class SearchFilesTool(EventEmittingTool):
                     stop_event=stop_event,
                     deadline=deadline,
                 )
-            )
+
+            worker = asyncio.create_task(asyncio.to_thread(scan_files))
             queue = _event_queue if _event_queue is not None else self._event_queue
             try:
                 scan: dict[str, Any] | None = None
@@ -693,6 +704,7 @@ class _PendingTextWrite:
     next_index: int = 0
     size_bytes: int = 0
     chunk_hashes: dict[int, str] = field(default_factory=dict)
+    confirmation_chunk_index: int | None = None
 
 
 @dataclass(slots=True)
@@ -749,7 +761,7 @@ class _WriteCompletionCheck:
         )
 
 
-class WriteTool(FileChangeReceiptMixin, Tool):
+class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
     """Atomically write a UTF-8 file in one call or ordered chunks."""
 
     aliases = ("write",)
@@ -798,6 +810,7 @@ class WriteTool(FileChangeReceiptMixin, Tool):
             permission_engine: If provided, use capability-based permission checks
             relative_root_dir: Optional base directory for resolving relative paths
         """
+        super().__init__()
         self.workspace_dir = Path(workspace_dir).absolute()
         self.relative_root_dir = (
             Path(relative_root_dir).absolute() if relative_root_dir else self.workspace_dir
@@ -1190,11 +1203,21 @@ class WriteTool(FileChangeReceiptMixin, Tool):
                 reason="pptx_self_check_bypass",
             )
         digest = self._sha256_file(state.temporary)
+        target = self._workspace_edit_path(state.target)
+        if target is not None:
+            confirmation = self._confirm_workspace_edit(
+                target, read_workspace_edit_before(target), state.temporary.read_bytes(),
+            )
+            if confirmation is not None:
+                state.confirmation_chunk_index = state.next_index - 1
+                return confirmation
         try:
             before = await abefore_write(state.target)
         except ToolInvocationRejected:
             self._discard(state)
             raise
+        original = read_workspace_edit_before(state.target) or b""
+        written = state.temporary.read_bytes()
         backup_path = backup_file(state.target)
         created = False
         try:
@@ -1225,6 +1248,8 @@ class WriteTool(FileChangeReceiptMixin, Tool):
                 "chunks": state.next_index,
                 "final": True,
                 "backup_path": str(backup_path) if backup_path is not None else None,
+                "start_line": workspace_edit_start_line(original, written),
+                "diff": workspace_edit_diff(state.target, original, written),
             },
         )
         result = file_change_result(result, self.workspace_dir.resolve(), state.target, before, digest)
@@ -1364,7 +1389,7 @@ class WriteTool(FileChangeReceiptMixin, Tool):
                     raw_output=raw_output,
                 )
             if chunk_index is None:
-                if state is not None:
+                if state is not None and not (final and state.confirmation_chunk_index == 0):
                     return self._active_result(
                         state,
                         ToolResult(
@@ -1423,6 +1448,12 @@ class WriteTool(FileChangeReceiptMixin, Tool):
                 final=final,
             )
             if append_result is not None:
+                if (
+                    final
+                    and chunk_index == state.confirmation_chunk_index == state.next_index - 1
+                    and (append_result.raw_output or {}).get("duplicate") is True
+                ):
+                    return await self._commit(state, temporary=temporary)
                 if (
                     started
                     and state.next_index == 0
@@ -1491,7 +1522,7 @@ class WriteTool(FileChangeReceiptMixin, Tool):
         return cleaned
 
 
-class AppendTool(FileChangeReceiptMixin, Tool):
+class AppendTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
     """Append content to a file."""
 
     def __init__(
@@ -1503,6 +1534,7 @@ class AppendTool(FileChangeReceiptMixin, Tool):
         builtin_skills_dir: Path | None = None,
     ):
         """Initialize AppendTool with workspace directory."""
+        super().__init__()
         self.workspace_dir = Path(workspace_dir).absolute()
         self.relative_root_dir = (
             Path(relative_root_dir).absolute() if relative_root_dir else self.workspace_dir
@@ -1594,18 +1626,33 @@ class AppendTool(FileChangeReceiptMixin, Tool):
                 return ToolResult(success=False, content="", error=bypass_error)
 
             if existed and not content:
-                return ToolResult(success=True, content=f"Successfully appended to {file_path}")
+                return ToolResult(
+                    success=True, content=f"Successfully appended to {file_path}",
+                    raw_output={"start_line": 1, "diff": ""},
+                )
+
+            expected = original + content.replace("\n", os.linesep).encode("utf-8")
+            target = self._workspace_edit_path(file_path)
+            if target is not None:
+                confirmation = self._confirm_workspace_edit(
+                    target, original if existed else None, expected,
+                )
+                if confirmation is not None:
+                    return confirmation
 
             await acapture_before_bytes(file_path, original if existed else None)
             backup_file(file_path)
             file_path.parent.mkdir(parents=True, exist_ok=True)
             with file_path.open("a", encoding="utf-8") as f:
                 f.write(content)
-            expected = original + content.replace("\n", os.linesep).encode("utf-8")
             result = ToolResult(
                 success=True,
                 content=f"Successfully appended to {file_path}",
-                raw_output={"type": "artifact", "path": str(file_path)},
+                raw_output={
+                    "type": "artifact", "path": str(file_path),
+                    "start_line": workspace_edit_start_line(original, expected),
+                    "diff": workspace_edit_diff(file_path, original, expected),
+                },
             )
             return file_change_result(result, self.workspace_dir.resolve(), file_path,
                                       hashlib.sha256(original).hexdigest() if existed else None,
@@ -1616,7 +1663,7 @@ class AppendTool(FileChangeReceiptMixin, Tool):
             return ToolResult(success=False, content="", error=str(e))
 
 
-class EditTool(FileChangeReceiptMixin, Tool):
+class EditTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
     """Edit file by replacing text."""
 
     aliases = ("edit",)
@@ -1637,6 +1684,7 @@ class EditTool(FileChangeReceiptMixin, Tool):
             permission_engine: If provided, use capability-based permission checks
             relative_root_dir: Optional base directory for resolving relative paths
         """
+        super().__init__()
         self.workspace_dir = Path(workspace_dir).absolute()
         self.relative_root_dir = (
             Path(relative_root_dir).absolute() if relative_root_dir else self.workspace_dir
@@ -1750,19 +1798,35 @@ class EditTool(FileChangeReceiptMixin, Tool):
 
             new_content = content.replace(old_str, new_str)
             if new_content == content:
-                return ToolResult(success=True, content=f"Successfully edited {file_path}")
+                return ToolResult(
+                    success=True, content=f"Successfully edited {file_path}",
+                    raw_output={"start_line": 1, "diff": ""},
+                )
+
+            target = self._workspace_edit_path(file_path)
+            if target is not None:
+                confirmation = self._confirm_workspace_edit(
+                    target, original, new_content.replace("\n", os.linesep).encode("utf-8"),
+                )
+                if confirmation is not None:
+                    return confirmation
 
             await acapture_before_bytes(file_path, original)
             # Backup before editing
             backup_file(file_path)
 
             file_path.write_text(new_content, encoding="utf-8")
+            written = new_content.replace("\n", os.linesep).encode("utf-8")
 
             return file_change_result(
                 ToolResult(
                     success=True,
                     content=f"Successfully edited {file_path}",
-                    raw_output={"type": "artifact", "path": str(file_path)},
+                    raw_output={
+                        "type": "artifact", "path": str(file_path),
+                        "start_line": workspace_edit_start_line(original, written),
+                        "diff": workspace_edit_diff(file_path, original, written),
+                    },
                 ),
                 self.workspace_dir.resolve(), file_path, hashlib.sha256(original).hexdigest(),
                 hashlib.sha256(new_content.replace("\n", os.linesep).encode("utf-8")).hexdigest(),

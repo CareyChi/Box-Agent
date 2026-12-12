@@ -355,6 +355,8 @@ class PermissionRequestEvent:
     command: str = ""           # safety requests only: command requiring approval
     risk: str = ""              # safety requests only: short risk classification
     request_id: str = ""         # host response correlation id, when available
+    operation: str | None = None
+    diff: str | None = None
 
 
 # ── In-stream injection ────────────────────────────────────────

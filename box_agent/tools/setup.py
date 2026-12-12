@@ -29,6 +29,8 @@ from box_agent.llm.task_budgets import LONG_TASK_MAX_OUTPUT_TOKENS
 from box_agent.tools.base import Tool
 from box_agent.tools.argument_limits import RECOMMENDED_WRITE_FILE_CHUNK_CHARS
 from box_agent.tools.bash_tool import BashKillTool, BashOutputTool, BashTool
+from box_agent.tools.engine.execution import invocation_tool_rules, rule_bash_approval
+from box_agent.tools.tool_rules import tool_is_hidden
 from box_agent.tools.execution_result_tool import ReportExecutionResultTool
 from box_agent.tools.file import JsonlQueryTool, ReadTool
 from box_agent.tools.file.email_tool import ExtractEmailAttachmentTool, ReadEmailTool
@@ -362,6 +364,8 @@ async def initialize_base_tools(
     llm=None,
     defer_skills: bool = False,
     mcp_start_gate: asyncio.Event | None = None,
+    quiet: bool = False,
+    runtime_mcp_sources: tuple[dict[str, dict], ...] = (),
 ):
     """Initialize base tools (independent of workspace)
 
@@ -394,6 +398,7 @@ async def initialize_base_tools(
         inline). See :func:`await_skill_discovery`.
     """
     _out = output or print
+    _warning = getattr(_out, "warning", _out)
 
     tools = []
     skill_loader = None
@@ -484,7 +489,7 @@ async def initialize_base_tools(
                     try:
                         skills = await asyncio.to_thread(skill_loader.discover_skills)
                     except Exception as exc:  # pragma: no cover — defensive
-                        _out(
+                        _warning(
                             f"{Colors.YELLOW}⚠️  Failed to discover Skills: {exc}{Colors.RESET}"
                         )
                         return 0
@@ -498,7 +503,7 @@ async def initialize_base_tools(
 
                 skill_task = asyncio.create_task(_discover(), name="skills-background-load")
             else:
-                skill_tools, skill_loader = create_skill_tools(sources=sources)
+                skill_tools, skill_loader = create_skill_tools(sources=sources, quiet=quiet)
                 if skill_tools:
                     tools.extend(skill_tools)
                     _out(
@@ -507,13 +512,13 @@ async def initialize_base_tools(
                         f"builtin: {builtin_dir}{Colors.RESET}"
                     )
                 else:
-                    _out(f"{Colors.YELLOW}⚠️  No available Skills found{Colors.RESET}")
+                    _warning(f"{Colors.YELLOW}⚠️  No available Skills found{Colors.RESET}")
         except Exception as e:
-            _out(f"{Colors.YELLOW}⚠️  Failed to load Skills: {e}{Colors.RESET}")
+            _warning(f"{Colors.YELLOW}⚠️  Failed to load Skills: {e}{Colors.RESET}")
 
     # 3. MCP tools (loaded with priority search, in background to avoid blocking startup)
     mcp_task: Optional[asyncio.Task] = None
-    if config.tools.enable_mcp:
+    if config.tools.enable_mcp or runtime_mcp_sources:
         from box_agent.plugins.cua.ready_tool import create_cua_service, EnsureCuaReadyTool
         from box_agent.tools.mcp_loader import register_cua_service
 
@@ -559,17 +564,23 @@ async def initialize_base_tools(
                 if bootstrap_target.exists() or any(path.exists() for path in isolated_source_paths)
                 else None
             )
+        elif runtime_mcp_sources:
+            if configured_box_agent_home() is not None:
+                bootstrap_target = state_path("config/mcp.json", bootstrap_target)
+            mcp_config_path = bootstrap_target if bootstrap_target.exists() else Config.find_config_file(config.tools.mcp_config_path)
         else:
             if configured_box_agent_home() is not None:
                 bootstrap_target = state_path("config/mcp.json", bootstrap_target)
             bootstrap = bootstrap_managed_mcp_config(bootstrap_target)
             if bootstrap.warning:
-                _out(f"{Colors.YELLOW}⚠️  {bootstrap.warning}{Colors.RESET}")
+                _warning(f"{Colors.YELLOW}⚠️  {bootstrap.warning}{Colors.RESET}")
             mcp_config_path = (
                 bootstrap.path
                 if bootstrap.path.exists()
                 else Config.find_config_file(config.tools.mcp_config_path)
             )
+        if runtime_mcp_sources and not mcp_config_path:
+            mcp_config_path = bootstrap_target
         cua_service = register_cua_service(create_cua_service(config), mcp_config_path)
         tools.append(EnsureCuaReadyTool(cua_service))
         if mcp_config_path:
@@ -588,19 +599,20 @@ async def initialize_base_tools(
                     loaded = await load_mcp_tools_async(
                         str(mcp_config_path),
                         auth_file=config.llm.auth_file,
+                        runtime_sources=runtime_mcp_sources,
                     )
                     if loaded:
                         _out(f"{Colors.GREEN}✅ Loaded {len(loaded)} MCP tools (from: {mcp_config_path}){Colors.RESET}")
                     else:
-                        _out(f"{Colors.YELLOW}⚠️  No available MCP tools found{Colors.RESET}")
+                        _warning(f"{Colors.YELLOW}⚠️  No available MCP tools found{Colors.RESET}")
                     return loaded
                 except Exception as e:
-                    _out(f"{Colors.YELLOW}⚠️  Failed to load MCP tools: {e}{Colors.RESET}")
+                    _warning(f"{Colors.YELLOW}⚠️  Failed to load MCP tools: {e}{Colors.RESET}")
                     return []
 
             mcp_task = asyncio.create_task(_load(), name="mcp-background-load")
         else:
-            _out(f"{Colors.YELLOW}⚠️  MCP config file not found: {config.tools.mcp_config_path}{Colors.RESET}")
+            _warning(f"{Colors.YELLOW}⚠️  MCP config file not found: {config.tools.mcp_config_path}{Colors.RESET}")
 
     _out("")  # Empty line separator
     return tools, skill_loader, mcp_task, skill_task
@@ -666,7 +678,10 @@ def sync_mcp_tools(
             tool_map[name] = fallback
 
     fallback_tools.clear()
+    rules = invocation_tool_rules.get()
     for tool in mcp_tools:
+        if rules is not None and tool_is_hidden(tool, rules.denied):
+            continue
         existing = tool_map.get(tool.name)
         if (getattr(existing, "reserved_deferred_mcp_search", False)
                 or getattr(existing, "reserved_mcp_entrypoint", False)):
@@ -704,6 +719,23 @@ def sync_mcp_tool_list(
     tool_map = {tool.name: tool for tool in base_tools}
     sync_mcp_tools(tool_map, mcp_tools, fallback_tools)
     base_tools[:] = list(tool_map.values())
+
+
+class _RuleAwareBashTool(BashTool):
+    supports_rule_bash_approval = True
+
+    def _has_rule_approval(self, command: str, risk: str) -> bool:
+        approval = rule_bash_approval.get()
+        return (
+            approval is not None and approval[0] is self
+            and approval[1].get("command") == command and approval[1].get("risk") == risk
+        )
+
+    def _has_safety_approval(self, command: str, risk: str) -> bool:
+        return self._has_rule_approval(command, risk) or super()._has_safety_approval(command, risk)
+
+    def _consume_safety_approval(self, command: str, risk: str) -> bool:
+        return self._has_rule_approval(command, risk) or super()._consume_safety_approval(command, risk)
 
 
 def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, sandbox_mode: bool = False,
@@ -773,7 +805,8 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
         sandbox_venv_path = None
         if sandbox_mode and not getattr(sys, "frozen", False):
             sandbox_venv_path = str(SandboxEnvironment().venv_dir)
-        bash_tool = BashTool(
+        bash_tool_type = _RuleAwareBashTool if invocation_tool_rules.get() else BashTool
+        bash_tool = bash_tool_type(
             workspace_dir=str(relative_root),
             scope_root_dir=str(workspace_dir),
             allow_full_access=allow_full_access,
@@ -1025,7 +1058,11 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
 
     # Sub-agent tool — must be registered last so it can reference all other tools
     if config.tools.enable_sub_agent and llm is not None:
-        parent_tools = {t.name: t for t in tools}
+        rules = invocation_tool_rules.get()
+        parent_tools = {
+            tool.name: tool for tool in tools
+            if rules is None or not tool_is_hidden(tool, rules.denied)
+        }
         tool_limits = getattr(config, "tool_limits", ToolLimitsConfig())
         sub_agent_tool = SubAgentTool(
             llm=llm,

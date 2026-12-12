@@ -154,7 +154,8 @@ max_truncation_continuations: 1 # Max continuations per turn (loop guard)
 
 # ===== Memory Configuration =====
 enable_memory: true # Enable cross-session memory system
-memory_dir: "~/.box-agent/memory" # Memory storage directory
+# 不设置时默认为 <home>/memory；未设置 BOX_AGENT_HOME 时为 ~/.box-agent/memory。
+# memory_dir: "~/.box-agent/memory"
 memory_backend_type: local # local / memsense / generic；mem0、memu 暂走 generic 映射
 memory_tenant_id: default # 空值也使用 default
 memory_user_id: default # 空值也使用 default

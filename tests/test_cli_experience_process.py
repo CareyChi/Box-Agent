@@ -160,7 +160,7 @@ def terminal_process(tmp_path):
 
     def run(*arguments, input=None, timeout=35):
         return subprocess.run([*base, *arguments], cwd=root, env=environment,
-                              input=input, capture_output=True, text=True, timeout=timeout)
+                              input=input, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
 
     yield {"run": run, "base": base, "env": environment, "cwd": root,
            "requests": requests, "request_targets": request_targets, "workspace": workspace, "home": home,
@@ -254,7 +254,7 @@ def test_real_invalid_profile_selection_fails_before_any_api_request(terminal_pr
     _write_alternate_profile(case)
     base = [value for value in case["base"] if value != "--no-verify-api"]
     result = subprocess.run([*base, "--agent", "original", *arguments, "-p", "must-not-send",
-        "--output-format", "json"], cwd=case["cwd"], env=case["env"], input="", capture_output=True, text=True, timeout=25)
+        "--output-format", "json"], cwd=case["cwd"], env=case["env"], input="", capture_output=True, text=True, encoding="utf-8", timeout=25)
     assert result.returncode != 0
     assert json.loads(result.stdout)["status"] == "error"
     assert not case["requests"]
@@ -310,7 +310,7 @@ def test_real_rejected_startup_keeps_prior_agent_policy_and_metadata(terminal_pr
     request_count = len(case["requests"])
     base = [value for value in case["base"] if value != "--no-verify-api"]
     rejected = subprocess.run([*base, *arguments], cwd=case["cwd"], env=case["env"], input="",
-                              text=True, capture_output=True, timeout=35)
+                              text=True, encoding="utf-8", capture_output=True, timeout=35)
     assert rejected.returncode == 1, rejected.stderr
     assert json.loads(rejected.stdout)["status"] == "error"
     after_metadata, after_messages, after_events = snapshot()
@@ -430,7 +430,7 @@ def test_real_local_commands_need_no_api_credentials(terminal_process, tmp_path)
     for arguments in (("agents", "list"), ("settings", "show"), ("sessions", "list"),
                       ("plugins", "list"), ("skills", "list")):
         result = subprocess.run([sys.executable, "-m", "box_agent.cli", *arguments],
-            cwd=terminal_process["workspace"], env=env, capture_output=True, text=True, timeout=20)
+            cwd=terminal_process["workspace"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=20)
         assert result.returncode == 0, result.stderr
         json.loads(result.stdout)
     assert terminal_process["requests"] == []
@@ -441,7 +441,7 @@ def test_real_default_agent_save_without_key_and_save_with_task(terminal_process
     environment = {**terminal_process["env"], "BOX_AGENT_HOME": str(empty)}
     result = subprocess.run([sys.executable, "-m", "box_agent.cli", "--default-agent", "codex"],
                             cwd=terminal_process["workspace"], env=environment,
-                            capture_output=True, text=True, timeout=20)
+                            capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert result.returncode == 0, result.stderr
     assert json.loads((empty / "config" / "cli-settings.json").read_text())["agent"] == "codex"
     assert terminal_process["requests"] == []
@@ -477,7 +477,7 @@ def test_real_session_recycle_management_works_without_credentials(terminal_proc
     def command(*args):
         result = subprocess.run([sys.executable, "-m", "box_agent.cli", "--workspace", str(terminal_process["workspace"]),
                                  "sessions", *args], cwd=terminal_process["cwd"], env=terminal_process["env"],
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, text=True, encoding="utf-8", timeout=20)
         return result
 
     deleted = command("delete", session_id)
@@ -526,7 +526,7 @@ def test_real_config_setup_and_doctor_keep_the_selected_file_isolated(terminal_p
     def run(*args, input=""):
         base = case["base"] if explicit else [sys.executable, "-m", "box_agent.cli", "--workspace", str(case["workspace"])]
         return subprocess.run([*base, *args], cwd=case["cwd"], env=environment,
-                              input=input, capture_output=True, text=True, timeout=25)
+                              input=input, capture_output=True, text=True, encoding="utf-8", timeout=25)
 
     read = run("config", "--get", "model", "--json")
     assert read.returncode == 0, read.stderr
@@ -584,22 +584,27 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
     attachment = case["workspace"] / "setup-pending-reference.txt"
     attachment.write_text("Evidence retained across the selected configuration change")
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect(r'"session_id": "(cli-[0-9a-f]+)"')
         session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         child.send("/attach " + attachment.name + "\r")
         child.expect_exact('"' + attachment.name + '"')
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         if selection == "office":
             child.send("/setup\r")
             child.expect_exact("Enter choice [1] (1/2/3):")
             child.send("1\r")
             child.expect("已绑定本机小浣熊登录信息")
-            child.expect("original · office-source-model ·")
-            child.expect("╰─ " + session_id)
-            child.expect("Ctrl\\+J newline")
-            child.expect_exact("❯")
+            child.expect("Welcome to Box Agent!")
+            child.expect_exact("? for shortcuts")
+            child.send("/status\r")
+            child.expect_exact(f'"session_id": "{session_id}"')
+            child.expect_exact('"agent": "original"')
+            child.expect_exact('"model": "office-source-model"')
+            child.expect_exact("? for shortcuts")
             selected = selected.with_name("terminal-config.yaml")
             assert selected.is_file() and not case["requests"]
         child.send("/setup\r")
@@ -612,13 +617,17 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
         child.expect_exact("API Key:")
         child.send("synthetic-local-provider-key\r")
         child.expect("Configuration saved to:")
-        child.expect("original · chosen-wizard-model ·")
-        child.expect("╰─ " + session_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{session_id}"')
+        child.expect_exact('"agent": "original"')
+        child.expect_exact('"model": "chosen-wizard-model"')
+        child.expect_exact("? for shortcuts")
         child.send("after-interactive-setup-marker\r")
         child.expect("Hello from fixture")
         child.send("/exit\r")
+        child.expect_exact(f"Resume this session with: box-agent --resume {session_id}")
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
@@ -639,8 +648,8 @@ def test_real_tasks_set_missing_json_keeps_the_session_usable(terminal_process):
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
     try:
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("/tasks set\r")
         child.expect("Usage: /tasks")
         assert not case["requests"]
@@ -671,10 +680,8 @@ def test_real_clear_preserves_selected_agent_and_execution_in_following_requests
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "clear-profile"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("discarded-user-turn-before-clear\r")
         child.expect("Hello from fixture")
         before = case["requests"][-1]["messages"]
@@ -691,6 +698,8 @@ def test_real_clear_preserves_selected_agent_and_execution_in_following_requests
         assert "discarded-user-turn-before-clear" not in json.dumps(after)
         assert [m for m in after if m["role"] == "system"] == [m for m in before if m["role"] == "system"]
         child.send("/exit\r")
+        child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
@@ -717,10 +726,8 @@ def test_real_composite_agent_switch_and_resume_keep_the_selected_binding(termin
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original", "--model", "gpt-5", "--effort", "high"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("before-composite-agent-switch\r")
         child.expect("Hello from fixture")
         child.send("/settings set agent combined-valid\r")
@@ -734,6 +741,8 @@ def test_real_composite_agent_switch_and_resume_keep_the_selected_binding(termin
         child.send("after-composite-agent-switch\r")
         child.expect("Hello from fixture")
         child.send("/exit\r")
+        child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
@@ -776,10 +785,8 @@ def test_real_invalid_commands_and_rejected_permission_save_keep_terminal_usable
     child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original"],
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("/queue remove 1\r")
         child.expect("Queue position")
         child.send("/settings set unknown true\r")
@@ -799,6 +806,8 @@ def test_real_invalid_commands_and_rejected_permission_save_keep_terminal_usable
         child.send("still-usable-after-command-errors\r")
         child.expect("Hello from fixture")
         child.send("/exit\r")
+        child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
@@ -821,8 +830,8 @@ def test_real_invalid_queue_position_does_not_cancel_an_active_turn(terminal_pro
     child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original"],
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
     try:
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("warm up the session\r")
         child.expect("Hello from fixture")
         child.send("slow first\r")
@@ -880,18 +889,23 @@ def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(te
     child = pexpect.spawn(case["base"][0], case["base"][1:] + arguments,
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(40, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect(r'"session_id": "(cli-[0-9a-f]+)"')
         session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         child.send("history-before-null-model\r")
         child.expect("Hello from fixture")
         child.send("/settings set model null" + (" --project" if scope == "project" else "") + "\r")
         child.expect("reopening the session with inherited model settings")
-        child.expect(agent + " · " + expected)
-        child.expect("╰─ " + session_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{session_id}"')
+        child.expect_exact(f'"agent": "{agent}"')
+        child.expect_exact(f'"model": "{expected}"')
+        child.expect_exact("? for shortcuts")
         child.send("continue-after-null-model\r")
         child.expect("Hello from fixture")
         request = case["requests"][-1]
@@ -981,10 +995,8 @@ def test_real_profile_only_settings_switch_saves_actual_effort_and_resumes(termi
     child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original", "--model", "gpt-5", "--effort", "high"],
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(40, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("before-profile-only-switch\r")
         child.expect("Hello from fixture")
         assert case["requests"][-1]["reasoning_effort"] == "high"
@@ -996,6 +1008,8 @@ def test_real_profile_only_settings_switch_saves_actual_effort_and_resumes(termi
         child.expect("Hello from fixture")
         assert "reasoning_effort" not in case["requests"][-1]
         child.send("/exit\r")
+        child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
@@ -1026,20 +1040,25 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
                          cwd=terminal_process["cwd"], env=terminal_process["env"],
                          encoding="utf-8", timeout=30, dimensions=(36, 120))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect(r'"session_id": "(cli-[0-9a-f]+)"')
         original_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         child.send("original-workspace-only-marker\r")
         child.expect("Hello from fixture")
         time.sleep(0.3)
         child.send(f'/workspace "{destination}"\r')
-        child.expect("codex · fixture-model")
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect(r'"session_id": "(cli-[0-9a-f]+)"')
         new_id = child.match.group(1)
         assert new_id != original_id
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect_exact('"agent": "codex"')
+        child.expect_exact('"model": "fixture-model"')
+        child.expect_exact("? for shortcuts")
         released = SessionLog.open(terminal_process["home"] / "sessions", session_id=original_id,
                                    cwd=terminal_process["workspace"])
         released.close()
@@ -1055,10 +1074,13 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
         time.sleep(0.3)
         terminal_process["behavior"]["tool"] = None
         child.send(f"/resume {original_id}\r")
-        child.expect("original · fixture-model")
-        child.expect("╰─ " + original_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{original_id}"')
+        child.expect_exact('"agent": "original"')
+        child.expect_exact('"model": "fixture-model"')
+        child.expect_exact("? for shortcuts")
         child.send("restore-old-session-marker\r")
         child.expect("Hello from fixture")
         restored = json.dumps(terminal_process["requests"][-1]["messages"])
@@ -1089,8 +1111,8 @@ def test_real_pty_draft_workflows_execute_file_tool(terminal_process, command):
                          cwd=terminal_process["cwd"], env=terminal_process["env"],
                          encoding="utf-8", timeout=25, dimensions=(36, 120))
     try:
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send(command + " describe the parser change\r")
         child.expect("Hello from fixture")
         assert draft.read_text() == "# Draft title\n\nVerified fixture evidence.\n"
@@ -1137,17 +1159,17 @@ def test_real_hook_save_failure_leaves_native_file_results_unchanged(terminal_pr
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("/hooks add unsaved_hook.MarkerHook\r")
         child.expect("Error:.*Is a directory")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         assert case["config"].read_bytes() == original and not case["requests"]
         child.send("Read the fixture after the rejected Hook save\r")
         child.expect("Hello from fixture")
         child.send("/exit\r")
+        child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
@@ -1215,10 +1237,12 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original", "--permission-mode", "full"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=30, dimensions=(44, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("bypass permissions on")
+        child.send("/status\r")
+        child.expect(r'"session_id": "(cli-[0-9a-f]+)"')
         session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect_exact("bypass permissions on")
         before_yaml = case["config"].read_bytes()
         child.send("First task before Hook reload\r")
         child.expect("Preparing tool request")
@@ -1229,14 +1253,16 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
         case["behavior"].pop("tool_gate")
         gate.set()
         child.expect("Saved 0 configured lifecycle hooks")
-        child.expect("╰─ " + session_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("bypass permissions on")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{session_id}"')
+        child.expect_exact("bypass permissions on")
         assert sorted(instances().values()) == [["opened"], ["opened", "closed"]]
         tool_request("after-reload")
         child.send("Task after empty configuration reload\r")
         child.expect("Hello from fixture")
-        child.expect_exact("❯")
+        child.expect_exact("bypass permissions on")
         actions = [
             ("add configured_audit.AuditHook", "after-add", ["first"]),
             ("reload", "after-source-reload", ["first", "reloaded-source"]),
@@ -1247,15 +1273,17 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
                 hook_file.write_text(hook_file.read_text().replace("LABEL = 'first'", "LABEL = 'reloaded-source'"))
             child.send("/hooks " + action + "\r")
             child.expect("Saved [0-9]+ configured lifecycle hooks")
-            child.expect("╰─ " + session_id)
-            child.expect("Ctrl\\+J newline")
-            child.expect_exact("❯")
+            child.expect("Welcome to Box Agent!")
+            child.expect_exact("bypass permissions on")
+            child.send("/status\r")
+            child.expect_exact(f'"session_id": "{session_id}"')
+            child.expect_exact("bypass permissions on")
             events = list(instances().values())
             assert events.count(["opened", "closed"]) == count and events.count(["opened"]) == 1
             tool_request(label)
             child.send("Task " + label + "\r")
             child.expect("Hello from fixture")
-            child.expect_exact("❯")
+            child.expect_exact("bypass permissions on")
             assert hook_runs.read_text().splitlines() == expected_runs
         child.send("/exit\r")
         child.expect(pexpect.EOF)
@@ -1324,7 +1352,7 @@ def descriptors():
     environment = {**terminal_process["env"], "FIXTURE_PLUGIN_LOG": str(marker)}
     install = subprocess.run([sys.executable, "-m", "box_agent.cli", "--workspace", str(terminal_process["workspace"]),
                               "plugins", "install", os.path.relpath(package, terminal_process["workspace"])], cwd=terminal_process["cwd"], env=environment,
-                             capture_output=True, text=True, timeout=25)
+                             capture_output=True, text=True, encoding="utf-8", timeout=25)
     assert install.returncode == 0, install.stderr
     assert json.loads(install.stdout)["plugin"]["enabled"]
     assert terminal_process["requests"] == []
@@ -1332,27 +1360,35 @@ def descriptors():
                          cwd=terminal_process["cwd"], env=environment,
                          encoding="utf-8", timeout=30, dimensions=(36, 120))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect(r'"session_id": "(cli-[0-9a-f]+)"')
         session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         assert marker.read_text().splitlines() == ["opened"]
         child.send("/tools\r")
         child.expect('"name": "fixture_echo"')
         child.send("/plugins disable example.echo\r")
-        child.expect("╰─ " + session_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{session_id}"')
+        child.expect_exact("? for shortcuts")
         assert marker.read_text().splitlines() == ["opened", "closed"]
         child.send("/plugins enable example.echo\r")
-        child.expect("╰─ " + session_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{session_id}"')
+        child.expect_exact("? for shortcuts")
         assert marker.read_text().splitlines() == ["opened", "closed", "opened"]
         child.send("/plugins uninstall example.echo\r")
-        child.expect("╰─ " + session_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{session_id}"')
+        child.expect_exact("? for shortcuts")
         assert marker.read_text().splitlines() == ["opened", "closed", "opened", "closed"]
         child.send("/exit\r")
         child.expect(pexpect.EOF)
@@ -1393,17 +1429,21 @@ def test_real_project_skill_install_select_uninstall_and_resume(terminal_process
     transcript = io.StringIO()
     child.logfile_read = transcript
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect(r'"session_id": "(cli-[0-9a-f]+)"')
         session_id = child.match.group(1)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         child.send("/skills use fixture-guide follow installed guidance\r")
         child.expect("Hello from fixture")
         assert "FOLLOW_FIXTURE_SKILL_INSTRUCTIONS" in json.dumps(terminal_process["requests"][-1]["messages"])
         child.send("/skills uninstall fixture-guide --scope project\r")
-        child.expect("╰─ " + session_id)
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/status\r")
+        child.expect_exact(f'"session_id": "{session_id}"')
+        child.expect_exact("? for shortcuts")
         assert not installation.exists()
         assert (source / "SKILL.md").is_file()
         child.send("continue-after-skill-removal\r")
@@ -1444,8 +1484,8 @@ def test_real_pty_picker_stream_queue_and_escape(terminal_process):
         child.send(text + "\r")
 
     try:
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         submit("/model")
         child.expect("Model")
         child.send("\x1b")
@@ -1461,12 +1501,12 @@ def test_real_pty_picker_stream_queue_and_escape(terminal_process):
         child.expect("Hello from fixture")
         time.sleep(0.3)
         submit("/exit")
-        child.expect("Session saved:")
+        child.expect("Resume this session with: box-agent --resume ")
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
         assert len(terminal_process["requests"]) == 3
-        assert "cancelled" in "".join(transcript)
+        assert "Interrupted by user" in "".join(transcript)
     except Exception:
         print("PTY transcript:\n" + re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", "".join(transcript))[-16000:])
         raise
@@ -1492,17 +1532,17 @@ def test_real_pty_permission_picker_retains_busy_draft(terminal_process, tmp_pat
     transcript = io.StringIO()
     child.logfile_read = transcript
     try:
-        child.expect("Ctrl\\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("read requested outside file\r")
         child.expect("Preparing tool request")
         child.send("unfinished draft")
-        child.expect("Permission required")
-        child.send("\x1b[A\x1b[A\r")
+        child.expect("Do you want to proceed?")
+        child.send("\r")
         child.expect("Hello from fixture")
         child.expect("unfinished draft")
         child.send("\x15/exit\r")
-        child.expect("Session saved:")
+        child.expect("Resume this session with: box-agent --resume ")
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0

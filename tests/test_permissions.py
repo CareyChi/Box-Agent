@@ -452,6 +452,14 @@ class TestExtractAbsolutePaths:
         assert "/b" not in result
         assert result == ["D:\\fly\\delete-me"]
 
+    def test_cmd_switches_do_not_become_relative_paths(self, workspace):
+        command = 'cmd.exe /d /s /c "exit /b 1"'
+
+        assert extract_absolute_paths(command) == []
+        assert extract_relative_shell_paths(command, workspace) == {}
+        assert extract_absolute_paths("cat /b") == ["/b"]
+        assert "/b" in extract_relative_shell_paths("cat /b", workspace)
+
     def test_url_scheme_not_treated_as_windows_drive(self):
         """`https:`, `file:`, `git:` etc. (multi-char schemes) are NOT drives."""
         assert extract_absolute_paths("curl https://example.com/x.txt") == []
@@ -489,6 +497,18 @@ class TestExtractAbsolutePaths:
 
         assert "/tmp/deck/assets" in result
         assert "/dev/null" not in result
+
+    def test_inline_path_variables_support_both_path_syntaxes(self):
+        command = 'ROOT=/tmp/deck; mkdir "$ROOT/assets"'
+        assert "/tmp/deck/assets" in extract_absolute_paths(command)
+        command = 'ROOT=C:/deck; mkdir "$ROOT/assets"'
+        assert "C:/deck/assets" in extract_absolute_paths(command)
+
+    def test_posix_scratch_environment_expands_on_all_platforms(self):
+        assert extract_absolute_paths(
+            'cat "$BOX_AGENT_SCRATCH_DIR/file"',
+            environment={"BOX_AGENT_SCRATCH_DIR": "/tmp/scratch"},
+        ) == ["/tmp/scratch/file"]
 
     def test_no_paths(self):
         assert extract_absolute_paths("ls -la") == []
@@ -1925,6 +1945,9 @@ def test_extract_absolute_paths_ignores_heredoc_and_readonly_awk_and_expands_scr
 
     awk_outside = "awk -F',' '$3 !~ /^[0-9]+$/ {print $1}' /etc/passwd"
     assert extract_absolute_paths(awk_outside) == ["/etc/passwd"]
+
+    awk_unsafe = "awk '{print > \"/etc/evil\"}' summary.csv"
+    assert "/etc/evil" in extract_absolute_paths(awk_unsafe)
 
     heredoc_outside = "cat > /etc/evil <<'EOF'\nhello\nEOF"
     assert extract_absolute_paths(heredoc_outside) == ["/etc/evil"]

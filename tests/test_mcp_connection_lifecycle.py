@@ -1281,7 +1281,7 @@ async def test_connection_lost_before_publication_is_not_registered(
     }.items():
         monkeypatch.setattr(mcp_loader, name, value)
     monkeypatch.setattr(mcp_loader, "get_mcp_tool_catalog", lambda: catalog)
-    monkeypatch.setattr(mcp_loader, "_resolve_registered_sources", lambda _: {conn.name: definition})
+    monkeypatch.setattr(mcp_loader, "_resolve_registered_sources", lambda *_args: {conn.name: definition})
     monkeypatch.setattr(mcp_loader, "_build_connection", lambda _: conn)
     connect = conn.connect
 

@@ -6,7 +6,9 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
+from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from ...session_log import SessionLogDurabilityError, run_session_write
@@ -17,6 +19,7 @@ from ..base import (
 from ..delegated_budget import current_budgets
 from ..schema_validation import validate_tool_arguments, ToolSchemaValidationError
 from ..chat_references import bind_chat_references
+from ..tool_rules import ToolRule, matching_tool_rule
 
 if TYPE_CHECKING:
     from .scheduler import ToolEngineRecord
@@ -27,6 +30,21 @@ if TYPE_CHECKING:
 _log = logging.getLogger("box_agent.core")
 
 MAX_TOOL_PERMISSION_RETRIES: Final[int] = 4
+
+
+@dataclass(frozen=True, slots=True)
+class InvocationToolRules:
+    workspace: Path
+    allowed: tuple[ToolRule, ...]
+    denied: tuple[ToolRule, ...]
+
+
+invocation_tool_rules: ContextVar[InvocationToolRules | None] = ContextVar(
+    "invocation_tool_rules", default=None,
+)
+rule_bash_approval: ContextVar[tuple[Tool, dict[str, Any]] | None] = ContextVar(
+    "rule_bash_approval", default=None,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +68,16 @@ async def invoke_tool_once(
     context = context or ToolInvocationContext()
     if isinstance(tool, Tool):
         arguments = tool.normalize_arguments(arguments)
+    rules = invocation_tool_rules.get()
+    if rules is not None:
+        denied = matching_tool_rule(tool, arguments, rules.workspace, rules.denied)
+        if denied is not None:
+            result = ToolResult(
+                success=False, error=f"Tool call denied by --disallowedTools: {denied.text}",
+            )
+            result._invocation_rejected = True
+            context.budget_charge.release_unexecuted()
+            return result
     for gate in context.capability_gates:
         check = getattr(gate, "check_invocation", None)
         if check is None:
@@ -121,7 +149,39 @@ async def invoke_tool_once(
         await run_session_write(getattr(guard, "log", None), guard.deleted, allowed_deletions)
     if result.permission_request or result._invocation_rejected:
         context.budget_charge.release_unexecuted()
+    permission_request = result.permission_request
+    if (
+        rules is not None and permission_request and approved_permission_request is None
+        and _rule_can_approve(tool, permission_request)
+        and matching_tool_rule(tool, arguments, rules.workspace, rules.allowed) is not None
+    ):
+        # 只重试尚未执行的请求，重新经过调用门禁和取消检查。
+        token = rule_bash_approval.set((tool, permission_request)) if (
+            permission_request.get("scope") == "safety"
+        ) else None
+        try:
+            return await invoke_tool_once(
+                tool, arguments, context, approved_permission_request=permission_request,
+                on_invoke=on_invoke, admission_check=admission_check,
+            )
+        finally:
+            if token is not None:
+                rule_bash_approval.reset(token)
     return result
+
+
+def _rule_can_approve(tool: Tool, request: dict[str, Any]) -> bool:
+    if request.get("temporary_supported") is False:
+        return False
+    scope = request.get("scope")
+    if scope == "safety":
+        return (
+            getattr(tool, "supports_rule_bash_approval", False)
+            and request.get("requested_scope") == "dangerous_command"
+        )
+    return scope in {"workspace_edit", "external_app", "skillhub"} and callable(
+        getattr(tool, "approve_permission_request", None)
+    )
 
 
 async def stream_tool_invocation(
@@ -184,11 +244,16 @@ def _permission_event_kwargs(permission_request: dict[str, Any]) -> dict[str, An
         "persistent_label": str(permission_request.get("persistent_label") or ""),
         "command": str(permission_request.get("command") or ""),
         "risk": str(permission_request.get("risk") or ""),
+        **{key: permission_request[key] for key in ("operation", "diff") if key in permission_request},
     }
 
 
 def _approve_tool_permission(tool: Tool, permission_request: dict[str, Any]) -> None:
     """Let a tool consume one-shot approval state before core retries it."""
+    rule_approval = rule_bash_approval.get()
+    if rule_approval is not None and rule_approval[0] is tool and rule_approval[1] is permission_request:
+        # 本次调用已持有规则批准，无需写入 Bash 实例的共享批准集合。
+        return
     approver = getattr(tool, "approve_permission_request", None)
     if not callable(approver):
         return

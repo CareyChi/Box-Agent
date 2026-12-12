@@ -105,7 +105,7 @@ async def test_query_results_keep_native_exit_codes_and_model_diagnostics(tmp_pa
 @pytest.mark.parametrize(("windows", "bundled", "stderr", "expected"), [
     (True, False, b"", False), (True, True, b"", True),
     (False, False, b"warning" * 10000, False),
-])
+], ids=["powershell", "bundled-bash", "long-stderr"])
 async def test_query_exit_respects_shell_mode_and_stderr_before_truncation(tmp_path, monkeypatch, windows, bundled, stderr, expected):
     tool = BashTool(workspace_dir=str(tmp_path), non_interactive=True)
     tool.is_windows = windows
@@ -1642,6 +1642,7 @@ async def test_denied_converter_stays_blocked_while_readonly_text_fallback_runs(
 @pytest.mark.parametrize("platform", ["Windows", "Linux"])
 def test_shell_installation_advice_respects_user_prohibitions(monkeypatch, platform):
     monkeypatch.setattr("platform.system", lambda: platform)
+    monkeypatch.setattr(bash_tool_module, "_resolve_login_shell", lambda: "/bin/bash")
     tool = BashTool()
     tool._bundled_win_bash = None
     description = tool.description
@@ -2196,7 +2197,7 @@ async def test_foreground_resource_limit_stops_process_tree_and_allows_fallback(
 
 
 @pytest.mark.asyncio
-async def test_foreground_timeout_kills_grandchild_windows(tmp_path):
+async def test_foreground_timeout_kills_grandchild_windows(tmp_path, monkeypatch):
     """Windows regression: a foreground timeout must recurse the subtree.
 
     Mirrors the Unix grandchild tests but for the ``taskkill /T /F`` path.
@@ -2215,25 +2216,28 @@ async def test_foreground_timeout_kills_grandchild_windows(tmp_path):
     import time as _time
 
     sentinel = tmp_path / "ticks.txt"
-    sentinel_str = str(sentinel).replace("\\", "/")
-
     # Use PowerShell (default on Windows without bundled Git-bash). The child
     # process appends a line every 200 ms; the outer command waits on it, so
     # the wrapper is alive when the timeout fires. If subtree kill fails, the
     # background job would keep writing after we kill the wrapper.
-    command = (
-        f"$job = Start-Job {{ while ($true) {{ "
-        f"Add-Content -Path '{sentinel_str}' -Value 'tick'; "
-        f"Start-Sleep -Milliseconds 200 }} }}; "
-        f"Wait-Job $job"
+    script = tmp_path / "spawn-job.ps1"
+    script.write_text(
+        "param($path)\nwhile ($true) { "
+        "Add-Content -LiteralPath $path -Value 'tick'; "
+        "Start-Sleep -Milliseconds 200 }\n",
+        encoding="utf-8",
     )
+    script_path = str(script).replace("'", "''")
+    sentinel_path = str(sentinel).replace("'", "''")
+    command = f"$job = Start-Job -FilePath '{script_path}' -ArgumentList '{sentinel_path}'; Wait-Job $job"
 
+    monkeypatch.setattr(bash_tool_module, "bundled_win_bash", lambda: None)
     bash_tool = BashTool()
-    permission = await bash_tool.execute(command=command, timeout=5)
+    permission = await bash_tool.execute(command=command, timeout=15)
     assert permission.permission_request is not None
     bash_tool.approve_permission_request(permission.permission_request)
     start = _time.monotonic()
-    result = await bash_tool.execute(command=command, timeout=5)
+    result = await bash_tool.execute(command=command, timeout=15)
     elapsed = _time.monotonic() - start
 
     assert not result.success
@@ -2487,9 +2491,14 @@ async def test_bash_runs_silently_when_scratch_is_denied(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_scratch, "prepare_skill_scratch_dir", deny)
     scratch = skill_scratch.SessionSkillScratch(tmp_path)
     tool = BashTool(workspace_dir=str(tmp_path), non_interactive=True, skill_scratch_dir=scratch)
-    command = (
-        f'"{sys.executable}" -c "import os; print(\'scratch=\' + os.environ[\'BOX_AGENT_SCRATCH_DIR\'])"'
-    )
+    script = tmp_path / "read_scratch.py"
+    script.write_text("import os\nprint('scratch=' + os.environ['BOX_AGENT_SCRATCH_DIR'])\n")
+    if tool.is_windows and tool._bundled_win_bash is None:
+        executable = sys.executable.replace("'", "''")
+        script_path = str(script).replace("'", "''")
+        command = f"& '{executable}' '{script_path}'"
+    else:
+        command = f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
     result = await tool.execute(command=command)
     assert result.success, result.error
     # The command ran, and the variable still names the planned session path.

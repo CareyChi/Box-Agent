@@ -36,7 +36,8 @@ async def wait_until(predicate, timeout: float = 2.0) -> None:
 def make_terminal(tmp_path, pipe, *, commands=None, choices=None, columns: int = 80) -> TerminalInput:
     return TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
                          commands=COMMANDS if commands is None else commands,
-                         choices=choices, input=pipe, output=FixedSizeOutput(columns))
+                         choices=choices, input=pipe, output=FixedSizeOutput(columns),
+                         todo_panel_formatter=lambda items: [])
 
 
 def expected_prefix_matches(query: str) -> list[str]:
@@ -376,7 +377,8 @@ def test_plain_theme_leaves_the_menu_without_color(tmp_path):
     with create_pipe_input() as pipe:
         terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history",
                                  commands={"/help": "Commands"}, theme="plain",
-                                 input=pipe, output=FixedSizeOutput())
+                                 input=pipe, output=FixedSizeOutput(),
+                                 todo_panel_formatter=lambda items: [])
         assert not terminal.session.style.get_attrs_for_style_str(
             "class:suggestion").color
 

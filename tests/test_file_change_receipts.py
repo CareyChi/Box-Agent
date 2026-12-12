@@ -7,6 +7,7 @@ import base64
 import hashlib
 import os
 import shlex
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -29,6 +30,22 @@ from box_agent.tools.browser_result_adapter import _persist_browser_snapshot_out
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def make_symlink(link, target, *, directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 1314:
+            pytest.skip('symlink requires privilege: Windows denied symbolic link creation (WinError 1314)')
+        raise
+
+
+def make_directory_alias(link, target):
+    if sys.platform == 'win32':
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 def changes(result):
@@ -172,7 +189,11 @@ async def test_native_same_name_writes_have_distinct_connected_versions(tmp_path
     ])
     receipts = [changes(result)[0] for result in results]
     assert {r['after_sha256'] for r in receipts} == {digest(s) for s in [b'a', b'b', b'c']}
-    assert sorted(str(r['before_sha256']) for r in receipts) == sorted([str(None), digest(b'a'), digest(b'b')])
+    previous = {r['after_sha256']: r['before_sha256'] for r in receipts}
+    current = digest((tmp_path / 'same.txt').read_bytes())
+    for _ in receipts:
+        current = previous.pop(current)
+    assert current is None and not previous
 
 
 @pytest.mark.asyncio
@@ -259,12 +280,13 @@ async def test_publish_destination_symlink_change_is_rejected(tmp_path):
     begin = await tool.invoke({'action': 'begin', 'path': 'a.pdf'})
     Path(begin.raw_output['staging_path']).write_bytes(b'pdf')
     (tmp_path / 'peer.pdf').write_bytes(b'peer')
-    (tmp_path / 'a.pdf').symlink_to(tmp_path / 'peer.pdf')
+    make_symlink(tmp_path / 'a.pdf', tmp_path / 'peer.pdf')
     result = await tool.invoke({'action': 'commit', 'write_id': begin.raw_output['write_id']})
     assert not result.success
     assert (tmp_path / 'peer.pdf').read_bytes() == b'peer'
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows cannot rename the output directory while its sealed file is open')
 @pytest.mark.asyncio
 async def test_publish_rechecks_destination_after_async_sealing(tmp_path, monkeypatch):
     workspace, outside = tmp_path / 'workspace', tmp_path / 'outside'
@@ -279,7 +301,7 @@ async def test_publish_rechecks_destination_after_async_sealing(tmp_path, monkey
         if not moved:
             moved = True
             (workspace / 'output').rename(outside)
-            (workspace / 'output').symlink_to(outside, target_is_directory=True)
+            make_symlink(workspace / 'output', outside, directory=True)
         return result
     monkeypatch.setattr(asyncio, 'to_thread', interleave)
     result = await tool.invoke({'action': 'commit', 'write_id': begin.raw_output['write_id']})
@@ -564,13 +586,15 @@ async def test_retargeted_image_waits_for_the_new_destination_lock(tmp_path, mon
     tool = GenerateImageTool(workspace_dir=str(tmp_path), endpoint='https://example.test/generate')
     monkeypatch.setattr(tool, '_request_image', AsyncMock(return_value=(b'image', 'image/png')))
     original, peer = tmp_path / 'a.png', tmp_path / 'peer.png'
+    link = tmp_path / 'pending-link'
+    make_symlink(link, peer)
     first, second = destination_lock(original), destination_lock(peer)
     await first.__aenter__()
     await second.__aenter__()
     image = asyncio.create_task(tool.invoke({'prompt': 'image', 'output_path': 'a.png', 'watermark': False}))
     try:
         await asyncio.sleep(0.03)
-        original.symlink_to(peer)
+        link.rename(original)
         await first.__aexit__(None, None, None)
         await asyncio.sleep(0.03)
         assert not image.done() and not peer.exists()
@@ -616,7 +640,7 @@ async def test_append_keeps_legacy_semantics_but_does_not_claim_a_scripts_interv
 async def test_direct_receipts_use_the_canonical_workspace_through_aliases(tmp_path):
     real, alias = tmp_path / 'real', tmp_path / 'alias'
     real.mkdir()
-    alias.symlink_to(real, target_is_directory=True)
+    make_directory_alias(alias, real)
     (real / 'a.txt').write_text('a')
     append = await AppendTool(workspace_dir=str(alias)).invoke({'path': 'a.txt', 'content': 'b'})
     edit = await EditTool(workspace_dir=str(alias)).invoke({'path': 'a.txt', 'old_str': 'b', 'new_str': 'c'})
@@ -628,7 +652,7 @@ async def test_delegated_writes_through_workspace_aliases_keep_their_scope(tmp_p
     from box_agent.tools.sub_agent_tool import _WriteScopedTool
     real, alias = tmp_path / 'real', tmp_path / 'alias'
     (real / 'allowed').mkdir(parents=True)
-    alias.symlink_to(real, target_is_directory=True)
+    make_directory_alias(alias, real)
     (real / 'allowed/a.txt').write_text('a')
     cls = {'write': WriteTool, 'append': AppendTool, 'edit': EditTool}[kind]
     tool = _WriteScopedTool(cls(workspace_dir=str(alias)), str(alias), ('allowed',))
@@ -665,7 +689,7 @@ def test_parse_change_checkpoint_target_validates_boundaries(tmp_path):
     inside_ws = workspace / 'nested-cp'
     inside_ws.mkdir()
     symlink_cp = tmp_path / 'symlink-cp'
-    symlink_cp.symlink_to(checkpoint, target_is_directory=True)
+    make_symlink(symlink_cp, checkpoint, directory=True)
 
     for invalid_meta in [
         None,
@@ -927,7 +951,7 @@ def test_parse_change_checkpoint_target_reason_codes_and_trailing_space(tmp_path
     inside_ws = workspace / 'nested-cp'
     inside_ws.mkdir()
     symlink_cp = tmp_path / 'symlink-cp'
-    symlink_cp.symlink_to(trailing_cp, target_is_directory=True)
+    make_symlink(symlink_cp, trailing_cp, directory=True)
 
     assert parse_change_checkpoint_target_with_reason({}, workspace) == (None, None)
     assert parse_change_checkpoint_target_with_reason({'change_checkpoint': 'bad'}, workspace) == (None, 'invalid_payload')

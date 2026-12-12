@@ -342,6 +342,10 @@ def current_policy_messages(session: Any) -> tuple[Message, ...]:
     profile = getattr(session, "agent_profile", None)
     if profile is not None:
         suffix = build_profile_suffix(profile)
+        additional = getattr(session, "_profile_additional_instructions", "")
+        if additional:
+            suffix = (suffix + "\n\n" + additional if suffix
+                      else "## Additional instructions\n\n" + additional)
         if suffix or getattr(session, "_profile_instruction_required", False) or "agent_profile" in active:
             messages.append(Message(
                 role="user", source="runtime", name="agent_profile",
@@ -456,8 +460,7 @@ def validate_permission_mode(session: Any, mode: str) -> str:
     """Validate a permission candidate before any binding or persistence changes."""
     mode = {"full_access": "full"}.get(mode, mode)
     CLISettings(permission_mode=mode)
-    if session.turn_active or session.run_handle.is_active:
-        raise RuntimeError("Change permissions after the active turn has finished")
+    _check_permission_switch_activity(session, mode)
     if session.config is None:
         raise ValueError("Permission switching requires a configured Agent session")
     if mode != "full" and _permission_runtimes(_permission_tools(session)):
@@ -468,60 +471,99 @@ def validate_permission_mode(session: Any, mode: str) -> str:
     return mode
 
 
+_LIVE_PERMISSION_MODES = frozenset({"default", "acceptEdits", "plan"})
+
+
+def _permission_switch_blocked(session: Any, mode: str) -> bool:
+    current_mode = getattr(session, "permission_mode", "default")
+    return (session.turn_active or session.run_handle.is_active) and (
+        mode not in _LIVE_PERMISSION_MODES or current_mode not in _LIVE_PERMISSION_MODES
+        or (session.config is not None and session.config.tools.allow_full_access)
+    )
+
+
+def _check_permission_switch_activity(session: Any, mode: str) -> None:
+    if _permission_switch_blocked(session, mode):
+        raise RuntimeError("Change permissions after the active turn has finished")
+
+
 async def set_permission_mode(
     session: Any, mode: str, *, interactive_terminal: bool = False,
 ) -> dict[str, Any]:
-    """Rebind native permission checks and restart REPL workers at an idle boundary."""
+    """串行准备会话权限，并在所属事件循环统一发布。"""
+    mode = validate_permission_mode(session, mode)
+    if not hasattr(session, "_permission_switch_lock"):
+        session._permission_switch_lock = asyncio.Lock()
+    async with session._permission_switch_lock:
+        return await _set_permission_mode(session, mode, interactive_terminal=interactive_terminal)
+
+
+async def _set_permission_mode(
+    session: Any, mode: str, *, interactive_terminal: bool,
+) -> dict[str, Any]:
     from .agent_runtime import build_permission_engine
     from .session_assembly import build_session_permission_policy
     from .session_control import SessionService
-    from .session_log import run_session_write
+    from .session_log import run_on_session_loop, run_session_write
     from .tools.permissions import GrantStore
 
-    mode = validate_permission_mode(session, mode)
+    _check_permission_switch_activity(session, mode)
     full = mode == "full"
     confirm_workspace_edits = interactive_terminal and mode in ("default", "plan")
     grant_store = session.grant_store or GrantStore()
     engine = None
     if not full:
-        policy = build_session_permission_policy(session.config, session.agent.workspace_dir, "default", None)
+        plugin_session = session.plugin_session
+        extra_directories = (plugin_session.resources.context.options.extra_allowed_directories
+                             if plugin_session is not None else ())
+        policy = build_session_permission_policy(session.config, session.agent.workspace_dir, "default", None, extra_directories)
         engine = await asyncio.to_thread(build_permission_engine, policy, session.agent.workspace_dir, grant_store=grant_store)
     tools = _permission_tools(session)
     plugin_session = session.plugin_session
     runtimes = _permission_runtimes(tools)
+    config = session.config.model_copy(update={
+        "tools": session.config.tools.model_copy(update={"allow_full_access": full}),
+    })
+    bindings = []
+    for tool in tools.values():
+        for target in (tool, getattr(tool, "_reader", None)):
+            bindings.extend(
+                (target, attribute, value)
+                for attribute, value in (
+                    ("_perm", engine),
+                    ("allow_full_access", full),
+                    ("confirm_workspace_edits", confirm_workspace_edits),
+                    ("bypass_dangerous_command_approval", full),
+                )
+                if hasattr(target, attribute)
+            )
+    _check_permission_switch_activity(session, mode)
     for runtime in runtimes.values():
-        for key in list(runtime.realms):
-            await runtime.reset(key)
+        if runtime.sandboxed == full:
+            for key in list(runtime.realms):
+                await runtime.reset(key)
 
-    def commit() -> None:
-        if session.turn_active or session.run_handle.is_active:
-            raise RuntimeError("Change permissions after the active turn has finished")
-        if session.agent.session_log is not None:
-            SessionService.record_metadata(session.agent.session_log, {"permission_mode": mode})
+    plan = mode == "plan"
+    exposure = session.agent.mcp_tool_exposure
+    mode_changed = getattr(session, "permission_mode", None) != mode
+
+    def publish() -> bool:
+        if _permission_switch_blocked(session, mode):
+            return False
+        if exposure is not None and plan:
+            exposure.require_local_tools(("plan_read", "plan_write"))
         for runtime in runtimes.values():
             runtime.sandboxed = not full
-        for tool in tools.values():
-            targets = [tool]
-            reader = getattr(tool, "_reader", None)
-            if reader is not None:
-                targets.append(reader)
-            for target in targets:
-                if hasattr(target, "_perm"):
-                    target._perm = engine
-                if hasattr(target, "allow_full_access"):
-                    target.allow_full_access = full
-                if hasattr(target, "bypass_dangerous_command_approval"):
-                    target.bypass_dangerous_command_approval = full
-        session.config = session.config.model_copy(update={
-            "tools": session.config.tools.model_copy(update={"allow_full_access": full}),
-        })
+        for target, attribute, value in bindings:
+            setattr(target, attribute, value)
+        session.config = config
         session.permission_engine = engine
         session.grant_store = grant_store
         session.agent._input_permission_engine = engine
         session.agent._input_allow_full_access = full
         session.permission_mode = mode
-        session.force_plan_start = mode == "plan"
-        session.require_plan_approval = mode == "plan"
+        session.force_plan_start = plan
+        session.require_plan_approval = plan
         if plugin_session is not None:
             resources = plugin_session.resources
             resources.context.config = session.config
@@ -530,9 +572,25 @@ async def set_permission_mode(
             resources.context.options.allow_full_access = full
             resources.context.options.permission_mode = "full_access" if full else "default"
             resources.context.options.state["confirm_workspace_edits"] = confirm_workspace_edits
+        if exposure is not None and (mode_changed or not hasattr(exposure, "require_plan_approval_provider")):
+            exposure.require_plan_approval_provider = lambda: plan
+        return True
 
-    await run_session_write(session.agent.session_log, commit)
-    return {"permission_mode": mode, "allow_full_access": full, "plan_approval": mode == "plan",
+    log = session.agent.session_log
+
+    def commit() -> None:
+        run_on_session_loop(_check_permission_switch_activity, session, mode)
+        if log is not None:
+            previous_mode = SessionService.metadata(log).get("permission_mode")
+            SessionService.record_metadata(log, {"permission_mode": mode})
+        if run_on_session_loop(publish):
+            return
+        if log is not None:
+            SessionService.record_metadata(log, {"permission_mode": previous_mode})
+        raise RuntimeError("Change permissions after the active turn has finished")
+
+    await run_session_write(log, commit)
+    return {"permission_mode": mode, "allow_full_access": full, "plan_approval": plan,
             "confirm_workspace_edits": confirm_workspace_edits}
 
 

@@ -31,6 +31,7 @@ class TextOutput:
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
         self.last_result: RunResult | None = None
+        self.stream_input_done = False
 
     def start(self, **metadata) -> None:
         pass
@@ -60,6 +61,7 @@ class MachineOutput:
         self.session_id: str | None = None
         self._finished = False
         self._started = False
+        self.stream_input_done = False
         self.task_summary: dict[str, Any] = {}
 
     def _write(self, value: dict[str, Any]) -> None:
@@ -97,3 +99,9 @@ class MachineOutput:
         }
         self._write({"type": "result", "session_id": self.session_id,
                      **result, "exit_code": exit_code, **self.task_summary, **(summary or {})})
+
+    def finish_turn(self, *, exit_code: int) -> None:
+        self.finish(exit_code=exit_code)
+        self._finished = False
+        self.last_result = None
+        self.task_summary = {}

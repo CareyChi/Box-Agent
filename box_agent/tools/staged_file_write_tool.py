@@ -15,6 +15,7 @@ from .base import Tool, ToolInvocationContext, ToolResult
 from .file_change_receipts import abefore_write, destination_lock, file_change_result
 from .file_tools import _resolve_from_active_root
 from .safety import backup_file, builtin_skill_write_error, validate_path_in_workspace
+from .workspace_edit_diff import WorkspaceEditConfirmationMixin, read_workspace_edit_before
 
 if TYPE_CHECKING:
     from .permissions import PermissionEngine
@@ -33,7 +34,7 @@ class _StagedWrite:
     size_bytes: int = 0
 
 
-class StagedFileWriteTool(Tool):
+class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
     """Build a large text file in bounded chunks and publish it atomically."""
 
     def __init__(
@@ -44,6 +45,7 @@ class StagedFileWriteTool(Tool):
         relative_root_dir: str | None = None,
         builtin_skills_dir: Path | None = None,
     ) -> None:
+        super().__init__()
         self.workspace_dir = Path(workspace_dir).absolute()
         self.relative_root_dir = (
             Path(relative_root_dir).absolute() if relative_root_dir else self.workspace_dir
@@ -378,7 +380,8 @@ class StagedFileWriteTool(Tool):
                     f"actual={state.next_index}."
                 ),
             )
-        digest = hashlib.sha256(state.temporary.read_bytes()).hexdigest()
+        data = state.temporary.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
         if expected_sha256 and expected_sha256.lower() != digest:
             return ToolResult(
                 success=False,
@@ -386,6 +389,11 @@ class StagedFileWriteTool(Tool):
             )
         if error := self._permission_error(state.target, "filesystem.write"):
             return error
+        target = self._workspace_edit_path(state.target, replace=True)
+        if target is not None:
+            confirmation = self._confirm_workspace_edit(target, read_workspace_edit_before(target), data)
+            if confirmation is not None:
+                return confirmation
         before = await abefore_write(state.target)
         state.target.parent.mkdir(parents=True, exist_ok=True)
         if state.target.exists():

@@ -1506,6 +1506,62 @@ async def test_require_plan_approval_blocks_non_plan_tools_and_marks_plan_pendin
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("start_mode", "next_mode", "write_allowed"), [
+    ("default", "plan", False),
+    ("plan", "default", True),
+])
+async def test_active_permission_switch_updates_plan_gate_next_step(
+    tmp_path, start_mode, next_mode, write_allowed,
+):
+    from box_agent.agent import Agent
+    from box_agent.agent_profiles import set_permission_mode
+    from box_agent.agent_session import AgentSession
+    from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+
+    target = tmp_path / "result.txt"
+    responses = [
+        LLMResponse(content="", finish_reason="tool", tool_calls=_echo_tool_calls(1)),
+        LLMResponse(content="", finish_reason="tool", tool_calls=[
+            ToolCall(id="write1", type="function", function=FunctionCall(
+                name="write_file", arguments={"path": str(target), "content": "result"},
+            )),
+        ]),
+    ]
+    if not write_allowed:
+        responses.append(LLMResponse(content="", finish_reason="tool", tool_calls=[
+            ToolCall(id="plan1", type="function", function=FunctionCall(
+                name="plan_write", arguments={"action": "set", "title": "Approval plan"},
+            )),
+        ]))
+    llm = MockLLM([*responses, LLMResponse(content="finished", finish_reason="stop")])
+    agent = Agent(llm, "Box-Agent", [CountingEchoTool(), PlanWriteStubTool(), WriteTool(tmp_path)],
+                  workspace_dir=str(tmp_path))
+    config = Config(llm=LLMConfig(api_key="fixture"), agent=AgentConfig(), tools=ToolsConfig())
+    session = AgentSession(agent, config=config)
+    await set_permission_mode(session, start_mode)
+    session.turn_active = True
+    events = []
+    async for event in run_agent_loop(
+        llm=llm, messages=_task_msgs(), tools=agent.tools, workspace_dir=str(tmp_path),
+        tool_exposure_manager=agent.mcp_tool_exposure,
+        force_plan_start=session.force_plan_start, require_plan_approval=session.require_plan_approval,
+        max_steps=3,
+    ):
+        events.append(event)
+        if isinstance(event, StepEnd) and event.step == 1:
+            await set_permission_mode(session, next_mode)
+
+    result = next(event for event in events
+                  if isinstance(event, ToolCallResult) and event.tool_name == "write_file")
+    assert result.success is write_allowed
+    if write_allowed:
+        assert target.read_text(encoding="utf-8") == "result"
+    else:
+        assert "paused until the user approves" in (result.error or "")
+        assert not target.exists()
+
+
+@pytest.mark.asyncio
 async def test_require_plan_approval_does_not_force_plan_for_short_acknowledgement():
     llm = MockLLM([LLMResponse(content="好的，我等你的下一步。", finish_reason="stop")])
 
