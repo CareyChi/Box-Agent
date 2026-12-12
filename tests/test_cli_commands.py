@@ -123,6 +123,50 @@ def test_unknown_command_does_not_claim_handled(tmp_path):
     assert asyncio.run(controller.dispatch("/unknown")) == CommandOutcome(handled=False)
 
 
+def test_new_local_commands_use_native_services_without_a_model_prompt(tmp_path, monkeypatch, capsys):
+    import box_agent.terminal_utilities as utilities
+
+    controller, _ = _controller(tmp_path)
+    calls = []
+
+    async def copy(session):
+        calls.append(session)
+        return {"copied": True, "characters": 4}
+
+    monkeypatch.setattr(utilities, "copy_last_response", copy)
+    monkeypatch.setattr(utilities, "terminal_setup_report", lambda: {
+        "terminal": "unknown", "supported": False, "changed": False, "bindings": [], "reason": "fixture",
+    })
+    assert asyncio.run(controller.dispatch("/copy")) == CommandOutcome()
+    assert asyncio.run(controller.dispatch("/terminal-setup")) == CommandOutcome()
+    assert calls == [controller.session]
+    output = capsys.readouterr().out
+    assert '"copied": true' in output and '"changed": false' in output
+    for command in ("/copy", "/terminal-setup"):
+        with pytest.raises(ValueError, match="takes no arguments"):
+            asyncio.run(controller.dispatch(command + " unexpected"))
+
+
+def test_active_directory_commands_are_rejected_instead_of_queued(tmp_path):
+    controller, _ = _controller(tmp_path)
+    for command in ("/add-dir", "/adddir"):
+        with pytest.raises(RuntimeError, match="active turn"):
+            asyncio.run(controller.during_run(command + " ../directory"))
+    assert controller.queued == []
+
+
+def test_help_shows_canonical_names_and_retains_explicit_aliases(tmp_path, capsys):
+    from box_agent.terminal_commands import COMMANDS, COMMAND_SPECS, canonical_command
+
+    controller, _ = _controller(tmp_path)
+    asyncio.run(controller.dispatch("/help"))
+    names = [line.strip().split()[0] for line in capsys.readouterr().out.splitlines() if line.startswith("  /")]
+    assert names == [spec.name for spec in COMMAND_SPECS]
+    assert canonical_command("/TODOS") == "/tasks"
+    assert {"/q", "/quit", "/sandbox_status", "/cua", "/plugin", "/config", "/providers", "/summary"} <= COMMANDS.keys()
+    assert "/add-dir" in names and "/todos" not in names
+
+
 def test_tasks_set_requires_json_before_invoking_todo(tmp_path):
     controller, _ = _controller(tmp_path)
 
@@ -382,7 +426,8 @@ def test_project_init_uses_declared_commands_and_preserves_existing_files(tmp_pa
     assert (tmp_path / ".box-agent" / "settings.json").read_text() == '{"agent":"original"}\n'
 
 
-def test_tasks_use_native_transitions_and_persist(tmp_path):
+@pytest.mark.parametrize("command", ["/tasks", "/todos"])
+def test_tasks_use_native_transitions_and_persist(tmp_path, command):
     from box_agent.tools.todo_tool import TodoStore, TodoReadTool, TodoWriteTool
 
     controller, _ = _controller(tmp_path)
@@ -392,11 +437,11 @@ def test_tasks_use_native_transitions_and_persist(tmp_path):
     controller.session.agent._permission_negotiator = None
 
     async def exercise():
-        await controller.dispatch("/tasks add Inspect the code")
-        await controller.dispatch("/tasks add Verify the change")
+        await controller.dispatch(command + " add Inspect the code")
+        await controller.dispatch(command + " add Verify the change")
         assert [item["status"] for item in store.list()] == ["in_progress", "pending"]
         first_id = store.list()[0]["id"]
-        await controller.dispatch("/tasks done " + first_id)
+        await controller.dispatch(command + " done " + first_id)
         assert [item["status"] for item in store.list()] == ["completed", "in_progress"]
         assert store.list()[0]["id"] == first_id
 

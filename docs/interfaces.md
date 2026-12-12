@@ -384,3 +384,28 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 | 结果 | `{type:"result",session_id,...RunResult,exit_code,...任务汇总}`；未创建运行时基础结果为 `{status:"error"/"completed",final_content:""}`。任务汇总字段与退出码含义见 §3，stream-json 多轮输入每轮各自输出一次 result | `box_agent/cli_output.py:93`、`:103` |
 
 SDK 与 CLI 已有验证入口为 `tests/test_sdk.py:55`（启动/结果）、`:88`（仅结果消费时权限）、`:121`（流/控制）、`:136`（暂停恢复）、`:157`（真实文件权限），以及 `tests/test_cli_output.py:12`（单 JSON）、`:27`（NDJSON 公共事件）。ACP、SDK 与 CLI 分享内核运行结果，但协议字段命名、停止原因和表现层通知不是同一套对象，消费方须按各自表格读取。
+
+## 10. 终端命令服务
+
+L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的数据与行为，不新增 ACP RPC，也不改变模型请求格式。
+
+| 能力 | 输入与结果 | 一致性与错误 |
+| --- | --- | --- |
+| 附加目录 | 输入路径列表；结果含规范化、去重后的 `directories`。空列表只读取，非空列表追加到当前会话已有目录 | 全部校验后激活并写入会话元数据；失败保持原目录集合。相同ID重开/恢复再次校验，其他会话不继承。更新沿原生权限与工具绑定路径，不另造权限集合 |
+| 复制助手正文 | 无模型调用；成功结果含 `copied:true` 与实际 `characters`，不在结果中重复整段正文 | 系统程序通过参数数组和stdin接收文字，5秒超时并支持取消；失败返回明确错误，不写“成功”记录 |
+| 终端设置诊断 | 返回 `terminal`、`supported`、`changed:false`、`bindings` 与 `reason`；缺失环境信息明确为未知 | 不写外部终端配置；`supported` 只表示识别到可说明的终端能力，不表示宿主配置已更改 |
+| 命令目录 | 规范命令及别名可查询；兼容现有 `COMMANDS` 消费接口 | 现代/legacy分派及补全使用同一映射，未知命令仍明确报错；本地命令不得落入模型任务 |
+
+### 10.1 原生调用与持久化
+
+- `terminal_commands.CommandSpec(name, description, aliases=())` 与 `COMMAND_SPECS` 是规范命令目录；`COMMAND_ALIASES` 映射别名到规范名。`canonical_command(name)` 不改变参数，`split_command(text)` 返回规范名和参数文本；`command_entries(commands=COMMANDS)` 产生仅含规范项的帮助/补全数据，别名只由结构化目录指定，不从说明文字推断。`cli_commands.COMMANDS` 保留原导入路径。
+- `terminal_directories.normalize_directories(paths, workspace)` 返回绝对路径元组，要求输入为字符串列表/元组、每项为存在的目录；相对路径以 workspace 为基准，按平台路径规则去重。`session_directories(session)` 返回当前目录元组。`async add_session_directories(session, paths)` 返回 `{"directories": string[]}`，使用会话权限切换锁，非空变更在活动轮或输入准备期间拒绝，空列表仍可读取。
+- 附加目录写入 Session Log 的 `cli/metadata.extra_allowed_directories: string[]`，沿既有 metadata 增量合并规则恢复；旧会话缺失该字段时为空。同 ID 重开先重新校验全部存储目录，再合并本次显式 `--add-dir`；已删除或不可用的目录使启动失败，不能静默丢弃。新会话、工作区切换不继承前一会话的目录，分叉的新 ID 追加空目录字段。用户/项目设置不写入此字段。
+- 权限策略构建、文件工具与 shell 绑定、输入准备和注入、最终资源版本复核使用同一会话目录集合。`prepare_user_input`、`normalize_file_inputs`、`verify_input_versions` 的可选关键字 `extra_allowed_directories=()` 仅由宿主会话提供；`file:` URI 和普通用户文本不能授予目录访问。ACP 默认空集合保持工作区输入边界，无新增 ACP 方法或字段。
+- 目录变更沿既有 `set_permission_mode` 的持久化后发布协议；校验、策略构建或持久化失败不发布新策略，写入后若活动轮抢先开始则追加旧值恢复 metadata。真实磁盘 I/O 失败沿 Session Log 原有行为将日志标为不可继续使用，不承诺损坏存储的回滚。
+
+### 10.2 复制与终端诊断
+
+`async terminal_utilities.copy_last_response(session)` 优先使用有效 Session Log 原始历史，无日志时使用内存消息；跳过 runtime、压缩节点、思考和工具内容，移除终端控制序列，保留正文的 Unicode 与换行。成功仅返回 `{"copied":true,"characters":int}`。Windows 使用已有 `clip.exe` 与带 BOM 的 UTF-16LE stdin；macOS 使用已有 `pbcopy`，Wayland 使用 `wl-copy`，X11 使用 `xclip`/`xsel`，WSL 可使用 `clip.exe`。不安装工具，不输出被复制的正文；无正文、提供者缺失、进程失败或五秒超时抛出 `ValueError`/`RuntimeError`，取消终止并回收进程后传播 `CancelledError`。
+
+`terminal_utilities.terminal_setup_report(*, environment=None, platform=None)` 为同步诊断，结果 `bindings` 是 `{keys,action,availability}` 列表；`availability` 明确区分已由输入层支持的按键与取决于宿主的映射。识别到终端不代表 Shift+Enter 已配置，结果始终 `changed:false`，不写第三方终端配置。U17 命令面板与 U22 宿主按键配置界面消费上述数据，未包含在 L05 后端实现中。

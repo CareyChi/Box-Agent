@@ -432,6 +432,57 @@ async def test_cli_session_cancellation_does_not_cancel_next_turn(cli_trace_setu
 
 
 @pytest.mark.asyncio
+async def test_legacy_entry_dispatches_local_commands_and_aliases(cli_trace_setup, tmp_path, monkeypatch, capsys):
+    from box_agent.session_control import SessionService
+    from box_agent.tools.todo_tool import TodoReadTool, TodoStore, TodoWriteTool
+    import box_agent.terminal_utilities as utilities
+
+    workspace, _ = cli_trace_setup
+    shared = tmp_path / "shared directory"
+    shared.mkdir()
+    store = TodoStore(tmp_path / "todos.json")
+
+    async def base_tools(*args, **kwargs):
+        return [EchoTool(), TodoReadTool(store), TodoWriteTool(store)], None, None, None
+
+    copies = []
+
+    async def copy(session):
+        copies.append(session)
+        return {"copied": True, "characters": 5}
+
+    inputs = iter([f'/adddir "{shared}"', "/add-dir", "/todos add Legacy command work",
+                   "/terminal-setup", "/copy", "/rename Legacy local commands", "/export legacy.md", "/init", "/q"])
+
+    class Prompts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def prompt_async(self, *args, **kwargs):
+            return next(inputs)
+
+    monkeypatch.setattr(cli, "PromptSession", Prompts)
+    monkeypatch.setattr(cli, "initialize_base_tools", base_tools)
+    monkeypatch.setattr(utilities, "copy_last_response", copy)
+    assert await cli.run_agent(workspace, sandbox_mode=False, verify_api=False, session_id="legacy-commands") == 0
+    assert len(copies) == 1
+    assert store.list()[0]["task"] == "Legacy command work"
+    assert (workspace / "legacy.md").exists() and (workspace / "AGENTS.md").exists()
+    service = SessionService()
+    log = service.open("legacy-commands", cwd=workspace)
+    try:
+        metadata = service.metadata(log)
+        assert metadata["extra_allowed_directories"] == [str(shared)]
+        assert metadata["title"] == "Legacy local commands"
+        assert not any(event["type"] == "turn/start" for event in log.events)
+    finally:
+        log.close()
+    output = capsys.readouterr().out
+    assert '"changed": false' in output and '"copied": true' in output
+    assert "Unknown command" not in output and "❌ Error" not in output
+
+
+@pytest.mark.asyncio
 async def test_cli_task_writes_native_lifecycle_llm_and_tool_records(cli_trace_setup):
     workspace, trace_dir = cli_trace_setup
     assert await run_task(workspace) == 0

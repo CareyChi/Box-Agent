@@ -54,7 +54,7 @@
 | 2b | U10 | 通用列表选择器与标签面板组件（搜索、分组、标签切换、底部按键提示），供 2c 之后的选择器与面板使用 |
 | 2c | U11、U12、U13 | `/model` 与 effort 选择器；`/resume` 会话选择器（标题、时间、消息数、搜索、预览）；`/config`、`/status`、`/theme` 面板 |
 | 2d | U14、U15、U16 | Ctrl+O 完整记录视图；Ctrl+R 历史搜索；`/context` 占用视图与 `/cost` |
-| 2e | L05、U17 | 按 X14 对齐命令集：补齐缺失命令（如 `/add-dir`、`/export`、`/copy`、`/init`、`/review`、`/rename`、`/doctor`、`/terminal-setup`），统一名称与别名，Box-Agent 独有命令按 X14 的结论保留或从菜单隐藏；`/help`、`/todos`、`/tasks` 面板 |
+| 2e | L05 ✔、U17 | 按 X14 对齐命令集：补齐缺失命令（如 `/add-dir`、`/export`、`/copy`、`/init`、`/review`、`/rename`、`/doctor`、`/terminal-setup`），统一名称与别名，Box-Agent 独有命令按 X14 的结论保留或从菜单隐藏；`/help`、`/todos`、`/tasks` 面板 |
 
 2e 结束后做 M2 审查（R2）、修复、冒烟测试与并排对照。
 

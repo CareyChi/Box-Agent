@@ -212,6 +212,111 @@ def test_real_headless_original_and_piped_prompt(terminal_process):
     assert any("piped material\n\nsummarize" in str(message["content"]) for message in request["messages"])
 
 
+def test_real_directory_resume_revalidates_grants_and_scopes_input(terminal_process, tmp_path):
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["tools"]["enable_file_tools"] = True
+    case["config"].write_text(yaml.safe_dump(config))
+    shared = tmp_path / "shared inputs"
+    shared.mkdir()
+    selected = shared / "input.txt"
+    selected.write_text("known external input", encoding="utf-8")
+    prompt = f'Inspect @"{selected}"'
+    initial = case["run"]("--session-id", "directory-resume", "--agent", "original",
+        "--permission-mode", "acceptEdits", "--add-dir", str(shared), "-p", prompt,
+        "--output-format", "json", input="")
+    assert initial.returncode == 0, initial.stderr
+    assert json.loads(initial.stdout)["final_content"].strip() == "Hello from fixture"
+    resumed = case["run"]("--resume", "directory-resume", "-p", prompt, "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads(resumed.stdout)["final_content"].strip() == "Hello from fixture"
+    service = SessionService(case["home"] / "sessions")
+    log = service.open("directory-resume", cwd=case["workspace"])
+    try:
+        assert service.metadata(log)["extra_allowed_directories"] == [str(shared)]
+        assert len([event for event in log.events if event["type"] == "input/adopted"]) == 2
+    finally:
+        log.close()
+    request_count = len(case["requests"])
+    unrelated = case["run"]("--session-id", "other-directory-session", "--agent", "original",
+        "-p", prompt, "--output-format", "json", input="")
+    assert unrelated.returncode == 1
+    assert len(case["requests"]) == request_count
+    selected.unlink()
+    shared.rmdir()
+    removed = case["run"]("--resume", "directory-resume", "-p", "next turn", "--output-format", "json", input="")
+    assert removed.returncode == 1 and "Invalid session directories" in removed.stderr
+    assert len(case["requests"]) == request_count
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives commands; directory and clipboard services cover Windows separately")
+def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, tmp_path):
+    import pexpect
+
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["tools"]["enable_file_tools"] = True
+    case["config"].write_text(yaml.safe_dump(config))
+    config_before = case["config"].read_bytes()
+    shared = tmp_path / "shared directory"
+    shared.mkdir()
+    selected = shared / "input.txt"
+    selected.write_text("external command input", encoding="utf-8")
+    clipboard = tmp_path / "clipboard.txt"
+    providers = tmp_path / "clipboard-provider"
+    providers.mkdir()
+    provider = providers / "wl-copy"
+    provider.write_text(f"#!{sys.executable}\nimport pathlib, sys\npathlib.Path({str(clipboard)!r}).write_bytes(sys.stdin.buffer.read())\n",
+                        encoding="utf-8")
+    provider.chmod(0o755)
+    environment = {**case["env"], "WAYLAND_DISPLAY": "fixture-wayland",
+                   "PATH": str(providers) + os.pathsep + case["env"]["PATH"]}
+    child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original",
+        "--permission-mode", "acceptEdits", "--session-id", "directory-commands"],
+        cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 180))
+    try:
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("accept edits on")
+        child.send("/copy\r")
+        child.expect("No visible assistant response")
+        assert not clipboard.exists()
+        child.send(f'/adddir "{shared}"\r')
+        child.expect_exact('"directories": [')
+        child.expect_exact(str(shared))
+        child.send("/terminal-setup\r")
+        child.expect_exact('"changed": false')
+        child.send("/todos add Verify directory command\r")
+        child.expect_exact("Set todo list with 1 item.")
+        assert not case["requests"]
+        child.send(f'Inspect @"{selected}"\r')
+        child.expect("Hello from fixture")
+        child.send("/copy\r")
+        child.expect_exact('"copied": true')
+        assert clipboard.read_text(encoding="utf-8") == "Hello from fixture\n"
+        child.send("/session new\r")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/add-dir\r")
+        child.expect_exact('"directories": []')
+        child.send("/resume directory-commands\r")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("accept edits on")
+        child.send("/add-dir\r")
+        child.expect_exact('"directories": [')
+        child.expect_exact(str(shared))
+        child.send("/q\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    assert len(case["requests"]) == 1
+    assert case["config"].read_bytes() == config_before
+
+
 def test_real_headless_provider_error_is_machine_readable(terminal_process):
     result = terminal_process["run"]("-p", "server-error", "--output-format", "stream-json", input="")
     assert result.returncode != 0

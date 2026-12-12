@@ -12,6 +12,40 @@ from box_agent.cli_commands import COMMANDS
 from box_agent.cli_input import TerminalInput
 
 
+def test_aliases_use_explicit_metadata_in_menu_and_completion(tmp_path):
+    from prompt_toolkit.document import Document
+    from box_agent.cli_input import SlashMenu, TerminalCompleter
+
+    commands = {"/tasks": "Current work", "/todos": "Translated description",
+                "/pretend": "Description containing (alias for /tasks)"}
+    menu = SlashMenu(commands)
+    menu.update("/todo")
+    assert [item.name for item in menu.matches] == ["/tasks"]
+    menu.update("/pre")
+    assert [item.name for item in menu.matches] == ["/pretend"]
+    completer = TerminalCompleter(tmp_path, commands)
+    assert [entry.text for entry in completer.get_completions(Document("/todo"), None)] == ["/tasks"]
+    arguments = []
+    completer.choices = lambda command: arguments.append(command) or ["list"]
+    assert [entry.text for entry in completer.get_completions(Document("/todos l"), None)] == ["list"]
+    assert arguments == ["/tasks"]
+
+
+def test_explicit_exit_alias_is_not_replaced_by_queue_prefix(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("/q")
+        await wait_until(lambda: terminal._menu.query == "q")
+        assert terminal._menu.selected.name == "/exit"
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == "/exit"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 class FixedSizeOutput(DummyOutput):
     """固定列数的终端输出，用于窄终端断言。"""
 

@@ -158,6 +158,7 @@ def submit_user_input(value, *, agent, queue, active=True, local_reply=None):
         raise ValueError("empty_text")
     record, images = prepare_user_input(value, agent.workspace_dir,
                                        getattr(agent, "_input_permission_engine", None),
+                                       extra_allowed_directories=getattr(agent, "_input_allowed_directories", ()),
                                        local_reply=local_reply)
     record.update(id=identifier, kind="user_supplement")
     queue.submit(MessageInjection(InjectionKind.USER_SUPPLEMENT, value.user_text,

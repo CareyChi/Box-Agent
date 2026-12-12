@@ -28,67 +28,8 @@ from box_agent.cli_settings import (
     validate_settings,
 )
 from box_agent.runtime import invoke_tool_with_permissions
+from box_agent.terminal_commands import COMMANDS, canonical_command, command_entries, split_command
 
-
-COMMANDS = {
-    "/help": "Commands and keyboard shortcuts", "/status": "Live session, model and context",
-    "/model": "Choose model or /model ID [REVISION]", "/effort": "Choose supported reasoning effort",
-    "/agent": "Choose the main-session agent", "/agents": "List, create, import, export, or set default agent",
-    "/settings": "Show, get, or set terminal defaults", "/config": "Terminal settings (alias for /settings)",
-    "/permissions": "Choose default, acceptEdits, plan, or full permissions",
-    "/compact": "Compact context, optionally with focus instructions",
-    "/context": "Context usage; auto on/off, threshold or budget",
-    "/cost": "Reported usage and cache tokens", "/usage": "Reported usage and cache tokens",
-    "/tokens": "Context and API token counts", "/cache": "Provider-reported cache usage",
-    "/resume": "Choose a saved session or resume ID", "/continue": "Resume most recent workspace session",
-    "/session": "List, new, use, rename, fork, rewind, or export sessions",
-    "/rename": "Rename the current session", "/branch": "Fork the current session",
-    "/rewind": "Rewind conversation turns (files are unchanged)", "/export": "Export markdown or JSON transcript",
-    "/mcp": "List, add, remove, enable, disable, reconnect MCP servers",
-    "/computer-use": "Computer use status, enable, disable, start, probe", "/cua": "Computer use controls",
-    "/skills": "List, show, install, uninstall, reload or invoke local/project skills",
-    "/hooks": "List, add, remove or reload lifecycle hooks",
-    "/plugins": "Manage native Python plugin packages and bundled capabilities", "/plugin": "Plugin controls",
-    "/tasks": "Read tasks; add TEXT, done ID, or set JSON",
-    "/plan": "Read plan; on/off or plan a task with approval",
-    "/approve": "Approve the pending plan and continue execution",
-    "/deny": "Reject the pending plan",
-    "/tools": "List tools currently exposed in this session",
-    "/login": "Use local Office login, import credentials, or enter a token privately",
-    "/logout": "Remove terminal login credentials", "/auth": "Login status or refresh",
-    "/attach": "Attach a workspace file to the next message", "/image": "Attach a workspace image",
-    "/files": "List pending file/image attachments", "/detach": "Clear pending attachments",
-    "/theme": "Set auto, dark, light or plain theme", "/tool-details": "Toggle full tool output",
-    "/keybindings": "Keyboard shortcuts", "/diff": "Show the workspace git diff",
-    "/git": "Read git status, diff, log, or branch", "/workspace": "Show workspace or open PATH as a new session",
-    "/stop": "Cancel the active run", "/steer": "Deliver new instructions to the active run",
-    "/queue": "Show, clear, or remove queued messages", "/retry": "Repeat the last user request",
-    "/clear": "Clear conversation, preserving the original system prompt",
-    "/clear_all": "Clear conversation and sandbox state", "/history": "Show conversation history",
-    "/stats": "Session statistics", "/sandbox_status": "Inspect the Python sandbox",
-    "/log": "Open diagnostic logs", "/goal": "Manage the durable workspace goal",
-    "/memory": "Review local memory proposals", "/exit": "Save and exit", "/quit": "Save and exit",
-    "/version": "Show the Box Agent version", "/info": "Show session status",
-    "/doctor": "Run environment and connectivity diagnostics", "/sandbox": "Inspect the Python sandbox",
-    "/init": "Inspect the project and write tailored AGENTS.md guidance",
-    "/review": "Review the current changes through the agent",
-    "/security-review": "Review security-sensitive changes through the agent",
-    "/commit": "Ask the agent to prepare and commit the requested changes",
-    "/test": "Run the project-relevant tests", "/lint": "Run the project linter",
-    "/build": "Build the project", "/explain": "Explain selected code",
-    "/fix": "Investigate and fix an issue", "/refactor": "Refactor with focused verification",
-    "/docs": "Create or update project documentation",
-    "/pr": "Prepare a pull request draft from the actual changes",
-    "/issue": "Investigate and prepare an issue draft with evidence",
-    "/teleport": "Search local workspace paths and contents without a model call",
-    "/debug-tool-call": "Inspect the latest effective tool call and its matching result",
-    "/providers": "Show configured provider profiles through the model controls",
-    "/setup": "Configure Office login or an API provider",
-    "/fast": "Toggle the fast execution profile",
-    "/reasoning": "Reasoning effort (alias for /effort)", "/profile": "Main-session agent (alias for /agent)",
-    "/color": "Terminal theme (alias for /theme)", "/summary": "Compact context (alias for /compact)",
-    "/budget": "Set a context token budget", "/output-style": "Choose compact or verbose tool output",
-}
 
 WORKFLOWS = {
     "/review": "Review the current workspace changes. Identify concrete correctness, behavior, security and maintainability issues with file references and reproducible evidence. Report findings without editing files unless asked.",
@@ -383,6 +324,7 @@ class CommandController:
         self.remember(**self.model_settings(result))
 
     def choices(self, command: str):
+        command = canonical_command(command)
         if command in {"/agent", "/agents"}:
             return [profile.name for profile in self.registry.list()]
         if command == "/model":
@@ -563,12 +505,9 @@ class CommandController:
         return result
 
     async def dispatch(self, text: str) -> CommandOutcome:
-        head, _, tail = text.strip().partition(" ")
-        command = head.lower()
-        tail = tail.strip()
+        command, tail = split_command(text)
         if command not in COMMANDS:
             return CommandOutcome(handled=False)
-        command = {"/reasoning": "/effort", "/profile": "/agent", "/color": "/theme", "/summary": "/compact", "/providers": "/model"}.get(command, command)
         if command == "/init":
             if tail:
                 raise ValueError("/init initializes the current workspace and takes no arguments")
@@ -584,8 +523,6 @@ class CommandController:
             return CommandOutcome()
         if command in WORKFLOWS:
             return CommandOutcome(prompt=WORKFLOWS[command] + (f"\n\nUser details:\n{tail}" if tail else ""))
-        if command == "/info":
-            command = "/status"
         if command == "/version":
             from box_agent import __version__
             print(f"Box Agent {__version__}")
@@ -596,10 +533,23 @@ class CommandController:
             return CommandOutcome()
         if command == "/sandbox":
             return CommandOutcome(prompt=None, handled=False)
-        if command in {"/clear", "/clear_all", "/history", "/stats", "/sandbox_status", "/log", "/goal", "/memory", "/exit", "/quit"}:
+        if command in {"/clear", "/clear_all", "/history", "/stats", "/log", "/goal", "/memory", "/exit"}:
             return CommandOutcome(handled=False)
         args = split_command_arguments(tail)
-        if command == "/teleport":
+        if command == "/add-dir":
+            from box_agent.terminal_directories import add_session_directories
+            print_value(await add_session_directories(self.session, args))
+        elif command == "/copy":
+            from box_agent.terminal_utilities import copy_last_response
+            if args:
+                raise ValueError("/copy takes no arguments")
+            print_value(await copy_last_response(self.session))
+        elif command == "/terminal-setup":
+            from box_agent.terminal_utilities import terminal_setup_report
+            if args:
+                raise ValueError("/terminal-setup takes no arguments")
+            print_value(terminal_setup_report())
+        elif command == "/teleport":
             print_value(await search_workspace(self.workspace, args))
         elif command == "/debug-tool-call":
             if args:
@@ -607,8 +557,8 @@ class CommandController:
             print_value(last_tool_call(self.session))
         elif command == "/help":
             print("\nBox Agent commands")
-            for name, description in COMMANDS.items():
-                print(f"  {name:18} {description}")
+            for entry in command_entries():
+                print(f"  {entry.name:18} {entry.description}")
             print("\nInput: @file or @\"path with spaces\" · Ctrl+J newline · Esc interrupt · Ctrl+O details")
         elif command == "/keybindings":
             for key, action in KEYBINDINGS.items():
@@ -846,7 +796,8 @@ class CommandController:
             if not args:
                 raise ValueError(f"Usage: {command} PATH")
             for path in args:
-                reference = file_reference(path, self.workspace)
+                reference = file_reference(path, self.workspace,
+                    extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
                 if command == "/image" and not reference["mimeType"].startswith("image/"):
                     raise ValueError(f"Not an image: {path}")
                 if path not in self.attachments:
@@ -913,12 +864,18 @@ class CommandController:
         return CommandOutcome()
 
     async def during_run(self, text: str) -> None:
-        if text.strip() == "/stop":
+        command, tail = split_command(text)
+        if command == "/add-dir":
+            if tail:
+                raise RuntimeError("Change directories after the active turn has finished")
+            await self.dispatch(text)
+        elif command == "/stop" and not tail:
             await self.session.run_handle.cancel()
-        elif text.startswith("/steer "):
-            value = prepare_input(text.partition(" ")[2], self.workspace)
+        elif command == "/steer" and tail:
+            value = prepare_input(tail, self.workspace,
+                extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
             await self.session.run_handle.send(ControlCommand.inject_message(value))
-        elif text.startswith("/queue"):
+        elif command == "/queue":
             await self.dispatch(text)
         elif text.startswith("!"):
             print("Wait for the current run to finish before running shell commands.")

@@ -500,22 +500,28 @@ async def set_permission_mode(
 
 async def _set_permission_mode(
     session: Any, mode: str, *, interactive_terminal: bool,
+    extra_allowed_directories: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     from .agent_runtime import build_permission_engine
     from .session_assembly import build_session_permission_policy
     from .session_control import SessionService
     from .session_log import run_on_session_loop, run_session_write
+    from .terminal_directories import directory_change_blocked, session_directories
     from .tools.permissions import GrantStore
 
-    _check_permission_switch_activity(session, mode)
+    def check_activity() -> None:
+        if extra_allowed_directories is not None and directory_change_blocked(session):
+            raise RuntimeError("Change directories after the active turn has finished")
+        _check_permission_switch_activity(session, mode)
+
+    check_activity()
     full = mode == "full"
     confirm_workspace_edits = interactive_terminal and mode in ("default", "plan")
     grant_store = session.grant_store or GrantStore()
     engine = None
     if not full:
-        plugin_session = session.plugin_session
-        extra_directories = (plugin_session.resources.context.options.extra_allowed_directories
-                             if plugin_session is not None else ())
+        extra_directories = (session_directories(session) if extra_allowed_directories is None
+                             else extra_allowed_directories)
         policy = build_session_permission_policy(session.config, session.agent.workspace_dir, "default", None, extra_directories)
         engine = await asyncio.to_thread(build_permission_engine, policy, session.agent.workspace_dir, grant_store=grant_store)
     tools = _permission_tools(session)
@@ -537,7 +543,7 @@ async def _set_permission_mode(
                 )
                 if hasattr(target, attribute)
             )
-    _check_permission_switch_activity(session, mode)
+    check_activity()
     for runtime in runtimes.values():
         if runtime.sandboxed == full:
             for key in list(runtime.realms):
@@ -548,7 +554,8 @@ async def _set_permission_mode(
     mode_changed = getattr(session, "permission_mode", None) != mode
 
     def publish() -> bool:
-        if _permission_switch_blocked(session, mode):
+        if (_permission_switch_blocked(session, mode)
+                or extra_allowed_directories is not None and directory_change_blocked(session)):
             return False
         if exposure is not None and plan:
             exposure.require_local_tools(("plan_read", "plan_write"))
@@ -564,6 +571,9 @@ async def _set_permission_mode(
         session.permission_mode = mode
         session.force_plan_start = plan
         session.require_plan_approval = plan
+        if extra_allowed_directories is not None:
+            session._extra_allowed_directories = extra_allowed_directories
+            session.agent._input_allowed_directories = extra_allowed_directories
         if plugin_session is not None:
             resources = plugin_session.resources
             resources.context.config = session.config
@@ -572,6 +582,8 @@ async def _set_permission_mode(
             resources.context.options.allow_full_access = full
             resources.context.options.permission_mode = "full_access" if full else "default"
             resources.context.options.state["confirm_workspace_edits"] = confirm_workspace_edits
+            if extra_allowed_directories is not None:
+                resources.context.options.extra_allowed_directories = extra_allowed_directories
         if exposure is not None and (mode_changed or not hasattr(exposure, "require_plan_approval_provider")):
             exposure.require_plan_approval_provider = lambda: plan
         return True
@@ -579,14 +591,21 @@ async def _set_permission_mode(
     log = session.agent.session_log
 
     def commit() -> None:
-        run_on_session_loop(_check_permission_switch_activity, session, mode)
+        run_on_session_loop(check_activity)
         if log is not None:
-            previous_mode = SessionService.metadata(log).get("permission_mode")
-            SessionService.record_metadata(log, {"permission_mode": mode})
+            values = {"permission_mode": mode}
+            if extra_allowed_directories is not None:
+                values["extra_allowed_directories"] = list(extra_allowed_directories)
+            metadata = SessionService.metadata(log)
+            previous = {key: metadata.get(key, [] if key == "extra_allowed_directories" else None)
+                        for key in values}
+            SessionService.record_metadata(log, values)
         if run_on_session_loop(publish):
             return
         if log is not None:
-            SessionService.record_metadata(log, {"permission_mode": previous_mode})
+            SessionService.record_metadata(log, previous)
+        if extra_allowed_directories is not None:
+            raise RuntimeError("Change directories after the active turn has finished")
         raise RuntimeError("Change permissions after the active turn has finished")
 
     await run_session_write(log, commit)

@@ -106,6 +106,8 @@ class DefaultContextEngine:
         initial_context_transition: InitialContextTransition | None = None,
         token_calibration: ContextTokenCalibration | None = None,
         compaction_state: ContextCompactionState | None = None,
+        input_permission_engine: Any = None,
+        input_allowed_directories: tuple[str, ...] = (),
         memory_owner: Any = None,
     ) -> None:
         self._system_prompt_projector = system_prompt_projector
@@ -115,6 +117,8 @@ class DefaultContextEngine:
         self.initial_context_transition = initial_context_transition
         self.token_calibration = token_calibration if token_calibration is not None else ContextTokenCalibration()
         self.compaction_state = compaction_state if compaction_state is not None else ContextCompactionState()
+        self._input_permission_engine = input_permission_engine
+        self._input_allowed_directories = input_allowed_directories
         self._memory_lookup = None
         self._memory_owner = memory_owner
         self._memory_history = None
@@ -669,7 +673,8 @@ class DefaultContextEngine:
             ]}
             try:
                 for record in pending:
-                    verify_input_versions(record["context"].get("files", []), record["workspace"])
+                    verify_input_versions(record["context"].get("files", []), record["workspace"],
+                        self._input_permission_engine, extra_allowed_directories=self._input_allowed_directories)
                     selected_images = {item["imageId"] for item in
                                        (image_projection.manifest.get("selected", []) if image_projection else [])}
                     if any(ref.get("eligible", True) and ref["imageId"] not in selected_images
@@ -685,7 +690,8 @@ class DefaultContextEngine:
 
                 def commit_inputs() -> None:
                     for record in pending:
-                        verify_input_versions(record["context"].get("files", []), record["workspace"])
+                        verify_input_versions(record["context"].get("files", []), record["workspace"],
+                            self._input_permission_engine, extra_allowed_directories=self._input_allowed_directories)
                     if commit_previous is not None:
                         commit_previous()
                     for record in pending:

@@ -341,7 +341,7 @@ class SessionService:
                     if original.is_dir():
                         shutil.copytree(original, target.path.parent / directory)
                 target.replay()
-                self.record_metadata(target, {"forked_from": source.header["id"]})
+                self.record_metadata(target, {"forked_from": source.header["id"], "extra_allowed_directories": []})
                 target.flush()
             finally:
                 target.close()
