@@ -625,9 +625,11 @@ class CommandController:
                     raise ValueError("Usage: /context auto on|off, threshold 0.8, or budget TOKENS")
             status = context_status(self.session)
             if command == "/status":
+                from box_agent import __version__
+
                 status.update(session_id=self.session_id, workspace=str(self.workspace),
                               settings=asdict(self.settings), model=self.session.config.llm.model,
-                              tools=len(self.session.agent.tools))
+                              tools=len(self.session.agent.tools), version=__version__)
             if command in {"/cost", "/usage", "/cache"}:
                 status = {"usage": status.get("usage", {}), "last_response": self.renderer.usage,
                           "cost": None, "cost_note": "The configured provider has not supplied a price catalog."}

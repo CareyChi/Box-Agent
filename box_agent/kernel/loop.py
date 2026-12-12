@@ -2050,7 +2050,7 @@ async def _run_agent_loop_impl(
                             "model": request_model,
                             "maxOutputTokens": request_max_output,
                         },
-                        "system": messages[0].content,
+                        "system": provider_request_messages[0].content,
                         "tools": [tool.to_schema() for tool in tool_list],
                     },
                 }

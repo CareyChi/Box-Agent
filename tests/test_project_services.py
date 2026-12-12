@@ -9,11 +9,13 @@ from box_agent.cli_commands import CommandController, SessionSwitch
 from box_agent.cli_settings import CLISettings
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
 from box_agent.project_instructions import bind_project_instructions, project_request_messages
-from box_agent.schema import LLMResponse, Message, StreamEvent
+from box_agent.schema import FunctionCall, LLMResponse, Message, StreamEvent, ToolCall
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_control import manage_project_instructions, manage_session_rules
+from box_agent.session_log import SessionLog
 from box_agent.settings_store import update_settings
 from box_agent.tools.file_tools import ReadTool, WriteTool
+from box_agent.tools.sub_agent_tool import SubAgentTool
 from tests.test_command_hooks import command_script, definition
 
 
@@ -34,7 +36,7 @@ class TextModel:
         return LLMResponse(content="Complete.", finish_reason="stop")
 
 
-async def open_session(tmp_path, monkeypatch, *, settings=None, snapshot=None, model=None):
+async def open_session(tmp_path, monkeypatch, *, settings=None, snapshot=None, model=None, session_log=None):
     home, work = tmp_path / "home", tmp_path / "work"
     home.mkdir(exist_ok=True)
     work.mkdir(exist_ok=True)
@@ -47,7 +49,8 @@ async def open_session(tmp_path, monkeypatch, *, settings=None, snapshot=None, m
         options=SessionOptions(profile="python", workspace_dir=work,
             state={"session_id": "fixture-session", "project_service_snapshot": snapshot}),
         host=HostBindings(llm_client=model or TextModel(), tools=[ReadTool(str(work), allow_full_access=False),
-                          WriteTool(str(work), allow_full_access=False)], system_prompt="Fixed system contract."))
+                          WriteTool(str(work), allow_full_access=False)], system_prompt="Fixed system contract.",
+                          session_log=session_log))
     return session, home, work
 
 
@@ -275,15 +278,92 @@ async def test_authorized_file_tools_activate_scoped_instructions_before_first_w
 @pytest.mark.asyncio
 async def test_instruction_refresh_projects_current_text_without_rewriting_history(tmp_path, monkeypatch):
     model = TextModel()
-    session, _, work = await open_session(tmp_path, monkeypatch, model=model)
+    work = tmp_path / "work"
+    work.mkdir()
+    log_root = tmp_path / "logs"
+    log = SessionLog.create(log_root, session_id="fixture-session", cwd=work)
     try:
-        original_system = session.agent.messages[0].content
-        for content in ("First project rule", "Replacement project rule"):
-            (work / "AGENTS.md").write_text(content, encoding="utf-8")
-            await session.add_user_input("Read current instructions")
-            assert [event async for event in session.run_events()]
-            assert content in model.calls[-1][0].content
-        assert "First project rule" not in model.calls[-1][0].content
-        assert session.agent.messages[0].content == original_system
+        session, _, work = await open_session(tmp_path, monkeypatch, model=model, session_log=log)
+        try:
+            original_system = session.agent.messages[0].content
+            first_log = None
+            for content in ("First project rule", "Replacement project rule"):
+                (work / "AGENTS.md").write_text(content, encoding="utf-8")
+                await session.add_user_input("Read current instructions")
+                assert [event async for event in session.run_events()]
+                assert content in model.calls[-1][0].content
+                headers = [event["data"]["header"]["system"] for event in log.events
+                           if event["type"] == "request/header"]
+                assert headers == [call[0].content for call in model.calls]
+                if first_log is None:
+                    first_log = log.path.read_bytes()
+                else:
+                    assert log.path.read_bytes().startswith(first_log)
+            assert "First project rule" not in model.calls[-1][0].content
+            assert session.agent.messages[0].content == original_system
+        finally:
+            await session.aclose()
     finally:
-        await session.aclose()
+        log.close()
+    reopened = SessionLog.open(log_root, session_id="fixture-session", cwd=work)
+    try:
+        headers = [event["data"]["header"]["system"] for event in reopened.events
+                   if event["type"] == "request/header"]
+        assert len(headers) == 2
+        assert headers == [call[0].content for call in model.calls]
+        assert "First project rule" in headers[0]
+        assert "Replacement project rule" in headers[1]
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_child_request_headers_follow_instruction_refresh_between_steps(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "AGENTS.md").write_text("First child rule", encoding="utf-8")
+    (work / "notes.txt").write_text("A fictional note.", encoding="utf-8")
+
+    class UpdatingModel(TextModel):
+        async def generate_stream(self, messages, **kwargs):
+            self.calls.append([message.model_copy(deep=True) for message in messages])
+            if len(self.calls) == 1:
+                (work / "AGENTS.md").write_text("Replacement child rule", encoding="utf-8")
+                yield StreamEvent(type="finish", finish_reason="tool_calls", tool_calls=[ToolCall(
+                    id="read-note", type="function",
+                    function=FunctionCall(name="read_file", arguments={"path": "notes.txt"}),
+                )])
+            else:
+                yield StreamEvent(type="text", delta="Complete.")
+                yield StreamEvent(type="finish", finish_reason="stop")
+
+    model = UpdatingModel()
+    log_root = tmp_path / "logs"
+    log = SessionLog.create(log_root, session_id="fixture-session", cwd=work)
+    try:
+        session, _, _ = await open_session(tmp_path, monkeypatch, model=model, session_log=log)
+        try:
+            original_system = session.agent.messages[0].content
+            tool = SubAgentTool(llm=model, parent_tools=session.agent.tools, workspace_dir=str(work),
+                                parent_system_prompt="Fixed child contract.")
+            tool.set_parent_session_log(log)
+            with bind_project_instructions(session.project_instructions):
+                result = await tool.execute(task="Read the fictional note.", required_tools=["read_file"], skills=[])
+            assert result.success, result.error
+            assert result.raw_output["strategy"] == "general_loop"
+            assert len(model.calls) == 2
+            assert session.agent.messages[0].content == original_system
+            child = SessionLog.open(log_root, session_id=result.raw_output["child_session_id"], cwd=work)
+            try:
+                headers = [event["data"]["header"]["system"] for event in child.events
+                           if event["type"] == "request/header"]
+                assert headers == [call[0].content for call in model.calls]
+                assert "First child rule" in headers[0]
+                assert "Replacement child rule" in headers[1]
+                assert "First child rule" not in headers[1]
+            finally:
+                child.close()
+        finally:
+            await session.aclose()
+    finally:
+        log.close()

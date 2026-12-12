@@ -212,6 +212,73 @@ def test_real_headless_original_and_piped_prompt(terminal_process):
     assert any("piped material\n\nsummarize" in str(message["content"]) for message in request["messages"])
 
 
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+def test_real_status_reports_package_version_and_preserves_context(terminal_process, adapter):
+    from box_agent import __version__
+
+    case = terminal_process
+    driver = r'''
+import asyncio
+from pathlib import Path
+import sys
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+commands = iter(('/status\r', '/context\r', '/version\r', '/exit\r'))
+original_prompt = PromptSession.prompt_async
+
+async def scripted_prompt(self, *args, **kwargs):
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+PromptSession.prompt_async = scripted_prompt
+options = {'agent': 'original', 'permission_mode': 'default', 'theme': 'plain'} if adapter == 'modern' else None
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        status = asyncio.run(cli.run_agent(
+            workspace, task=None, sandbox_mode=False, verify_api=False,
+            session_id='status-consumer-' + adapter, config_file=config,
+            cli_options=options, goal_autopilot_enabled=False,
+        ))
+assert status == 0
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=25,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    reports = []
+    decoder = json.JSONDecoder()
+    for start in re.finditer(r'\{\s*"estimated_tokens"', result.stdout):
+        report, _ = decoder.raw_decode(result.stdout[start.start():])
+        reports.append(report)
+    status, context = reports
+    assert status["version"] == __version__
+    assert status["session_id"] == "status-consumer-" + adapter
+    assert Path(status["workspace"]) == case["workspace"]
+    assert status["model"] == "fixture-model"
+    assert status["settings"]["permission_mode"] == "default"
+    assert isinstance(status["tools"], int)
+    assert status["context_window"] == 32768
+    assert status["input_limit"] > 0 and status["estimated_tokens"] >= 0
+    assert status["usage"] is None
+    assert "version" not in context
+    assert {key: status[key] for key in context} == context
+    assert f"Box Agent {__version__}" in result.stdout
+    assert case["requests"] == []
+
+
 def test_real_directory_resume_revalidates_grants_and_scopes_input(terminal_process, tmp_path):
     from box_agent.session_control import SessionService
 
