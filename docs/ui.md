@@ -8,7 +8,7 @@
 - 技术栈不变：Python 与 prompt_toolkit，按现有分层实现。
 - 不对齐的只有 Box-Agent 的身份部分：名称 **Box Agent**、版本号、请求结构与提示词（[interfaces.md](interfaces.md) §1），以及 Claude Code 没有而本项目保留的功能（Office 登录、Python 沙箱、ACP）。
 - 终端是共享会话层之上的适配层：执行、审批、持久化都走原生运行服务，终端只负责输入、显示与命令接线。
-- 启动显示 **Box Agent** 名称、版本号与工作目录（§4.2）；逻辑会话 ID 在 `/status` 与退出提示中显示。主 Agent 与界面风格不改变 API 身份与固定提示词（[interfaces.md](interfaces.md) §1）。
+- 启动显示 **Box Agent** 名称与工作目录，版本查询入口见 §4.2；逻辑会话 ID 在 `/status` 与退出提示中显示。主 Agent 与界面风格不改变 API 身份与固定提示词（[interfaces.md](interfaces.md) §1）。
 - 取值来源：本文件 §3、§4 写明的符号、文案、颜色与布局即验收依据，按 Claude Code 的可观察表现确定（[decisions.md](decisions.md) D11）；claw-code 用作模块划分与渲染实现的参考，不照搬其品牌元素（`🦀`、`CLAW` 标识、`Code 🦞`）。用户在本机与 Claude Code 对照发现差异时，先改本文件再改代码。
 - 命令只报告实际结果：未执行的操作不显示“已完成”，没有数据时显示 `null` 或缺失，不编造模型列表、价格与缓存收益。
 - 切换模型、主 Agent、权限、工作区等先校验完整的目标状态再激活；校验或保存失败时当前状态与设置文件保持原值，不切换一半。
@@ -121,7 +121,7 @@
 ╰──────────────────────────────────────────────╯
 ```
 
-  `✻` 为 `claude` 色，`Welcome to Box Agent!` 粗体，其余 `inactive` 色。版本号不在框内显示，在 `/status` 与 `--version` 中显示。恢复会话时在欢迎框后按 §4.4 重放会话记录。
+  `✻` 为 `claude` 色，`Welcome to Box Agent!` 粗体，其余 `inactive` 色。版本号不在框内显示，在 `/status` 与 `--version` 中显示；既有显式 `/version` 查询命令保留。恢复会话时在欢迎框后按 §4.4 重放会话记录。
 - 输入框为占满终端宽度的圆角边框（`promptBorder` 色），提示符 `> `；续行缩进与提示符对齐；无占位文字。
 - 输入框上方依次为：排队消息（每条一行，`inactive` 色）、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）。
 
@@ -174,11 +174,11 @@
 ### 4.8 权限对话
 
 - 在输入框位置显示圆角边框（`permission` 色），标题按工具为 `Bash command`、`Edit file`、`Create file`、`Fetch`、`<服务器> - <工具> (MCP)` 或工具显示名，粗体；正文为命令（缩进两格）或文件路径与 diff（§4.7），下方为说明（`inactive` 色）。
-- 问题行 `Do you want to proceed?`，选项：
+- 问题行 `Do you want to proceed?`，三个基础选项示意：
   - `❯ 1. Yes`
   - `2. Yes, and don't ask again this session`（只在支持会话授权时显示；编辑类工具为 `2. Yes, allow all edits during this session (shift+tab)`，选择后切换到 `acceptEdits`）
   - `3. No, and tell Box Agent what to do differently (esc)`
-- 数字键直选，↑/↓ 与 Enter 选择，Esc 等同选项 3；选项 3 拒绝本次调用后回到输入框等待用户输入。
+- 实际可见选项按显示顺序连续编号；条件项隐藏或增加持久规则项后，数字随列表变化。数字键直选，↑/↓ 与 Enter 选择，Esc 始终等同拒绝选项；拒绝本次调用后回到输入框等待用户输入。
 
 - T02 的持久规则批准是独立的 `approve_rule` 选项，只在后端提供可安全保存的 suggested_rule 且 persist_rule_supported 为真时可用，文案说明将规则保存到本机项目设置。原会话授权与切换 acceptEdits 的选项含义不变；显式 ask 不提供持久放行。此批提供选项与应答接线，U18 管理面板不在本轮实施。
 

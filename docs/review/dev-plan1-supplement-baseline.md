@@ -106,3 +106,18 @@ PPT 组的最小复现证据：
 精确命令 `uv run pytest tests/test_windows_baseline_diagnostics.py tests/test_preflight.py -q --tb=short`：30通过（6.12秒）。两个真实xdist临时进程分别阻塞call及teardown；在释放文件尚不存在、子进程仍存活时，父stdout PIPE已读到worker实际阶段心跳及wait_for_release线程栈。释放后原故意失败仍为exit1/1failed，pytest-return可见；覆盖ACP的PYTHONPATH前缀、超长node、活跃数量上限及缺worker_id崩溃报告。这里只证明定位能力，第三次Windows全量结果待采集。
 
 诊断已独立推送 `c37e6843f2b58b579cd191669329a25fcdeed697`，运行 [49032622175](https://github.com/CareyChi/Box-Agent/actions/runs/49032622175)、job `150819970582` 已启动；全部日常作业按基线模式跳过，后续普通开发CI使用独立并发组。此记录不预判采集结果。
+
+## 7. Windows 全量第三次执行
+
+- 运行 [49032622175](https://github.com/CareyChi/Box-Agent/actions/runs/49032622175)，job `150819970582`，基线 `c37e6843f2b58b579cd191669329a25fcdeed697`，结论failure。主集10失败、14324通过、1022跳过、4警告、1错误，2084.75秒，退出3（pytest INTERNALERROR）；不是完整成功基线。
+- 已确认内部错误：`tests/test_settings_store.py` 对共享 `time.monotonic` 设置有限序列替身，诊断插件 `pytest_runtest_protocol → monitor.finish → time.monotonic` 也消耗该替身，发生 `StopIteration`；随后runtestloop清理再次触发，xdist控制端产生后续内部错误。诊断观察者不得干扰产品测试的时钟。修复应隔离观察者自身时钟，不降低设置测试断言。
+- 其余10个测试失败尚无完整正常失败汇总，不将它们统一归因于诊断插件。先修已确证错误，保留原选择、worker数、超时及退出码；修复与重采结果随后补记。
+- ACP失败后补跑244通过、4跳过，22.97秒；该段成功独立记录，不能替代主集。完整原日志保存在仓库外。
+
+### 7.1 诊断时钟隔离修复
+
+观察者在插件导入时保存真实monotonic函数引用，8个时间记录点统一使用该引用，不改产品时钟或设置测试，不吞异常。新增实际启用插件并用两个xdist worker执行的pytest子进程回归，分别验证成功与故意失败：测试的有限时钟只由测试自身消费，故意失败仍退出1。新回归修前2失败（3.09秒）；修后启用插件与120秒dump-only执行原settings_store、diagnostics、preflight，66通过（10.75秒）。
+
+作者核对完整原日志：内部错误链之后没有主集正常FAILED/ERROR节点清单，后方short summary属于ACP补跑。其余10失败仍不作推测，待第四次完整采集；本修复不宣称解决前两轮停滞。
+
+修复已推送 `f07cb2a1a8e05c64d9e0f46e72af6aa513e4aec5`；第四次基线运行 [49038162581](https://github.com/CareyChi/Box-Agent/actions/runs/49038162581)、job `150837870850` 已启动，执行当前累计代码。结果待采集。

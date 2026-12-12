@@ -2,16 +2,18 @@
 
 本文件列出对外契约。契约只做向后兼容的增量变更；移除字段或改变语义须先改本文件并经用户确认。变更按 AGENTS.md「契约变更同步」处理。ACP 字段目录见 §8，SDK 与原生事件字段见 §9；目录中的源码位置用于核对实现，新增契约须同步对应条目。
 
+X16 定位基线为 `714f972`。下列类名、方法名、字段及行号经源码和 AST 静态核对；目录完整性与运行验证分别记录，静态定位不代表测试、CI 或宿主实测通过。固定参考仓库的行号仍以其标明的 SHA 为准。
+
 ## 1. 原生身份
 
 - 包名 `box-agent`，版本取自 `pyproject.toml`。
-- 托管网关请求携带原生客户端标识（`x-client-name: raccoon`）与会话关联头；认证沿用托管网关的登录与刷新流程（[data-model.md](data-model.md) §6）。
+- 托管网关请求携带原生客户端标识（`x-client-name: raccoon`）与会话关联头；认证沿用托管网关的登录与刷新流程（[data-model.md](data-model.md) §6）。客户端头入口为 `ClientInfo.headers_for_url`（`box_agent/client_info.py:89`）、`current_client_headers`（`box_agent/client_info.py:121`）。
 - 三份内置提示词模板（`box_agent/config/system_prompt.md`、`analysis_prompt.md`、`code_prompt.md`）与固定的会话能力提示是请求内容的一部分，改动须由任务单写明，并重新生成提示词快照（`tests/fixtures/session_prompts/`）。
 - 终端的主 Agent（`original`、`clawcode`、`codex`、`hybrid`）只调整交互与工具偏好，不改变上述身份，不在请求中冒充其他产品。
 
 ## 2. ACP 服务
 
-- 传输：stdio 上的 JSON-RPC（`agent-client-protocol`）。stdout 只输出协议帧；诊断、日志与第三方输出走 stderr。stdin 单帧上限 32 MiB（`acp/stdio_compat.py`）。
+- 传输：stdio 上的 JSON-RPC（`agent-client-protocol`）。stdout 只输出协议帧；诊断、日志与第三方输出走 stderr。stdin 单帧上限 32 MiB，定义为 `_READ_LIMIT`（`box_agent/acp/stdio_compat.py:35`）。
 - 标准方法：`initialize`、`session/new`、`session/load`、`session/resume`、`session/close`、`session/prompt`、`session/cancel`；工具权限经反向请求 `session/request_permission`。
 - 扩展方法（`ext_method`）在线上以 `_` 前缀调用（如 `_inject`），下表列去掉前缀后的名称：
 
@@ -31,6 +33,7 @@
 | `llm/prompt` | 直接的模型调用 |
 | `workspace/list`、`workspace/get`、`workspace/set` | 工作区登记 |
 | `mcp/status`、`mcp/network_state` | MCP 状态与联网状态 |
+| `mcp/config`、`mcp/project` | 当前会话的配置 scope 管理与项目批准（§15） |
 | `mcp/credential/set`、`mcp/credential/clear` | MCP 凭据设置与清除 |
 | `mcp/reconcile`、`mcp/source/replace`、`mcp/reconnect`、`mcp/disconnect` | MCP 来源与连接管理 |
 | `mcp/apps/*` | MCP 应用相关请求 |
@@ -69,9 +72,12 @@
 - 一轮协议的 `status: completed` 不等于任务完成；自动化同时读取退出码与 `task_status`、`completed`。
 - 无头模式不弹出交互确认：需要确认的危险操作直接拒绝。
 
+输入入口为 `main`（`box_agent/cli.py:4073`）、`_parse_stream_input`（`box_agent/cli.py:4248`）、`_read_print_stdin`（`box_agent/cli.py:4269`）；输出 DTO 和序列化入口见 §9.4。参数校验、stdin 读取与运行结果属于不同阶段，初始化失败不能伪造已创建的运行字段。
+
 ## 4. Python SDK
 
 - 公开类型：`AgentService`、`RunRequest`、`EventEnvelope`、`RunResult`、`AgentEvent` 等从 `box_agent` 导出；`AgentRunHandle`、`AgentSession` 分别从 `box_agent.agent_run`、`box_agent.agent_session` 导入。完整导出名称与入口见 §9.1。
+- 共享装配的 `SessionOptions`、`HostBindings` 从 `box_agent.session_context` 导入；它们没有加入包根 `__all__`。结构化输入从 `box_agent.api` 导入 `UserInput`，异步接纳与重放边界见 §9.1、§15.3。
 - 公开名称的签名与字段只做增量变更；内部模块（`kernel/`、`composition.py`、`plugins/` 的实现部分）不属于 SDK 契约。
 
 ## 5. Skill 包
@@ -83,6 +89,7 @@
 ## 6. 插件包
 
 - 原生插件运行时：`PluginDescriptor` 声明 ID、版本、能力端口、依赖、Scope（Process、Session、Run）与工厂；`PluginHost` 校验、排序、激活并在生命周期结束时调用 `disposer`。
+- 描述符字段为 `plugin_id,version,capabilities,factory=None,dependencies=(),scope=PluginScope.RUN,disposer=None,context_factory=None`；`PluginScope` 值为 `process/session/run`，`SINGLETON` 是 `process` 的枚举别名。上下文工厂接收 `PluginFactoryContext(context, dependencies)`，依赖映射只读。定义见 `PluginDescriptor`（`box_agent/plugins/descriptors.py:44`）、`PluginFactoryContext`（`box_agent/plugins/descriptors.py:26`）；包清单读取与描述符校验见 `_manifest`（`box_agent/terminal_extensions.py:68`）、`_descriptors`（`box_agent/terminal_extensions.py:88`）。
 - 终端安装的插件包目录含 `box-plugin.json`：
 
 ```json
@@ -108,35 +115,37 @@
 
 本节记录当前实现的线上字段。标准 ACP 对象使用 camelCase，Python 实现中的 `field_meta` 对应线上 `_meta`；扩展方法的普通字典保留表中原名，不统一转换大小写。`?` 表示可省略，`null` 表示字段可为空；有默认值的参数也可省略。源码位置指向字段定义或组装入口，行号用于定位，后续改动须同时维护字段语义。
 
-`sessionId` 是 ACP 句柄，持久化会话以 `_meta.session_id` 标识；当前句柄格式为 `acp-v1-` 加产品会话 ID 的无填充 base64url 编码。账单与工具结果中的 `sessionId/session_id` 可能使用产品会话 ID，`turn_usage.acpSessionId` 才明确指向 ACP 句柄。调用方须保留 `session/new` 返回的句柄，不能用账单字段替换它（`box_agent/acp/__init__.py:2513`、`:6303`）。
+`sessionId` 是 ACP 句柄，持久化会话以 `_meta.session_id` 标识；当前句柄格式为 `acp-v1-` 加产品会话 ID 的无填充 base64url 编码。账单与工具结果中的 `sessionId/session_id` 可能使用产品会话 ID，`turn_usage.acpSessionId` 才明确指向 ACP 句柄。调用方须保留 `session/new` 返回的句柄，不能用账单字段替换它（`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`）、`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`））。
 
 ### 8.1 标准请求与返回
 
 | 方法 | 请求字段 | 返回与运行语义 | 源码位置 |
 | --- | --- | --- | --- |
-| `initialize` | `protocolVersion:int`；`clientCapabilities?:object`、`clientInfo?:{name,version,title?}`；`_meta?` 见 §8.2 | `protocolVersion`、`agentCapabilities:{loadSession:true,promptCapabilities:{image:true},sessionCapabilities:{resume:{},close:{}}}`、`agentInfo:{name:"box-agent",title:"Box-Agent",version}`，及协商 `_meta`。返回服务端协议版本。 | `box_agent/acp/__init__.py:1998` |
-| `session/new` | `cwd:string`；`mcpServers?:array`、`additionalDirectories?:string[]`；会话 `_meta?` | `sessionId:string`、`_meta`（能力、历史修订、可用 Skill 等）。工作区由 `cwd` 解析；空值回退配置。`mcpServers`、`additionalDirectories` 被标准请求对象接收，但当前会话构建没有据此加载服务器或扩大目录权限；实际 MCP 来源与文件权限由配置及对应 `_meta` 决定。 | `box_agent/acp/__init__.py:2047`、`:2513`、`:3230` |
-| `session/resume` | `sessionId:string`、`cwd:string`；`mcpServers?`、`additionalDirectories?`；`_meta.replayFromTurnId?:非空字符串`，其余会话 `_meta?` | 返回恢复后的 `_meta`；不带 `replayFromTurnId` 时不回放，带时从该轮起回放并返回 `replayed:true,replayFromTurnId`。恢复校验产品 ID、工作区与日志锁。 | `box_agent/acp/__init__.py:3319`、`:3345` |
-| `session/load` | 同恢复参数；`_meta.replayRequestId?:正整数` | 完整回放已保存消息，返回 `_meta` 并加入 `replayed:true`；回放不重执行历史工具。取消可返回 JSON-RPC 错误 `SESSION_REPLAY_CANCELLED`。 | `box_agent/acp/__init__.py:3362`、`:3397` |
-| `session/close` | `sessionId:string`；`_meta.force?:bool`、`_meta.turn_id?`（兼容 `turnId`） | 空闲关闭返回 `{}`。运行、绑定或回放中拒绝普通关闭。强制关闭须关联已取消的目标轮，返回 `_meta:{turn_id,cleanup_pending}`；不把尚未完成的资源清理报告为完成。 | `box_agent/acp/__init__.py:2429` |
-| `session/prompt` | `sessionId:string`、`prompt:ContentBlock[]`；逐轮 `_meta?` | `stopReason` 取 `end_turn/max_tokens/max_turn_requests/refusal/cancelled`；普通完成路径的结果 `_meta` 见下表。每个会话只允许一个活动轮。当前输入块为 `text/resource_link/image`，最多 1040 块；文本必须含字符串 `text`，图片必须含字符串 `data` 与以 `image/` 开头的 `mimeType`。 | `box_agent/acp/__init__.py:3594`、`:3743`、`:4880`；`box_agent/api/input.py:13` |
-| `session/cancel`（通知） | `sessionId:string`；`_meta.turn_id?`/`turnId?`、`_meta.cancelReason?` | 协作取消，不返回成功对象；`cancelReason:"user"` 的用户停止与目标轮关联，其他轮的取消不得命中新轮。清理完成或失败通过 `session_info_update` 单独通知。 | `box_agent/acp/__init__.py:4983`、`:2211` |
+| `initialize` | `protocolVersion:int`；`clientCapabilities?:object`、`clientInfo?:{name,version,title?}`；`_meta?` 见 §8.2 | `protocolVersion`、`agentCapabilities:{loadSession:true,promptCapabilities:{image:true},sessionCapabilities:{resume:{},close:{}}}`、`agentInfo:{name:"box-agent",title:"Box-Agent",version}`，及协商 `_meta`。返回服务端协议版本。 | `BoxACPAgent.initialize`（`box_agent/acp/__init__.py:2016`） |
+| `session/new` | `cwd:string`；`mcpServers?:array`、`additionalDirectories?:string[]`；会话 `_meta?` | `sessionId:string`、`_meta`（能力、历史修订、可用 Skill 等）。工作区由 `cwd` 解析；空值回退配置。`mcpServers`、`additionalDirectories` 被标准请求对象接收，但当前会话构建没有据此加载服务器或扩大目录权限；实际 MCP 来源与文件权限由配置及对应 `_meta` 决定。 | `BoxACPAgent.new_session`（`box_agent/acp/__init__.py:2065`）、`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| `session/resume` | `sessionId:string`、`cwd:string`；`mcpServers?`、`additionalDirectories?`；`_meta.replayFromTurnId?:非空字符串`，其余会话 `_meta?` | 返回恢复后的 `_meta`；不带 `replayFromTurnId` 时不回放，带时从该轮起回放并返回 `replayed:true,replayFromTurnId`。恢复校验产品 ID、工作区与日志锁。 | `BoxACPAgent._restore_session`（`box_agent/acp/__init__.py:3354`）、`BoxACPAgent.resume_session`（`box_agent/acp/__init__.py:3380`） |
+| `session/load` | 同恢复参数；`_meta.replayRequestId?:正整数` | 完整回放已保存消息，返回 `_meta` 并加入 `replayed:true`；回放不重执行历史工具。取消可返回 JSON-RPC 错误 `SESSION_REPLAY_CANCELLED`。 | `BoxACPAgent.load_session`（`box_agent/acp/__init__.py:3397`） |
+| `session/close` | `sessionId:string`；`_meta.force?:bool`、`_meta.turn_id?`（兼容 `turnId`） | 空闲关闭返回 `{}`。运行、绑定或回放中拒绝普通关闭。强制关闭须关联已取消的目标轮，返回 `_meta:{turn_id,cleanup_pending}`；不把尚未完成的资源清理报告为完成。 | `BoxACPAgent.close_session`（`box_agent/acp/__init__.py:2455`） |
+| `session/prompt` | `sessionId:string`、`prompt:ContentBlock[]`；逐轮 `_meta?` | `stopReason` 取 `end_turn/max_tokens/max_turn_requests/refusal/cancelled`；普通完成路径的结果 `_meta` 见下表。每个会话只允许一个活动轮。当前输入块为 `text/resource_link/image`，最多 1040 块；文本必须含字符串 `text`，图片必须含字符串 `data` 与以 `image/` 开头的 `mimeType`。 | `BoxACPAgent.prompt`（`box_agent/acp/__init__.py:3629`）、`BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`）；`UserInput`（`box_agent/api/input.py:13`） |
+| `session/cancel`（通知） | `sessionId:string`；`_meta.turn_id?`/`turnId?`、`_meta.cancelReason?` | 协作取消，不返回成功对象；`cancelReason:"user"` 的用户停止与目标轮关联，其他轮的取消不得命中新轮。清理完成或失败通过 `session_info_update` 单独通知。 | `BoxACPAgent.cancel`（`box_agent/acp/__init__.py:5074`）、`BoxACPAgent._notify_cleanup_status`（`box_agent/acp/__init__.py:2222`） |
 
 `session/prompt` 普通运行结果的 `_meta`：
 
 | 字段 | 类型与含义 | 源码位置 |
 | --- | --- | --- |
-| `ok`、`error`、`lastStopReason` | `bool`、`string/null`、原生停止原因字符串。`error`、`interrupted` 被视为失败；ACP 无通用错误停止原因，通常映射为 `stopReason:end_turn`，内容过滤映射 `refusal`。 | `box_agent/acp/__init__.py:4880` |
-| `runStatus`、`completed`、`paused` | `runStatus` 为 `waiting_for_user/error/incomplete/completed`，`completed:bool`，`paused:false`。这些是当前运行汇总；预算停止仍须同时检查 `stopReason`、`lastStopReason`、目标与执行结果，不能单凭 `completed` 或 `end_turn` 认定任务通过验证。 | `box_agent/acp/__init__.py:4903` |
-| `usage` | `{totalTokens:int,sessionId,session_id,taskId,task_id,turnId,turn_id}`；ID 均为字符串，大小写成对保留。 | `box_agent/acp/__init__.py:4925` |
-| `history_revision_id`、`turn_id` | 当前历史修订字符串，未有日志时为 `initial`；外层响应补当前轮 ID。 | `box_agent/acp/__init__.py:4940`、`:3765` |
-| `messageDisplay` | `{version:1,finalMessageIds:string[],durationMs:number}`；只有回执内的 ID 属于最终回答。流中已有 `messageDisplay` 不表示最终性。 | `box_agent/acp/__init__.py:4941`；`box_agent/acp/message_display.py:95` |
-| `wrapUp?`、`cloudHandoff?` | `{requested:true,goalIncomplete:bool}`；`cloudHandoff:bool` 只在请求交接时返回，表示该交接是否满足完成条件。 | `box_agent/acp/__init__.py:4953` |
-| `goalAutopilot?` | `{enabled:bool,continuations:int,budgetExhausted:bool,noProgressExhausted:bool,noProgressTurns:int,lastStopReason:string}`。 | `box_agent/acp/__init__.py:4964` |
-| `errorCode?`、`errorCategory?`、`errorDetails?` | 失败的机器码、类别字符串与详情对象；只有已知时附带。 | `box_agent/acp/__init__.py:4973` |
-| `cleanup_pending?` | 取消响应中的布尔值；为真表示资源仍待清理/替换，可用 `session/retry_cleanup` 查询并请求重试。 | `box_agent/acp/__init__.py:3765` |
+| `ok`、`error`、`lastStopReason` | `bool`、`string/null`、原生停止原因字符串。`error`、`interrupted` 被视为失败；ACP 无通用错误停止原因，通常映射为 `stopReason:end_turn`，内容过滤映射 `refusal`。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `runStatus`、`completed`、`paused` | `runStatus` 为 `waiting_for_user/error/incomplete/completed`，`completed:bool`，`paused:false`。这些是当前运行汇总；预算停止仍须同时检查 `stopReason`、`lastStopReason`、目标与执行结果，不能单凭 `completed` 或 `end_turn` 认定任务通过验证。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `usage` | `{totalTokens:int,sessionId,session_id,taskId,task_id,turnId,turn_id}`；ID 均为字符串，大小写成对保留。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `history_revision_id`、`turn_id` | 当前历史修订字符串，未有日志时为 `initial`；外层响应补当前轮 ID。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`）、`BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`） |
+| `messageDisplay` | `{version:1,finalMessageIds:string[],durationMs:number}`；只有回执内的 ID 属于最终回答。流中已有 `messageDisplay` 不表示最终性。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`）；`MessageDisplay.receipt`（`box_agent/acp/message_display.py:95`） |
+| `wrapUp?`、`cloudHandoff?` | `{requested:true,goalIncomplete:bool}`；`cloudHandoff:bool` 只在请求交接时返回，表示该交接是否满足完成条件。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `goalAutopilot?` | `{enabled:bool,continuations:int,budgetExhausted:bool,noProgressExhausted:bool,noProgressTurns:int,lastStopReason:string}`。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `errorCode?`、`errorCategory?`、`errorDetails?` | 失败的机器码、类别字符串与详情对象；只有已知时附带。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `cleanup_pending?` | 取消响应中的布尔值；为真表示资源仍待清理/替换，可用 `session/retry_cleanup` 查询并请求重试。 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`） |
 
-提前取消、输入策略本地回复等短路路径不保证返回上述全部字段（`box_agent/acp/__init__.py:3657`、`:4249`）。会话占用错误为 JSON-RPC `-32010`，`data:{code:"SESSION_BUSY",sessionId?}`；历史修订/幂等冲突使用 `-32011` 并附权威 `history_revision_id`；恢复时的未知 ID、工作区不符、日志损坏，以及未知取消轮使用各自机器码。扩展请求存在直接返回 `error` 的分支，不能把所有错误都当作 JSON-RPC 异常（`box_agent/acp/__init__.py:1003`、`:3695`、`:3906`、`:3319`、`:5144`）。
+提前取消、输入策略本地回复等短路路径不保证返回上述全部字段（`BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`））。会话占用错误为 JSON-RPC `-32010`，`data:{code:"SESSION_BUSY",sessionId?}`；历史修订/幂等冲突使用 `-32011` 并附权威 `history_revision_id`；恢复时的未知 ID、工作区不符、日志损坏，以及未知取消轮使用各自机器码。扩展请求存在直接返回 `error` 的分支，不能把所有错误都当作 JSON-RPC 异常（`_session_busy_error`（`box_agent/acp/__init__.py:1003`）、`BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`）、`BoxACPAgent._revise_session_history`（`box_agent/acp/__init__.py:3991`）、`BoxACPAgent._restore_session`（`box_agent/acp/__init__.py:3354`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`））。
+
+`session/prompt` 的 RequestError 在会话确已空闲且没有关闭、Apps 清理或退休任务时，可补 `data.session_writes_stopped:true`；活动期间不保留调用链旧的同名标记。它表示本会话写入已停止，不是任务成功字段（`BoxACPAgent.prompt`（`box_agent/acp/__init__.py:3629`））。
 
 ### 8.2 `_meta` 输入与协商对象
 
@@ -144,105 +153,105 @@
 
 | 作用域/字段 | 类型、默认与行为 | 源码位置 |
 | --- | --- | --- |
-| 初始化/会话 `host_client_info` | 对象：`name,platform,version,os_version,channel,device_id`；接受 `osVersion/deviceId` 别名。用于宿主标识头，字符串按可用头值清理。 | `box_agent/client_info.py:58`；`box_agent/acp/__init__.py:2004`、`:2583` |
-| 初始化 `agent_identity` | `{role:string,disclosure:string}`，两项均非空且各不超过 4096 字符；非法可选身份整体忽略。 | `box_agent/tools/setup.py:109` |
-| 初始化 `input_policy` | `{keywords:string[],reply:{zh,en,ja}}`；关键词 1–128 个，各 1–128 字符；三种回复均非空、各不超过 4096 字符。非法可选策略整体忽略。 | `box_agent/input_policy.py:45` |
-| 初始化/会话/逐轮 `llm_binding`（`llmBinding`） | `{source:"builtin"/"profile",model:string,version?,maxTokens?,contextWindow?,autoRouting?}`；`model` 非空且不超过 200 字符，token/window 为正整数。`profile` 要求版本 2 和 `profileId,profileRevision,routingMode:"auto"/"manual"`。接受这些复合名的 snake_case 别名。`manual` 忽略自动池；绑定本身不承载认证秘密。 | `box_agent/acp/__init__.py:517`、`:4119` |
-| `llm_binding.autoRouting` | `{models:[{model,tags:string[],abilityLevel:1..10,contextWindow?:正整数,maxTokens?:正整数}]}`；1–64 个、不重复模型。接受 `ability_level/context_window/max_tokens`。 | `box_agent/llm/model_routing.py:168` |
-| 会话 `session_id`、`task_id`、`title` | 产品会话 ID、任务 ID、标题字符串；任务兼容 `taskId`，标题兼容 `session_title/sessionTitle`。指定产品 ID 时新建/恢复须与句柄和持久化日志一致。 | `box_agent/acp/__init__.py:2461`、`:2513`、`:2669` |
-| 会话 `session_mode` | `data_analysis/code_agent` 或省略；代码工作区登记可补默认 `code_agent`。 | `box_agent/acp/__init__.py:2583`、`:2685` |
-| 会话 `deep_think`、`reasoning_effort`、`raccoon_thinking_level` | 深度思考布尔值与模型思考档位；后两者经对应解析器校验，`raccoon_thinking_level` 要求绑定模型支持。 | `box_agent/acp/__init__.py:2519`、`:2583` |
-| 会话 `execution_profile`、`utility` | profile 为 `fast/standard/deep`；`utility:true` 创建纯文本实用会话，关闭工具、记忆与深度思考。 | `box_agent/acp/__init__.py:2583` |
-| 会话 `user_decision_mode` | `auto_default/interactive`；桌面宿主默认交互，其他宿主默认使用可用的自动默认选项；`utility` 不启用自动决策。 | `box_agent/acp/__init__.py:2594` |
-| 会话 `force_plan_start`、`require_plan_approval`、`follow_up_suggestions` | 布尔值；分别兼容 `forcePlanStart/requirePlanApproval/followUpSuggestions`。 | `box_agent/acp/__init__.py:2610` |
-| 会话 `host_capabilities`（`hostCapabilities`） | 能力版本对象：`host_operation_cancellation:1`、`connector_discovery:1`、`runtime_environment:1`、`execution_result_partial:1`；`skillhub_search/skillhubSearch`、`skillhub_install/skillhubInstall` 接受 `1` 或 `{version:1}`，安装依赖搜索。 | `box_agent/acp/__init__.py:2632` |
-| 会话 `env_context` | 宿主环境对象，字段见下表；不作为认证或权限授权来源。 | `box_agent/env_context.py:323`；`box_agent/acp/__init__.py:2667` |
-| 会话 `memory` | `{tenant_id?:string,user_id?:string}`，会话记忆身份覆盖。 | `box_agent/acp/__init__.py:3061` |
-| 会话 `permission_mode` | 当前 ACP 接受 `default/unrestricted_filesystem/full_access`；非法值记录警告并按默认权限。与 CLI 的模式名称不可混用。 | `box_agent/acp/__init__.py:2766` |
-| 会话 `filesystem_policy` | `{session_workspace_root?,allowed_directories?:string[],filesystem_scope?}`，经共享权限构建器处理；`officev3_permissions_override` 已弃用且无效。 | `box_agent/acp/__init__.py:2795`、`:2848` |
-| 会话 `workspace_layout`（`workspaceLayout`） | 接收 `selected_root_dir/session_workspace_dir/artifact_root_dir` 及 camelCase 别名；旧工作区/产物根覆盖项会被忽略，不能据此改变真实工作目录或扩大访问范围。 | `box_agent/acp/__init__.py:878`、`:904`、`:2818` |
-| 会话 `expert`、`expert_team`（`expertTeam`） | 专家与专家团配置，字段见下表；专家包 Skill 目录须落在包根内。 | `box_agent/experts.py:70`、`:456`、`:703` |
-| 会话 `idle_session_resume` | 仅严格 `true` 声明宿主能按已有绑定恢复空闲会话。 | `box_agent/acp/__init__.py:3298` |
-| 会话/逐轮 `selected_connector_ids`（`selectedConnectorIds`） | 连接器 ID 字符串数组，用于选中范围；目录可见不等于执行授权。 | `box_agent/acp/__init__.py:2676`、`:4039` |
-| 会话/逐轮 `connector_statuses`（`connectorStatuses`）、`connector_status_unavailable`（`connectorStatusUnavailable`） | 状态数组 `[{id,name,status}]` 与不可用布尔标记；本轮有效状态替换旧状态，不可用时清除旧快照。 | `box_agent/acp/__init__.py:2677`、`:4044` |
-| 会话/逐轮 `connector_discovery` | `{schema_version:1,catalog_revision:string,state_revision:非负安全整数,available:bool,entries:array}`；最多 256 项。项必填 `id,name,description,kind:"mcp"/"cli",auth_mode,skills:string[],configured:bool,enabled:bool,status,execution_ready:bool`，可选 `keywords:string[],reason_code`。状态为 `disconnected/configuring/authorizing/connecting/connected/unauthorized/error/cancelling/disconnecting/disabled/unknown`；倒退或同修订不同内容失效。 | `box_agent/tools/connector_discovery.py:28`、`:46`、`:146` |
+| 初始化/会话 `host_client_info` | 对象：`name,platform,version,os_version,channel,device_id`；接受 `osVersion/deviceId` 别名。用于宿主标识头，字符串按可用头值清理。 | `ClientInfo`（`box_agent/client_info.py:58`）；`BoxACPAgent.initialize`（`box_agent/acp/__init__.py:2016`）、`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 初始化 `agent_identity` | `{role:string,disclosure:string}`，两项均非空且各不超过 4096 字符；非法可选身份整体忽略。 | `normalize_agent_identity`（`box_agent/tools/setup.py:109`） |
+| 初始化 `input_policy` | `{keywords:string[],reply:{zh,en,ja}}`；关键词 1–128 个，各 1–128 字符；三种回复均非空、各不超过 4096 字符。非法可选策略整体忽略。 | `normalize_input_policy`（`box_agent/input_policy.py:45`） |
+| 初始化/会话/逐轮 `llm_binding`（`llmBinding`） | `{source:"builtin"/"profile",model:string,version?,maxTokens?,contextWindow?,autoRouting?}`；`model` 非空且不超过 200 字符，token/window 为正整数。`profile` 要求版本 2 和 `profileId,profileRevision,routingMode:"auto"/"manual"`。接受这些复合名的 snake_case 别名。`manual` 忽略自动池；绑定本身不承载认证秘密。 | `_normalize_llm_binding`（`box_agent/acp/__init__.py:517`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `llm_binding.autoRouting` | `{models:[{model,tags:string[],abilityLevel:1..10,contextWindow?:正整数,maxTokens?:正整数}]}`；1–64 个、不重复模型。接受 `ability_level/context_window/max_tokens`。 | `normalize_auto_routing`（`box_agent/llm/model_routing.py:168`） |
+| 会话 `session_id`、`task_id`、`title` | 产品会话 ID、任务 ID、标题字符串；任务兼容 `taskId`，标题兼容 `session_title/sessionTitle`。指定产品 ID 时新建/恢复须与句柄和持久化日志一致。 | `BoxACPAgent._new_session_with_binding`（`box_agent/acp/__init__.py:2488`）、`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `session_mode` | `data_analysis/code_agent` 或省略；代码工作区登记可补默认 `code_agent`。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `deep_think`、`reasoning_effort`、`raccoon_thinking_level` | 深度思考布尔值与模型思考档位；后两者经对应解析器校验，`raccoon_thinking_level` 要求绑定模型支持。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `execution_profile`、`utility` | profile 为 `fast/standard/deep`；`utility:true` 创建纯文本实用会话，关闭工具、记忆与深度思考。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `user_decision_mode` | `auto_default/interactive`；桌面宿主默认交互，其他宿主默认使用可用的自动默认选项；`utility` 不启用自动决策。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `force_plan_start`、`require_plan_approval`、`follow_up_suggestions` | 布尔值；分别兼容 `forcePlanStart/requirePlanApproval/followUpSuggestions`。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `host_capabilities`（`hostCapabilities`） | 能力版本对象：`host_operation_cancellation:1`、`connector_discovery:1`、`runtime_environment:1`、`execution_result_partial:1`；`skillhub_search/skillhubSearch`、`skillhub_install/skillhubInstall` 接受 `1` 或 `{version:1}`，安装依赖搜索。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `env_context` | 宿主环境对象，字段见下表；不作为认证或权限授权来源。 | `EnvContext`（`box_agent/env_context.py:323`）；`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `memory` | `{tenant_id?:string,user_id?:string}`，会话记忆身份覆盖。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `permission_mode` | 当前 ACP 接受 `default/unrestricted_filesystem/full_access`；非法值记录警告并按默认权限。与 CLI 的模式名称不可混用。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `filesystem_policy` | `{session_workspace_root?,allowed_directories?:string[],filesystem_scope?}`，经共享权限构建器处理；`officev3_permissions_override` 已弃用且无效。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `workspace_layout`（`workspaceLayout`） | 接收 `selected_root_dir/session_workspace_dir/artifact_root_dir` 及 camelCase 别名；旧工作区/产物根覆盖项会被忽略，不能据此改变真实工作目录或扩大访问范围。 | `_deprecated_artifact_fields`（`box_agent/acp/__init__.py:872`）、`_normalize_workspace_layout`（`box_agent/acp/__init__.py:904`）、`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话 `expert`、`expert_team`（`expertTeam`） | 专家与专家团配置，字段见下表；专家包 Skill 目录须落在包根内。 | `ExpertProfile`（`box_agent/experts.py:70`）、`ExpertTeamProfile`（`box_agent/experts.py:456`）、`ExpertSessionContext.from_meta`（`box_agent/experts.py:703`） |
+| 会话 `idle_session_resume` | 仅严格 `true` 声明宿主能按已有绑定恢复空闲会话。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| 会话/逐轮 `selected_connector_ids`（`selectedConnectorIds`） | 连接器 ID 字符串数组，用于选中范围；目录可见不等于执行授权。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| 会话/逐轮 `connector_statuses`（`connectorStatuses`）、`connector_status_unavailable`（`connectorStatusUnavailable`） | 状态数组 `[{id,name,status}]` 与不可用布尔标记；本轮有效状态替换旧状态，不可用时清除旧快照。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| 会话/逐轮 `connector_discovery` | `{schema_version:1,catalog_revision:string,state_revision:非负安全整数,available:bool,entries:array}`；最多 256 项。项必填 `id,name,description,kind:"mcp"/"cli",auth_mode,skills:string[],configured:bool,enabled:bool,status,execution_ready:bool`，可选 `keywords:string[],reason_code`。状态为 `disconnected/configuring/authorizing/connecting/connected/unauthorized/error/cancelling/disconnecting/disabled/unknown`；倒退或同修订不同内容失效。 | `_STATES`（`box_agent/tools/connector_discovery.py:28`）、`parse_snapshot`（`box_agent/tools/connector_discovery.py:45`）、`ConnectorDiscovery.update`（`box_agent/tools/connector_discovery.py:145`） |
 
 环境与专家对象的子字段：
 
 | 对象 | 已接收字段 | 源码位置 |
 | --- | --- | --- |
-| `env_context` | `cli:dict[string,string/null]`、`platform:string`、`memory_configured:bool`；`browser_tools:{installed,enabled,available}`、`browser_connector:{enabled,connected,paused,available}`；`hyperframes:{installed,available,version,browser,template,ffmpeg,ffprobe,setup_supported}`、`image_service:{available}`；`runtimes:{名称:{path,shell_path,sandbox_path,npm,npx,node_modules,ready,provider}}`；`obsidian:{enabled,vault_path,vault_name,cli_path,app_path,cli_available,app_running}`。未知字段保存在 extras，不自动变成模型提示。 | `box_agent/env_context.py:236`、`:323`、`:346` |
-| `expert` | `id,name,role,description,starter_prompt,instructions,visible_rules,internal_rules,default_skills,required_skills,optional_skills,output_format,constraints,revision`；对应输入解析接受常用 camelCase 名（如 `starterPrompt/requiredSkills/outputFormat`）。 | `box_agent/experts.py:70`、`:89` |
-| `expert_team` | `id,name,description,team_persona,starter_prompt,execution_mode,leader,members,workflow,orchestration,visible_rules,internal_rules,quality_gates,blocked_conditions,review_rules,output_format,revision`；leader 与 members 的项同为 `{id,name,role,source_expert_id,instructions,default_skills}`；`orchestration:{trigger,stages,workstreams,review_checklist}`，阶段 `{id,title,owner,goal,deliverable}`，工作流项 `{member_id,title,brief,deliverable,required}`。 | `box_agent/experts.py:211`、`:261`、`:314`、`:402`、`:456` |
-| 专家输入 `packageSnapshot`、`skillBindings` | 专家、团或成员的包快照含 `directory`、`skills:[{directory,key?,slug?}]`；可另有 `skillBindings:[{source:"BUNDLED",key,slug}]` 与声明技能名匹配。只绑定验证通过的包内路径；旧宿主无 skillBindings 时按声明名称绑定。返回的 `expert_context` 只含身份、修订和摘要元数据，不回传完整提示词。 | `box_agent/experts.py:703`、`:743`、`:773` |
+| `env_context` | `cli:dict[string,string/null]`、`platform:string`、`memory_configured:bool`；`browser_tools:{installed,enabled,available}`、`browser_connector:{enabled,connected,paused,available}`；`hyperframes:{installed,available,version,browser,template,ffmpeg,ffprobe,setup_supported}`、`image_service:{available}`；`runtimes:{名称:{path,shell_path,sandbox_path,npm,npx,node_modules,ready,provider}}`；`obsidian:{enabled,vault_path,vault_name,cli_path,app_path,cli_available,app_running}`。未知字段保存在 extras，不自动变成模型提示。 | `BrowserToolsState`（`box_agent/env_context.py:236`）、`EnvContext`（`box_agent/env_context.py:323`）、`EnvContext.from_meta`（`box_agent/env_context.py:346`） |
+| `expert` | `id,name,role,description,starter_prompt,instructions,visible_rules,internal_rules,default_skills,required_skills,optional_skills,output_format,constraints,revision`；对应输入解析接受常用 camelCase 名（如 `starterPrompt/requiredSkills/outputFormat`）。 | `ExpertProfile`（`box_agent/experts.py:70`）、`ExpertProfile.from_meta`（`box_agent/experts.py:89`） |
+| `expert_team` | `id,name,description,team_persona,starter_prompt,execution_mode,leader,members,workflow,orchestration,visible_rules,internal_rules,quality_gates,blocked_conditions,review_rules,output_format,revision`；leader 与 members 的项同为 `{id,name,role,source_expert_id,instructions,default_skills}`；`orchestration:{trigger,stages,workstreams,review_checklist}`，阶段 `{id,title,owner,goal,deliverable}`，工作流项 `{member_id,title,brief,deliverable,required}`。 | `ExpertTeamWorkflowStage`（`box_agent/experts.py:211`）、`ExpertTeamWorkstream`（`box_agent/experts.py:261`）、`ExpertTeamOrchestration`（`box_agent/experts.py:314`）、`ExpertTeamMember`（`box_agent/experts.py:402`）、`ExpertTeamProfile`（`box_agent/experts.py:456`） |
+| 专家输入 `packageSnapshot`、`skillBindings` | 专家、团或成员的包快照含 `directory`、`skills:[{directory,key?,slug?}]`；可另有 `skillBindings:[{source:"BUNDLED",key,slug}]` 与声明技能名匹配。只绑定验证通过的包内路径；旧宿主无 skillBindings 时按声明名称绑定。返回的 `expert_context` 只含身份、修订和摘要元数据，不回传完整提示词。 | `ExpertSessionContext.from_meta`（`box_agent/experts.py:703`）、`ExpertSessionContext.to_metadata`（`box_agent/experts.py:773`） |
 
 #### 逐轮输入
 
 | 字段 | 类型与行为 | 源码位置 |
 | --- | --- | --- |
-| `turn_id/turnId`、`task_id/taskId`、`title/session_title/sessionTitle`、`ui_language/uiLanguage` | 轮、任务、标题字符串；语言为 `en/ja/zh` 时附宿主显示语言指导。轮 ID 参与输入幂等校验。 | `box_agent/acp/__init__.py:3695`、`:3906`、`:4001`、`:4089` |
-| `history_edit` | 必须恰含 `{target_turn_id:string,expected_revision_id:string}`，并提供新 `turn_id`；先按修订与幂等状态校验，再修订活动历史。重复请求不会再次执行已接受轮。`history/revise` 是持久化事件名，不是 RPC。 | `box_agent/acp/__init__.py:3695`、`:3898`；`tests/test_acp_history_edit.py:164`、`:187` |
-| `session_continuation`（`sessionContinuation`） | `{schema_version:"officev3-session-continuation/v1",product_session_id,reason?,messages:[{role:"user"/"assistant",content,image_refs?}],truncated?,source_task_id?,target_task_id?,source_session_id?}`；限 12 消息、每条 12000 字符、总计 48000 字符，仅首次续接。`image_refs` 含 `imageId` 和可选 `contentRef,sha256,media_type,messageSeq`，不得嵌入 `data`，有图片时必须提供源会话。v2 不在该入口接受。 | `box_agent/session_continuation.py:19`、`:53`、`:94`；`box_agent/acp/__init__.py:3689`、`:4167` |
-| `input_context` | `{schemaVersion:1,userRequest:string,appshot?:{text},referencedConversations?:{text,sources?:[{sessionId,title}]},teamTask?:{text}}`；引用来源最多 3 项，appshot/引用文本最多 200000 字符，teamTask 不设该单摘录上限。 | `box_agent/input_context.py:18`、`:40` |
-| `selection_context` | `{schemaVersion:1,kind:"document_selection",scope:"selection",source:{fileName,relativePath},preview:{strategy:"regenerate_cached"/"direct_pdf"},selection:{format:"pdf",pageStart,pageEnd,text}}`；路径须为工作区相对路径，页码为正整数且有序，非空选择文本最多 4000 字符。 | `box_agent/input_context.py:48`、`:79` |
-| `database_context` | `{schemaVersion:1,connections:[{connection,allowedTables:string[]}],truncated:bool}`；最多 8 个连接、各 16 张表；上述三个输入上下文对象拒绝未声明字段。 | `box_agent/input_context.py:15`、`:89`、`:106` |
-| 会话/逐轮 `goal`、`goal_objective/goalObjective` | 目标字符串或含 `objective`、动作、状态、进度/证据的对象；字符串变为 set 操作，含 objective 且未给 action 的对象也默认 set；目标输出结构见 §8.3。 | `box_agent/acp/__init__.py:931`、`:2626` |
-| `planApproval/plan_approval` | 审批对象；兼容 `planApprovalDecision/plan_approval_decision` 和 `planApprovalRequestId/plan_approval_request_id`，归一为 `decision/request_id`。 | `box_agent/acp/__init__.py:597` |
-| `auto_approve_plan/autoApprovePlan/skip_plan_approval/skipPlanApproval`、`force_plan_start/forcePlanStart` | 自动计划批准/跳过批准、强制计划的布尔选项；由会话审批状态共同决定本轮动作。 | `box_agent/acp/__init__.py:4361` |
-| `userDecision/user_decision` | 对象：`request_id,decision_kind,selected_option_id?,selected_option_label?,custom_text?,trigger?`（复合名兼容 camelCase）；须有请求 ID、决策种类及选项或自定义文字。ID/种类/选项最多 128 字符，标签 500，自定义文字 2000；`trigger:user/timeout`，非法值回退 `user`。 | `box_agent/acp/__init__.py:615` |
-| `image_attachment_paths/imageAttachmentPaths`、`selected_skill_names/selectedSkillNames` | 图片路径数组交共享附件准备器；显式 Skill 名最多 8 个、去空白去重，不从文本猜造选择。 | `box_agent/acp/__init__.py:3555`、`:4428`、`:4468` |
-| `connector_continuation`、`component_continuation` | 前者 `{request_id,skip_connector_id}`；后者 `{request_id,skip_component_id:"video-generation"}`；本轮跳过指定连接器/组件安装路径，仍使用最新宿主连接器快照。 | `box_agent/acp/__init__.py:4018` |
-| `change_checkpoint` | `{version:1,checkpoint_dir:绝对路径,max_file_bytes?:正整数}`；目录须已存在、非符号链接、与工作区互不包含；文件大小上限默认且最多 50 MiB。非法可选元数据被忽略并记录原因，不构成成功检查点。 | `box_agent/tools/file_change_receipts.py:23`、`:119`；`box_agent/acp/__init__.py:3802` |
-| `memory_preload_receipt`、`browser_host_binding`、`cloudHandoff` | 分别是桌面记忆预载回执、宿主浏览器绑定字符串、严格为 `true` 的交接请求；回执交记忆后端校验，浏览器绑定只在当前运行上下文生效。 | `box_agent/acp/__init__.py:4002`、`:4015`、`:4614` |
+| `turn_id/turnId`、`task_id/taskId`、`title/session_title/sessionTitle`、`ui_language/uiLanguage` | 轮、任务、标题字符串；语言为 `en/ja/zh` 时附宿主显示语言指导。轮 ID 参与输入幂等校验。 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`）、`BoxACPAgent._revise_session_history`（`box_agent/acp/__init__.py:3991`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `history_edit` | 必须恰含 `{target_turn_id:string,expected_revision_id:string}`，并提供新 `turn_id`；先按修订与幂等状态校验，再修订活动历史。重复请求不会再次执行已接受轮。`history/revise` 是持久化事件名，不是 RPC。 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`）、`BoxACPAgent._revise_session_history`（`box_agent/acp/__init__.py:3991`）；`test_invalid_edits_do_not_append_input_or_revise_history`（`tests/test_acp_history_edit.py:164`）、`test_duplicate_edit_cannot_rewind_or_execute_twice`（`tests/test_acp_history_edit.py:187`） |
+| `session_continuation`（`sessionContinuation`） | `{schema_version:"officev3-session-continuation/v1",product_session_id,reason?,messages:[{role:"user"/"assistant",content,image_refs?}],truncated?,source_task_id?,target_task_id?,source_session_id?}`；限 12 消息、每条 12000 字符、总计 48000 字符，仅首次续接。`image_refs` 含 `imageId` 和可选 `contentRef,sha256,media_type,messageSeq`，不得嵌入 `data`，有图片时必须提供源会话。v2 不在该入口接受。 | `MAX_MESSAGES`（`box_agent/session_continuation.py:19`）、`_parse_image_refs`（`box_agent/session_continuation.py:52`）、`parse_session_continuation`（`box_agent/session_continuation.py:94`）；`BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `input_context` | `{schemaVersion:1,userRequest:string,appshot?:{text},referencedConversations?:{text,sources?:[{sessionId,title}]},teamTask?:{text}}`；引用来源最多 3 项，appshot/引用文本最多 200000 字符，teamTask 不设该单摘录上限。 | `_InputContext`（`box_agent/input_context.py:40`） |
+| `selection_context` | `{schemaVersion:1,kind:"document_selection",scope:"selection",source:{fileName,relativePath},preview:{strategy:"regenerate_cached"/"direct_pdf"},selection:{format:"pdf",pageStart,pageEnd,text}}`；路径须为工作区相对路径，页码为正整数且有序，非空选择文本最多 4000 字符。 | `_DocumentSource`（`box_agent/input_context.py:48`）、`_DocumentSelection`（`box_agent/input_context.py:79`） |
+| `database_context` | `{schemaVersion:1,connections:[{connection,allowedTables:string[]}],truncated:bool}`；最多 8 个连接、各 16 张表；上述三个输入上下文对象拒绝未声明字段。 | `_Facts`（`box_agent/input_context.py:17`）、`_DatabaseConnection`（`box_agent/input_context.py:88`）、`normalize_input_context`（`box_agent/input_context.py:106`） |
+| 会话/逐轮 `goal`、`goal_objective/goalObjective` | 目标字符串或含 `objective`、动作、状态、进度/证据的对象；字符串变为 set 操作，含 objective 且未给 action 的对象也默认 set；目标输出结构见 §8.3。 | `_goal_request_from_meta`（`box_agent/acp/__init__.py:931`）、`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`） |
+| `planApproval/plan_approval` | 审批对象；兼容 `planApprovalDecision/plan_approval_decision` 和 `planApprovalRequestId/plan_approval_request_id`，归一为 `decision/request_id`。 | `_plan_approval_from_meta`（`box_agent/acp/__init__.py:597`） |
+| `auto_approve_plan/autoApprovePlan/skip_plan_approval/skipPlanApproval`、`force_plan_start/forcePlanStart` | 自动计划批准/跳过批准、强制计划的布尔选项；由会话审批状态共同决定本轮动作。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `userDecision/user_decision` | 对象：`request_id,decision_kind,selected_option_id?,selected_option_label?,custom_text?,trigger?`（复合名兼容 camelCase）；须有请求 ID、决策种类及选项或自定义文字。ID/种类/选项最多 128 字符，标签 500，自定义文字 2000；`trigger:user/timeout`，非法值回退 `user`。 | `_user_decision_response_from_meta`（`box_agent/acp/__init__.py:613`） |
+| `image_attachment_paths/imageAttachmentPaths`、`selected_skill_names/selectedSkillNames` | 图片路径数组交共享附件准备器；显式 Skill 名最多 8 个、去空白去重，不从文本猜造选择。 | `BoxACPAgent._run_image_attachment_tool`（`box_agent/acp/__init__.py:3585`）、`BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `connector_continuation`、`component_continuation` | 前者 `{request_id,skip_connector_id}`；后者 `{request_id,skip_component_id:"video-generation"}`；本轮跳过指定连接器/组件安装路径，仍使用最新宿主连接器快照。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
+| `change_checkpoint` | `{version:1,checkpoint_dir:绝对路径,max_file_bytes?:正整数}`；目录须已存在、非符号链接、与工作区互不包含；文件大小上限默认且最多 50 MiB。非法可选元数据被忽略并记录原因，不构成成功检查点。 | `ChangeCheckpointTarget`（`box_agent/tools/file_change_receipts.py:88`）、`parse_change_checkpoint_target_with_reason`（`box_agent/tools/file_change_receipts.py:120`）；`BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3699`） |
+| `memory_preload_receipt`、`browser_host_binding`、`cloudHandoff` | 分别是桌面记忆预载回执、宿主浏览器绑定字符串、严格为 `true` 的交接请求；回执交记忆后端校验，浏览器绑定只在当前运行上下文生效。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`） |
 
-初始化返回的 `_meta` 固定声明 `raccoon_thinking:{protocol_version:1}`、`user_decision_defaults:{versions:[1]}`、`connector_discovery:{versions:[1]}`、`session_replay/history_import/history_import_control:{protocol_version:1}`、`session_cancel_recovery:{protocol_version:1,ping:1,retry_cleanup:1,cleanup_status:1}`。桌面记忆后端另有 `desktop_memory:{protocol_version:2,backend:"desktop",enabled:bool,attempt_log_v1:true}`；有 Skill 时附 `skills`（`box_agent/acp/__init__.py:2019`）。
+初始化返回的 `_meta` 固定声明 `raccoon_thinking:{protocol_version:1}`、`user_decision_defaults:{versions:[1]}`、`connector_discovery:{versions:[1]}`、`session_replay/history_import/history_import_control:{protocol_version:1}`、`session_cancel_recovery:{protocol_version:1,ping:1,retry_cleanup:1,cleanup_status:1}`。桌面记忆后端另有 `desktop_memory:{protocol_version:2,backend:"desktop",enabled:bool,attempt_log_v1:true}`；有 Skill 时附 `skills`（`BoxACPAgent.initialize`（`box_agent/acp/__init__.py:2016`））。
 
-新建/恢复返回 `_meta.capabilities` 中的 `session_continuation_versions/history_revision_versions/managed_mcp_config_versions/change_checkpoint_versions/execution_result_partial_versions` 均为 `[1]`；已协商启用时追加 `skillhub_search_versions/skillhub_install_versions/runtime_environment_versions/host_operation_cancellation_versions/connector_discovery_versions:[1]`。同层有 `history_revision_id`，可选 `user_decision_mode,skills,expert_context,goal`。`skills[]` 每项为 `{name,description,source,ownerId,disabled,user_visible,allow_override,path,allowed_tools,required_skills,related_skills,capabilities,broken,broken_reason}`；数组字段空值归一为 `[]`，路径可为 `null`（`box_agent/acp/__init__.py:3230`；`box_agent/tools/skill_loader.py:275`）。
+新建/恢复返回 `_meta.capabilities` 中的 `session_continuation_versions/history_revision_versions/managed_mcp_config_versions/change_checkpoint_versions/execution_result_partial_versions` 均为 `[1]`；已协商启用时追加 `skillhub_search_versions/skillhub_install_versions/runtime_environment_versions/host_operation_cancellation_versions/connector_discovery_versions:[1]`。同层有 `history_revision_id`，可选 `user_decision_mode,skills,expert_context,goal`。`skills[]` 每项为 `{name,description,source,ownerId,disabled,user_visible,allow_override,path,allowed_tools,required_skills,related_skills,capabilities,broken,broken_reason}`；数组字段空值归一为 `[]`，路径可为 `null`（`BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`）；`Skill.to_metadata_dict`（`box_agent/tools/skill_loader.py:275`））。
 
 ### 8.3 全部扩展方法
 
-下表方法名均省略线上 `_` 前缀。未列出的 `mcp/apps/*` 子方法不受支持；其他未知方法返回 `{error:"unknown_method: 方法名"}`（`box_agent/acp/__init__.py:5514`）。
+下表方法名均省略线上 `_` 前缀。未列出的 `mcp/apps/*` 子方法不受支持；其他未知方法返回 `{error:"unknown_method: 方法名"}`（`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`））。
 
 | 方法 | 请求字段 | 返回字段与错误 | 源码位置 |
 | --- | --- | --- | --- |
-| `session/ping` | `nonce:string`，1–128 字符 | `{nonce,accepting:bool}`；非法 nonce 为 `-32602`。 | `box_agent/acp/__init__.py:5139` |
-| `session/retry_cleanup` | `sessionId:string`，1–4096 字符；`turn_id:string`，1–512 字符 | `{status:"complete"/"running",sessionId,turn_id}`；不认识或不属当前记忆身份的取消轮为 `-32012/UNKNOWN_CANCELLED_TURN`。 | `box_agent/acp/__init__.py:5144` |
-| `history/import` | `token:UUID字符串`、`attemptId?:UUID字符串` | 成功 `{sessionId}`；同 attempt 复用导入结果；失败机器码经 JSON-RPC 返回。导入对象通过令牌对应的暂存输入读取，不接受任意源文件路径。 | `box_agent/acp/__init__.py:5170`；`box_agent/session_import_jobs.py:111`；`box_agent/session_import.py:278` |
-| `history/import_cancel` | `token`、`attemptId`，均为 UUID 字符串 | `{state:"stopped"/"not_found"/"pending_confirmation"}`；最后一种表示工作进程退出尚未确认。 | `box_agent/session_import_jobs.py:243` |
-| `cancel_session_replay` | `sessionId:string`、`requestId:正整数` | `{settled:true}`；只取消同一 requestId 的回放，无匹配也可返回 settled；非法参数为 `-32602`。 | `box_agent/acp/__init__.py:5183` |
-| `request_wrap_up` | `sessionId`、`remainingSeconds:1..10800整数`、`turnId?` | `{ok:true,deduplicated?:true}`；否则 `{error:"session_not_found"/"no_active_turn"/"turn_mismatch"/"invalid_remaining_seconds"}`；向当前轮注入收尾预算，不新开一轮。 | `box_agent/acp/__init__.py:5197` |
-| `inject` | `sessionId`；`text:string` 与 `prompt:ContentBlock[]` 二选一；旧 text 格式可有 `resources:array`；结构化 prompt 必须有 `injectionId` 且禁止 resources；`_meta?` 为输入上下文 | `{ok:true,injectionId,status:"pending"}`，重复则附 `deduplicated:true` 和当前收据状态；无会话/非法输入返回 `error` 字符串。收据状态为 `pending/taken/injected/cancelled/discarded`。 | `box_agent/acp/__init__.py:5231`；`box_agent/injections.py:125` |
-| `cancel_inject` | `sessionId`、`injectionId` | `{ok:bool}`；无会话/空 ID 返回 `error`。 | `box_agent/acp/__init__.py:5259` |
-| `list_skills` | 无必填参数 | `{skills:SkillMetadata[]}`，结构见 §8.2，无加载器时为空数组。 | `box_agent/acp/__init__.py:5275` |
-| `goal` | `sessionId`；`action` 默认 `get`（`status` 别名），其他为 `set/create/pause/resume/complete/progress/block/clear`；按操作传 `objective,evidence,progress,blocked_reason/blockedReason,completed_by/completedBy,status?` | `{ok:true,goal:Goal/null}`；`Goal={objective,status,createdAt,updatedAt,evidence:string[],progress:string[],blockedReason:string/null,completedBy:string/null}`。set 状态为 `active/paused/complete/blocked`；缺目标、空原因、非法动作等返回 `error`。 | `box_agent/acp/__init__.py:5016`、`:5281`；`box_agent/agent.py:168` |
-| `memory_proposal_list` | `sessionId?`、`includeCooldown?:bool`、`includePlan?:bool` | `{candidates:[{id,content,hits,confidence,created,last_used,last_proposed}],plan?}`；无可用本地记忆为空列表。`plan={currentCore,newCore,consumedEntryIds:string[],rationale}`。 | `box_agent/acp/__init__.py:5791` |
-| `memory_proposal_apply` | `sessionId?`；旧格式 `decisions:{条目ID:"pin"/"skip"/"reject"}`；整合格式 `plan` 与 `decision:"apply"/"reject"/"skip"` | 旧格式 `{pinned,rejected,skipped,core}`；整合格式按分支返回 `{applied,consumed,core}`、`{rejected,core}` 或 `{skipped:1,core}`。非法决策/计划/会话/记忆状态返回 `error`。 | `box_agent/acp/__init__.py:5905` |
-| `permissions/rules` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目与结构化错误见 §12 | `box_agent/permission_rules.py:PermissionRulesRuntime`、`session_control.py:manage_session_rules`、`acp/__init__.py:_dispatch_ext_method` |
-| `hooks/commands` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目含准确command供宿主审批，见 §13 | `box_agent/command_hooks.py:CommandHookRuntime`、`session_control.py:manage_session_rules`、`acp/__init__.py:_dispatch_ext_method` |
-| `project/instructions/list`、`project/instructions/read`、`project/instructions/write` | `sessionId`；read 加 `id`；write 加 `id,content,expectedRevision` | list为`{revision,sources,diagnostics}`；read为来源字段加content及本来源diagnostics，write为来源字段加content和新revision；见 §14 | `box_agent/project_instructions.py:ProjectInstructionRuntime`、`session_control.py:manage_project_instructions`、`acp/__init__.py:_dispatch_ext_method` |
-| `llm/prompt` | `prompt:非空字符串`、`systemPrompt?:string`、`timeoutMs?:number`（默认 30000）、`purpose?`、`workspaceLabel?`；`_meta` 可含 `host_client_info,llm_binding,session_id,turn_id/turnId,title/session_title/sessionTitle,purpose` | `{text,finishReason,usage:{inputTokens,outputTokens},durationMs}`；错误为 `{error:{code,message}}`。独立单次、无工具、无记忆、无历史；不创建会话。 | `box_agent/acp/__init__.py:5609`、`:5778` |
-| `workspace/list` | 无必填参数 | `{workspaces:[{path,task_type,updated_at}],configPath}`。 | `box_agent/acp/__init__.py:5301`；`box_agent/workspace_registry.py:28` |
-| `workspace/get` | `path:string` | `{workspace:WorkspaceProfile/null,configPath}`，无路径/读取失败返回 `error`。 | `box_agent/acp/__init__.py:5310` |
-| `workspace/set` | `path:string`、`taskType`（或 `task_type`）：`general/code` | `{workspace:WorkspaceProfile,configPath}`；路径会被规范化，错误返回 `error`。 | `box_agent/acp/__init__.py:5323`；`box_agent/workspace_registry.py:41` |
-| `mcp/network_state` | `online:bool`、`initial?:bool` | `{reconnected:int}`；非布尔 online 为 `-32602`。 | `box_agent/acp/__init__.py:5337` |
-| `mcp/config` | `sessionId,action,scope?,name?,config?`，按action校验 | scope管理与脱敏保存事实，完整字段见§15.4。 | `box_agent/acp/__init__.py:5232` |
-| `mcp/project` | `sessionId,action,name?,expectedFingerprint?` | 项目来源状态、reload、批准/撤销，完整字段及错误见§15.4。 | `box_agent/acp/__init__.py:5232`、`:5266` |
-| `mcp/status` | 无必填参数 | `{servers:ServerStatus[],loading:bool,configPath:string/null,configPaths:{来源:路径},browser?:object}`，服务器字段见下文。 | `box_agent/acp/__init__.py:5347` |
-| `mcp/credential/set` | `credentialRef:string`、`headers:dict[string,string]`、`target?:{owner:"user",name}` | `{success:true,affectedServers:string[],target?:{owner:"user",name}}`，失败 `{success:false,error}`。秘密只写入运行时凭据存储，不作为返回值。 | `box_agent/acp/__init__.py:5368`；`box_agent/tools/mcp_loader.py:2945` |
-| `mcp/credential/clear` | `credentialRef:非空字符串`、`target?` | `{success:true,affectedServers:string[]}` 或 `{success:false,error}`。 | `box_agent/acp/__init__.py:5387` |
-| `mcp/reconcile` | `source?:string` | `{success:bool,source,results:array,configPaths}`；结果项有 `name,action,success` 与该连接操作的结果/错误。 | `box_agent/acp/__init__.py:5400`；`box_agent/tools/mcp_loader.py:3714`、`:3879` |
-| `mcp/source/replace` | `source:"connector"`、`config:{mcpServers:{名称:配置}}`、`connectorIds?:非空字符串数组` | 同 reconcile；只有 connector 来源可运行时替换，传 connectorIds 时只替换对应连接器范围。 | `box_agent/acp/__init__.py:5400`；`box_agent/tools/mcp_loader.py:3723` |
-| `mcp/reconnect` | `name:非空字符串` | 成功 `{success:true,toolCount,tools:string[],configPath}`；失败 `{success:false,error?,configPath?,superseded?,waitingForCredential?,retryable?}`。 | `box_agent/acp/__init__.py:5452`；`box_agent/tools/mcp_loader.py:3896`、`:4008` |
-| `mcp/disconnect` | `name:非空字符串` | `{success:bool,removedTools:string[],error?,superseded?}`，撤回工具后继续持有未结束的传输清理。 | `box_agent/acp/__init__.py:5489`；`box_agent/tools/mcp_loader.py:2756` |
-| `mcp/apps/snapshot` | `sessionId,toolCallId`；`connectorContext?`、`retryConnection?:bool`、`retryConnectionUsed?:bool` | `{version,resourceUri,tool,arguments,result,retryConnectionUsed?:true}`；从原工具调用的持久化快照读，不重复原工具副作用。 | `box_agent/acp/mcp_apps.py:436`、`:455` |
-| `mcp/apps/resource` | `sessionId,toolCallId,uri`；`connectorContext?` | MCP 资源读取结果（含 `contents`）；初始 UI 资源附 `resolvedResourceUri`，原 URI 不存在才尝试工具当前 URI，仍不重跑原调用。 | `box_agent/acp/mcp_apps.py:478` |
-| `mcp/apps/call` | `sessionId,toolCallId,interactionId,name,arguments:object`；`connectorContext?` | MCP 工具结果（`content,structuredContent?,isError?` 等），同交互 ID/同签名复用收据，冲突为 `MCP_APP_INTERACTION_CONFLICT`。参数 JSON 最多 256 KiB；中断后的不明副作用为 `MCP_APP_OUTCOME_UNKNOWN`，不声明已回滚。 | `box_agent/acp/mcp_apps.py:35`、`:540`、`:572`、`:690` |
-| `mcp/apps/cancel` | `sessionId,interactionId` | `{cancelled:bool}`，只取消目标交互。 | `box_agent/acp/mcp_apps.py:450` |
-| `mcp/apps/view` | `sessionId,toolCallId,viewId:string`（最多 128 字符）、`open:bool` | `{}`；登记卡片视图打开/关闭，关闭已休眠会话视图不会唤醒会话。 | `box_agent/acp/mcp_apps.py:441`；`box_agent/acp/__init__.py:5107` |
+| `session/ping` | `nonce:string`，1–128 字符 | `{nonce,accepting:bool}`；非法 nonce 为 `-32602`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `session/retry_cleanup` | `sessionId:string`，1–4096 字符；`turn_id:string`，1–512 字符 | `{status:"complete"/"running",sessionId,turn_id}`；不认识或不属当前记忆身份的取消轮为 `-32012/UNKNOWN_CANCELLED_TURN`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `history/import` | `token:UUID字符串`、`attemptId?:UUID字符串` | 成功 `{sessionId}`；同 attempt 复用导入结果；失败机器码经 JSON-RPC 返回。导入对象通过令牌对应的暂存输入读取，不接受任意源文件路径。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`HistoryImportJobs.run`（`box_agent/session_import_jobs.py:111`）；`_import_staged_history`（`box_agent/session_import.py:237`） |
+| `history/import_cancel` | `token`、`attemptId`，均为 UUID 字符串 | `{state:"stopped"/"not_found"/"pending_confirmation"}`；最后一种表示工作进程退出尚未确认。 | `HistoryImportJobs.cancel`（`box_agent/session_import_jobs.py:243`） |
+| `cancel_session_replay` | `sessionId:string`、`requestId:正整数` | `{settled:true}`；只取消同一 requestId 的回放，无匹配也可返回 settled；非法参数为 `-32602`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `request_wrap_up` | `sessionId`、`remainingSeconds:1..10800整数`、`turnId?` | `{ok:true,deduplicated?:true}`；否则 `{error:"session_not_found"/"no_active_turn"/"turn_mismatch"/"invalid_remaining_seconds"}`；向当前轮注入收尾预算，不新开一轮。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `inject` | `sessionId`；`text:string` 与 `prompt:ContentBlock[]` 二选一；旧 text 格式可有 `resources:array`；结构化 prompt 必须有 `injectionId` 且禁止 resources；`_meta?` 为输入上下文 | `{ok:true,injectionId,status:"pending"}`，重复则附 `deduplicated:true` 和当前收据状态；无会话/非法输入返回 `error` 字符串。收据状态为 `pending/taken/injected/cancelled/discarded`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`InjectionStatus`（`box_agent/injections.py:125`） |
+| `cancel_inject` | `sessionId`、`injectionId` | `{ok:bool}`；无会话/空 ID 返回 `error`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `list_skills` | 无必填参数 | `{skills:SkillMetadata[]}`，结构见 §8.2，无加载器时为空数组。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `goal` | `sessionId`；`action` 默认 `get`（`status` 别名），其他为 `set/create/pause/resume/complete/progress/block/clear`；按操作传 `objective,evidence,progress,blocked_reason/blockedReason,completed_by/completedBy,status?` | `{ok:true,goal:Goal/null}`；`Goal={objective,status,createdAt,updatedAt,evidence:string[],progress:string[],blockedReason:string/null,completedBy:string/null}`。set 状态为 `active/paused/complete/blocked`；缺目标、空原因、非法动作等返回 `error`。 | `BoxACPAgent._apply_goal_action`（`box_agent/acp/__init__.py:5107`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`goal_payload`（`box_agent/agent.py:172`） |
+| `memory_proposal_list` | `sessionId?`、`includeCooldown?:bool`、`includePlan?:bool` | `{candidates:[{id,content,hits,confidence,created,last_used,last_proposed}],plan?}`；无可用本地记忆为空列表。`plan={currentCore,newCore,consumedEntryIds:string[],rationale}`。 | `BoxACPAgent._memory_proposal_list`（`box_agent/acp/__init__.py:5985`） |
+| `memory_proposal_apply` | `sessionId?`；旧格式 `decisions:{条目ID:"pin"/"skip"/"reject"}`；整合格式 `plan` 与 `decision:"apply"/"reject"/"skip"` | 旧格式 `{pinned,rejected,skipped,core}`；整合格式按分支返回 `{applied,consumed,core}`、`{rejected,core}` 或 `{skipped:1,core}`。非法决策/计划/会话/记忆状态返回 `error`。 | `BoxACPAgent._memory_proposal_apply`（`box_agent/acp/__init__.py:6099`） |
+| `permissions/rules` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目与结构化错误见 §12 | `PermissionRulesRuntime`（`box_agent/permission_rules.py:57`）、`manage_session_rules`（`box_agent/session_control.py:52`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `hooks/commands` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目含准确command供宿主审批，见 §13 | `CommandHookRuntime`（`box_agent/command_hooks.py:116`）、`manage_session_rules`（`box_agent/session_control.py:52`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `project/instructions/list`、`project/instructions/read`、`project/instructions/write` | `sessionId`；read 加 `id`；write 加 `id,content,expectedRevision` | list为`{revision,sources,diagnostics}`；read为来源字段加content及本来源diagnostics，write为来源字段加content和新revision；见 §14 | `ProjectInstructionRuntime`（`box_agent/project_instructions.py:366`）、`manage_project_instructions`（`box_agent/session_control.py:77`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `llm/prompt` | `prompt:非空字符串`、`systemPrompt?:string`、`timeoutMs?:number`（默认 30000）、`purpose?`、`workspaceLabel?`；`_meta` 可含 `host_client_info,llm_binding,session_id,turn_id/turnId,title/session_title/sessionTitle,purpose` | `{text,finishReason,usage:{inputTokens,outputTokens},durationMs}`；错误为 `{error:{code,message}}`。独立单次、无工具、无记忆、无历史；不创建会话。 | `BoxACPAgent._run_llm_prompt`（`box_agent/acp/__init__.py:5803`） |
+| `workspace/list` | 无必填参数 | `{workspaces:[{path,task_type,updated_at}],configPath}`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`WorkspaceProfile`（`box_agent/workspace_registry.py:28`） |
+| `workspace/get` | `path:string` | `{workspace:WorkspaceProfile/null,configPath}`，无路径/读取失败返回 `error`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `workspace/set` | `path:string`、`taskType`（或 `task_type`）：`general/code` | `{workspace:WorkspaceProfile,configPath}`；路径会被规范化，错误返回 `error`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`normalize_workspace_path`（`box_agent/workspace_registry.py:41`） |
+| `mcp/network_state` | `online:bool`、`initial?:bool` | `{reconnected:int}`；非布尔 online 为 `-32602`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `mcp/config` | `sessionId,action,scope?,name?,config?`，按action校验 | scope管理与脱敏保存事实，完整字段见§15.4。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `mcp/project` | `sessionId,action,name?,expectedFingerprint?` | 项目来源状态、reload、批准/撤销，完整字段及错误见§15.4。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `mcp/status` | 无必填参数 | `{servers:ServerStatus[],loading:bool,configPath:string/null,configPaths:{来源:路径},browser?:object}`，服务器字段见下文。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `mcp/credential/set` | `credentialRef:string`、`headers:dict[string,string]`、`target?:{owner:"user",name}` | `{success:true,affectedServers:string[],target?:{owner:"user",name}}`，失败 `{success:false,error}`。秘密只写入运行时凭据存储，不作为返回值。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`set_mcp_runtime_credential`（`box_agent/tools/mcp_loader.py:2987`） |
+| `mcp/credential/clear` | `credentialRef:非空字符串`、`target?` | `{success:true,affectedServers:string[]}` 或 `{success:false,error}`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`） |
+| `mcp/reconcile` | `source?:string` | `{success:bool,source,results:array,configPaths}`；结果项有 `name,action,success` 与该连接操作的结果/错误。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`reconcile_mcp_sources`（`box_agent/tools/mcp_loader.py:3768`）、`_reconcile_mcp_sources_locked`（`box_agent/tools/mcp_loader.py:3861`） |
+| `mcp/source/replace` | `source:"connector"`、`config:{mcpServers:{名称:配置}}`、`connectorIds?:非空字符串数组` | 同 reconcile；只有 connector 来源可运行时替换，传 connectorIds 时只替换对应连接器范围。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`replace_mcp_source`（`box_agent/tools/mcp_loader.py:3777`） |
+| `mcp/reconnect` | `name:非空字符串` | 成功 `{success:true,toolCount,tools:string[],configPath}`；失败 `{success:false,error?,configPath?,superseded?,waitingForCredential?,retryable?}`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`_reconnect_mcp_server_locked`（`box_agent/tools/mcp_loader.py:3941`） |
+| `mcp/disconnect` | `name:非空字符串` | `{success:bool,removedTools:string[],error?,superseded?}`，撤回工具后继续持有未结束的传输清理。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`）；`disconnect_mcp_server`（`box_agent/tools/mcp_loader.py:2794`） |
+| `mcp/apps/snapshot` | `sessionId,toolCallId`；`connectorContext?`、`retryConnection?:bool`、`retryConnectionUsed?:bool` | `{version,resourceUri,tool,arguments,result,retryConnectionUsed?:true}`；从原工具调用的持久化快照读，不重复原工具副作用。 | `McpAppsACP.dispatch`（`box_agent/acp/mcp_apps.py:440`） |
+| `mcp/apps/resource` | `sessionId,toolCallId,uri`；`connectorContext?` | MCP 资源读取结果（含 `contents`）；初始 UI 资源附 `resolvedResourceUri`，原 URI 不存在才尝试工具当前 URI，仍不重跑原调用。 | `McpAppsACP.dispatch`（`box_agent/acp/mcp_apps.py:440`） |
+| `mcp/apps/call` | `sessionId,toolCallId,interactionId,name,arguments:object`；`connectorContext?` | MCP 工具结果（`content,structuredContent?,isError?` 等），同交互 ID/同签名复用收据，冲突为 `MCP_APP_INTERACTION_CONFLICT`。参数 JSON 最多 256 KiB；中断后的不明副作用为 `MCP_APP_OUTCOME_UNKNOWN`，不声明已回滚。 | `MAX_ARGUMENT_BYTES`（`box_agent/acp/mcp_apps.py:35`）、`McpAppsACP._call`（`box_agent/acp/mcp_apps.py:579`）、`McpAppsACP._execute`（`box_agent/acp/mcp_apps.py:698`） |
+| `mcp/apps/cancel` | `sessionId,interactionId` | `{cancelled:bool}`，只取消目标交互。 | `McpAppsACP.dispatch`（`box_agent/acp/mcp_apps.py:440`） |
+| `mcp/apps/view` | `sessionId,toolCallId,viewId:string`（最多 128 字符）、`open:bool` | `{}`；登记卡片视图打开/关闭，关闭已休眠会话视图不会唤醒会话。 | `McpAppsACP.dispatch`（`box_agent/acp/mcp_apps.py:440`）；`BoxACPAgent.ext_method`（`box_agent/acp/__init__.py:5194`） |
 
-`ServerStatus` 包含 `name,owner,configId,connectorId,connectorName,sourcePath,state,transport,toolCount,tools,error,authStatus`，浏览器服务器可附 `browser`。浏览器信息无管理池时为 `{mode:"shared_context"}`，有池时返回池快照，可带进程 `pid,url`。状态响应不含 MCP headers 或认证 token（`box_agent/tools/mcp_loader.py:2859`、`:2881`）。
+`ServerStatus` 包含 `name,owner,configId,connectorId,connectorName,sourcePath,state,transport,toolCount,tools,error,authStatus`，浏览器服务器可附 `browser`。浏览器信息无管理池时为 `{mode:"shared_context"}`，有池时返回池快照，可带进程 `pid,url`。状态响应不含 MCP headers 或认证 token（`get_mcp_status`（`box_agent/tools/mcp_loader.py:2919`））。
 
-MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,connector_statuses,connector_status_unavailable}`（兼容 §8.2 的别名），不改会话状态。显式提供时必须有选中列表，最多 100 项；调用/资源读还要求对应连接器处于 connected 且状态可用。Apps 错误统一为 JSON-RPC `-32000`，`data.code` 带机器码；能力/来源绑定变化可返回 `APP_BINDING_EXPIRED` 等，不能拿另一会话或已失效的卡片作为授权（`box_agent/acp/mcp_apps.py:40`、`:380`、`:415`）。
+MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,connector_statuses,connector_status_unavailable}`（兼容 §8.2 的别名），不改会话状态。显式提供时必须有选中列表，最多 100 项；调用/资源读还要求对应连接器处于 connected 且状态可用。Apps 错误统一为 JSON-RPC `-32000`，`data.code` 带机器码；能力/来源绑定变化可返回 `APP_BINDING_EXPIRED` 等，不能拿另一会话或已失效的卡片作为授权（`_error`（`box_agent/acp/mcp_apps.py:40`）、`McpAppsACP._allowed_connectors`（`box_agent/acp/mcp_apps.py:383`）、`McpAppsACP._resolve`（`box_agent/acp/mcp_apps.py:416`））。
 
 ### 8.4 推送、反向请求与 `rawOutput`
 
@@ -250,148 +259,171 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 
 | `sessionUpdate` | 字段/来源 | 源码位置 |
 | --- | --- | --- |
-| `agent_message_chunk` | `content:ContentBlock`，助理正文分块；可附消息显示 `_meta`。 | `box_agent/acp/__init__.py:6629` |
-| `agent_thought_chunk` | `content:ContentBlock`，思考分块。 | `box_agent/acp/__init__.py:6619` |
-| `user_message_chunk` | `content:ContentBlock`，用户消息回放；注入消息实时通过 `agent_message_chunk` 中的注入标记显示，其收据另走 inputStatus。 | `box_agent/acp/__init__.py:3466`、`:6951` |
-| `tool_call` | `toolCallId,title,kind,rawInput`；`kind` 常为 `execute/other`；工具名与任务/轮 ID 可放 `_meta:{tool_name,task_id,turn_id}`。合成的计划、进度、统计也使用工具通知。 | `box_agent/acp/__init__.py:6670`、`:6788` |
-| `tool_call_update` | `toolCallId,status:"completed"/"failed",content:[工具内容块],rawOutput?`；结构化输出表见下方。 | `box_agent/acp/__init__.py:6845` |
-| `session_info_update` | `_meta:{turn_id,cleanup_complete:true}`，或 `{turn_id,cleanup_failed:true,cleanup_retryable:true,cleanup_error_code:"RESOURCE_CLEANUP_UNCONFIRMED"}`；与逻辑轮取消回执分离。 | `box_agent/acp/__init__.py:2211`、`:2413` |
+| `agent_message_chunk` | `content:ContentBlock`，助理正文分块；可附消息显示 `_meta`。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `agent_thought_chunk` | `content:ContentBlock`，思考分块。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `user_message_chunk` | `content:ContentBlock`，用户消息回放；注入消息实时通过 `agent_message_chunk` 中的注入标记显示，其收据另走 inputStatus。 | `BoxACPAgent._replay_session_history`（`box_agent/acp/__init__.py:3432`）、`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `tool_call` | `toolCallId,title,kind,rawInput`；`kind` 常为 `execute/other`；工具名与任务/轮 ID 可放 `_meta:{tool_name,task_id,turn_id}`。合成的计划、进度、统计也使用工具通知。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `tool_call_update` | `toolCallId,status:"completed"/"failed",content:[工具内容块],rawOutput?`；结构化输出表见下方。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `session_info_update` | `_meta:{turn_id,cleanup_complete:true}`，或 `{turn_id,cleanup_failed:true,cleanup_retryable:true,cleanup_error_code:"RESOURCE_CLEANUP_UNCONFIRMED"}`；与逻辑轮取消回执分离。 | `BoxACPAgent._notify_cleanup_status`（`box_agent/acp/__init__.py:2222`） |
 
 推送 `_meta` 的已用字段：
 
 | 字段 | 结构/作用 | 源码位置 |
 | --- | --- | --- |
-| `turn_id` | 当前推送所有者的轮 ID；旧运行失去所有权后不向新轮发送输出。 | `box_agent/acp/__init__.py:7170` |
-| `messageDisplay` | `{version:1,messageId,outputId}`；最终消息集合由 prompt 回执确认。 | `box_agent/acp/message_display.py:41` |
-| `replay,eventId,turnId,turnStatus` | 回放时分别为 `true`、持久化序号与分块索引组成的 ID、原轮 ID、已保存/恢复的轮状态；可附 `replayRequestId`、`toolOutcomeUnknown:true`、`inputKind:"user_supplement"`、`inputId`。 | `box_agent/acp/__init__.py:3486` |
-| `inputStatus` | `{injectionId,status}`，通知注入收据变化；非 injected 状态也会发出，不能仅按用户正文猜测输入是否已采用。 | `box_agent/acp/__init__.py:4729`、`:6951` |
-| `mcpApp` | `{version,resourceUri,title?}`，有有效快照的工具调用才附带；title 最多 256 字符。 | `box_agent/acp/mcp_apps.py:360` |
+| `turn_id` | 当前推送所有者的轮 ID；旧运行失去所有权后不向新轮发送输出。 | `BoxACPAgent._send`（`box_agent/acp/__init__.py:7371`） |
+| `messageDisplay` | `{version:1,messageId,outputId}`；最终消息集合由 prompt 回执确认。 | `MessageDisplay.observe`（`box_agent/acp/message_display.py:41`） |
+| `replay,eventId,turnId,turnStatus` | 回放时分别为 `true`、持久化序号与分块索引组成的 ID、原轮 ID、已保存/恢复的轮状态；可附 `replayRequestId`、`toolOutcomeUnknown:true`、`inputKind:"user_supplement"`、`inputId`。 | `BoxACPAgent._replay_session_history`（`box_agent/acp/__init__.py:3432`） |
+| `inputStatus` | `{injectionId,status}`，通知注入收据变化；非 injected 状态也会发出，不能仅按用户正文猜测输入是否已采用。 | `BoxACPAgent._prompt_for_session`（`box_agent/acp/__init__.py:4070`）、`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `mcpApp` | `{version,resourceUri,title?}`，有有效快照的工具调用才附带；title 最多 256 字符。 | `McpAppsACP.marker`（`box_agent/acp/mcp_apps.py:363`） |
 
-`rawOutput` 并非一律为对象。工具本来返回字典时保留它的字段及 `type`，加可用的 `task_id/taskId,turn_id/turnId`；artifact 或 `file_changes_version:1/2` 结果另补 `session_id/sessionId`。有策略决定则加 `policy_decision`。非字典工具结果在无策略时为文本字符串，有策略时为 `{type:"tool_result",text,policy_decision}`。中间目录中的 artifact 转为 `intermediate_asset`，不作为正式交付物（`box_agent/acp/__init__.py:951`）。
+`rawOutput` 并非一律为对象。工具本来返回字典时保留它的字段及 `type`，加可用的 `task_id/taskId,turn_id/turnId`；artifact 或 `file_changes_version:1/2` 结果另补 `session_id/sessionId`。有策略决定则加 `policy_decision`。非字典工具结果在无策略时为文本字符串，有策略时为 `{type:"tool_result",text,policy_decision}`。中间目录中的 artifact 转为 `intermediate_asset`，不作为正式交付物（`_tool_result_raw_output`（`box_agent/acp/__init__.py:951`））。
 
 | `rawOutput.type` | 已组装的字段 | 源码位置 |
 | --- | --- | --- |
-| `artifact` | `kind,placement,filename,rel_path,abs_path,uri,mime,size,sha256,produced_at,tool_call_id`；可选 `description,layout_id,edit_mode` 与会话/任务/轮双命名 ID。注册修订时另有 `artifact_id/artifactId,artifact_revision_id/artifactRevisionId,manifest_path`，`sha256` 为登记的完整摘要。 | `box_agent/acp/__init__.py:300` |
-| `plan_snapshot` | `version:1,plan:object/null,summary:{steps,verification,risks,assumptions},action?`；plan 保留计划工具对象。 | `box_agent/tools/plan_tool.py:80`；`box_agent/acp/__init__.py:6670` |
-| `context_compaction` | `version:1,status:"completed"`；仅实际resource_shedding非空时增`mode,summary_calls,resource_shedding`，字段见§19.1；无卸载时原payload不变。 | `box_agent/acp/__init__.py:6653` |
-| `agent_progress` | `step:int,content:string`。 | `box_agent/acp/__init__.py:6661` |
-| `llm_output` | `messageDisplay,step,content,thinking,tool_calls,finish_reason,usage,provider_request_id`，可空项沿事件保留。 | `box_agent/acp/__init__.py:6709` |
-| `agent_activity_v1` | 原活动 payload 加 `type,step`，用于模型流的活动状态；不当作最终正文。 | `box_agent/acp/__init__.py:6735` |
-| `web_search` | WebSearchEvent 的 payload 原字段加 `type`，同时用于主与子代理搜索通知。 | `box_agent/acp/__init__.py:6916`、`:7046` |
-| `skills_usage` | `skills:string[],current:string`；显式预载路径可附 `activationSource:"explicit"`。 | `box_agent/acp/__init__.py:6234`、`:6396` |
-| `turn_usage` | `version:3,sessionId/session_id,acpSessionId,taskId/task_id,turnId/turn_id,skills,skillInvocations,tools:[{name,count}],mcp:[{server,tool,name,count}],tokenUsage:{promptTokens,completionTokens,totalTokens,calls,cachedTokens?},current?`；cachedTokens 仅有真实提供方统计时输出。 | `box_agent/acp/__init__.py:6288` |
-| `turn_usage.skillInvocations[]` | `invocationId,skillName,activationSource,status:"succeeded",usageRole`；依赖项有 `dependencyOf`，已知时有 `skillSource,skillVersion,instructionDigest`；专家/团上下文可附 `contextExpertId/contextTeamId`。同一轮同 Skill 去重。 | `box_agent/acp/__init__.py:6115`、`:6182` |
-| `follow_up_suggestions` | `suggestions:string[]`。 | `box_agent/acp/__init__.py:6472`、`:6999` |
-| `sub_agent_progress` | 公共 `parent_tool_call_id,sub_agent_id,task_preview,title,event`。`step_start` 加 `step,max_steps`；`tool_start` 加 `tool_name`；`tool_result` 加 `tool_name,success` 及可用文件变更回执；`artifact` 加产物字段；`error` 加 `message`；`agent_progress` 加 `step,content`；`llm_output` 加对应模型输出字段。未知嵌套事件只保留事件类名。 | `box_agent/acp/__init__.py:7053` |
-| `structured_image_attachment_result` | 无原始结构化结果时的附件回执 `{success:bool,imageCount:int,content:string}`。 | `box_agent/acp/__init__.py:3584` |
+| `artifact` | `kind,placement,filename,rel_path,abs_path,uri,mime,size,sha256,produced_at,tool_call_id`；可选 `description,layout_id,edit_mode` 与会话/任务/轮双命名 ID。注册修订时另有 `artifact_id/artifactId,artifact_revision_id/artifactRevisionId,manifest_path`，`sha256` 为登记的完整摘要。 | `_artifact_envelope`（`box_agent/acp/__init__.py:300`） |
+| `plan_snapshot` | `version:1,plan:object/null,summary:{steps,verification,risks,assumptions},action?`；plan 保留计划工具对象。 | `_plan_snapshot`（`box_agent/tools/plan_tool.py:80`）；`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `context_compaction` | `version:1,status:"completed"`；仅实际resource_shedding非空时增`mode,summary_calls,resource_shedding`，字段见§19.1；无卸载时原payload不变。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `agent_progress` | `step:int,content:string`。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `llm_output` | `messageDisplay,step,content,thinking,tool_calls,finish_reason,usage,provider_request_id`，可空项沿事件保留。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `agent_activity_v1` | 原活动 payload 加 `type,step`，用于模型流的活动状态；不当作最终正文。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `web_search` | WebSearchEvent 的 payload 原字段加 `type`，同时用于主与子代理搜索通知。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `skills_usage` | `skills:string[],current:string`；显式预载路径可附 `activationSource:"explicit"`。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `turn_usage` | `version:3,sessionId/session_id,acpSessionId,taskId/task_id,turnId/turn_id,skills,skillInvocations,tools:[{name,count}],mcp:[{server,tool,name,count}],tokenUsage:{promptTokens,completionTokens,totalTokens,calls,cachedTokens?},current?`；cachedTokens 仅有真实提供方统计时输出。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `turn_usage.skillInvocations[]` | `invocationId,skillName,activationSource,status:"succeeded",usageRole`；依赖项有 `dependencyOf`，已知时有 `skillSource,skillVersion,instructionDigest`；专家/团上下文可附 `contextExpertId/contextTeamId`。同一轮同 Skill 去重。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `follow_up_suggestions` | `suggestions:string[]`。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `sub_agent_progress` | 公共 `parent_tool_call_id,sub_agent_id,task_preview,title,event`。`step_start` 加 `step,max_steps`；`tool_start` 加 `tool_name`；`tool_result` 加 `tool_name,success` 及可用文件变更回执；`artifact` 加产物字段；`error` 加 `message`；`agent_progress` 加 `step,content`；`llm_output` 加对应模型输出字段。未知嵌套事件只保留事件类名。 | `BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
+| `structured_image_attachment_result` | 无原始结构化结果时的附件回执 `{success:bool,imageCount:int,content:string}`。 | `BoxACPAgent._run_image_attachment_tool`（`box_agent/acp/__init__.py:3585`） |
 
 文件工具的 `start_line,diff,file_changes_version,file_changes` 等领域字段沿 `ToolCallResult.raw_output` 传递，ACP 不重算差异。工具自身定义的其他 `type` 同样保留；上表列的是 ACP 组装/转发的公共种类，不限制第三方 MCP 或插件结果的扩展字段。
 
 | Agent → 宿主的方法 | 请求/通知与返回 | 源码位置 |
 | --- | --- | --- |
-| `session/request_permission` | 标准反向请求：`sessionId,toolCall:{toolCallId,rawInput:permission_request},options:[{optionId,name,kind}]`。临时许可用 `optionId:"approve",kind:"allow_once"`，会话许可用 `approve_session/allow_always`，拒绝用 `reject/reject_once`；根据 temporary/persistent_supported 提供旧选项；T02 的独立 `approve_rule/allow_always` 仅在 persist_rule_supported 为真且 suggested_rule 可用时提供，不改 approve_session 含义（§12）。宿主返回 allowed outcome 的 optionId；取消、未知选项、120 秒超时按拒绝处理。permission_request 字段见 §9.3。 | `box_agent/acp/__init__.py:7382` |
-| `_session/memory_proposal` | `{sessionId,proposals:[{id,content,hits,confidence}],plan?:{currentCore,newCore,consumedEntryIds,rationale}}`；返回旧格式 decisions 或 plan decision，枚举见 §8.3。宿主不支持、失败或 120 秒超时，全部跳过。 | `box_agent/acp/__init__.py:7536` |
-| `_session/skillhub_search` | `{sessionId,query,gapType,limit}`（limit 默认 3）；成功消费 `{status:"found",items:[{id,slug,name,description?,publisherDisplayName?,currentVersion?,platforms?,riskLabels?,downloadCount?}]}`，候选归一化后最多 3 项；不可用为 `{status:"unavailable"}`。 | `box_agent/acp/__init__.py:7238`；`box_agent/tools/skillhub_search_tool.py:104`、`:354` |
-| `_session/skillhub_install` | `{sessionId,skillId,slug,displayName,publisherDisplayName,version}`；响应消费 `status:"installed"/"already_installed"`、`skill?:{name?,slug?}`；其他状态按失败/不可用处理，可带 `error`。安装后刷新本地目录，宿主声明 installed 不代替 Skill 可见性验证。 | `box_agent/acp/__init__.py:7264`；`box_agent/tools/skillhub_install_tool.py:192` |
-| `_session/runtime_environment` | `{sessionId,capability:"python"/"node"/"git"/"browser"/"chromium",action:"status"/"ensure"}`；工具的 load 先发 status 再本地探测。宿主返回对象含 `status` 及可选 `env,error`、运行时进度/诊断字段；env 按白名单用于运行环境，不进入模型结果。status 读取超时 30 秒，ensure 600 秒。 | `box_agent/acp/__init__.py:2898`；`box_agent/tools/runtime_environment_tool.py:138`、`:192` |
-| `_session/host_operation_cancel`（通知） | 可取消的上述反向操作先带 `operationId`，取消时通知 `{sessionId,operationId}`；只取消该操作，不取消共享宿主服务。 | `box_agent/acp/__init__.py:7216` |
-| `session/update` 的 `available_commands_update` | 自定义任务命令发布；`availableCommands[]` 与诊断字段见§16.3。初始化和prompt前更新，目录未变不重复发送。 | `box_agent/acp/__init__.py:3649` |
-| `_mcp/status_changed`（通知） | `{}`，宿主随后调用 `_mcp/status` 取得完整状态。 | `box_agent/acp/__init__.py:1878` |
-| `_history/import_progress`（通知） | `{token,attemptId,stage,completed}`；进程退出通知为 `{token,attemptId,exited:true}`，不把进度推送当作导入成功响应。 | `box_agent/session_import_jobs.py:140`、`:180`、`:236` |
+| `session/request_permission` | 标准反向请求：`sessionId,toolCall:{toolCallId,rawInput:permission_request},options:[{optionId,name,kind}]`。临时许可用 `optionId:"approve",kind:"allow_once"`，会话许可用 `approve_session/allow_always`，拒绝用 `reject/reject_once`；根据 temporary/persistent_supported 提供旧选项；T02 的独立 `approve_rule/allow_always` 仅在 persist_rule_supported 为真且 suggested_rule 可用时提供，不改 approve_session 含义（§12）。宿主返回 allowed outcome 的 optionId；取消、未知选项、120 秒超时按拒绝处理。permission_request 字段见 §9.3。 | `_PermissionNegotiator._negotiate_once`（`box_agent/acp/__init__.py:7583`） |
+| `_session/memory_proposal` | `{sessionId,proposals:[{id,content,hits,confidence}],plan?:{currentCore,newCore,consumedEntryIds,rationale}}`；返回旧格式 decisions 或 plan decision，枚举见 §8.3。宿主不支持、失败或 120 秒超时，全部跳过。 | `_MemoryProposalNegotiator.negotiate`（`box_agent/acp/__init__.py:7740`） |
+| `_session/skillhub_search` | `{sessionId,query,gapType,limit}`（limit 默认 3）；成功消费 `{status:"found",items:[{id,slug,name,description?,publisherDisplayName?,currentVersion?,platforms?,riskLabels?,downloadCount?}]}`，候选归一化后最多 3 项；不可用为 `{status:"unavailable"}`。 | `BoxACPAgent._request_skillhub_search`（`box_agent/acp/__init__.py:7439`）；`_normalize_candidate`（`box_agent/tools/skillhub_search_tool.py:104`）、`SkillHubSearchTool.execute.search_queries`（`box_agent/tools/skillhub_search_tool.py:334`） |
+| `_session/skillhub_install` | `{sessionId,skillId,slug,displayName,publisherDisplayName,version}`；响应消费 `status:"installed"/"already_installed"`、`skill?:{name?,slug?}`；其他状态按失败/不可用处理，可带 `error`。安装后刷新本地目录，宿主声明 installed 不代替 Skill 可见性验证。 | `BoxACPAgent._request_skillhub_install`（`box_agent/acp/__init__.py:7465`）；`SkillHubInstallTool.execute`（`box_agent/tools/skillhub_install_tool.py:92`） |
+| `_session/runtime_environment` | `{sessionId,capability:"python"/"node"/"git"/"browser"/"chromium",action:"status"/"ensure"}`；工具的 load 先发 status 再本地探测。宿主返回对象含 `status` 及可选 `env,error`、运行时进度/诊断字段；env 按白名单用于运行环境，不进入模型结果。status 读取超时 30 秒，ensure 600 秒。 | `BoxACPAgent._new_session`（`box_agent/acp/__init__.py:2540`）；`RuntimeEnvironmentTool`（`box_agent/tools/runtime_environment_tool.py:73`）、`RuntimeEnvironmentTool.execute`（`box_agent/tools/runtime_environment_tool.py:192`） |
+| `_session/host_operation_cancel`（通知） | 可取消的上述反向操作先带 `operationId`，取消时通知 `{sessionId,operationId}`；只取消该操作，不取消共享宿主服务。 | `BoxACPAgent._request_host_tool`（`box_agent/acp/__init__.py:7417`） |
+| `session/update` 的 `available_commands_update` | 自定义任务命令发布；`availableCommands[]` 与诊断字段见§16.3。初始化和prompt前更新，目录未变不重复发送。 | `BoxACPAgent._publish_custom_commands`（`box_agent/acp/__init__.py:3649`） |
+| `_mcp/status_changed`（通知） | `{}`，宿主随后调用 `_mcp/status` 取得完整状态。 | `BoxACPAgent._notify_mcp_status_changed`（`box_agent/acp/__init__.py:1894`） |
+| `_history/import_progress`（通知） | `{token,attemptId,stage,completed}`；进程退出通知为 `{token,attemptId,exited:true}`，不把进度推送当作导入成功响应。 | `HistoryImportJobs._progress`（`box_agent/session_import_jobs.py:140`）、`HistoryImportJobs._execute`（`box_agent/session_import_jobs.py:156`） |
 
 ### 8.5 契约的现有验证入口
 
-字段校验和幂等/消费路径可沿现有用例定位：`tests/test_acp_history_edit.py:57`（修订恢复）、`:164`（非法编辑不改历史）、`:187`（重复请求）、`tests/test_acp_mcp_apps.py:279`（stdio 往返）、`:635`（快照不重跑）、`:871`（定向取消）、`:1213`（移除的 context 入口不接受）、`:1289`（重启后去重）、`:2009`（请求级连接器上下文）；这些是源码定位，不替代本轮测试结果。
+字段校验和幂等/消费路径可沿现有用例定位：`test_edit_keeps_session_and_jsonl_and_survives_restart`（`tests/test_acp_history_edit.py:57`）（修订恢复）、`test_invalid_edits_do_not_append_input_or_revise_history`（`tests/test_acp_history_edit.py:164`）（非法编辑不改历史）、`test_duplicate_edit_cannot_rewind_or_execute_twice`（`tests/test_acp_history_edit.py:187`）（重复请求）、`test_real_stdio_app_roundtrip_keeps_complete_data_out_of_model_and_refreshes_once`（`tests/test_acp_mcp_apps.py:279`）（stdio 往返）、`test_history_recovers_snapshot_and_resources_without_running_tools`（`tests/test_acp_mcp_apps.py:635`）（快照不重跑）、`test_cancel_only_the_named_app_interaction_without_cancelling_conversation`（`tests/test_acp_mcp_apps.py:871`）（定向取消）、`test_app_context_persistence_endpoints_are_removed_and_old_ignorable_events_stay_inert`（`tests/test_acp_mcp_apps.py:1213`）（移除的 context 入口不接受）、`test_saved_result_survives_restart_and_reauthorization_without_reexecuting`（`tests/test_acp_mcp_apps.py:1289`）（重启后去重）、`test_request_connector_context_preserves_session_and_existing_card`（`tests/test_acp_mcp_apps.py:2009`）（请求级连接器上下文）；这些是源码定位，不替代本轮测试结果。
 
 ## 9. SDK、事件与机器输出字段
 
 ### 9.1 公开名称与入口签名
 
-包根 `box_agent.__all__` 导出 `Agent,AgentClient,AgentEvent,AgentRunOptions,AgentService,ControlCommand,ControlCommandKind,EventEnvelope,BaseHook,FunctionCall,HookManager,LLMClient,LLMProvider,LLMResponse,Message,RunRequest,RunResult,RunControl,PermissionBroker,RunStatus,StopReason,ToolCall,load_hooks`。`box_agent.api` 另公开 `UserInput,RunDeliveryOptions,TerminationKind`。`AgentSession`、`AgentRunHandle` 分别取自独立模块，不从包根导出（`box_agent/__init__.py:40`；`box_agent/api/__init__.py:16`）。
+包根 `box_agent.__all__` 导出 `Agent,AgentClient,AgentEvent,AgentRunOptions,AgentService,ControlCommand,ControlCommandKind,EventEnvelope,BaseHook,FunctionCall,HookManager,LLMClient,LLMProvider,LLMResponse,Message,RunRequest,RunResult,RunControl,PermissionBroker,RunStatus,StopReason,ToolCall,load_hooks`。`box_agent.api` 另公开 `UserInput,RunDeliveryOptions,TerminationKind`。`AgentSession`、`AgentRunHandle` 分别取自独立模块，不从包根导出（`__all__`（`box_agent/__init__.py:40`）；`__all__`（`box_agent/api/__init__.py:16`））。
 
 下表中的 `async` 表示须等待，事件入口是异步迭代器；省略的配置细项在 §9.2 列出，不把内部 kernel/plugin 实现当作稳定 SDK。
 
 | 入口 | 关键签名与所有权 | 源码位置 |
 | --- | --- | --- |
-| `AgentService` | `AgentService(*,agent_factory=Agent)`；`create_agent(**kwargs)->Agent`；`async start(request:RunRequest,*,session,options=None,delivery_options=None,control=None)->AgentRunHandle`，拒绝活动、已关闭或清理未确认的会话。 | `box_agent/agent_service.py:24`、`:45` |
-| `AgentClient` | `AgentClient(session,*,service=None)`；`async start(request,*,options=None,delivery_options=None)->AgentRunHandle`；`async run(...) -> RunResult` 消费本轮结果，不取得调用方 session 的关闭所有权。 | `box_agent/sdk.py:25` |
-| `AgentSession.create` | 同步 `create(*,config,llm_client,system_prompt,tools,workspace_dir=None,token_limit=None,hooks=None,plugins=(),session_log=None,session_projection=None,session_id=None,skill_runtime=未指定,utility=False,allowed_connector_ids_provider=None,connector_discovery=None,agent_factory=Agent,**state)`。 | `box_agent/agent_session.py:123` |
-| `AgentSession.open` | `async open(*,config,options:SessionOptions=None,host:HostBindings=None,runtime=None,agent_factory=Agent,session_projection=None,**state)`；共享会话装配入口。 | `box_agent/agent_session.py:207` |
-| `AgentSession` 运行/释放 | `build_run_options(**overrides)->AgentRunOptions`；`run_events(*,options=None)->AsyncIterator[AgentEvent]`；`request_cancel()`；`async aclose()`。 | `box_agent/agent_session.py:298`、`:315`、`:324`、`:447` |
-| `AgentRunHandle` | `events()->AsyncIterator[EventEnvelope]` 只允许一个事件消费者；`async send(command:ControlCommand)`、`async cancel()`；`async result(*,consume_events=True)->RunResult` 可自动消费结果；取消等待 result 的任务不等于取消 Agent 运行；`async aclose()` 与异步上下文管理器负责结束运行资源。属性 `run_id,is_active,control_state`。 | `box_agent/agent_run.py:81`、`:139`、`:257`、`:284`、`:366`、`:371`、`:394` |
-| `Agent` 构造 | 必填 `llm_client,system_prompt,tools`；可选工作区、上下文/步数/工具并行预算、hooks、思考、记忆提升、截断重试、工具限制、MCP 延迟加载、session_log/session_projection/session_id、plugins/skill_runtime/image_context/tool_interface_version/connector_discovery/require_browser_repl。 | `box_agent/agent.py:468` |
-| `Agent.run_events` | `run_events(cancel_event=None,*,options=None,force_plan_start=None,require_plan_approval=None,plan_approval=None,pause_after_plan_write=None,artifact_detection_enabled=None)->AsyncIterator[AgentEvent]`；新宿主使用完整 `AgentRunOptions` 注入能力。 | `box_agent/agent.py:1361` |
-| `Agent.run`、`get_history` | 兼容终端入口 `async run(cancel_event=None,*,force_plan_start=False,require_plan_approval=False,plan_approval=None,pause_after_plan_write=False,artifact_detection_enabled=True,current_turn_text=None)->str`；`get_history()->list[Message]`。 | `box_agent/agent.py:1715`、`:1772` |
-| `RunControl` | 无参构造；`request_pause/request_resume/request_cancel()`；`async checkpoint()->bool`；属性 `state,cancelled,has_pending_cleanup,cleanup_failed,cleanup_confirmed,needs_runtime_replacement`；`async wait_cleanup(timeout:float)->bool`。暂停是协作状态，不保证打断已在执行的外部操作。 | `box_agent/run_control.py:22`、`:50`、`:109`、`:159`、`:199` |
-| `PermissionBroker` | `PermissionBroker(*,run_id,on_request,grant_store=None)`；`async negotiate(permission_request:Mapping)->bool`；`async respond(command:ControlCommand)->bool`；`cancel()`、`async aclose()`；结果消费模式通过 `use_result_only()` 走宿主回调。 | `box_agent/run_control.py:229`、`:247`、`:271`、`:322`、`:373` |
-| `LLMClient` | 构造 `LLMClient(api_key,provider=ANTHROPIC,api_base="https://api.anthropic.com",model="claude-sonnet-4-20250514",retry_config=None,max_output_tokens=64000,auth_token="",auth_file="",timeout=600,reasoning_effort_when_disabled=None,max_request_body_bytes=None,image_input=None,context_window=None)`；`async generate(messages,tools=None,*,thinking_enabled=False,max_output_tokens=None,session_id="",turn_id="",title="Box-Agent",call_kind="")->LLMResponse`；同参数 `generate_stream()->AsyncIterator[StreamEvent]`；`async aclose()`。 | `box_agent/llm/llm_wrapper.py:164`、`:259`、`:346`、`:447` |
-| `BaseHook` | 异步关键字回调 `on_agent_start(messages,tools,max_steps)`、`on_step_start(step,max_steps)`、`on_llm_response(response)`、`on_tool_start(tool_call_id,tool_name,arguments)->dict/None`、`on_tool_result(tool_call_id,tool_name,success,content,error)->(content,error)/None`、`on_step_end(step,elapsed_seconds,total_elapsed_seconds)`、`on_done(stop_reason,final_content)`、`on_error(message,is_fatal,exception)`。 | `box_agent/hooks.py:44` |
-| `HookManager`、`load_hooks` | `HookManager(hooks=None)`、`add(hook)`、`hooks` 属性及对应 `fire_*` 异步派发；`load_hooks(class_paths:list[str])->list` 加载 Python Hook。 | `box_agent/hooks.py:122`、`:289` |
+| `AgentService` | `AgentService(*,agent_factory=Agent)`；`create_agent(**kwargs)->Agent`；`async start(request:RunRequest,*,session,options=None,delivery_options=None,control=None)->AgentRunHandle`，拒绝活动、已关闭或清理未确认的会话。 | `AgentService.__init__`（`box_agent/agent_service.py:24`）、`AgentService.start`（`box_agent/agent_service.py:45`） |
+| `AgentClient` | `AgentClient(session,*,service=None)`；`async start(request,*,options=None,delivery_options=None)->AgentRunHandle`；`async run(...) -> RunResult` 消费本轮结果，不取得调用方 session 的关闭所有权。 | `AgentClient.__init__`（`box_agent/sdk.py:25`） |
+| `AgentSession.create` | 同步 `create(*,config,llm_client,system_prompt,tools,workspace_dir=None,token_limit=None,hooks=None,plugins=(),session_log=None,session_projection=None,session_id=None,skill_runtime=未指定,utility=False,allowed_connector_ids_provider=None,connector_discovery=None,agent_factory=Agent,**state)`。 | `AgentSession.create`（`box_agent/agent_session.py:148`） |
+| `AgentSession.open` | `async open(*,config,options:SessionOptions=None,host:HostBindings=None,runtime=None,agent_factory=Agent,session_projection=None,**state)`；共享会话装配入口。 | `AgentSession.open`（`box_agent/agent_session.py:232`） |
+| `AgentSession` 运行/释放 | `build_run_options(**overrides)->AgentRunOptions`；`run_events(*,options=None)->AsyncIterator[AgentEvent]`；`request_cancel()`；`async aclose()`。 | `AgentSession.build_run_options`（`box_agent/agent_session.py:337`）、`AgentSession.request_cancel`（`box_agent/agent_session.py:354`）、`AgentSession.run_events`（`box_agent/agent_session.py:363`）、`AgentSession.aclose`（`box_agent/agent_session.py:490`） |
+| `AgentRunHandle` | `events()->AsyncIterator[EventEnvelope]` 只允许一个事件消费者；`async send(command:ControlCommand)`、`async cancel()`；`async result(*,consume_events=True)->RunResult` 可自动消费结果；取消等待 result 的任务不等于取消 Agent 运行；`async aclose()` 与异步上下文管理器负责结束运行资源。属性 `run_id,is_active,control_state`。 | `AgentRunHandle.run_id`（`box_agent/agent_run.py:81`）、`AgentRunHandle.control_state`（`box_agent/agent_run.py:139`）、`AgentRunHandle.events`（`box_agent/agent_run.py:257`）、`AgentRunHandle.send`（`box_agent/agent_run.py:284`）、`AgentRunHandle.cancel`（`box_agent/agent_run.py:366`）、`AgentRunHandle.result`（`box_agent/agent_run.py:371`）、`AgentRunHandle.aclose`（`box_agent/agent_run.py:394`） |
+| `Agent` 构造 | 必填 `llm_client,system_prompt,tools`；可选工作区、上下文/步数/工具并行预算、hooks、思考、记忆提升、截断重试、工具限制、MCP 延迟加载、session_log/session_projection/session_id、plugins/skill_runtime/image_context/tool_interface_version/connector_discovery/require_browser_repl。 | `Agent.__init__`（`box_agent/agent.py:471`） |
+| `Agent.run_events` | `run_events(cancel_event=None,*,options=None,force_plan_start=None,require_plan_approval=None,plan_approval=None,pause_after_plan_write=None,artifact_detection_enabled=None)->AsyncIterator[AgentEvent]`；新宿主使用完整 `AgentRunOptions` 注入能力。 | `Agent.run_events`（`box_agent/agent.py:1552`） |
+| `Agent.run`、`get_history` | 兼容终端入口 `async run(cancel_event=None,*,force_plan_start=False,require_plan_approval=False,plan_approval=None,pause_after_plan_write=False,artifact_detection_enabled=True,current_turn_text=None)->str`；`get_history()->list[Message]`。 | `Agent.run`（`box_agent/agent.py:1957`）、`Agent.get_history`（`box_agent/agent.py:2014`） |
+| `RunControl` | 无参构造；`request_pause/request_resume/request_cancel()`；`async checkpoint()->bool`；属性 `state,cancelled,has_pending_cleanup,cleanup_failed,cleanup_confirmed,needs_runtime_replacement`；`async wait_cleanup(timeout:float)->bool`。暂停是协作状态，不保证打断已在执行的外部操作。 | `RunControl`（`box_agent/run_control.py:22`）、`RunControl.state`（`box_agent/run_control.py:50`）、`RunControl.has_pending_cleanup`（`box_agent/run_control.py:109`）、`RunControl.wait_cleanup`（`box_agent/run_control.py:159`）、`RunControl.checkpoint`（`box_agent/run_control.py:199`） |
+| `PermissionBroker` | `PermissionBroker(*,run_id,on_request,grant_store=None)`；`async negotiate(permission_request:Mapping)->bool`；`async respond(command:ControlCommand)->bool`；`cancel()`、`async aclose()`；结果消费模式通过 `use_result_only()` 走宿主回调。 | `PermissionBroker`（`box_agent/run_control.py:226`）、`PermissionBroker.use_result_only`（`box_agent/run_control.py:247`）、`PermissionBroker.aclose`（`box_agent/run_control.py:271`）、`PermissionBroker.negotiate`（`box_agent/run_control.py:322`）、`PermissionBroker.respond`（`box_agent/run_control.py:379`） |
+| `LLMClient` | 构造 `LLMClient(api_key,provider=ANTHROPIC,api_base="https://api.anthropic.com",model="claude-sonnet-4-20250514",retry_config=None,max_output_tokens=64000,auth_token="",auth_file="",timeout=600,reasoning_effort_when_disabled=None,max_request_body_bytes=None,image_input=None,context_window=None)`；`async generate(messages,tools=None,*,thinking_enabled=False,max_output_tokens=None,session_id="",turn_id="",title="Box-Agent",call_kind="")->LLMResponse`；同参数 `generate_stream()->AsyncIterator[StreamEvent]`；`async aclose()`。 | `LLMClient.__init__`（`box_agent/llm/llm_wrapper.py:164`）、`LLMClient.aclose`（`box_agent/llm/llm_wrapper.py:259`）、`LLMClient.generate`（`box_agent/llm/llm_wrapper.py:353`）、`LLMClient.generate_stream`（`box_agent/llm/llm_wrapper.py:454`） |
+| `BaseHook` | 异步关键字回调 `on_agent_start(messages,tools,max_steps)`、`on_step_start(step,max_steps)`、`on_llm_response(response)`、`on_tool_start(tool_call_id,tool_name,arguments)->dict/None`、`on_tool_result(tool_call_id,tool_name,success,content,error)->(content,error)/None`、`on_step_end(step,elapsed_seconds,total_elapsed_seconds)`、`on_done(stop_reason,final_content)`、`on_error(message,is_fatal,exception)`。 | `BaseHook`（`box_agent/hooks.py:44`） |
+| `HookManager`、`load_hooks` | `HookManager(hooks=None)`、`add(hook)`、`hooks` 属性及对应 `fire_*` 异步派发；`load_hooks(class_paths:list[str])->list` 加载 Python Hook。 | `HookManager`（`box_agent/hooks.py:122`）、`load_hooks`（`box_agent/hooks.py:289`） |
+
+原公开对象的其余直接入口按用途列在下表；字段以当前声明为准，带下划线的准备参数和 kernel/plugin 内部实现不因此成为新 SDK 承诺。
+
+| 对象/用途 | 方法与边界 | 源码位置 |
+| --- | --- | --- |
+| `AgentSession` 输入 | `async add_user_input(value, **kwargs)`；接纳字符串或 `UserInput`，准备期由会话持有，命令/MCP 资源沿共享异步服务处理 | `AgentSession.add_user_input`（`box_agent/agent_session.py:124`） |
+| `AgentSession` 运行句柄 | 只读属性 `run_handle:AgentRunHandle`；引用当前会话已有运行控制对象，不创建新的运行或所有权 | `AgentSession.run_handle`（`box_agent/agent_session.py:121`） |
+| `Agent` 输入 | `async aadd_user_input(value, **kwargs)`、`async aadd_user_message(content, *, image_content=None, image_source="user_upload", image_context_eligible=True, host_connector_status=None, input_facts=None, ...)`；同步 `add_user_input/add_user_message` 保留兼容，但需要异步项目服务、命令或资源准备时明确拒绝；`accepted_input(value)` 返回已接受事实或 None，同 ID 不同指纹报冲突 | `Agent.aadd_user_input`（`box_agent/agent.py:998`）、`Agent.aadd_user_message`（`box_agent/agent.py:1137`）、`Agent.add_user_message`（`box_agent/agent.py:1221`）、`Agent.accepted_input`（`box_agent/agent.py:1079`） |
+| `Agent` 注入与释放 | `inject(content)`、`async ainject(content)`、`async prepare_injected_input(message, injection)`、`async aclose()`；关闭前须收束活动运行 | `Agent.inject`（`box_agent/agent.py:1483`）、`Agent.ainject`（`box_agent/agent.py:1492`）、`Agent.prepare_injected_input`（`box_agent/agent.py:1207`）、`Agent.aclose`（`box_agent/agent.py:1090`） |
+| `Agent` 历史/指令 | `restore_session_projection(projection)`、`seed_continuation_messages(messages, *, model_round=0)`、`clear_history()`；`set_system_prompt(system_prompt, *, preserve_child_prompt=False)`、`set_child_system_prompt(system_prompt)` | `Agent.restore_session_projection`（`box_agent/agent.py:747`）、`Agent.seed_continuation_messages`（`box_agent/agent.py:1297`）、`Agent.clear_history`（`box_agent/agent.py:1508`）、`Agent.set_system_prompt`（`box_agent/agent.py:871`）、`Agent.set_child_system_prompt`（`box_agent/agent.py:866`） |
+| `Agent` Skill | `update_skill_catalog(selector,user_input,*,refresh=False)`、`activate_skill_instructions(skill_name,skill_prompt)`、`deactivate_skill_instructions(skill_name)`、`clear_active_skill_instructions()`、`restore_active_skill_instructions(skills)`、`active_skill_diagnostics()` | `Agent.update_skill_catalog`（`box_agent/agent.py:880`）、`Agent.activate_skill_instructions`（`box_agent/agent.py:920`）、`Agent.deactivate_skill_instructions`（`box_agent/agent.py:933`）、`Agent.clear_active_skill_instructions`（`box_agent/agent.py:942`）、`Agent.restore_active_skill_instructions`（`box_agent/agent.py:963`）、`Agent.active_skill_diagnostics`（`box_agent/agent.py:972`） |
+| `Agent` 目标 | `set_goal(objective,*,evidence=None,progress=None,blocked_reason=None,completed_by=None)`、`pause_goal()`、`resume_goal()`、`complete_goal(*,evidence=None,progress=None,completed_by=None)`、`update_goal_progress(progress,*,evidence=None)`、`block_goal(blocked_reason,*,evidence=None)`、`clear_goal()`、`restore_goal(payload)` | `Agent.set_goal`（`box_agent/agent.py:1348`）、`Agent.pause_goal`（`box_agent/agent.py:1375`）、`Agent.resume_goal`（`box_agent/agent.py:1384`）、`Agent.complete_goal`（`box_agent/agent.py:1394`）、`Agent.update_goal_progress`（`box_agent/agent.py:1415`）、`Agent.block_goal`（`box_agent/agent.py:1430`）、`Agent.clear_goal`（`box_agent/agent.py:1451`）、`Agent.restore_goal`（`box_agent/agent.py:1458`） |
+| `Agent` 运行装配 | `default_run_options()`；`thinking_enabled` 可读写、`default_thinking_enabled` 只读；`set_permission_negotiator/set_memory_extractor/set_memory_proposal_negotiator` 注入现有宿主服务 | `Agent.default_run_options`（`box_agent/agent.py:1529`）、`Agent.thinking_enabled`（`box_agent/agent.py:801`）、`Agent.default_thinking_enabled`（`box_agent/agent.py:1075`）、`Agent.set_permission_negotiator`（`box_agent/agent.py:1496`）、`Agent.set_memory_extractor`（`box_agent/agent.py:1500`）、`Agent.set_memory_proposal_negotiator`（`box_agent/agent.py:1504`） |
+| `AgentRunHandle` 驱动 | `for_run(*,state,run_id,events_factory,command_sink=None,control=None,permission_broker=None,delivery_options=None)`；同步 `request_cancel()`、`async publish(payload)`；兼容属性/转接 `state,agent,config,cancelled,inject_queue,turn_active,current_turn_id,goal,explicitly_allowed_skill_names,skill_selector,skill_runtime_context,preloaded_skill_names,preloaded_skill_hashes,preloaded_skill_attributions,build_run_options(**overrides)` 仍引用原状态，不创建第二个 Session | `AgentRunHandle.for_run`（`box_agent/agent_run.py:56`）、`AgentRunHandle.state`（`box_agent/agent_run.py:95`）、`AgentRunHandle.request_cancel`（`box_agent/agent_run.py:345`）、`AgentRunHandle.publish`（`box_agent/agent_run.py:353`） |
+| `RunControl` 资源归属 | `cancel_task(task,message=None)`、`async read_kernel_event(events)`、`own_invocations(stop)`、`retain_timed_out_tool(task)`、`mark_cleanup_failed(owner=None)`、`clear_cleanup_failure(owner)`、`retain_cleanup_task(task,*,owner=None)`、`async finish_cancelled_turn()`、`async wait_cancelled()`、`async run_until_cancelled(operation,*,cancelled_result)` | `RunControl.cancel_task`（`box_agent/run_control.py:39`）、`RunControl.read_kernel_event`（`box_agent/run_control.py:83`）、`RunControl.own_invocations`（`box_agent/run_control.py:95`）、`RunControl.retain_cleanup_task`（`box_agent/run_control.py:138`）、`RunControl.finish_cancelled_turn`（`box_agent/run_control.py:172`）、`RunControl.run_until_cancelled`（`box_agent/run_control.py:180`） |
+| `PermissionBroker` 绑定 | `bind_run(*,run_id,grant_store,control=None)`、`set_event_sink(sink)`；原 negotiate/respond/cancel/close 见上表 | `PermissionBroker.bind_run`（`box_agent/run_control.py:276`）、`PermissionBroker.set_event_sink`（`box_agent/run_control.py:316`） |
+| `LLMClient` 局部策略/计量 | `for_reasoning_effort(effort)`、`for_raccoon_thinking_level(level)`、`with_reasoning_policy(*,reasoning_effort=None,raccoon_thinking_level=None)`、`for_model(model,*,max_output_tokens=None)`；`estimate_text_tokens(text)`、`preflight_image_request(messages,tools=None,*,thinking_enabled=False,stream=True)`；只读 `token_count_identity` 与可读写 `retry_callback`。调用局部模型授权仍由 §16–17 的绑定服务检查 | `LLMClient.with_reasoning_policy`（`box_agent/llm/llm_wrapper.py:283`）、`LLMClient.for_model`（`box_agent/llm/llm_wrapper.py:304`）、`LLMClient.estimate_text_tokens`（`box_agent/llm/llm_wrapper.py:271`）、`LLMClient.preflight_image_request`（`box_agent/llm/llm_wrapper.py:343`） |
+
+`HookManager.fire_agent_start/fire_step_start/fire_llm_response/fire_step_end/fire_done/fire_error/fire_tool_start/fire_tool_result` 对应上表八个 BaseHook 回调；命令 Hook 不新增 BaseHook 方法，其独立门见 §13（`HookManager.fire_agent_start`（`box_agent/hooks.py:143`）、`HookManager.fire_tool_result`（`box_agent/hooks.py:242`））。
 
 ### 9.2 运行 DTO 与配置字段
 
 | 类型 | 字段与约束 | 源码位置 |
 | --- | --- | --- |
-| `RunRequest` | `run_id:非空字符串,session_id:非空字符串,user_message?:非空字符串,metadata:Mapping={}`,`user_input?:UserInput,command_invocation?:dict/null=None`；message 与 input 互斥，两者都不提供允许继续已有历史。metadata 复制为只读映射；命令快照按§16验证并与原输入匹配；`to_dict()` 省略为空的 input 与 command_invocation，保持旧形状；`user_text` 返回原文本投影。宿主内部 `metadata.explicit_skill_invocation=true` 仅用于显式Skill入口。 | `box_agent/api/run.py:85`、`:105`、`:121` |
-| `UserInput` | `blocks:tuple[dict,...],context:dict={},input_id:string/null=None`；块类型与上下文见 §8.1/§8.2。`text(text,*,input_id=None)` 构造文本输入；`fingerprint()` 对 blocks/context 求指纹，不含 input_id；`to_dict()` 输出三字段。 | `box_agent/api/input.py:13` |
-| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None)` 至少提供 approved/option_id 之一；`option_id="approve_rule"` 是保存精确规则的新增选择，payload仍为`{option_id}`，请求ID及支持位须匹配（§12）；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `box_agent/api/run.py:12`、`:131` |
-| `EventEnvelope` | `run_id,event_id` 为非空字符串，`sequence:正整数,payload:Any`；`to_dict()` 加 `event_type`（实际事件类名）。 | `box_agent/api/run.py:210` |
-| `RunResult` | `run_id,status,stop_reason,final_content,usage:Mapping[str,int]={},artifacts:tuple[Mapping,...]=(),error:Mapping/null=None,execution_result:Mapping/null=None,termination_kind`；后者由 stop_reason 派生，不由调用方传入；execution_result 为最后一次任务结果工具的原始结果。 | `box_agent/api/run.py:233` |
-| `RunStatus`、`TerminationKind` | status 为 `completed/cancelled/failed/waiting_for_user`；termination 为 `normal/budget_exhausted/interrupted/cancelled/waiting_for_user/failed/unknown`。`end_turn`→normal，`max_steps/max_tokens`→budget_exhausted，其余原生停止原因对应同名/failed，未知→unknown。 | `box_agent/api/run.py:22`、`:31`、`:43` |
-| `RunDeliveryOptions` | `max_events=1024,max_bytes=4194304,congestion_timeout_seconds=30.0`；须为正且有限，布尔值不作为数字接收。 | `box_agent/api/delivery.py:7` |
-| `AgentRunOptions` 模型/宿主 | 必填 `llm`；可选 `summary_llm,is_cancelled,logger,permission_negotiator,hooks,memory_manager,memory_extractor`（默认 None）；`memory_turn_id,session_id,turn_id,title` 默认空字符串；`inject_queue` 默认 None。 | `box_agent/agent.py:90` |
-| `AgentRunOptions` 执行 | `force_plan_start=False,require_plan_approval=False,plan_approval=None,plan_start_text=None,pause_after_plan_write=False,max_tool_calls=None,max_delegated_tool_calls=None,web_search_total_limit=None,no_progress_limit=None,artifact_detection_enabled=True,artifact_root_dir=None`；最后一项弃用且忽略。 | `box_agent/agent.py:111` |
-| `AgentRunOptions` 集成 | `cache_fingerprint_context=None,cache_fingerprint_sink=None,current_turn_text=None,kernel_services=None,run_control=None,plugins=(),initial_context_transition=None,completion_checks_enabled=True,user_stop_requested=None,compact_engine=None`。 | `box_agent/agent.py:123` |
-| `SessionOptions` | `workspace_dir,token_limit,utility=False,resume_session_log=False,profile="python",memory_tenant_id,memory_user_id,sandbox_mode=False,non_interactive=True,auto_resolve_decisions=False,session_mode,allow_full_access,permission_mode,extra_allowed_directories=(),extra_mcp_sources=(),mcp_config:dict/null=None,code_checkpoints=False,allowed_tool_rules=(),disallowed_tool_rules=(),effective_policy,workspace_layout,process_owner_id,shell_python_path,follow_up_suggestions_enabled=False,state={}`；未列默认值的项默认 None。 | `box_agent/session_context.py:23`、`:46` |
-| `HostBindings` | `llm_client,summary_llm,tools,base_tools,system_prompt,skill_loader,memory_manager,hooks,session_log,mcp_task,skill_task,mcp_start_gate,output,base_tools_factory,workspace_tools_factory,capability_state_provider,skill_access_filter,skill_catalog_filter,prompt_suffix,diagnostics,agent_identity` 默认 None；`extra_tools=[]`。宿主借入能力与会话创建资源分开持有。 | `box_agent/session_context.py:57` |
-| `FunctionCall`、`ToolCall`、`LLMProvider` | `FunctionCall:{name:string,arguments:dict}`；`ToolCall:{id:string,type:string,function:FunctionCall}`；provider 枚举 `anthropic/openai`。 | `box_agent/schema/schema.py:10`、`:56`、`:63` |
-| `Message` | 必填 `role,content`；可选 `runtime_kind,thinking,tool_calls,tool_call_id,name,usage,tool_result_budget_exempt,image_followup,user_browser_tab,host_connector_status,input_facts,removed_image_ids,earlier_user_messages,compaction_node,summary_body,summary_visible_from,summary_latest_full,fallback_user_count,omitted_ranges,skill_compaction_ranges`；`request_only_input_tokens=0`。`source="user"`、`trace_redact_content=False` 为内存属性但从普通 JSON 序列化排除；其余重建字段不等于全部会送往模型。 | `box_agent/schema/schema.py:131` |
-| `LLMResponse`、`TokenUsage` | response 必填 `content,finish_reason`；其余 `thinking,tool_calls,usage,provider_response_id,truncated_tool_calls,raw_finish_reason,oversized_tool_calls` 默认 None，`stream_dropped_mid_tool=False`。usage 普通 JSON 字段为 `prompt_tokens,completion_tokens,total_tokens`（默认 0）；缓存和推理 token 的内部计量字段不自动进入该 JSON。 | `box_agent/schema/schema.py:83`、`:255` |
+| `RunRequest` | `run_id:非空字符串,session_id:非空字符串,user_message?:非空字符串,metadata:Mapping={}`,`user_input?:UserInput,command_invocation?:dict/null=None`；message 与 input 互斥，两者都不提供允许继续已有历史。metadata 复制为只读映射；命令快照按§16验证并与原输入匹配；`to_dict()` 省略为空的 input 与 command_invocation，保持旧形状；`user_text` 返回原文本投影。宿主内部 `metadata.explicit_skill_invocation=true` 仅用于显式Skill入口。 | `RunRequest`（`box_agent/api/run.py:85`）、`RunRequest.__post_init__`（`box_agent/api/run.py:95`）、`RunRequest.to_dict`（`box_agent/api/run.py:116`） |
+| `UserInput` | `blocks:tuple[dict,...],context:dict={},input_id:string/null=None`；块类型与上下文见 §8.1/§8.2。`text(text,*,input_id=None)` 构造文本输入；`fingerprint()` 对 blocks/context 求指纹，不含 input_id；`to_dict()` 输出三字段。 | `UserInput`（`box_agent/api/input.py:13`） |
+| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None)` 至少提供 approved/option_id 之一；`option_id="approve_rule"` 是保存精确规则的新增选择，payload仍为`{option_id}`，请求ID及支持位须匹配（§12）；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `ControlCommandKind`（`box_agent/api/run.py:12`）、`ControlCommand`（`box_agent/api/run.py:131`） |
+| `EventEnvelope` | `run_id,event_id` 为非空字符串，`sequence:正整数,payload:Any`；`to_dict()` 加 `event_type`（实际事件类名）。 | `EventEnvelope`（`box_agent/api/run.py:210`） |
+| `RunResult` | `run_id,status,stop_reason,final_content,usage:Mapping[str,int]={},artifacts:tuple[Mapping,...]=(),error:Mapping/null=None,execution_result:Mapping/null=None,termination_kind`；后者由 stop_reason 派生，不由调用方传入；execution_result 为最后一次任务结果工具的原始结果。 | `RunResult`（`box_agent/api/run.py:233`） |
+| `RunStatus`、`TerminationKind` | status 为 `completed/cancelled/failed/waiting_for_user`；termination 为 `normal/budget_exhausted/interrupted/cancelled/waiting_for_user/failed/unknown`。`end_turn`→normal，`max_steps/max_tokens`→budget_exhausted，其余原生停止原因对应同名/failed，未知→unknown。 | `RunStatus`（`box_agent/api/run.py:22`）、`TerminationKind`（`box_agent/api/run.py:31`）、`classify_termination`（`box_agent/api/run.py:43`） |
+| `RunDeliveryOptions` | `max_events=1024,max_bytes=4194304,congestion_timeout_seconds=30.0`；须为正且有限，布尔值不作为数字接收。 | `RunDeliveryOptions`（`box_agent/api/delivery.py:7`） |
+| `AgentRunOptions` 模型/宿主 | 必填 `llm`；可选 `summary_llm,is_cancelled,logger,permission_negotiator,hooks,memory_manager,memory_extractor`（默认 None）；`memory_turn_id,session_id,turn_id,title` 默认空字符串；`inject_queue` 默认 None。 | `AgentRunOptions`（`box_agent/agent.py:93`） |
+| `AgentRunOptions` 执行 | `force_plan_start=False,require_plan_approval=False,plan_approval=None,plan_start_text=None,pause_after_plan_write=False,max_tool_calls=None,max_delegated_tool_calls=None,web_search_total_limit=None,no_progress_limit=None,artifact_detection_enabled=True,artifact_root_dir=None`；最后一项弃用且忽略。 | `AgentRunOptions`（`box_agent/agent.py:93`） |
+| `AgentRunOptions` 集成 | `cache_fingerprint_context=None,cache_fingerprint_sink=None,current_turn_text=None,kernel_services=None,run_control=None,plugins=(),initial_context_transition=None,completion_checks_enabled=True,user_stop_requested=None,compact_engine=None`。 | `AgentRunOptions`（`box_agent/agent.py:93`） |
+| `SessionOptions` 普通字段 | `workspace_dir=None,token_limit=None,utility=False,profile="python",sandbox_mode=False,non_interactive=True,session_mode=None,allow_full_access=None,permission_mode=None,effective_policy=None,workspace_layout=None,process_owner_id=None,shell_python_path=None,follow_up_suggestions_enabled=False,state={}`；state 为每实例独立字典。 | `SessionOptions`（`box_agent/session_context.py:23`） |
+| `SessionOptions` keyword-only | `resume_session_log=False,code_checkpoints=False,memory_tenant_id=None,memory_user_id=None,auto_resolve_decisions=False,extra_allowed_directories=(),extra_mcp_sources=(),mcp_config=None,allowed_tool_rules=(),disallowed_tool_rules=()`；这十项只能用关键字传入。mcp_config 是完整 MCP 对象或 null；code_checkpoints 的日志要求与默认关闭见 §18。 | `SessionOptions`（`box_agent/session_context.py:23`） |
+| `HostBindings` | `llm_client,summary_llm,tools,base_tools,system_prompt,skill_loader,memory_manager,hooks,session_log,mcp_task,skill_task,mcp_start_gate,output,base_tools_factory,workspace_tools_factory,capability_state_provider,skill_access_filter,skill_catalog_filter,prompt_suffix,diagnostics,agent_identity` 默认 None；`extra_tools=[]`。宿主借入能力与会话创建资源分开持有。 | `HostBindings`（`box_agent/session_context.py:59`） |
+| `FunctionCall`、`ToolCall`、`LLMProvider` | `FunctionCall:{name:string,arguments:dict}`；`ToolCall:{id:string,type:string,function:FunctionCall}`；provider 枚举 `anthropic/openai`。 | `LLMProvider`（`box_agent/schema/schema.py:10`）、`FunctionCall`（`box_agent/schema/schema.py:56`）、`ToolCall`（`box_agent/schema/schema.py:63`） |
+| `Message` | 必填 `role,content`；可选 `runtime_kind,thinking,tool_calls,tool_call_id,name,usage,tool_result_budget_exempt,image_followup,user_browser_tab,host_connector_status,input_facts,removed_image_ids,earlier_user_messages,compaction_node,summary_body,summary_visible_from,summary_latest_full,fallback_user_count,omitted_ranges,skill_compaction_ranges`；`request_only_input_tokens=0`。`source="user"`、`trace_redact_content=False` 为内存属性但从普通 JSON 序列化排除；其余重建字段不等于全部会送往模型。 | `Message`（`box_agent/schema/schema.py:131`） |
+| `LLMResponse`、`TokenUsage` | response 必填 `content,finish_reason`；其余 `thinking,tool_calls,usage,provider_response_id,truncated_tool_calls,raw_finish_reason,oversized_tool_calls` 默认 None，`stream_dropped_mid_tool=False`。usage 普通 JSON 字段为 `prompt_tokens,completion_tokens,total_tokens`（默认 0）；缓存和推理 token 的内部计量字段不自动进入该 JSON。 | `TokenUsage`（`box_agent/schema/schema.py:83`）、`LLMResponse`（`box_agent/schema/schema.py:255`） |
+| `StreamEvent` | `LLMClient.generate_stream` 的底层返回类型，取自 `box_agent.schema`；必填 `type:string`，`delta=""`、`stream_dropped_mid_tool=False`，其余 `finish_reason,usage,tool_calls,provider_response_id,provider_request_id,truncated_tool_calls,raw_finish_reason,oversized_tool_calls,activity` 默认 None。它不属于 AgentEvent 联合，不能直接当作 ACP 或 CLI event 帧。 | `StreamEvent`（`box_agent/schema/schema.py:17`） |
 
-`to_dict()` 将枚举转换为字符串、映射与序列递归转为 JSON 值；dataclass 只序列化 `repr=True` 的字段，Pydantic 对象遵循其 `model_dump(mode="json")`。因此 Future、异常对象、内部图片上下文不会出现在事件 JSON 中；不能把 Python 内存事件直接 `asdict()` 作为对外协议（`box_agent/api/run.py:61`）。
+`to_dict()` 将枚举转换为字符串、映射与序列递归转为 JSON 值；dataclass 只序列化 `repr=True` 的字段，Pydantic 对象遵循其 `model_dump(mode="json")`。因此 Future、异常对象、内部图片上下文不会出现在事件 JSON 中；不能把 Python 内存事件直接 `asdict()` 作为对外协议（`_json_value`（`box_agent/api/run.py:61`））。
+
+原始 `UserInput`、SDK `RunRequest.command_invocation` 与持久化 `Message.input_facts` 分属提交、准备与接纳三个边界。输入事实中的 `commandInvocation`（camelCase）和 `mcpResources` 由共享准备服务生成；完整增量字段目录见 [data-model.md](data-model.md) §4.3。`UserInput.context` 只接受 §8.2 的三个已声明语义对象，不可自行构造资源 grant 或批准标记（`aprepare_user_input`（`box_agent/input_preparation.py:66`）、`normalize_input_context`（`box_agent/input_context.py:106`））。
 
 ### 9.3 全部原生事件
 
-下面列出 `AgentEvent` 联合中的全部事件。字段未写默认值时为必填，`?` 表示默认 None；每类定义都位于 `box_agent/events.py`。`StopReason` 的值为 `end_turn,max_steps,max_tokens,cancelled,interrupted,waiting_for_user,error`（`:15`）；这里的原生值与 ACP `stopReason` 映射不同。
+下面列出 `AgentEvent` 联合中的全部事件。字段未写默认值时为必填，`?` 表示默认 None；每类定义都位于 `box_agent/events.py`。`StopReason` 的值为 `end_turn,max_steps,max_tokens,cancelled,interrupted,waiting_for_user,error`（`StopReason`（`box_agent/events.py:15`））；这里的原生值与 ACP `stopReason` 映射不同。
 
 | 事件 | 字段 | 定义位置 |
 | --- | --- | --- |
-| `StepStart` | `step:int,max_steps:int` | `box_agent/events.py:31` |
-| `StepEnd` | `step:int,elapsed_seconds:float,total_elapsed_seconds:float` | `box_agent/events.py:39` |
-| `ThinkingEvent` | `content:string,_streaming:bool=False,_header:bool=False` | `box_agent/events.py:51` |
-| `ContentEvent` | 同 ThinkingEvent 的三字段，表示正文 | `box_agent/events.py:60` |
-| `ProgressEvent` | `step:int,content:string` | `box_agent/events.py:69` |
-| `PlanSnapshotEvent` | `payload:dict`，快照形状见 §8.4 | `box_agent/events.py:77` |
-| `TokenUsageEvent` | `total_tokens:int` | `box_agent/events.py:89` |
-| `LLMOutputEvent` | `step:int,content:string,thinking?:string,tool_calls?:list,finish_reason:string="stop",usage?:dict,provider_request_id?:string` | `box_agent/events.py:96` |
-| `LLMActivityEvent` | `step:int,payload:dict` | `box_agent/events.py:109` |
-| `ToolCallStart` | `tool_call_id,tool_name,arguments:dict,user_visible:bool=True,tool_id?:string,server_name?:string` | `box_agent/events.py:120` |
-| `ToolCallResult` | `tool_call_id,tool_name,success:bool,content:string,error?:string,raw_output?:Any,user_visible:bool=True,policy_decision?:dict,tool_id?:string,server_name?:string`；内存附 `image_content,image_source,image_context_eligible`，均不进入事件序列化 | `box_agent/events.py:132` |
-| `WebSearchEvent` | `tool_call_id:string,payload:dict` | `box_agent/events.py:153` |
-| `ConfirmationRequired` | `tool_call_id,tool_name,message,respond:Future`；respond 不序列化。此事件已弃用，新权限请求使用 PermissionRequestEvent | `box_agent/events.py:164` |
-| `ArtifactEvent` | 必填 `tool_call_id,kind,filename,rel_path,abs_path,uri`；`mime="application/octet-stream",size=-1,sha256="",produced_at="",layout_id="",edit_mode="",description="",placement="supporting"` | `box_agent/events.py:186` |
-| `SummarizationEvent` | `estimated_tokens:int,api_tokens:int,token_limit:int,estimated_after=0,mode="summary",summary_calls=0,micro_compacted=0,error?:string,error_type?:string,trigger_source="none",summary_retries=0,head_truncated=False,summary_path?:string,degradation?:CompactionDegradation,resource_shedding?:{tokens_before,tokens_after,tokens_saved,transformed}`；卸载指标与mode见§19.1。 | `box_agent/events.py:246` |
-| `ErrorEvent` | `message:string,is_fatal=False,error_code?:int/string,error_category?:string,error_details?:dict`；内存 exception 不序列化 | `box_agent/events.py:269` |
-| `LogFileEvent` | `path:string` | `box_agent/events.py:281` |
-| `DoneEvent` | `stop_reason:StopReason,final_content:string` | `box_agent/events.py:288` |
-| `MemoryEvent` | `action:string,session_id="",detail=""`；当前动作含 recall/update_manual/auto_extract | `box_agent/events.py:299` |
-| `SubAgentEvent` | `parent_tool_call_id,task_preview,event:AgentEvent,sub_agent_id="",title=""` | `box_agent/events.py:311` |
-| `PermissionRequestEvent` | `tool_call_id,scope,requested_scope,reason`；`path="",temporary_supported=True,persistent_supported=True,persistent_label="",command="",risk="",request_id="",operation?:string,diff?:string,rule_source:{scope,path}/null,matched_rule:string/null,persist_rule_supported:bool=False,suggested_rule:string/null` | `box_agent/events.py:329` |
-| `InjectedMessageEvent` | `content:string,injection_id?:string,user_visible=True,kind?:string,status="injected"`；内存 local_reply 不序列化 | `box_agent/events.py:366` |
-| `MemoryProposalEvent` | `candidates:tuple[MemoryPromotionCandidate,...],plan?:MemoryPromotionPlan` | `box_agent/events.py:415` |
+| `StepStart` | `step:int,max_steps:int` | `StepStart`（`box_agent/events.py:31`） |
+| `StepEnd` | `step:int,elapsed_seconds:float,total_elapsed_seconds:float` | `StepEnd`（`box_agent/events.py:39`） |
+| `ThinkingEvent` | `content:string,_streaming:bool=False,_header:bool=False` | `ThinkingEvent`（`box_agent/events.py:51`） |
+| `ContentEvent` | 同 ThinkingEvent 的三字段，表示正文 | `ContentEvent`（`box_agent/events.py:60`） |
+| `ProgressEvent` | `step:int,content:string` | `ProgressEvent`（`box_agent/events.py:69`） |
+| `PlanSnapshotEvent` | `payload:dict`，快照形状见 §8.4 | `PlanSnapshotEvent`（`box_agent/events.py:77`） |
+| `TokenUsageEvent` | `total_tokens:int` | `TokenUsageEvent`（`box_agent/events.py:89`） |
+| `LLMOutputEvent` | `step:int,content:string,thinking?:string,tool_calls?:list,finish_reason:string="stop",usage?:dict,provider_request_id?:string` | `LLMOutputEvent`（`box_agent/events.py:96`） |
+| `LLMActivityEvent` | `step:int,payload:dict` | `LLMActivityEvent`（`box_agent/events.py:109`） |
+| `ToolCallStart` | `tool_call_id,tool_name,arguments:dict,user_visible:bool=True,tool_id?:string,server_name?:string` | `ToolCallStart`（`box_agent/events.py:120`） |
+| `ToolCallResult` | `tool_call_id,tool_name,success:bool,content:string,error?:string,raw_output?:dict,user_visible:bool=True,policy_decision?:dict,tool_id?:string,server_name?:string`；内存附 `image_content,image_source,image_context_eligible`，均不进入事件序列化 | `ToolCallResult`（`box_agent/events.py:132`） |
+| `WebSearchEvent` | `tool_call_id:string,payload:dict` | `WebSearchEvent`（`box_agent/events.py:153`） |
+| `ConfirmationRequired` | `tool_call_id,tool_name,message,respond:Future`；respond 不序列化。此事件已弃用，新权限请求使用 PermissionRequestEvent | `ConfirmationRequired`（`box_agent/events.py:164`） |
+| `ArtifactEvent` | 必填 `tool_call_id,kind,filename,rel_path,abs_path,uri`；`mime="application/octet-stream",size=-1,sha256="",produced_at="",layout_id="",edit_mode="",description="",placement="supporting"` | `ArtifactEvent`（`box_agent/events.py:186`） |
+| `SummarizationEvent` | `estimated_tokens:int,api_tokens:int,token_limit:int,estimated_after=0,mode="summary",summary_calls=0,micro_compacted=0,error?:string,error_type?:string,trigger_source="none",summary_retries=0,head_truncated=False,summary_path?:string,degradation?:CompactionDegradation,resource_shedding?:{tokens_before,tokens_after,tokens_saved,transformed}`；卸载指标与mode见§19.1。 | `SummarizationEvent`（`box_agent/events.py:246`） |
+| `ErrorEvent` | `message:string,is_fatal=False,error_code?:int/string,error_category?:string,error_details?:dict`；内存 exception 不序列化 | `ErrorEvent`（`box_agent/events.py:270`） |
+| `LogFileEvent` | `path:string` | `LogFileEvent`（`box_agent/events.py:282`） |
+| `DoneEvent` | `stop_reason:StopReason,final_content:string` | `DoneEvent`（`box_agent/events.py:289`） |
+| `MemoryEvent` | `action:string,session_id="",detail=""`；当前动作含 recall/update_manual/auto_extract | `MemoryEvent`（`box_agent/events.py:300`） |
+| `SubAgentEvent` | `parent_tool_call_id,task_preview,event:AgentEvent,sub_agent_id="",title=""` | `SubAgentEvent`（`box_agent/events.py:312`） |
+| `PermissionRequestEvent` | `tool_call_id,scope,requested_scope,reason`；`path="",temporary_supported=True,persistent_supported=True,persistent_label="",command="",risk="",request_id="",operation?:string,diff?:string,rule_source:{scope,path}/null,matched_rule:string/null,persist_rule_supported:bool=False,suggested_rule:string/null` | `PermissionRequestEvent`（`box_agent/events.py:330`） |
+| `InjectedMessageEvent` | `content:string,injection_id?:string,user_visible=True,kind?:string,status="injected"`；内存 local_reply 不序列化 | `InjectedMessageEvent`（`box_agent/events.py:371`） |
+| `MemoryProposalEvent` | `candidates:tuple[MemoryPromotionCandidate,...],plan?:MemoryPromotionPlan` | `MemoryProposalEvent`（`box_agent/events.py:420`） |
 
-嵌套 DTO：`CompactionDegradation` 含 `droppedRounds:int,droppedSkillBodies:int,droppedEarlierUsers:int,droppedRuntimeState:string[]`；`MemoryPromotionCandidate` 含 `entry_id:string,content:string,hits:int,confidence:float`；`MemoryPromotionPlan` 含 `current_core:string,new_core:string,consumed_entry_ids:tuple[string,...],rationale:string`。这些是事件载荷类型，不是独立 AgentEvent（`box_agent/events.py:236`、`:383`、`:398`、`:436`）。
+嵌套 DTO：`CompactionDegradation` 含 `droppedRounds:int,droppedSkillBodies:int,droppedEarlierUsers:int,droppedRuntimeState:string[]`；`MemoryPromotionCandidate` 含 `entry_id:string,content:string,hits:int,confidence:float`；`MemoryPromotionPlan` 含 `current_core:string,new_core:string,consumed_entry_ids:tuple[string,...],rationale:string`。这些是事件载荷类型，不是独立 AgentEvent（`CompactionDegradation`（`box_agent/events.py:236`）、`MemoryPromotionCandidate`（`box_agent/events.py:388`）、`MemoryPromotionPlan`（`box_agent/events.py:403`）、`AgentEvent`（`box_agent/events.py:441`））。
 
 ### 9.4 CLI JSON/NDJSON 对应关系
 
 | 输出类型 | 字段 | 源码位置 |
 | --- | --- | --- |
-| 初始化 | `{type:"system",subtype:"init",session_id,workspace,agent,model}`；初始化失败且尚未 start 时为 `{type:"system",subtype:"init",session_id,status:"initialization_failed"}` | `box_agent/cli_output.py:71`、`:85` |
-| 事件 | `{type:"event",session_id,run_id,event_id,sequence,payload,event_type}`；后五项来自 EventEnvelope 的正式序列化 | `box_agent/cli_output.py:78` |
-| 错误 | `{type:"error",session_id,error:string}` | `box_agent/cli_output.py:85` |
-| 结果 | `{type:"result",session_id,...RunResult,exit_code,...任务汇总}`；未创建运行时基础结果为 `{status:"error"/"completed",final_content:""}`。任务汇总字段与退出码含义见 §3，stream-json 多轮输入每轮各自输出一次 result | `box_agent/cli_output.py:93`、`:103` |
+| 初始化 | `{type:"system",subtype:"init",session_id,workspace,agent,model}`；初始化失败且尚未 start 时为 `{type:"system",subtype:"init",session_id,status:"initialization_failed"}` | `MachineOutput.start`（`box_agent/cli_output.py:71`）、`MachineOutput.error`（`box_agent/cli_output.py:85`） |
+| 事件 | `{type:"event",session_id,run_id,event_id,sequence,payload,event_type}`；后五项来自 EventEnvelope 的正式序列化 | `MachineOutput.event`（`box_agent/cli_output.py:78`） |
+| 错误 | `{type:"error",session_id,error:string}` | `MachineOutput.error`（`box_agent/cli_output.py:85`） |
+| 结果 | `{type:"result",session_id,...RunResult,exit_code,...任务汇总}`；未创建运行时基础结果为 `{status:"error"/"completed",final_content:""}`。任务汇总字段与退出码含义见 §3，stream-json 多轮输入每轮各自输出一次 result | `MachineOutput.finish`（`box_agent/cli_output.py:93`）、`MachineOutput.finish_turn`（`box_agent/cli_output.py:103`） |
 
-SDK 与 CLI 已有验证入口为 `tests/test_sdk.py:55`（启动/结果）、`:88`（仅结果消费时权限）、`:121`（流/控制）、`:136`（暂停恢复）、`:157`（真实文件权限），以及 `tests/test_cli_output.py:12`（单 JSON）、`:27`（NDJSON 公共事件）。ACP、SDK 与 CLI 分享内核运行结果，但协议字段命名、停止原因和表现层通知不是同一套对象，消费方须按各自表格读取。
+SDK 与 CLI 已有验证入口为 `test_sdk_client_starts_and_completes_a_run`（`tests/test_sdk.py:71`）（启动/结果）、`test_sdk_result_only_run_uses_permission_callback`（`tests/test_sdk.py:104`）（仅结果消费时权限）、`test_sdk_client_exposes_handle_for_streaming_and_control`（`tests/test_sdk.py:137`）（流/控制）、`test_sdk_handle_pauses_and_resumes_before_the_next_kernel_action`（`tests/test_sdk.py:152`）（暂停恢复）、`test_sdk_permission_response_controls_real_file_access`（`tests/test_sdk.py:173`）（真实文件权限），以及 `test_json_has_one_result_and_no_event_or_terminal_prefix`（`tests/test_cli_output.py:12`）（单 JSON）、`test_ndjson_is_the_public_event_protocol`（`tests/test_cli_output.py:27`）（NDJSON 公共事件）。ACP、SDK 与 CLI 分享内核运行结果，但协议字段命名、停止原因和表现层通知不是同一套对象，消费方须按各自表格读取。
 
 ## 10. 终端命令服务
 
@@ -402,6 +434,7 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 | 附加目录 | 输入路径列表；结果含规范化、去重后的 `directories`。空列表只读取，非空列表追加到当前会话已有目录 | 全部校验后激活并写入会话元数据；失败保持原目录集合。相同ID重开/恢复再次校验，其他会话不继承。更新沿原生权限与工具绑定路径，不另造权限集合 |
 | 复制助手正文 | 无模型调用；成功结果含 `copied:true` 与实际 `characters`，不在结果中重复整段正文 | 系统程序通过参数数组和stdin接收文字，5秒超时并支持取消；失败返回明确错误，不写“成功”记录 |
 | 终端设置诊断 | 返回 `terminal`、`supported`、`changed:false`、`bindings` 与 `reason`；缺失环境信息明确为未知 | 不写外部终端配置；`supported` 只表示识别到可说明的终端能力，不表示宿主配置已更改 |
+| 会话状态 | `/status` 在上下文状态之外返回 `session_id,workspace,settings,model,tools,version`；version 为当前 `box_agent.__version__` 字符串 | 读取当前安装包版本，不改变版本号，也不新增持久字段；`/version` 与 `--version` 原有行为保持 |
 | 命令目录 | 规范命令及别名可查询；兼容现有 `COMMANDS` 消费接口 | 现代/legacy分派及补全使用同一映射，未知命令仍明确报错；本地命令不得落入模型任务 |
 
 ### 10.1 原生调用与持久化
@@ -423,6 +456,8 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 `BashTool` 的前台、后台与 `run_foreground_command` 使用同一 Shell 启动器，输出按 UTF-8 解码。Windows PowerShell 子进程在执行用户命令之前将自身文本 stdout/stderr 配置为无 BOM 的 UTF-8；不修改宿主终端配置或系统代码页，原命令的退出码、取消、超时及进程树归属保持原语义。
 
 此设置不改变 `Get-Content`、`Set-Content` 等文件命令的默认编码。读取已知 UTF-8 文件时应显式指定 `-Encoding UTF8`，其他文件按其实际编码选择参数。任意第三方程序直接输出的字节仍由该程序的编码选项决定，不保证自动识别或转换（D29）。
+
+本节源码入口：规范目录 `terminal_commands.CommandSpec/canonical_command/split_command/command_entries`（`CommandSpec`（`box_agent/terminal_commands.py:10`）、`canonical_command`（`box_agent/terminal_commands.py:106`）、`split_command`（`box_agent/terminal_commands.py:111`）、`command_entries`（`box_agent/terminal_commands.py:116`））；目录管理 `normalize_directories/session_directories/add_session_directories`（`normalize_directories`（`box_agent/terminal_directories.py:11`）、`session_directories`（`box_agent/terminal_directories.py:32`）、`add_session_directories`（`box_agent/terminal_directories.py:45`））；复制与诊断 `copy_last_response/terminal_setup_report`（`copy_last_response`（`box_agent/terminal_utilities.py:97`）、`terminal_setup_report`（`box_agent/terminal_utilities.py:131`））。这些函数由现代和 legacy 入口消费，不另增 ACP 方法。
 
 ## 11. 分层设置服务
 
@@ -449,6 +484,8 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 
 保存及当前会话激活使用既有先保存后激活顺序；写入失败不激活，激活失败只回滚本次写入，后续并发写入存在时报告冲突并保留后续内容。未存在的目标在成功回滚时删除，既有文件恢复原字节。终端与离线入口使用同一解析及保存接口；无需凭据、模型调用或新的 ACP RPC。后续任务通过共享原始层接入自己的权限规则与 hooks 格式，不复制设置文件查找逻辑。
 
+定位：共享层 `SettingsLayer/read_settings_layers/settings_path/legacy_settings_path/read_settings_file/update_settings/SettingsWrite.rollback`（`SettingsLayer`（`box_agent/settings_store.py:20`）、`read_settings_layers`（`box_agent/settings_store.py:58`）、`settings_path`（`box_agent/settings_store.py:30`）、`legacy_settings_path`（`box_agent/settings_store.py:39`）、`read_settings_file`（`box_agent/settings_store.py:43`）、`update_settings`（`box_agent/settings_store.py:135`）、`SettingsWrite.rollback`（`box_agent/settings_store.py:124`））；终端校验与异步写入（`CLISettings`（`box_agent/cli_settings.py:25`）、`load_settings`（`box_agent/cli_settings.py:114`）、`validate_agent_settings_scope`（`box_agent/cli_settings.py:141`）、`prepare_settings`（`box_agent/cli_settings.py:155`）、`save_settings`（`box_agent/cli_settings.py:165`）、`saved_settings`（`box_agent/cli_settings.py:181`）、`asaved_settings`（`box_agent/cli_settings.py:193`）、`asave_settings`（`box_agent/cli_settings.py:211`））；参数解析（`parse_settings_assignment`（`box_agent/cli_commands.py:104`））。
+
 ## 12. 权限规则与项目批准
 
 共享设置的 `permissions` 接受 `allow`、`ask`、`deny` 三个字符串数组，使用既有 `Tool`/`Tool(specifier)` 匹配。各文件层按低到高追加、去重并保留来源；显式 CLI 规则也进入同一判定。优先级固定为 deny → ask → allow；Bash 的 ask/deny 任一子命令命中即成立，allow 仍须全部子命令命中。allow 不绕过目录、plan、子代理与工具能力上限。规则在 CLI、ACP、SDK 与子代理的共同执行路径生效，不能只在终端适配器拦截。
@@ -464,6 +501,8 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 批准记录位于 `<home>/host-control/project-approvals.json`，只记录规范工作区、kind、source、entryId 与 SHA-256 配置指纹，不复制凭据。仓库中的 trusted 字段不构成授权，配置改变使原批准失效。保存规则、保存批准及发布快照的顺序固定；失败不先发布，可 CAS 回滚或明确保留 pending，不能显示持久批准成功。刷新某组件不顺便加载其他组件的新权限。
 
 默认、acceptEdits、plan 下，模型文件写入和现有可识别直接 shell/Jupyter 文件操作不能修改新用户 settings、旧 cli-settings 或 host-control 目录；目标规范化、符号链接别名及删除/移动祖先均参与检查，宿主设置服务仍可写入。此约束先于产品数据目录的宽放行。批准文件表示宿主曾批准该配置，不承诺对任意同 UID 原生程序的 OS 隔离；既有 shell/Jupyter 边界不扩大。full 是显式广泛执行授权，切回其他模式仍沿用内存快照而不隐式重读。
+
+定位：列表条目与不可变快照 `PermissionRuleEntry/PermissionRulesSnapshot`，宿主变更与当前请求保存 `PermissionRulesRuntime.manage/save_rule`（`PermissionRuleEntry`（`box_agent/permission_rules.py:18`）、`PermissionRulesSnapshot`（`box_agent/permission_rules.py:38`）、`PermissionRulesRuntime.manage`（`box_agent/permission_rules.py:134`）、`PermissionRulesRuntime.save_rule`（`box_agent/permission_rules.py:160`））；批准来源与原子记录（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:89`））；共享空闲门及两入口派发（`session_configuration_change`（`box_agent/session_control.py:39`）、`manage_session_rules`（`box_agent/session_control.py:52`））。批准文件的实际 snake_case 字段见 [data-model.md](data-model.md) §3.2，不能把管理响应的 sourcePath/entryId 名直接写入该文件。
 
 ## 13. 命令 Hook
 
@@ -492,7 +531,9 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 | PreCompact | `kernel/context_engine.py` 候选尝试门，经循环或 `context_control.compact_session` 桥接，不在SessionLog写锁中等命令 |
 | Notification | `tools/engine/execution.py` 在权限协商前派发 `{type:"permission_request",request}`，由共享命令runtime处理；Hook错误不递归制造通知 |
 
-服务实现为 `command_hooks.CommandHookRuntime` 与 `command_hook_process.run_command_hook`；运行门类型见 `kernel/ports.py:HookRunGatePort`。新增真实入口验收为 `tests/test_project_services_process.py`，覆盖生产ACP stdio、两工作区、批准/修订冲突、Hook阻断及stdout隔离。
+服务实现为 `command_hooks.CommandHookRuntime` 与 `command_hook_process.run_command_hook`；运行门类型见 `HookRunGatePort`（`box_agent/kernel/ports.py:235`）。新增真实入口验收为 `tests/test_project_services_process.py`，覆盖生产ACP stdio、两工作区、批准/修订冲突、Hook阻断及stdout隔离。
+
+定位：`CommandHookRuntime.load/list/manage/provider/dispatch/require/before_compact/close` 与 `CommandHookProvider.get_hooks`（`CommandHookRuntime`（`box_agent/command_hooks.py:116`）、`CommandHookProvider.get_hooks`（`box_agent/command_hooks.py:294`））；子进程结果为 `CommandProcessResult(returncode,stdout,stderr,stdout_truncated,stderr_truncated,error=None)`（`CommandProcessResult`（`box_agent/command_hook_process.py:19`）、`run_command_hook`（`box_agent/command_hook_process.py:54`））。这些是共享服务接缝，命令结果不直接作为模型或 ACP 输出。
 
 ## 14. 分层项目指令
 
@@ -509,6 +550,16 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 单文件超过 64 KiB 时保留稳定来源 ID 与 `PROJECT_INSTRUCTION_SIZE_LIMIT` 诊断，`editable=false`，未取得完整摘要则 `revision=null`。这不代表文件缺失，不能用 null 修订绕过只读状态。read 明确报告大小和上限，不返回伪造的完整正文；可编辑其导入父文件解除阻断，超大根文件由外部文件编辑手段缩减。其他可有界完整读取的错误来源仍保留摘要与宿主修复能力，不为计算超大源摘要或回滚无限读取原文。
 
 `/memory review` 与原生 MEMORY.md 后端语义保留；项目指令编辑不绕过 MemoryManager、远端或桌面记忆接口。全部有效指令来源进入资源 pin 集合，后续 T04 不卸载它们。
+
+| 共享接缝 | 实际签名或字段 | 源码位置 |
+| --- | --- | --- |
+| 不可变来源/快照 | `InstructionSource(id,scope,path,revision,editable,active,content,canonical_path=None)`；宿主序列化不暴露内部canonical_path。`InstructionSnapshot` 另持 `imports,active_directories,pinned_paths,prompt`；list只返回revision/sources/diagnostics | `InstructionSource`（`box_agent/project_instructions.py:105`）、`InstructionSnapshot`（`box_agent/project_instructions.py:134`） |
+| 来源诊断 | `{code,message,sourceId,path,revision,line?,target?}`；revision可以null，不等于可编辑缺失文件 | `InstructionDiagnostic.to_dict`（`box_agent/project_instructions.py:84`） |
+| 刷新与请求 | `async refresh()`、`async snapshot_for_request()`、`rebind()`；请求边界要求有效快照，内部重开保留已激活目录 | `ProjectInstructionRuntime.refresh`（`box_agent/project_instructions.py:404`）、`ProjectInstructionRuntime.snapshot_for_request`（`box_agent/project_instructions.py:408`）、`ProjectInstructionRuntime.rebind`（`box_agent/project_instructions.py:388`） |
+| 授权访问 | `async activate_authorized_path(path,*,is_directory=False,for_write=False)`；结果 `InstructionActivation(snapshot,changed,retry_required)` | `ProjectInstructionRuntime.activate_authorized_path`（`box_agent/project_instructions.py:423`）、`InstructionActivation`（`box_agent/project_instructions.py:155`） |
+| 宿主读写 | `async list_sources()`、`async read_source(source_id)`、`async write_source(source_id,content,*,expected_revision)`；read含本来源diagnostics，write返回来源字段、content及新revision | `ProjectInstructionRuntime.list_sources`（`box_agent/project_instructions.py:446`）、`ProjectInstructionRuntime.read_source`（`box_agent/project_instructions.py:455`）、`ProjectInstructionRuntime.write_source`（`box_agent/project_instructions.py:463`） |
+| 上下文与投影 | `bind_project_instructions(runtime)`、`current_project_instructions()`、`async activate_project_instructions(...)`、`async project_request_messages(messages,*,runtime=None)`；投影返回副本，非system原历史不重写 | `bind_project_instructions`（`box_agent/project_instructions.py:533`）、`current_project_instructions`（`box_agent/project_instructions.py:541`）、`activate_project_instructions`（`box_agent/project_instructions.py:545`）、`project_request_messages`（`box_agent/project_instructions.py:553`） |
+| CLI/ACP 服务门 | `manage_project_instructions(session,action,*,source_id=None,content=None,expected_revision=None)`；修改使用同一空闲门 | `manage_project_instructions`（`box_agent/session_control.py:77`） |
 
 ## 15. 会话 MCP、配置管理与资源输入
 
@@ -560,17 +611,17 @@ CLI 与 ACP 共用配置/会话服务，不注册为模型工具。list/get/stat
 
 | 入口或数据 | 字段与消费规则 | 源码位置 |
 | --- | --- | --- |
-| 显式Session配置 | `SessionOptions.mcp_config` 为可空完整 `{"mcpServers":{...}}` 对象，关键字参数；原extra_mcp_sources保持兼容 | `box_agent/session_context.py:46`、`box_agent/session_assembly.py:559` |
-| 配置list/get | list返回`success,scope,path,servers[{name,config}]`；get为`success,scope,path,name,config`；config已脱敏 | `box_agent/mcp_configuration.py:48` |
-| 配置add/remove | `success,scope,path,action,name,saved:true,connected:false`；保存不等于连接 | `box_agent/mcp_configuration.py:48`、`:88` |
-| 项目状态 | `generation,servers[{name,sourcePath,fingerprint,approved,state,toolCount}],diagnostics`；state为`closed/disabled/pending/failed/connected/configured` | `box_agent/project_mcp.py:238` |
-| 资源输入事实 | `mcpResources:[{server,uri,contents}]`；原输入fingerprint保持。text内容为`type,text,mimeType,size,sha256`；image为`type,mimeType,sha256,imageIndex`；blob为`type,contentRef,sha256,size,mimeType` | `box_agent/mcp_input_resources.py:260`、`:347` |
-| blob内容引用 | `contentRef="resources/<sha256>"`；投影文件URI绑定当前owner，fork复制正文并重新绑定URI；无日志SDK仅临时store | `box_agent/mcp_input_resources.py:78`、`:217`、`:225`；`box_agent/session_control.py:419` |
-| 来源及真实调用门 | 初始配置错误、失效来源和owner在目录与实际执行前检查；逐iterator pull绑定，不改借入工具 | `box_agent/project_mcp.py:40`、`:262`、`:272`；`box_agent/tools/engine/execution.py:147` |
-| 资源与Apps | 普通资源沿当前可见连接；Apps保留原completed_call的EOF后验绑定 | `box_agent/project_mcp.py:503`、`box_agent/tools/mcp_loader.py:4084` |
-| CLI及共享管理 | 离线JSON/显式@FILE、交互scope与会话管理共用服务 | `box_agent/mcp_configuration.py:41`、`box_agent/cli.py:3974`、`box_agent/terminal_mcp.py:172`、`box_agent/session_control.py:90` |
+| 显式Session配置 | `SessionOptions.mcp_config` 为可空完整 `{"mcpServers":{...}}` 对象，关键字参数；原extra_mcp_sources保持兼容 | `SessionOptions.extra_mcp_sources`（`box_agent/session_context.py:46`）、`prepare_project_services`（`box_agent/session_assembly.py:519`） |
+| 配置list/get | list返回`success,scope,path,servers[{name,config}]`；get为`success,scope,path,name,config`；config已脱敏 | `manage_mcp_configuration`（`box_agent/mcp_configuration.py:48`） |
+| 配置add/remove | `success,scope,path,action,name,saved:true,connected:false`；保存不等于连接 | `manage_mcp_configuration`（`box_agent/mcp_configuration.py:48`）、`amanage_mcp_configuration`（`box_agent/mcp_configuration.py:88`） |
+| 项目状态 | `generation,servers[{name,sourcePath,fingerprint,approved,state,toolCount}],diagnostics`；state为`closed/disabled/pending/failed/connected/configured` | `ProjectMCPRuntime.list`（`box_agent/project_mcp.py:238`） |
+| 资源输入事实 | `mcpResources:[{server,uri,contents}]`；原输入fingerprint保持。text内容为`type,text,mimeType,size,sha256`；image为`type,mimeType,sha256,imageIndex`；blob为`type,contentRef,sha256,size,mimeType` | `freeze_mcp_resources`（`box_agent/mcp_input_resources.py:261`） |
+| blob内容引用 | `contentRef="resources/<sha256>"`；投影文件URI绑定当前owner，fork复制正文并重新绑定URI；无日志SDK仅临时store | `SessionResourceStore`（`box_agent/mcp_input_resources.py:78`）、`rebind_resource_links`（`box_agent/mcp_input_resources.py:218`）、`copy_session_resources`（`box_agent/mcp_input_resources.py:226`）；`SessionService.fork`（`box_agent/session_control.py:387`） |
+| 来源及真实调用门 | 初始配置错误、失效来源和owner在目录与实际执行前检查；逐iterator pull绑定，不改借入工具 | `ProjectMCPEvents`（`box_agent/project_mcp.py:40`）、`ProjectMCPRuntime.require_tool_binding`（`box_agent/project_mcp.py:262`）、`ProjectMCPRuntime.get_connection`（`box_agent/project_mcp.py:272`）；`invoke_tool_once`（`box_agent/tools/engine/execution.py:131`） |
+| 资源与Apps | 普通资源沿当前可见连接；Apps保留原completed_call的EOF后验绑定 | `ProjectMCPRuntime.read_resource`（`box_agent/project_mcp.py:503`）、`current_mcp_app_binding`（`box_agent/tools/mcp_loader.py:4119`） |
+| CLI及共享管理 | 离线JSON/显式@FILE、交互scope与会话管理共用服务 | `parse_mcp_server_json`（`box_agent/mcp_configuration.py:41`）、`_local_terminal_command`（`box_agent/cli.py:3965`）、`manage_mcp`（`box_agent/terminal_mcp.py:163`）、`manage_session_mcp_project`（`box_agent/session_control.py:90`） |
 
-ACP管理错误保持`data.code`：`CONFIGURATION_CONFLICT`、`SESSION_BUSY`、`MCP_CONFIGURATION_IO_FAILED`及其他ProjectMCPError为`-32000`，参数和类型错误为`-32602`（`box_agent/acp/__init__.py:5266`、`:5272`）。资源/命令输入准备中，带code的ValueError为`-32602`，带code的RuntimeError为`-32000`（`:3665`）。
+ACP管理错误保持`data.code`：`CONFIGURATION_CONFLICT`、`SESSION_BUSY`、`MCP_CONFIGURATION_IO_FAILED`及其他ProjectMCPError为`-32000`，参数和类型错误为`-32602`（`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5231`））。资源/命令输入准备中，带code的ValueError为`-32602`，带code的RuntimeError为`-32000`（`BoxACPAgent._freeze_prompt_input`（`box_agent/acp/__init__.py:3665`））。
 
 MCP机器码包括`MCP_CONFIGURATION_INVALID`、`MCP_CONFIGURATION_IO_FAILED`、`MCP_OWNER_CLOSED`、`MCP_APPROVAL_REQUIRED`、`MCP_SERVER_UNAVAILABLE`、`MCP_BINDING_EXPIRED`、`MCP_SOURCE_CHANGED`、`MCP_SESSION_REINITIALIZED`、`MCP_CONNECTION_FAILED`、`MCP_RESOURCES_UNSUPPORTED`、`MCP_RESOURCE_NOT_ALLOWED`、`MCP_RESOURCE_INVALID`、`MCP_RESOURCE_LIMIT`、`MCP_RESOURCE_READ_FAILED`、`MCP_RESOURCE_UNAVAILABLE`。诊断只描述当前事实，不导出展开后的凭据。
 
@@ -609,11 +660,11 @@ model 只允许当前绑定或宿主已授权自动路由池；手动锁定时�
 
 ### 16.3 冻结事实与ACP发布字段
 
-`CommandInvocation.snapshot()`（`box_agent/custom_commands.py:110`）保存以下纯JSON字段：`schemaVersion:1,name,source:{scope,path},revision,originalFingerprint,originalInput,expandedInput,model,allowedTools`。两份Input均为`{blocks,context,input_id}`；model为字符串或null，allowedTools为字符串数组或null，空数组与null的能力语义按§16.1。反序列化校验字段集合、版本和原输入指纹，不能把新的快照当作已经接受的输入记录。
+`CommandInvocation.snapshot()`（`CommandInvocation.snapshot`（`box_agent/custom_commands.py:110`））保存以下纯JSON字段：`schemaVersion:1,name,source:{scope,path},revision,originalFingerprint,originalInput,expandedInput,model,allowedTools`。两份Input均为`{blocks,context,input_id}`；model为字符串或null，allowedTools为字符串数组或null，空数组与null的能力语义按§16.1。反序列化校验字段集合、版本和原输入指纹，不能把新的快照当作已经接受的输入记录。
 
-CLI `CommandOutcome.command_invocation`与宿主`explicit_skill_invocation`位于`box_agent/cli_commands.py:52`、`:59`；显式Skill入口在`:1032`。共享原身份判断为`box_agent/agent_service.py:124`，可调用目录与准备服务为`box_agent/input_preparation.py:42`、`:66`，异步补充输入为`box_agent/injections.py:181`。
+CLI `CommandOutcome.command_invocation`与宿主`explicit_skill_invocation`位于`CommandOutcome`（`box_agent/cli_commands.py:52`）、`CommandOutcome.command_invocation`（`box_agent/cli_commands.py:59`）；显式Skill入口在`CommandController._skills`（`box_agent/cli_commands.py:1044`）。共享原身份判断为`AgentService.start`（`box_agent/agent_service.py:45`），可调用目录与准备服务为`invocable_command_catalog`（`box_agent/input_preparation.py:42`）、`aprepare_user_input`（`box_agent/input_preparation.py:66`），异步补充输入为`asubmit_user_input`（`box_agent/injections.py:181`）。
 
-标准`session/update`的update对象含`sessionUpdate:"available_commands_update",availableCommands:[{name,description,input?:{hint},_meta:{source,revision}}],_meta:{diagnostics}`（`box_agent/acp/__init__.py:3649`）。列表先应用名称冲突和当前模型授权，不发布无法实际调用的定义；初始化及prompt前更新，同一目录不重复通知。
+标准`session/update`的update对象含`sessionUpdate:"available_commands_update",availableCommands:[{name,description,input?:{hint},_meta:{source,revision}}],_meta:{diagnostics}`（`BoxACPAgent._publish_custom_commands`（`box_agent/acp/__init__.py:3649`））。列表先应用名称冲突和当前模型授权，不发布无法实际调用的定义；初始化及prompt前更新，同一目录不重复通知。
 
 ## 17. 自定义子代理类型
 
@@ -639,11 +690,11 @@ fast 有 reader 时可使用 Skill 引用；batch 或没有 reader 时，明确�
 
 | 行为 | 源码位置 |
 | --- | --- |
-| Registry解析与声明字段快照 | `box_agent/agent_profiles.py:178`、`box_agent/agent_types.py:10`、`:44` |
-| 类型/父策略provider与agent_type工具schema | `box_agent/tools/sub_agent_tool.py:282`、`:285`、`:535` |
-| 执行参数与冻结类型恢复 | `box_agent/tools/sub_agent_tool.py:1652`、`:1746` |
-| 局部模型绑定及纯值快照 | `box_agent/llm/invocation_policy.py:70`、`:120` |
-| 调用能力交集、真实参数与快照 | `box_agent/invocation_capabilities.py:22`、`:48`、`:61` |
+| Registry解析与声明字段快照 | `AgentRegistry.resolve_type`（`box_agent/agent_profiles.py:178`）、`AgentTypeDefinition`（`box_agent/agent_types.py:10`）、`ChildParentPolicy`（`box_agent/agent_types.py:44`） |
+| 类型/父策略provider与agent_type工具schema | `SubAgentTool.set_agent_type_provider`（`box_agent/tools/sub_agent_tool.py:282`）、`SubAgentTool.set_parent_policy_provider`（`box_agent/tools/sub_agent_tool.py:285`）、`SubAgentTool.parameters`（`box_agent/tools/sub_agent_tool.py:531`） |
+| 执行参数与冻结类型恢复 | `SubAgentTool.execute`（`box_agent/tools/sub_agent_tool.py:1647`）、`SubAgentTool._execute_delegation`（`box_agent/tools/sub_agent_tool.py:1690`） |
+| 局部模型绑定及纯值快照 | `InvocationModelBinding`（`box_agent/llm/invocation_policy.py:70`）、`bind_invocation_model`（`box_agent/llm/invocation_policy.py:120`） |
+| 调用能力交集、真实参数与快照 | `InvocationCapabilities`（`box_agent/invocation_capabilities.py:22`）、`InvocationCapabilities.check_invocation`（`box_agent/invocation_capabilities.py:48`）、`InvocationCapabilities.snapshot`（`box_agent/invocation_capabilities.py:61`） |
 
 模型纯值快照为`model,provider,context_window,max_output_tokens,effort,thinking_enabled,default_thinking_enabled`，不保存live client。work_items所需checkpoint能力不兼容时为`CAPABILITY_CONSTRAINT_CONFLICT`，在子模型启动前拒绝；原无调用上限的委派行为保持。
 
@@ -686,17 +737,17 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 
 | 接缝 | 源码位置 |
 | --- | --- |
-| 会话选项与日志前置条件 | `box_agent/session_context.py:30`；`box_agent/agent_session.py:257` |
-| 恢复后绑定共享store | `box_agent/agent_session.py:307` |
-| 实际turn开始与收束 | `box_agent/agent.py:1851`、`:1951` |
-| 捕获、逐次事件绑定、store | `box_agent/file_checkpoints.py:164`、`:293`、`:310` |
-| 回合开始/结束、list/load | `box_agent/file_checkpoints.py:403`、`:438`、`:500`、`:512` |
-| 全量准备、中断恢复、实际提交 | `box_agent/file_checkpoints.py:583`、`:813`、`:837` |
-| 共享宿主入口 | `box_agent/session_control.py:480` |
-| 历史准备、durable提交、live发布 | `box_agent/session_history.py:109`、`:137`、`:148` |
-| 已flush恢复事实的严格识别 | `box_agent/session_history.py:55`；`box_agent/session_log.py:526` |
-| recorder、完成回执与稳定锁键 | `box_agent/tools/file_change_receipts.py:97`、`:449`、`:459` |
-| CLI交互启用与文字入口 | `box_agent/cli.py:2555`；`box_agent/cli_commands.py:995` |
+| 会话选项与日志前置条件 | `SessionOptions.code_checkpoints`（`box_agent/session_context.py:30`）；`AgentSession.open`（`box_agent/agent_session.py:232`） |
+| 恢复后绑定共享store | `AgentSession.open`（`box_agent/agent_session.py:232`） |
+| 实际turn开始与收束 | `Agent.run_events`（`box_agent/agent.py:1552`） |
+| 捕获、逐次事件绑定、store | `CheckpointCapture`（`box_agent/file_checkpoints.py:164`）、`FileCheckpointEvents`（`box_agent/file_checkpoints.py:293`）、`FileCheckpointStore`（`box_agent/file_checkpoints.py:310`） |
+| 回合开始/结束、list/load | `FileCheckpointStore.begin_turn`（`box_agent/file_checkpoints.py:403`）、`FileCheckpointStore.end_turn`（`box_agent/file_checkpoints.py:438`）、`FileCheckpointStore.list`（`box_agent/file_checkpoints.py:500`）、`FileCheckpointStore.load`（`box_agent/file_checkpoints.py:512`） |
+| 全量准备、中断恢复、实际提交 | `FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:583`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:813`）、`FileCheckpointStore.restore`（`box_agent/file_checkpoints.py:837`） |
+| 共享宿主入口 | `SessionService.checkpoints`（`box_agent/session_control.py:480`） |
+| 历史准备、durable提交、live发布 | `prepare_agent_history_revision`（`box_agent/session_history.py:109`）、`commit_history_revision`（`box_agent/session_history.py:137`）、`activate_agent_history_revision`（`box_agent/session_history.py:148`） |
+| 已flush恢复事实的严格识别 | `is_code_restore_fact`（`box_agent/session_history.py:55`）；`SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`） |
+| recorder、完成回执与稳定锁键 | `ChangeCheckpointTarget.recorder`（`box_agent/tools/file_change_receipts.py:97`）、`file_change_result`（`box_agent/tools/file_change_receipts.py:449`）、`_destination_lock_keys`（`box_agent/tools/file_change_receipts.py:459`） |
+| CLI交互启用与文字入口 | `run_agent`（`box_agent/cli.py:2228`）；`CommandController._session`（`box_agent/cli_commands.py:970`） |
 
 ## 19. 自动资源卸载与后台输出
 
@@ -726,7 +777,7 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 
 | 做法与参考位置 | Box-Agent 现状及本批决定 | 测量与边界 |
 | --- | --- | --- |
-| 大MCP结果在History前外置：packages/harness/src/agent-host/execution/mcp-tool-result-history-externalizer.ts:39–108 | 已有tool_result_storage.py:270、:327、:392及fresh aggregate预算:511；继续复用，不再创建一套MCP专用存储 | 保留原始完整输出可取回；不能把已有外置收益算作本批新增 |
+| 大MCP结果在History前外置：packages/harness/src/agent-host/execution/mcp-tool-result-history-externalizer.ts:39–108 | 复用 `ToolResultStorage`（`box_agent/tool_result_storage.py:270`）、`ToolResultStorage.prepare_delivery`（`box_agent/tool_result_storage.py:327`）、`ToolResultStorage._externalize_raw_output`（`box_agent/tool_result_storage.py:392`）及 `ToolResultStorage.enforce_fresh_budget`（`box_agent/tool_result_storage.py:511`） | 保留原始完整输出可取回；不能把已有外置收益算作本批新增 |
 | 自动压缩阈值及输入字节触发：packages/harness/src/compaction/automatic-context-compactor.ts:196–227 | 已有kernel请求预算、压缩与provider约束；保持原阈值，只在真实自动压缩路径前尝试可重建资源卸载 | 同一输入、同一估算器前后比较，预算足够则摘要模型调用为0，不改变provider请求结构 |
 | 保护用户闭包：packages/harness/src/compaction/algorithm/history-reduction.ts:208、:284–290 | 复用Box现有工具配对和真实用户回合保护；本批卸载仅完整read_file工具正文，system/user/E01pin不可卸载 | 工具调用与结果仍成对，原始记录不破坏 |
 | 后台重复空读：packages/agent-tools/src/desktop/local-task-control.ts:29、:107–147、:204–240 | 按Box实际字节游标与进程状态实现第三次完整提示、后续短回执，每次仍探测真实进展 | 20次轮询中完整提示最多1次，后续正文<=160字符；不照搬参考的自动通知承诺或PTC拒绝能力 |
@@ -741,14 +792,14 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 
 | 行为 | 源码位置 |
 | --- | --- |
-| 资源候选、短占位与恢复来源 | `box_agent/context_resources.py:334`、`:354` |
-| 同口径指标与恢复后的资源失效 | `box_agent/context_resources.py:96`、`:196` |
-| 压缩输入、结果与原始正文保存 | `box_agent/kernel/context_types.py:113`、`:158`；`box_agent/kernel/context_engine.py:1395` |
-| 一次前置门、卸载与零摘要 | `box_agent/kernel/context_engine.py:1518` |
-| 持久化后发布及成功事件 | `box_agent/kernel/loop.py:1404`、`:1494`；`box_agent/events.py:263` |
-| 手动摘要意图与日志指标 | `box_agent/context_control.py:203`、`:225` |
-| 独立工具回合身份与按次绑定 | `box_agent/tools/model_tool_context.py:21`、`:45`、`:85`；`box_agent/runtime.py:31` |
-| 实际字节游标与有界空轮询 | `box_agent/tools/bash_tool.py:583`、`:2348`、`:2365`、`:2444` |
-| CLI 与 ACP 的实际卸载事实 | `box_agent/cli_renderer.py:115`、`:1862`；`box_agent/acp/__init__.py:6840` |
+| 资源候选、短占位与恢复来源 | `resource_shedding_candidates`（`box_agent/context_resources.py:334`）、`build_resource_shedding_placeholder`（`box_agent/context_resources.py:354`） |
+| 同口径指标与恢复后的资源失效 | `HistoryTransformResult`（`box_agent/context_resources.py:96`）、`ContextResourceLedger.invalidate_paths`（`box_agent/context_resources.py:196`） |
+| 压缩输入、结果与原始正文保存 | `CompactionInput.resource_ledger`（`box_agent/kernel/context_types.py:113`）、`CompactionOutcome.resource_transform`（`box_agent/kernel/context_types.py:158`）；`_resource_shedding_edits`（`box_agent/kernel/context_engine.py:1395`） |
+| 一次前置门、卸载与零摘要 | `_maybe_summarize`（`box_agent/kernel/context_engine.py:1437`） |
+| 持久化后发布及成功事件 | `_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1404`）；`SummarizationEvent.resource_shedding`（`box_agent/events.py:263`） |
+| 手动摘要意图与日志指标 | `_compact_session`（`box_agent/context_control.py:131`） |
+| 独立工具回合身份与按次绑定 | `ToolTurnContext`（`box_agent/tools/model_tool_context.py:21`）、`current_tool_turn_context`（`box_agent/tools/model_tool_context.py:45`）、`_ScopedModelToolIterator`（`box_agent/tools/model_tool_context.py:85`）；`run_agent_loop`（`box_agent/runtime.py:31`） |
+| 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:579`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2348`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2365`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2427`） |
+| CLI 与 ACP 的实际卸载事实 | `CliRenderer.render`（`box_agent/cli_renderer.py:96`）、`TerminalRenderer.render`（`box_agent/cli_renderer.py:1735`）；`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6217`） |
 
 固定大文件的本轮实际测量及测试结果记录于 [dev-plan1.md](dev-plan1.md) 的4a验收记录；该数值来自本地估算器，不代表服务商计费。
