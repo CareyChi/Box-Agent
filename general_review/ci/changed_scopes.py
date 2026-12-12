@@ -36,12 +36,16 @@ def main() -> None:
         paths = subprocess.check_output(
             ["git", "diff", "--name-only", base, head], text=True, encoding="utf-8"
         ).splitlines()
-        all_scopes = any(
-            path == ".github/workflows/ci.yml" or path.startswith("general_review/ci/")
-            for path in paths
-        )
+    workflow_change = any(
+        path == ".github/workflows/ci.yml" or path.startswith("general_review/ci/")
+        for path in paths
+    )
     for scope, patterns in SCOPES.items():
-        enabled = all_scopes or any(matches(pattern, path) for pattern in patterns for path in paths)
+        enabled = (
+            all_scopes
+            or any(matches(pattern, path) for pattern in patterns for path in paths)
+            or (workflow_change and scope != "ppt_design")
+        )
         print(f"{scope}={str(enabled).lower()}")
 
 

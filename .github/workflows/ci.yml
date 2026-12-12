@@ -117,9 +117,6 @@ jobs:
           tests/test_session_log.py tests/test_agent_session.py
           tests/test_agent_run_options.py tests/test_kernel_compatibility.py tests/test_user_paths.py
           tests/test_system_prompt_contract.py tests/test_stable_request_prefix.py
-      - name: Build distributable
-        if: runner.os == 'Linux' && matrix.python == '3.12'
-        run: uv build
 
   native-suite:
     needs: changes
@@ -236,16 +233,17 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v3
         with:
-          python-version: '3.12'
+          enable-cache: true
       - name: Install focused test dependencies and Chromium
         run: |
-          python -m pip install pytest psutil playwright pillow pyyaml
-          python -m playwright install --with-deps chromium
+          uv sync --python 3.12 --extra dev --frozen
+          uv pip install pytest psutil playwright pillow pyyaml
+          uv run --no-sync playwright install --with-deps chromium
       - name: Test shipped Skill on native operating system
         run: >-
-          python -m pytest -q --tb=short
+          uv run --no-sync pytest -q --tb=short
           tests/test_presentation_platform.py
           tests/test_presentation_windows_runtime.py
           tests/test_presentation_platform_browser.py

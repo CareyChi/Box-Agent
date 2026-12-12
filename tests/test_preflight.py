@@ -60,9 +60,16 @@ def _run(script, *args):
 @pytest.mark.parametrize("entry", ["local", "preflight", "github"])
 def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake_uv, entry):
     if entry == "github":
-        workflow = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
-        step = next(step for step in workflow["jobs"]["test"]["steps"] if step.get("name") == "Run pytest")
-        result = subprocess.run(["bash", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True, timeout=10)
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+        commands = [step.get("run", "").strip() for step in jobs["test"]["steps"]]
+        assert [cmd for cmd in commands if "general_review/ci/test.sh" in cmd] == [
+            "bash general_review/ci/test.sh --skip-pty"
+        ]
+        result = _run(TEST_SCRIPT, "--skip-pty")
+        assert result.returncode == 0, result.stderr
+        github_main, github_acp = [json.loads(line)["args"] for line in fake_uv.read_text().splitlines()]
+        fake_uv.write_text("")
+        result = _run(TEST_SCRIPT)
     else:
         result = _run(PREFLIGHT if entry == "preflight" else TEST_SCRIPT)
     assert result.returncode == 0, result.stderr
@@ -81,6 +88,14 @@ def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake
     assert not any(arg.startswith("--ignore") for arg in pytest_call)
     assert pytest_call.count("--deselect") == 1
     assert pytest_call[pytest_call.index("--deselect") + 1] == TIMEOUT_TEST
+    if entry == "github":
+        assert github_main == pytest_call + [
+            "--ignore=tests/test_cli_experience_process.py",
+            "--ignore=tests/test_cli_reopen_state.py",
+            "--ignore=tests/test_terminal_extensions_process.py",
+            "--ignore=tests/test_terminal_startup_mcp.py",
+        ]
+        assert github_acp == acp_call
     if entry == "preflight":
         assert calls[0] == ["sync", "--frozen", "--all-extras"]
         assert calls[1] == ["run", "python", "-m", "compileall", "-q", "box_agent"]
@@ -88,6 +103,24 @@ def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake
         assert calls[3:] == [acp_call, ["build"]]
     else:
         assert calls == [pytest_call, acp_call]
+
+
+def test_native_suite_skips_tests_only_with_explicit_flag(fake_uv):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    commands = [step.get("run", "").strip() for step in jobs["native-suite"]["steps"]]
+    assert [cmd for cmd in commands if "general_review/ci/preflight.sh" in cmd] == [
+        "bash general_review/ci/preflight.sh --skip-tests"
+    ]
+    result = _run(PREFLIGHT, "--skip-tests")
+    assert result.returncode == 0, result.stderr
+    assert [json.loads(line)["args"] for line in fake_uv.read_text().splitlines()] == [
+        ["sync", "--frozen", "--all-extras"],
+        ["run", "python", "-m", "compileall", "-q", "box_agent"],
+        ["build"],
+    ]
+    result = subprocess.run(["bash", "-x", str(PREFLIGHT)], cwd=ROOT, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "+ bash general_review/ci/test.sh" in result.stderr.splitlines()
 
 
 @pytest.mark.parametrize("failed_gate,count", [

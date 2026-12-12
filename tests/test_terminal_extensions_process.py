@@ -53,14 +53,14 @@ raise SystemExit(main())
         child.expect_exact("? for shortcuts")
         child.send("Task before the rejected plugin change\r")
         child.expect("Hello from fixture")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         history, = (case["home"] / "sessions").glob("*/session.jsonl")
         before_history = finished_history(history, 1)
         before_requests = len(case["requests"])
         marker.touch()
         child.send("/plugins disable example.echo\r")
         child.expect("Error: fixture registry storage unavailable")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         assert registry.read_bytes() == before_registry and history.read_bytes() == before_history
         disposer = case["workspace"] / "disposals.txt"
         assert not disposer.exists()
@@ -68,7 +68,7 @@ raise SystemExit(main())
         case["behavior"]["tool"] = {"name": "extension_echo", "arguments": {"text": "pty-after-failure"}}
         child.send("Continue with the installed tool after the rejected change\r")
         child.expect("Hello from fixture")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         finished_history(history, 2)
         assert len(case["requests"]) >= before_requests + 2
         assert any(message.get("content") == "1.0.0:pty-after-failure|hook-1.0.0"
@@ -76,7 +76,7 @@ raise SystemExit(main())
         assert not disposer.exists() and registry.read_bytes() == before_registry
         child.send("A second task after the rejected change\r")
         child.expect("Hello from fixture")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         finished_history(history, 3)
 
         marker.unlink()
@@ -88,7 +88,7 @@ raise SystemExit(main())
         case["behavior"]["tool"] = None
         child.send("Task after the successful persisted disable\r")
         child.expect("Hello from fixture")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         offered = {tool["function"]["name"] for tool in case["requests"][-1].get("tools", [])}
         assert "extension_echo" not in offered
         child.send("/exit\r")
@@ -151,7 +151,7 @@ raise SystemExit(main())
         child.expect_exact("? for shortcuts")
         child.send("Task before the committed plugin cleanup failure\r")
         child.expect("Hello from fixture")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         history, = (case["home"] / "sessions").glob("*/session.jsonl")
         history_before = finished_history(history, 1)
         before_requests = len(case["requests"])
@@ -179,7 +179,7 @@ raise SystemExit(main())
         for number, task in enumerate(("Continue after the committed plugin change", "A second task after cleanup failure"), 2):
             child.send(task + "\r")
             child.expect("Hello from fixture")
-            child.expect_exact("❯")
+            child.expect_exact("? for shortcuts")
             finished_history(history, number)
         assert len(case["requests"]) - before_requests == (3 if action == "update" else 2)
         if action == "update":
