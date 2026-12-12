@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import re
 import subprocess
 from pathlib import Path
 
 
 _GIT_TIMEOUT_SECONDS = 1.5
 _MAX_STATUS_LINES = 40
-_MAX_AGENTS_CHARS = 12000
+PROJECT_INSTRUCTIONS_START = "<!-- box-agent:project-instructions:start -->"
+PROJECT_INSTRUCTIONS_END = "<!-- box-agent:project-instructions:end -->"
+_PROJECT_INSTRUCTION_BLOCK = re.compile(
+    re.escape(PROJECT_INSTRUCTIONS_START) + r".*?" + re.escape(PROJECT_INSTRUCTIONS_END), re.DOTALL,
+)
 
 # Line prefix of the one session-cwd statement (File Access Context). Agent
 # checks for it before appending its own "## Current Workspace" section.
@@ -67,6 +72,25 @@ def compose_prompt_segments(
     return base
 
 
+def replace_project_instruction_block(prompt: str, instruction_prompt: str | None) -> str:
+    """Replace the managed instruction block without rewriting fixed prompt text."""
+    if not instruction_prompt:
+        return _PROJECT_INSTRUCTION_BLOCK.sub("", prompt)
+    body = instruction_prompt.replace(PROJECT_INSTRUCTIONS_START, "&lt;!-- box-agent:project-instructions:start --&gt;")
+    body = body.replace(PROJECT_INSTRUCTIONS_END, "&lt;!-- box-agent:project-instructions:end --&gt;")
+    replacement = f"{PROJECT_INSTRUCTIONS_START}\n{body}\n{PROJECT_INSTRUCTIONS_END}"
+    blocks = tuple(_PROJECT_INSTRUCTION_BLOCK.finditer(prompt))
+    if not blocks:
+        return append_prompt_segment(prompt, replacement) if prompt else replacement
+    parts, position = [], 0
+    for index, block in enumerate(blocks):
+        parts.append(prompt[position:block.start()])
+        parts.append(replacement if index == 0 else "")
+        position = block.end()
+    parts.append(prompt[position:])
+    return "".join(parts)
+
+
 class _GitProbeFailed(Exception):
     """git could not answer (missing binary, timeout); distinct from a git "no"."""
 
@@ -107,17 +131,6 @@ def _truncate_text(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
     return text[:max_chars].rstrip() + "\n\n[truncated]"
-
-
-def _read_agents_md(workspace: Path) -> tuple[Path, str] | None:
-    path = workspace / "AGENTS.md"
-    if not path.is_file():
-        return None
-    try:
-        content = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    return path, _truncate_text(content.strip(), _MAX_AGENTS_CHARS)
 
 
 def _git_startup_section(workspace: Path) -> str:
@@ -193,22 +206,6 @@ def build_project_startup_context_prompt(workspace: Path) -> str:
         "Inspect it with tools when needed."
     )
 
-    agents = _read_agents_md(workspace)
-    if agents:
-        path, content = agents
-        sections.append(
-            "### Project Instructions\n"
-            f"- Source: `{path}`\n"
-            "- Content:\n\n"
-            f"{content}"
-        )
-    else:
-        sections.append(
-            "### Project Instructions\n"
-            "- No `AGENTS.md` was found at the workspace root.\n"
-            "- Before editing files in nested directories, check whether a nearer `AGENTS.md` exists."
-        )
-
     return "\n\n".join(sections)
 
 
@@ -219,4 +216,5 @@ __all__ = [
     "build_project_startup_context_prompt",
     "compose_prompt_segments",
     "replace_prompt_placeholders",
+    "replace_project_instruction_block",
 ]

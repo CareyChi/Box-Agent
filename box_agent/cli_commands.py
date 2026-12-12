@@ -70,11 +70,21 @@ class PendingTerminalState:
 
 
 class SessionSwitch(Exception):
-    def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None) -> None:
+    def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None,
+                 *, previous_session=None) -> None:
         self.session_id = session_id
         self.config_file = config_file
         self.workspace = workspace
         self.pending_input: PendingTerminalState | None = None
+        self.project_services = None
+        self.extra_allowed_directories = ()
+        if (previous_session is not None and previous_session.agent.session_id == session_id
+                and (workspace is None or workspace.resolve() == previous_session.agent.workspace_dir.resolve())):
+            from .session_control import project_service_snapshot
+            from .terminal_directories import session_directories
+            self.project_services = project_service_snapshot(previous_session)
+            self.extra_allowed_directories = session_directories(previous_session)
+            previous_session._close_reason = "reconfigure"
         super().__init__(session_id)
 
 
@@ -549,6 +559,8 @@ class CommandController:
             return CommandOutcome()
         if command == "/sandbox":
             return CommandOutcome(prompt=None, handled=False)
+        if command == "/memory" and (tail == "instructions" or tail.startswith("instructions ")):
+            return await self._instructions(split_command_arguments(tail)[1:])
         if command in {"/clear", "/clear_all", "/history", "/stats", "/log", "/goal", "/memory", "/exit"}:
             return CommandOutcome(handled=False)
         args = split_command_arguments(tail)
@@ -715,6 +727,8 @@ class CommandController:
             else:
                 raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project|--local]]")
         elif command == "/permissions":
+            if args and args[0] == "rules":
+                return await self._project_rules("permissions", args[1:])
             from box_agent.cli_settings import asaved_settings
             persist = bool(args and args[0] == "default") and len(args) > 1
             selected = (args[-1] if args else await self._pick("Permissions", [
@@ -1000,6 +1014,8 @@ class CommandController:
         return CommandOutcome()
 
     async def _hooks(self, args):
+        if args and args[0] == "commands":
+            return await self._project_rules("hooks", args[1:])
         from box_agent.hooks import load_hooks
         configured = list(self.session.config.hooks.hooks)
         action = args[0] if args else "list"
@@ -1028,6 +1044,52 @@ class CommandController:
                     importlib.reload(sys.modules[module_name])
         print(f"Saved {len(hooks)} configured lifecycle hooks; reopening the session to activate them")
         return CommandOutcome(resume=self.session_id)
+
+    async def _project_rules(self, namespace, args):
+        from .session_control import manage_session_rules
+        action = args[0] if args else "list"
+        entry_id = args[1] if len(args) == 2 else None
+        if action not in {"list", "reload", "approve", "revoke"} or len(args) > 2:
+            raise ValueError("Usage: list | reload | approve ID | revoke ID")
+        fingerprint = None
+        if action in {"approve", "revoke"}:
+            current = await manage_session_rules(self.session, namespace)
+            entry = next((item for item in current["entries"] if item["id"] == entry_id), None)
+            if entry is None:
+                raise ValueError("Unknown entry ID; list the current configuration first")
+            fingerprint = entry["fingerprint"]
+        elif entry_id is not None:
+            raise ValueError("This command takes no entry ID")
+        print_value(await manage_session_rules(self.session, namespace, action, entry_id=entry_id,
+                                              expected_fingerprint=fingerprint))
+        return CommandOutcome()
+
+    async def _instructions(self, args):
+        from .session_control import manage_project_instructions
+        from .session_log import run_session_io
+        action = args[0] if args else "list"
+        if action == "list" and len(args) <= 1:
+            result = await manage_project_instructions(self.session)
+        elif action == "show" and len(args) == 2:
+            result = await manage_project_instructions(self.session, "read", source_id=args[1])
+        elif action == "set" and len(args) == 3:
+            path = Path(args[2]).expanduser()
+            if not path.is_absolute():
+                path = self.workspace / path
+            def read_content():
+                with path.open("rb") as stream:
+                    content = stream.read(64 * 1024 + 1)
+                if len(content) > 64 * 1024:
+                    raise ValueError("Project instruction input exceeds 64 KiB")
+                return content.decode("utf-8")
+            content = await run_session_io(read_content)
+            current = await manage_project_instructions(self.session, "read", source_id=args[1])
+            result = await manage_project_instructions(self.session, "write", source_id=args[1], content=content,
+                                                       expected_revision=current["revision"])
+        else:
+            raise ValueError("Usage: /memory instructions list | show ID | set ID FILE")
+        print_value(result)
+        return CommandOutcome()
 
     async def _plugins(self, args, tail):
         action = args[0] if args else "list"

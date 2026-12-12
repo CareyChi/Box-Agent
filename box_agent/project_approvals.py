@@ -1,0 +1,123 @@
+"""Host-owned approval records for exact project configuration revisions."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from .session_log import run_session_io
+from .settings_store import SettingsWrite, _decode, _settings_lock, _snapshot, _write_bytes
+from .user_paths import box_agent_home
+
+
+def config_fingerprint(value: Any) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalTarget:
+    kind: str
+    scope: str
+    source_path: str
+    entry_id: str
+    fingerprint: str
+
+    def record(self, workspace: Path) -> dict[str, str]:
+        return {"workspace": str(workspace.resolve()), **asdict(self),
+                "source_path": str(Path(self.source_path).resolve())}
+
+
+@dataclass
+class ApprovalChange:
+    store: ProjectApprovalStore
+    write: SettingsWrite
+    previous: tuple[dict[str, str], ...]
+    published: tuple[dict[str, str], ...]
+
+    async def rollback(self) -> None:
+        async with self.store._lock:
+            await run_session_io(self.write.rollback)
+            if self.store._records is self.published:
+                self.store._records = self.previous
+
+
+class ProjectApprovalStore:
+    def __init__(self, workspace: Path, path: Path, records: tuple[dict[str, str], ...]):
+        self.workspace = workspace.resolve()
+        self.path = path
+        self._records = records
+        self._lock = asyncio.Lock()
+
+    @staticmethod
+    def _records_from(value: dict) -> tuple[dict[str, str], ...]:
+        if value.get("version") != 1 or not isinstance(value.get("entries"), list):
+            raise ValueError("Invalid project approval store: expected version 1 and entries array")
+        fields = {"workspace", "kind", "scope", "source_path", "entry_id", "fingerprint"}
+        records = []
+        for row in value["entries"]:
+            if (not isinstance(row, dict) or row.keys() != fields
+                    or any(not isinstance(v, str) or not v for v in row.values())
+                    or row["kind"] not in {"permission", "hook", "mcp"}
+                    or len(row["fingerprint"]) != 64
+                    or any(c not in "0123456789abcdef" for c in row["fingerprint"])):
+                raise ValueError("Invalid project approval entry")
+            if row not in records:
+                records.append(dict(row))
+        return tuple(records)
+
+    @classmethod
+    async def open(cls, workspace: str | Path, *, home: Path | None = None) -> ProjectApprovalStore:
+        path = Path(home or box_agent_home()) / "host-control" / "project-approvals.json"
+
+        def read():
+            content, _ = _snapshot(path)
+            return cls._records_from(_decode(path, content)) if content is not None else ()
+
+        return cls(Path(workspace), path, await run_session_io(read))
+
+    def is_approved(self, target: ApprovalTarget) -> bool:
+        return target.record(self.workspace) in self._records
+
+    def rebind(self) -> ProjectApprovalStore:
+        return ProjectApprovalStore(self.workspace, self.path, self._records)
+
+    async def set_approved(self, target: ApprovalTarget, approved: bool) -> ApprovalChange:
+        if target.kind not in {"permission", "hook", "mcp"} or target.scope not in {"project", "local"}:
+            raise ValueError("Only project/local permission, hook and MCP entries require approval")
+        record = target.record(self.workspace)
+        written = None
+        records = ()
+
+        def persist():
+            nonlocal written, records
+            path = self.path.parent.resolve() / self.path.name
+            with _settings_lock(path):
+                previous, _ = _snapshot(path)
+                current = self._records_from(_decode(path, previous)) if previous is not None else ()
+                identity_keys = ("workspace", "kind", "scope", "source_path", "entry_id")
+                retained = [row for row in current
+                            if any(row[key] != record[key] for key in identity_keys)]
+                if approved:
+                    retained.append(record)
+                records = tuple(retained)
+                content = (json.dumps({"version": 1, "entries": retained}, ensure_ascii=False,
+                                     sort_keys=True, indent=2) + "\n").encode("utf-8")
+                identity = _write_bytes(path, content)
+                written = SettingsWrite(path, previous, content, identity)
+                path.chmod(0o600)
+
+        async with self._lock:
+            previous = self._records
+            try:
+                await run_session_io(persist)
+            except BaseException:
+                if written is not None:
+                    await run_session_io(written.rollback)
+                raise
+            self._records = records
+            return ApprovalChange(self, written, previous, records)

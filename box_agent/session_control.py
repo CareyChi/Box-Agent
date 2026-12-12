@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+import asyncio
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
@@ -20,6 +21,69 @@ from .session_log import (
     default_session_root, run_session_write,
 )
 from .session_projection import SessionProjection
+
+
+class SessionConfigurationBusyError(RuntimeError):
+    code = "SESSION_BUSY"
+
+
+def session_configuration_idle(session) -> bool:
+    return not (session.turn_active or session.run_handle.is_active
+                or getattr(session, "_preparing_input", False)
+                or getattr(session, "_prompt_in_progress", False)
+                or getattr(session, "_history_edit_in_progress", False)
+                or getattr(session, "_closed", False) or getattr(session, "_closing", False))
+
+
+@asynccontextmanager
+async def session_configuration_change(session):
+    if not hasattr(session, "_host_configuration_lock"):
+        session._host_configuration_lock = asyncio.Lock()
+    async with session._host_configuration_lock:
+        if not session_configuration_idle(session):
+            raise SessionConfigurationBusyError("Change session configuration after the active turn has finished")
+        session._host_configuration_busy = True
+        try:
+            yield
+        finally:
+            session._host_configuration_busy = False
+
+
+async def manage_session_rules(session, namespace: str, action="list", *,
+                               entry_id=None, expected_fingerprint=None):
+    if namespace not in {"permissions", "hooks"}:
+        raise ValueError("Unknown project configuration component")
+    runtime = session.permission_rules if namespace == "permissions" else session.command_hooks
+    if action == "list":
+        return runtime.list()
+    async with session_configuration_change(session):
+        result = await runtime.manage(action, entry_id=entry_id, expected_fingerprint=expected_fingerprint,
+                                      is_idle=lambda: session_configuration_idle(session))
+        if namespace == "hooks":
+            session.agent._bind_project_hook_options()
+        return result
+
+
+def project_service_snapshot(session):
+    approvals = session.project_approvals.rebind()
+    hooks = session.command_hooks.rebind(session.agent.session_id)
+    hooks.approvals = approvals
+    return {"workspace": str(session.agent.workspace_dir.resolve()), "approvals": approvals,
+            "permissions": session.permission_rules.rebind(approvals), "hooks": hooks,
+            "instructions": session.project_instructions.rebind()}
+
+
+async def manage_project_instructions(session, action="list", *, source_id=None, content=None,
+                                      expected_revision=None):
+    runtime = session.project_instructions
+    if action == "list":
+        return await runtime.list_sources()
+    if action == "read":
+        return await runtime.read_source(source_id)
+    if action != "write":
+        raise ValueError("Unknown project instruction operation")
+    async with session_configuration_change(session):
+        return await runtime.write_source(source_id, content, expected_revision=expected_revision)
 
 
 @dataclass(frozen=True)

@@ -414,6 +414,11 @@ class PermissionEngine:
         except (OSError, RuntimeError, ValueError):
             return PermissionDecision(allowed=False, reason=f"Access denied: cannot resolve {path}")
 
+        if operation == "write":
+            from .control_paths import control_write_error
+            if error := control_write_error(path):
+                return PermissionDecision(allowed=False, reason=error)
+
         if operation == "write" and self._builtin_skills_dir:
             if error := builtin_skill_write_error(resolved, self._builtin_skills_dir):
                 return PermissionDecision(allowed=False, reason=error)
@@ -693,7 +698,7 @@ class GrantStore:
             return False
         scope = str(request.get("scope") or "")
         requested_scope = str(request.get("requested_scope") or "")
-        if scope == "safety":
+        if scope in {"safety", "tool_rule"}:
             # Dangerous-command approval is consumed once by the tool retry.
             return True
         path = str(request.get("path") or "")
@@ -910,7 +915,9 @@ def _classify_quoted_path(body: str, home: str) -> str | None:
 
 
 _MUTATING_SHELL_COMMAND_RE = re.compile(
-    r"\b(cp|mv|rsync|tee|dd|install|scp|tar\s+.*-x|sed\s+-i)\b"
+    r"\b(cp|mv|rsync|tee|dd|install|scp|tar\s+.*-x|sed\s+-i|"
+    r"set-content|add-content|out-file|clear-content|new-item|set-item|"
+    r"copy-item|move-item|rename-item|remove-item)\b", re.IGNORECASE,
 )
 
 _SOFFICE_REFERENCES = frozenset({

@@ -1554,7 +1554,17 @@ class BashTool(_ShellProcessRunner, Tool):
         if isinstance(command, str) and isinstance(risk, str):
             self._approved_safety_commands.add(_safety_approval_key(command, risk))
 
+    supports_rule_bash_approval = True
+
+    def _has_rule_approval(self, command: str, risk: str) -> bool:
+        from .engine.execution import rule_bash_approval
+        approval = rule_bash_approval.get()
+        return (approval is not None and approval[0] is self
+                and approval[1].get("command") == command and approval[1].get("risk") == risk)
+
     def _consume_safety_approval(self, command: str, risk: str) -> bool:
+        if self._has_rule_approval(command, risk):
+            return True
         key = _safety_approval_key(command, risk)
         if key not in self._approved_safety_commands:
             return False
@@ -1562,7 +1572,7 @@ class BashTool(_ShellProcessRunner, Tool):
         return True
 
     def _has_safety_approval(self, command: str, risk: str) -> bool:
-        return _safety_approval_key(command, risk) in self._approved_safety_commands
+        return self._has_rule_approval(command, risk) or _safety_approval_key(command, risk) in self._approved_safety_commands
 
     @property
     def name(self) -> str:
@@ -1849,6 +1859,13 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
 
             # 1. Only an explicitly trusted full-access session may bypass the
             # approval prompt. Hard product blocks above and deletion backups remain.
+            if not allow_full_access:
+                from .control_paths import command_control_write_error
+                control_error = command_control_write_error(
+                    command, Path(self.workspace_dir or "."), environment=self._subprocess_env, posix=posix,
+                )
+                if control_error:
+                    return BashOutputResult(success=False, error=control_error, stdout="", stderr=control_error, exit_code=1)
             danger_reason = detect_dangerous_command(
                 command,
                 trusted_executable_references=trusted_runtime_executable_references(

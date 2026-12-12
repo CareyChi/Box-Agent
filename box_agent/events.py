@@ -357,6 +357,10 @@ class PermissionRequestEvent:
     request_id: str = ""         # host response correlation id, when available
     operation: str | None = None
     diff: str | None = None
+    rule_source: dict[str, str] | None = None
+    matched_rule: str | None = None
+    persist_rule_supported: bool = False
+    suggested_rule: str | None = None
 
 
 # ── In-stream injection ────────────────────────────────────────

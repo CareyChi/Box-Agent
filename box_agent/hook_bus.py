@@ -14,6 +14,7 @@ from uuid import uuid4
 from .kernel.hook_types import (
     OBSERVER_EVENTS, BeforeToolDecision, BeforeToolResolution, HookContext,
     ResultText, ResultTextDecision, ResultTextResolution, copy_data, freeze_data,
+    BeforeFinishDecision, BeforeCompactDecision,
 )
 from .plugins.hooks import HookOwner, HookSpec
 from .session_log import SessionLogDurabilityError
@@ -168,6 +169,7 @@ class HookBus:
         valid_events = {
             "observer": OBSERVER_EVENTS,
             "before_tool": {"tool.before_execution"}, "result_text": {"tool.after_execution"},
+            "before_finish": {"run.before_finish"}, "before_compact": {"context.before_compact"},
         }
         if not spec.events or spec.kind not in valid_events or not set(spec.events) <= valid_events[spec.kind]:
             raise HookConfigError("Hook 事件与处理类型不匹配")
@@ -286,6 +288,7 @@ class HookBus:
             expected = {
                 "observer": type(None), "before_tool": BeforeToolDecision,
                 "result_text": ResultTextDecision,
+                "before_finish": BeforeFinishDecision, "before_compact": BeforeCompactDecision,
             }
             if not isinstance(decision, expected[spec.kind]):
                 raise ValueError("Hook 返回值与声明类型不匹配")
@@ -326,10 +329,14 @@ class HookBus:
             )
             if task is not None and not observed:
                 self._abandon_task(task)
+                if getattr(entry.spec.handler, "wait_on_cancel", False):
+                    await self._wait_owned_handler(task)
             raise
         except Exception as error:
             if task is not None and not observed:
                 self._abandon_task(task)
+                if getattr(entry.spec.handler, "wait_on_cancel", False):
+                    await self._wait_owned_handler(task)
             execution = HookExecution("failed", error=type(error).__name__)
             _log.warning("Hook %s/%s failed: %s", entry.owner.plugin_id, entry.spec.hook_id, error)
             return execution
@@ -350,6 +357,20 @@ class HookBus:
         except Exception:
             # 诊断失败不改变已形成的业务决策。
             pass
+
+    async def _wait_owned_handler(self, task: asyncio.Task) -> None:
+        drain = asyncio.gather(task, return_exceptions=True)
+        interrupted = False
+        while not drain.done():
+            try:
+                await asyncio.shield(drain)
+            except asyncio.CancelledError:
+                interrupted = True
+        drain.result()
+        self._task_finished(task)
+        self._raise_late_errors()
+        if interrupted:
+            raise asyncio.CancelledError
 
     def _entry_context(self, entry: RegistrationEntry, base: HookContext,
                        payload: Mapping, chain_deadline: float) -> HookContext:
@@ -458,8 +479,9 @@ class HookBus:
                     if execution.decision is not None:
                         current = execution.decision
                     continue
-                decision = execution.decision if execution.status == "completed" else ResultTextDecision.suppress(
-                    f"Hook {entry.spec.hook_id} 执行失败：{execution.error}",
+                decision = execution.decision if execution.status == "completed" else (
+                    ResultTextDecision.keep() if getattr(entry.spec.handler, "failure_keeps_result", False)
+                    else ResultTextDecision.suppress(f"Hook {entry.spec.hook_id} 执行失败：{execution.error}")
                 )
                 resolution = self._apply_text_decision(current, decision, entry.owner, entry.spec.hook_id)
                 if resolution.suppressed:
@@ -477,6 +499,38 @@ class HookBus:
             self._step = payload["step"]
         context = replace(self.context, event=event, step=self._step)
         await self._observe(context, payload)
+
+    async def _run_gate(self, context: HookContext, kind: str):
+        lease = await self._begin_dispatch(context)
+        try:
+            deadline = monotonic() + self._chain_timeout_ms / 1000
+            for entry in self._select_entries(event=context.event, kind=kind, run_id=context.run_id):
+                snapshot = self._entry_context(entry, context, context.payload, deadline)
+                execution = await self._execute_entry(entry, snapshot)
+                if execution.status == "skipped":
+                    continue
+                if execution.status != "completed":
+                    reason = f"Hook {entry.spec.hook_id} failed: {execution.error}"
+                    return (BeforeFinishDecision.deny(reason) if kind == "before_finish" else
+                            BeforeCompactDecision(False, reason, "HOOK_EXECUTION_FAILED"))
+                decision = execution.decision
+                if (kind == "before_finish" and decision.action != "allow") or (
+                    kind == "before_compact" and not decision.allowed
+                ):
+                    return decision
+            return BeforeFinishDecision.allow() if kind == "before_finish" else BeforeCompactDecision()
+        finally:
+            await self._end_dispatch(lease)
+
+    async def before_finish(self, context: HookContext) -> BeforeFinishDecision:
+        if context.event != "run.before_finish":
+            raise HookStateError("before_finish requires run.before_finish")
+        return await self._run_gate(context, "before_finish")
+
+    async def before_compact(self, context: HookContext) -> BeforeCompactDecision:
+        if context.event != "context.before_compact":
+            raise HookStateError("before_compact requires context.before_compact")
+        return await self._run_gate(context, "before_compact")
 
     async def fire_agent_start(self, *, messages: list, tools: dict, max_steps: int) -> None:
         await self._fire("run.started", messages=messages, tools=tools, max_steps=max_steps)

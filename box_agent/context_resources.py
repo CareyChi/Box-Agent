@@ -109,6 +109,10 @@ def classify_read_resource(
     builtin_skills_dir: Path | None = None,
 ) -> ResourceClass:
     """Classify a successfully read path conservatively."""
+    from .project_instructions import current_project_instructions
+    instructions = current_project_instructions()
+    if instructions is not None and Path(path).resolve() in instructions.snapshot.pinned_paths:
+        return ResourceClass.INSTRUCTION_PINNED
     if is_model_instruction_source_path(path, builtin_skills_dir=builtin_skills_dir) or is_model_instruction_source_path(
         requested_path
     ):

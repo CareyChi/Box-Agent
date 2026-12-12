@@ -224,6 +224,8 @@ INVOKE_TOOL_SIGNATURE = (
     ("is_cancelled", inspect.Parameter.KEYWORD_ONLY, None),
 )
 
+OPTIONAL_INVOKE_EXTENSIONS = (("on_invoke", inspect.Parameter.KEYWORD_ONLY, None),)
+
 
 def test_stable_public_execution_signatures_and_defaults() -> None:
     from box_agent.agent import Agent
@@ -237,7 +239,7 @@ def test_stable_public_execution_signatures_and_defaults() -> None:
     assert inspect.isasyncgenfunction(core.run_agent_loop)
     assert (
         _signature_snapshot(runtime.invoke_tool_with_permissions)
-        == INVOKE_TOOL_SIGNATURE
+        == INVOKE_TOOL_SIGNATURE + OPTIONAL_INVOKE_EXTENSIONS
     )
     assert {
         "PluginHost",

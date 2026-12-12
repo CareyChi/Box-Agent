@@ -63,12 +63,14 @@ def builtin_skill_command_write_error(
     command: str, workspace: Path | None, skills_root: Path | None = None, *,
     environment: Mapping[str, str] | None = None,
     posix: bool,
+    _path_guard=None,
 ) -> str | None:
     """Reject direct shell/inline-code mutations of bundled Skill resources.
 
     This is a command guard, not an OS sandbox for arbitrary external programs.
     File-tool writes are checked separately against their resolved target.
     """
+    write_error = _path_guard or builtin_skill_write_error
     initial_cwd = workspace or Path.cwd()
     environment = {**(os.environ if environment is None else environment), "PWD": str(initial_cwd)}
     inspection = inspect_shell_command(command, environment=environment, posix=posix)
@@ -128,7 +130,7 @@ def builtin_skill_command_write_error(
         except ValueError as exc:
             return str(exc)
         for path, write in paths.items():
-            if write and (error := builtin_skill_write_error(Path(path), skills_root)):
+            if write and (error := write_error(Path(path), skills_root)):
                 return error
     events = sorted(
         (*inspection.invocations, *inspection.redirections),
@@ -151,7 +153,7 @@ def builtin_skill_command_write_error(
                 pattern = pattern if pattern.is_absolute() else cwd / pattern
                 targets = glob.glob(str(pattern)) if event.glob_target else []
                 for target in targets or [str(destination)]:
-                    if error := builtin_skill_write_error(Path(target), skills_root):
+                    if error := write_error(Path(target), skills_root):
                         return error
             continue
         invocation = event
@@ -380,7 +382,7 @@ def builtin_skill_command_write_error(
                     source_pattern = Path(invocation.expand_argument(source_index, source, glob_pattern=True)).expanduser()
                     source_pattern = source_pattern if source_pattern.is_absolute() else cwd / source_pattern
                     for source_target in glob.glob(str(source_pattern)) or [str(source_path)]:
-                        if error := builtin_skill_write_error(Path(source_target), skills_root, include_ancestors=True):
+                        if error := write_error(Path(source_target), skills_root, include_ancestors=True):
                             return error
                         candidates += (source_target,)
             for candidate_index, target in enumerate(candidates):
@@ -395,7 +397,7 @@ def builtin_skill_command_write_error(
                     and skills_root != BUILTIN_SKILLS_ROOT.resolve()
                     and not BUILTIN_SKILLS_ROOT.resolve().is_relative_to(path.resolve())
                 )
-                if error := builtin_skill_write_error(
+                if error := write_error(
                     path, skills_root, include_ancestors=protect_ancestors and not container,
                 ):
                     return error

@@ -609,6 +609,8 @@ async def _set_permission_mode(
         raise RuntimeError("Change permissions after the active turn has finished")
 
     await run_session_write(log, commit)
+    if extra_allowed_directories is not None and getattr(session, "project_instructions", None) is not None:
+        await session.project_instructions.set_extra_allowed_directories(extra_allowed_directories)
     return {"permission_mode": mode, "allow_full_access": full, "plan_approval": plan,
             "confirm_workspace_edits": confirm_workspace_edits}
 

@@ -53,6 +53,7 @@ async def invoke_tool_with_permissions(
     permission_negotiator: Any | None = None,
     invocation_context: ToolInvocationContext | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    on_invoke: Callable[[], None] | None = None,
 ) -> tuple[ToolResult, dict[str, Any] | None]:
     """Invoke one Tool through the shared validation and permission policy.
 
@@ -71,6 +72,7 @@ async def invoke_tool_with_permissions(
             # Preserve the standalone first-attempt exception payload below.
             passthrough_exceptions=(Exception,) if first_attempt else (),
             approved_permission_request=approval,
+            on_invoke=on_invoke,
         )
 
     async def forward_progress(record: ToolEngineProgress) -> None:

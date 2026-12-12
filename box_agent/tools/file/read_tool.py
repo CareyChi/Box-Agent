@@ -398,6 +398,9 @@ class ReadTool(Tool):
             validation_error = self._validate_readable_file(file_path, path)
             if validation_error:
                 return validation_error
+            from ..instruction_access import instruction_access
+            if error := await instruction_access(file_path):
+                return error
 
             start = offset - 1
             end = start + limit

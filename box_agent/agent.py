@@ -14,6 +14,7 @@ import logging
 import sys
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +44,8 @@ from .image_context import ImageContext, append_image_notices
 from .llm import LLMClient
 from .logger import AgentLogger
 from .project_context import WORKSPACE_STATEMENT_PREFIX
+
+_prepared_project_input: ContextVar[object | None] = ContextVar("prepared_project_input", default=None)
 from .kernel.context_engine import ContextTokenCalibration
 from .kernel.context_types import ContextCompactionState, InitialContextTransition
 from .kernel.ports import CompactEnginePort, KernelServices
@@ -996,10 +999,71 @@ class Agent:
     def add_user_input(self, value, **kwargs) -> None:
         self.add_user_message(value, **kwargs)
 
+    def _bind_project_hook_options(self, options=None):
+        from .command_hooks import CommandHookProvider
+
+        runtime = getattr(self, "command_hooks", None)
+        if runtime is None:
+            return options
+        provider = getattr(self, "_command_hook_provider", None)
+        if provider is None or provider.snapshot is not runtime.snapshot:
+            provider = runtime.provider(tool_resolver=self.tools.get)
+            self._command_hook_provider = provider
+        def bind(hooks):
+            owned = [hook for hook in hooks or ()
+                     if isinstance(hook, CommandHookProvider) and hook.runtime is runtime]
+            needed = bool(provider.get_hooks())
+            if not owned and not needed or needed and owned == [provider]:
+                return hooks
+            return [*(hook for hook in hooks or () if hook not in owned), *([provider] if needed else [])]
+        self._hooks = bind(self._hooks)
+        return replace(options, hooks=bind(options.hooks)) if options is not None else None
+
+    async def _ensure_project_services(self) -> None:
+        from .permission_rules import PermissionRulesRuntime
+        from .project_approvals import ProjectApprovalStore
+        from .command_hooks import CommandHookRuntime
+        from .project_instructions import ProjectInstructionRuntime
+
+        if getattr(self, "permission_rules", None) is None:
+            approvals = await ProjectApprovalStore.open(self.workspace_dir)
+            self.permission_rules = await PermissionRulesRuntime.load(self.workspace_dir, approvals=approvals)
+        if getattr(self, "command_hooks", None) is None:
+            self.command_hooks = await CommandHookRuntime.load(
+                self.workspace_dir, self.session_id, approvals=self.permission_rules.approvals,
+            )
+            self._bind_project_hook_options()
+            if setter := getattr(self.tools.get("sub_agent"), "set_command_hook_runtime", None):
+                setter(self.command_hooks)
+            self.permission_rules.notify_permission = lambda request: self.command_hooks.dispatch(
+                "Notification", {"type": "permission_request", "request": request},
+            )
+        if getattr(self, "project_instructions", None) is None:
+            self.project_instructions = ProjectInstructionRuntime(
+                self.workspace_dir, extra_allowed_directories=getattr(self, "_input_allowed_directories", ()),
+            )
+            await self.project_instructions.refresh()
+
+    async def _prepare_project_input(self, record, *, submit_hook=True) -> None:
+        await self._ensure_project_services()
+        from .input_resources import verify_input_versions
+
+        files = record["context"].get("files", [])
+        verify_input_versions(files, self.workspace_dir, getattr(self, "_input_permission_engine", None),
+                              extra_allowed_directories=getattr(self, "_input_allowed_directories", ()))
+        await self.project_instructions.refresh()
+        for item in files:
+            await self.project_instructions.activate_authorized_path(item["path"])
+        await self.project_instructions.snapshot_for_request()
+        if submit_hook:
+            text = "\n".join(block["text"] for block in record["blocks"] if block["type"] == "text")
+            await self.command_hooks.require("UserPromptSubmit", {"text": text, "inputId": record["id"]})
+
     async def aadd_user_message(self, content, *, image_content: list[dict[str, Any]] | None = None,
                                 image_source: str = "user_upload", image_context_eligible: bool = True,
                                 host_connector_status: str | None = None,
-                                input_facts: dict[str, Any] | None = None) -> None:
+                                input_facts: dict[str, Any] | None = None,
+                                _submit_hook: bool = True) -> None:
         from .api.input import UserInput
         from .input_preparation import prepare_user_input
         value = UserInput.text(content) if isinstance(content, str) else content
@@ -1008,15 +1072,20 @@ class Agent:
                 getattr(self, "_input_permission_engine", None),
                 extra_allowed_directories=getattr(self, "_input_allowed_directories", ()))
             image_content = [*images, *(image_content or [])]
+        await self._prepare_project_input(input_facts, submit_hook=_submit_hook)
         image_content, eligible = await self._prepare_input_attachments(input_facts, image_content or [])
         image_context_eligible = image_context_eligible and eligible
         validation = await self.skill_runtime.avalidate_references(self.skill_runtime.selected_names)
-        with self.skill_runtime.reference_scope(validation):
-            await run_session_write(
-                self.session_log, self.add_user_message, content, image_content=image_content,
-                image_source=image_source, image_context_eligible=image_context_eligible,
-                host_connector_status=host_connector_status, input_facts=input_facts,
-            )
+        token = _prepared_project_input.set(self)
+        try:
+            with self.skill_runtime.reference_scope(validation):
+                await run_session_write(
+                    self.session_log, self.add_user_message, content, image_content=image_content,
+                    image_source=image_source, image_context_eligible=image_context_eligible,
+                    host_connector_status=host_connector_status, input_facts=input_facts,
+                )
+        finally:
+            _prepared_project_input.reset(token)
 
     async def _prepare_input_attachments(self, record, images):
         from .input_preparation import resource_image_paths
@@ -1046,6 +1115,7 @@ class Agent:
             return
         if isinstance(message.input_facts.get("policy", {}).get("local_reply"), str):
             return
+        await self._prepare_project_input(message.input_facts)
         images, eligible = await self._prepare_input_attachments(message.input_facts, list(injection.input_images))
         if images:
             def accept_images():
@@ -1058,6 +1128,17 @@ class Agent:
                          host_connector_status: str | None = None,
                          input_facts: dict[str, Any] | None = None) -> None:
         """Add a user message and materialize selected Skills beside it."""
+        if _prepared_project_input.get() is not self:
+            hooks = getattr(self, "command_hooks", None)
+            if hooks is not None:
+                needs_async = any(entry.event == "UserPromptSubmit" and entry.approved
+                                  for entry in hooks.snapshot.entries)
+            else:
+                from .settings_store import read_settings_layers
+                needs_async = any(layer.values.get("hooks", {}).get("UserPromptSubmit")
+                                  for layer in read_settings_layers(self.workspace_dir))
+            if needs_async:
+                raise ValueError("UserPromptSubmit command hooks require aadd_user_input")
         self._restore_session_surface_after_replay_failure()
         from .api.input import UserInput
         from .input_preparation import prepare_user_input
@@ -1397,7 +1478,8 @@ class Agent:
                 )
         self._sync_child_system_prompt()
         self.skill_runtime.begin_turn()
-        effective_options = options or self.default_run_options()
+        await self._ensure_project_services()
+        effective_options = self._bind_project_hook_options(options or self.default_run_options())
 
         if cancel_event is not None:
             self.cancel_event = cancel_event
@@ -1611,7 +1693,19 @@ class Agent:
                 self.session_log.flush()
                 session_turn_open = False
 
-        events = run_agent_loop(**run_arguments)
+        from .permission_rules import PermissionRuleEvents
+        from .tools.tool_rules import tool_is_hidden
+        denied_rules = self.permission_rules.invocation_rules().denied
+        if denied_rules:
+            visible_tools = {name: tool for name, tool in self.tools.items()
+                             if not tool_is_hidden(tool, denied_rules)}
+            run_arguments["tools"] = visible_tools
+            if effective_options.kernel_services is not None:
+                run_arguments["kernel_services"] = replace(
+                    effective_options.kernel_services, tool_catalog=visible_tools,
+                )
+        events = PermissionRuleEvents(run_agent_loop(**run_arguments), self.permission_rules,
+                                      instructions=getattr(self, "project_instructions", None))
         try:
             if session_turn is not None:
                 def start_turn():

@@ -156,7 +156,7 @@ def _match_bash(
         spec = rule.specifier
         assert spec is not None
         if not spec.endswith(":*"):
-            return parts == [(0, len(command))] and command == spec
+            return command[span[0]:span[1]] == spec if deny else parts == [(0, len(command))] and command == spec
         left, right = span
         prefix = spec[:-2]
         end = left + len(prefix)

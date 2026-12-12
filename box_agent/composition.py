@@ -127,8 +127,10 @@ def _register_legacy_hooks(bus: HookBus, hooks: Sequence[object]) -> list[HookRe
     """保留旧列表顺序，归属由装配层生成。"""
     tokens = []
     for index, hook in enumerate(hooks):
-        owner = HookOwner(f"legacy.hook-{index}", "0.0.0", f"legacy:{index}", bus.context.run_id)
-        for spec in LegacyHookAdapter(hook).get_hooks():
+        provider = isinstance(hook, HookProviderPort)
+        owner = HookOwner(f"host.hook-{index}" if provider else f"legacy.hook-{index}",
+                          "0.0.0", f"host:{index}" if provider else f"legacy:{index}", bus.context.run_id)
+        for spec in (hook if provider else LegacyHookAdapter(hook)).get_hooks():
             tokens.append(bus.register(spec, owner))
     return tokens
 
@@ -208,7 +210,7 @@ def compose_default_kernel_services(
         services.context_engine.bind_history(run_arguments.get("messages") or [])
     return replace(
         services,
-        hook_context=bus.context,
+        hook_context=bus.context, hook_dispatch=bus, hook_run_gate=bus,
         tool_engine=DefaultToolEngine(
             tools=services.tool_catalog,
             tool_exposure=services.tool_exposure,
@@ -503,7 +505,7 @@ async def run_agent_loop_with_default_services(
             if managed_services is not None:
                 mismatches = [
                     field.name for field in fields(KernelServices)
-                    if field.name not in {"hook_bus", "hook_dispatch", "hook_context"}
+                    if field.name not in {"hook_bus", "hook_dispatch", "hook_context", "hook_run_gate"}
                     and getattr(resolved, field.name) is not getattr(managed_services, field.name)
                 ]
                 if mismatches:
@@ -522,7 +524,7 @@ async def run_agent_loop_with_default_services(
             bus.freeze()
         services = replace(
             managed_services if managed_services is not None else resolved,
-            hook_bus=bus, hook_dispatch=bus, hook_context=bus.context,
+            hook_bus=bus, hook_dispatch=bus, hook_context=bus.context, hook_run_gate=bus,
         )
         if services.context_engine is not None:
             context = services.context_engine

@@ -10,6 +10,19 @@ def _tool_outputs(requests):
     return [message["content"] for message in requests[-1]["messages"] if message["role"] == "tool"]
 
 
+def test_settings_ask_rejects_safe_headless_command_even_with_explicit_allow(cli, tmp_path):
+    run, requests, calls, _ = cli
+    (tmp_path / "home" / "settings.json").write_text(
+        json.dumps({"permissions": {"ask": ["Bash(echo:*)"]}}), encoding="utf-8",
+    )
+    calls.append(("bash", {"command": "echo SHOULD_NOT_RUN"}))
+    result = run("-p", "hello", "--allowedTools", "Bash")
+    assert result.returncode == 0, result.stderr
+    output, = _tool_outputs(requests)
+    assert "TOOL_RULE_ASK_REQUIRES_APPROVAL" in output
+    assert "exit_code: 0" not in output
+
+
 def test_headless_allow_is_additive_and_approves_only_matching_calls(cli, tmp_path):
     run, requests, calls, _ = cli
     workspace = tmp_path / "workspace"

@@ -70,6 +70,18 @@
 
 会话选择和显式 CLI 参数仍在文件层之后合并，用户/项目文件中的 null 模型语义与既有版本一致。权限循环读取合并后的用户层；新增本机层不改变 ACP 已有权限模式枚举。共享文件层不依赖 CLI 或 ACP，后续权限规则与 hooks 复用其原始层及写入服务。
 
+### 3.2 权限规则、命令 Hook 与项目批准
+
+共享 settings 中 permissions/hooks 是独立命名空间，不新增 provider YAML 键；`settings set` 继续只接受已声明终端键，命名空间由其各自宿主服务更新。原始文件层保留其他字段，解析与命名空间错误由对应服务报告。项目批准文件 version=1，entries 按工作区/kind/source/entryId/fingerprint 唯一记录；不保存规则外的密钥正文。原子写入、文件锁、取消归属及 CAS 回滚复用既有设置/Session Log 机制。规则与 Hook 快照属于会话，只有 host 显式变更发布，不根据磁盘内容自动扩大权限。
+
+指令文件为 UTF-8 Markdown，来源/导入摘要由 ProjectInstructionRuntime 派生，不创建第二个记忆数据库。对话日志保留每次实际送入模型的有效指令与输入事实，磁盘指令变更不能重写已经接受的历史输入。
+
+`permissions` 的值为 `{allow:string[],ask:string[],deny:string[]}`；各键缺省为空数组，规则匹配与会话发布见 [interfaces.md](interfaces.md) §12。`hooks` 为事件名到 `{matcher?:string,hooks:[{type:"command",command:string,timeout?:number}]}` 数组的映射，事件、预算与退出语义见 §13。它们与终端键保存在同一文件，互不丢弃未知字段。命名空间非法值不能被当作空配置继续执行。
+
+### 3.3 项目指令
+
+指令来源、导入边界、大小限制与修订写入见 [interfaces.md](interfaces.md) §14。AGENTS.md 与 CLAUDE.md 是项目工作指令来源，和 §5 的原生记忆文件分别管理；固定提示词模板与客户端身份不变。
+
 ## 4. 会话
 
 - 会话存放在 `sessions/<会话 ID 的 SHA-256>/session.jsonl`：首行为 `type: "session"` 的头记录，其后为按顺序追加的事件。Session Log（`box_agent/session_log.py`）是会话持久状态的唯一来源；终端的会话元数据随它保存，不另建消息数据库。

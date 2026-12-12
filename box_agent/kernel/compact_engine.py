@@ -11,6 +11,8 @@ class DefaultCompactEngine:
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
         required = ({"required_history_projector": inputs.required_history_projector}
                     if inputs.required_history_projector is not None else {})
+        if inputs.before_compact_async is not None:
+            required["before_compact_async"] = inputs.before_compact_async
         return await _maybe_summarize(
             inputs.llm, list(inputs.history), inputs.token_limit,
             inputs.api_total_tokens, inputs.skip_check, inputs.session_id,

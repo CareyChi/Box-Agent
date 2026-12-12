@@ -26,6 +26,8 @@
 | `list_skills` | 列出可用 Skill |
 | `goal` | 目标管理 |
 | `memory_proposal_list`、`memory_proposal_apply` | 记忆提案列出与应用 |
+| `permissions/rules`、`hooks/commands` | 会话权限规则与命令 Hook 管理（§12–13） |
+| `project/instructions/list`、`project/instructions/read`、`project/instructions/write` | 分层项目指令查看与原子编辑（§14） |
 | `llm/prompt` | 直接的模型调用 |
 | `workspace/list`、`workspace/get`、`workspace/set` | 工作区登记 |
 | `mcp/status`、`mcp/network_state` | MCP 状态与联网状态 |
@@ -215,6 +217,9 @@
 | `goal` | `sessionId`；`action` 默认 `get`（`status` 别名），其他为 `set/create/pause/resume/complete/progress/block/clear`；按操作传 `objective,evidence,progress,blocked_reason/blockedReason,completed_by/completedBy,status?` | `{ok:true,goal:Goal/null}`；`Goal={objective,status,createdAt,updatedAt,evidence:string[],progress:string[],blockedReason:string/null,completedBy:string/null}`。set 状态为 `active/paused/complete/blocked`；缺目标、空原因、非法动作等返回 `error`。 | `box_agent/acp/__init__.py:5016`、`:5281`；`box_agent/agent.py:168` |
 | `memory_proposal_list` | `sessionId?`、`includeCooldown?:bool`、`includePlan?:bool` | `{candidates:[{id,content,hits,confidence,created,last_used,last_proposed}],plan?}`；无可用本地记忆为空列表。`plan={currentCore,newCore,consumedEntryIds:string[],rationale}`。 | `box_agent/acp/__init__.py:5791` |
 | `memory_proposal_apply` | `sessionId?`；旧格式 `decisions:{条目ID:"pin"/"skip"/"reject"}`；整合格式 `plan` 与 `decision:"apply"/"reject"/"skip"` | 旧格式 `{pinned,rejected,skipped,core}`；整合格式按分支返回 `{applied,consumed,core}`、`{rejected,core}` 或 `{skipped:1,core}`。非法决策/计划/会话/记忆状态返回 `error`。 | `box_agent/acp/__init__.py:5905` |
+| `permissions/rules` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目与结构化错误见 §12 | `box_agent/permission_rules.py:PermissionRulesRuntime`、`session_control.py:manage_session_rules`、`acp/__init__.py:_dispatch_ext_method` |
+| `hooks/commands` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目含准确command供宿主审批，见 §13 | `box_agent/command_hooks.py:CommandHookRuntime`、`session_control.py:manage_session_rules`、`acp/__init__.py:_dispatch_ext_method` |
+| `project/instructions/list`、`project/instructions/read`、`project/instructions/write` | `sessionId`；read 加 `id`；write 加 `id,content,expectedRevision` | list为`{revision,sources,diagnostics}`；read为来源字段加content及本来源diagnostics，write为来源字段加content和新revision；见 §14 | `box_agent/project_instructions.py:ProjectInstructionRuntime`、`session_control.py:manage_project_instructions`、`acp/__init__.py:_dispatch_ext_method` |
 | `llm/prompt` | `prompt:非空字符串`、`systemPrompt?:string`、`timeoutMs?:number`（默认 30000）、`purpose?`、`workspaceLabel?`；`_meta` 可含 `host_client_info,llm_binding,session_id,turn_id/turnId,title/session_title/sessionTitle,purpose` | `{text,finishReason,usage:{inputTokens,outputTokens},durationMs}`；错误为 `{error:{code,message}}`。独立单次、无工具、无记忆、无历史；不创建会话。 | `box_agent/acp/__init__.py:5609`、`:5778` |
 | `workspace/list` | 无必填参数 | `{workspaces:[{path,task_type,updated_at}],configPath}`。 | `box_agent/acp/__init__.py:5301`；`box_agent/workspace_registry.py:28` |
 | `workspace/get` | `path:string` | `{workspace:WorkspaceProfile/null,configPath}`，无路径/读取失败返回 `error`。 | `box_agent/acp/__init__.py:5310` |
@@ -282,7 +287,7 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 
 | Agent → 宿主的方法 | 请求/通知与返回 | 源码位置 |
 | --- | --- | --- |
-| `session/request_permission` | 标准反向请求：`sessionId,toolCall:{toolCallId,rawInput:permission_request},options:[{optionId,name,kind}]`。临时许可用 `optionId:"approve",kind:"allow_once"`，会话许可用 `approve_session/allow_always`，拒绝用 `reject/reject_once`；根据 temporary/persistent_supported 提供选项。宿主返回 allowed outcome 的 optionId；取消、未知选项、120 秒超时按拒绝处理。permission_request 字段见 §9.3。 | `box_agent/acp/__init__.py:7382` |
+| `session/request_permission` | 标准反向请求：`sessionId,toolCall:{toolCallId,rawInput:permission_request},options:[{optionId,name,kind}]`。临时许可用 `optionId:"approve",kind:"allow_once"`，会话许可用 `approve_session/allow_always`，拒绝用 `reject/reject_once`；根据 temporary/persistent_supported 提供旧选项；T02 的独立 `approve_rule/allow_always` 仅在 persist_rule_supported 为真且 suggested_rule 可用时提供，不改 approve_session 含义（§12）。宿主返回 allowed outcome 的 optionId；取消、未知选项、120 秒超时按拒绝处理。permission_request 字段见 §9.3。 | `box_agent/acp/__init__.py:7382` |
 | `_session/memory_proposal` | `{sessionId,proposals:[{id,content,hits,confidence}],plan?:{currentCore,newCore,consumedEntryIds,rationale}}`；返回旧格式 decisions 或 plan decision，枚举见 §8.3。宿主不支持、失败或 120 秒超时，全部跳过。 | `box_agent/acp/__init__.py:7536` |
 | `_session/skillhub_search` | `{sessionId,query,gapType,limit}`（limit 默认 3）；成功消费 `{status:"found",items:[{id,slug,name,description?,publisherDisplayName?,currentVersion?,platforms?,riskLabels?,downloadCount?}]}`，候选归一化后最多 3 项；不可用为 `{status:"unavailable"}`。 | `box_agent/acp/__init__.py:7238`；`box_agent/tools/skillhub_search_tool.py:104`、`:354` |
 | `_session/skillhub_install` | `{sessionId,skillId,slug,displayName,publisherDisplayName,version}`；响应消费 `status:"installed"/"already_installed"`、`skill?:{name?,slug?}`；其他状态按失败/不可用处理，可带 `error`。安装后刷新本地目录，宿主声明 installed 不代替 Skill 可见性验证。 | `box_agent/acp/__init__.py:7264`；`box_agent/tools/skillhub_install_tool.py:192` |
@@ -326,7 +331,7 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 | --- | --- | --- |
 | `RunRequest` | `run_id:非空字符串,session_id:非空字符串,user_message?:非空字符串,metadata:Mapping={}`,`user_input?:UserInput`；message 与 input 互斥，两者都不提供允许继续已有历史。metadata 复制为只读映射；`to_dict()` 在无 input 时省略该字段；`user_text` 返回文本投影。 | `box_agent/api/run.py:85` |
 | `UserInput` | `blocks:tuple[dict,...],context:dict={},input_id:string/null=None`；块类型与上下文见 §8.1/§8.2。`text(text,*,input_id=None)` 构造文本输入；`fingerprint()` 对 blocks/context 求指纹，不含 input_id；`to_dict()` 输出三字段。 | `box_agent/api/input.py:13` |
-| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None)` 至少提供 approved/option_id 之一；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `box_agent/api/run.py:12`、`:119` |
+| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None)` 至少提供 approved/option_id 之一；`option_id="approve_rule"` 是保存精确规则的新增选择，payload仍为`{option_id}`，请求ID及支持位须匹配（§12）；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `box_agent/api/run.py:12`、`:119` |
 | `EventEnvelope` | `run_id,event_id` 为非空字符串，`sequence:正整数,payload:Any`；`to_dict()` 加 `event_type`（实际事件类名）。 | `box_agent/api/run.py:198` |
 | `RunResult` | `run_id,status,stop_reason,final_content,usage:Mapping[str,int]={},artifacts:tuple[Mapping,...]=(),error:Mapping/null=None,execution_result:Mapping/null=None,termination_kind`；后者由 stop_reason 派生，不由调用方传入；execution_result 为最后一次任务结果工具的原始结果。 | `box_agent/api/run.py:221` |
 | `RunStatus`、`TerminationKind` | status 为 `completed/cancelled/failed/waiting_for_user`；termination 为 `normal/budget_exhausted/interrupted/cancelled/waiting_for_user/failed/unknown`。`end_turn`→normal，`max_steps/max_tokens`→budget_exhausted，其余原生停止原因对应同名/failed，未知→unknown。 | `box_agent/api/run.py:22`、`:31`、`:43` |
@@ -368,7 +373,7 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 | `DoneEvent` | `stop_reason:StopReason,final_content:string` | `box_agent/events.py:288` |
 | `MemoryEvent` | `action:string,session_id="",detail=""`；当前动作含 recall/update_manual/auto_extract | `box_agent/events.py:299` |
 | `SubAgentEvent` | `parent_tool_call_id,task_preview,event:AgentEvent,sub_agent_id="",title=""` | `box_agent/events.py:311` |
-| `PermissionRequestEvent` | `tool_call_id,scope,requested_scope,reason`；`path="",temporary_supported=True,persistent_supported=True,persistent_label="",command="",risk="",request_id="",operation?:string,diff?:string` | `box_agent/events.py:329` |
+| `PermissionRequestEvent` | `tool_call_id,scope,requested_scope,reason`；`path="",temporary_supported=True,persistent_supported=True,persistent_label="",command="",risk="",request_id="",operation?:string,diff?:string,rule_source:{scope,path}/null,matched_rule:string/null,persist_rule_supported:bool=False,suggested_rule:string/null` | `box_agent/events.py:329` |
 | `InjectedMessageEvent` | `content:string,injection_id?:string,user_visible=True,kind?:string,status="injected"`；内存 local_reply 不序列化 | `box_agent/events.py:366` |
 | `MemoryProposalEvent` | `candidates:tuple[MemoryPromotionCandidate,...],plan?:MemoryPromotionPlan` | `box_agent/events.py:415` |
 
@@ -440,3 +445,64 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 `cli_settings.prepare_settings` 仍提供不写文件的预验证与合并预览；`save_settings`、`saved_settings` 在真正写入时重新在锁内合并，预览不会成为过期覆盖。`cli_commands.parse_settings_assignment(arguments)` 为离线与交互入口共同解析 `KEY VALUE [--project|--local]`，返回 `(key, value, scope)`。`cli_settings.validate_agent_settings_scope(profile, *, scope)` 在显式保存项目/本机 Agent 选择前拒绝默认 full 的候选；读取现有选择时按最终有效权限裁定，安全权限覆盖不被拒绝。
 
 保存及当前会话激活使用既有先保存后激活顺序；写入失败不激活，激活失败只回滚本次写入，后续并发写入存在时报告冲突并保留后续内容。未存在的目标在成功回滚时删除，既有文件恢复原字节。终端与离线入口使用同一解析及保存接口；无需凭据、模型调用或新的 ACP RPC。后续任务通过共享原始层接入自己的权限规则与 hooks 格式，不复制设置文件查找逻辑。
+
+## 12. 权限规则与项目批准
+
+共享设置的 `permissions` 接受 `allow`、`ask`、`deny` 三个字符串数组，使用既有 `Tool`/`Tool(specifier)` 匹配。各文件层按低到高追加、去重并保留来源；显式 CLI 规则也进入同一判定。优先级固定为 deny → ask → allow；Bash 的 ask/deny 任一子命令命中即成立，allow 仍须全部子命令命中。allow 不绕过目录、plan、子代理与工具能力上限。规则在 CLI、ACP、SDK 与子代理的共同执行路径生效，不能只在终端适配器拦截。
+
+会话持有不可变规则快照和 generation。模型/主 Agent/模式切换、同 ID 的内部重开继承快照；磁盘编辑不自动扩大该会话权限。只有宿主明确 reload、approve、revoke 或当前权限请求的 approve_rule 成功后发布下一代。独立新会话重新解析文件。用户层与显式 CLI allow 生效；项目和本机层的 allow 需要匹配当前指纹的宿主批准，未批准为 pending；deny 与 ask 直接收紧。
+
+`PermissionRequestEvent`、工具 permission_request、CLI NDJSON 与 ACP 反向请求新增可选 `rule_source:{scope,path}`、`matched_rule:string`、`persist_rule_supported:boolean`、`suggested_rule:string`。SDK/CLI EventEnvelope 序列化保留新字段的 null/false 默认值；原生工具请求和ACP rawInput仍可省略未提供的可选字段，ACP不另造字段值。旧字段及批准选项不改义。新的 `approve_rule` 是独立选项，按准确建议规则写入本机设置并保存宿主批准；普通 approve 只批准本次，approve_session 保持旧会话授权语义。显式 ask 命中时不提供 approve_rule，禁止借持久保存绕过 ask；无法安全表示精确调用时也不提供该选项。同一调用一次 ask 批准不在后续原生权限门重复询问。无交互应答能力时 ask 返回明确拒绝。
+
+宿主接口 `permissions/rules`（ACP 线上 `_permissions/rules`）接受 `sessionId`、`action:list|reload|approve|revoke`；approve/revoke 使用 `entryId` 与 `expectedFingerprint`，拒绝过期配置。列表返回 `generation`、`entries`（含 id、rule、decision、scope、sourcePath、fingerprint、approved、active）及 diagnostics。对应 CLI 为 `/permissions rules list|reload|approve ID|revoke ID`，宿主从当前列表取得指纹。变更须空闲，当前匹配中的 approve_rule 应答除外。共享服务实现读写与发布，两入口不各自合并文件；不注册为模型工具。
+
+§12–14 的 ACP 管理入口保持结构化错误：运行中变更为 JSON-RPC `-32000`、`data.code="SESSION_BUSY"`；配置指纹冲突为 `-32000`、`data.code="CONFIGURATION_CONFLICT"`；项目指令修订冲突为 `-32000`、`data.code="PROJECT_INSTRUCTION_CONFLICT"`，存储写入失败为 `-32000`、`data.code="PROJECT_INSTRUCTION_WRITE_FAILED"`。非法参数、指令解析/范围及只读目标错误为 `-32602`；保留服务的 `data.code` 与可用 diagnostics。人读说明保留在 message 中，不能丢弃已有共享服务机器码，让宿主只能猜测错误原因。
+
+批准记录位于 `<home>/host-control/project-approvals.json`，只记录规范工作区、kind、source、entryId 与 SHA-256 配置指纹，不复制凭据。仓库中的 trusted 字段不构成授权，配置改变使原批准失效。保存规则、保存批准及发布快照的顺序固定；失败不先发布，可 CAS 回滚或明确保留 pending，不能显示持久批准成功。刷新某组件不顺便加载其他组件的新权限。
+
+默认、acceptEdits、plan 下，模型文件写入和现有可识别直接 shell/Jupyter 文件操作不能修改新用户 settings、旧 cli-settings 或 host-control 目录；目标规范化、符号链接别名及删除/移动祖先均参与检查，宿主设置服务仍可写入。此约束先于产品数据目录的宽放行。批准文件表示宿主曾批准该配置，不承诺对任意同 UID 原生程序的 OS 隔离；既有 shell/Jupyter 边界不扩大。full 是显式广泛执行授权，切回其他模式仍沿用内存快照而不隐式重读。
+
+## 13. 命令 Hook
+
+保留现有 `config.yaml` 的 Python Hook 和 `/hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload`。新增共享设置 `hooks` 中的命令 Hook：事件名映射为 group 数组，每个 group 含 `matcher`（缺省 `*`）与 `hooks` 数组；命令项为 `{type:"command",command:string,timeout?:number}`。timeout 缺省 5 秒，必须大于 0 且不大于 5；一个事件的命令链总预算为 10 秒。工具事件的 matcher 使用共享工具规则，其他事件首版只接受 `*`。文件层按来源顺序追加；用户来源可执行，项目和本机来源须批准当前指纹。
+
+事件为 PreToolUse、PostToolUse、UserPromptSubmit、Stop、SubagentStop、SessionStart、SessionEnd、PreCompact、Notification。输入为 UTF-8 JSON stdin，至少含 event、workspace、sessionId、runId（会话事件可为空）和相应 payload；子代理带 parentToolCallId、subAgentId。事件数据不拼入 shell 命令。stdout/stderr 分别最多保留 32 KiB，超限继续排空并标记截断；输出不能直接进入 ACP stdout 或作为权限批准。
+
+exit 0 表示成功；exit 2 在前置事件阻止对应动作。前置启动失败、其他非零退出或超时返回 HOOK_EXECUTION_FAILED，不静默执行；后置错误只报告已经发生的动作。普通执行循环的 Stop/SubagentStop 遇到 exit 2 可把反馈加入当前运行并继续，最多 2 次，超过后为 HOOK_STOP_LIMIT。固定一次模型调用的 batch_files 子代理在正常结果候选也执行 SubagentStop，exit 2 返回 HOOK_STOP_BLOCKED 及反馈，不返回成功、不转入普通循环或伪称预算耗尽。取消、错误、等待输入或预算结束不可恢复运行。每个 child 有独立状态与计数，复用原执行循环。只有正常完成候选进入新增 run.before_finish 接缝，on_done 仍是通知。
+
+PreToolUse 通过现有 HookBus 前置接口执行，改写后参数重新校验，再进行最终权限匹配。PreCompact 在实际启动压缩尝试、完成初选 cut 后，并且在摘要请求/日志提交/降级前运行，不能在 Session Log 锁中等待子进程。未达到阈值或仅估算时不触发；payload 的 cutIndex 是候选切点，最终算法仍可能因受保护回合或实际摘要大小而不替换前缀，Hook 成功不代表压缩成功。保留原压缩算法与受保护回合语义，同次尝试只调用一次前置门。阻止时为 hook_blocked：手动压缩保留原上下文；自动或 reactive 压缩不能发出原超预算请求或经 fallback 绕过阻断。PromptSubmit 在输入持久接受前执行，已接受输入重放与内部续跑不重复调用。SessionStart/End 对应真实 open/close，reason 区分 startup/resume/reconfigure/close，不等于每轮开始/结束；End 失败仍完成清理。
+
+宿主接口 `hooks/commands`（ACP `_hooks/commands`）与 `/hooks commands list|reload|approve ID|revoke ID` 使用相同服务；请求为 sessionId/action/entryId/expectedFingerprint，列表包含 generation、事件与来源、指纹、批准/启用状态和 diagnostics。条目为 `{id,event,matcher,command,timeout,scope,sourcePath,fingerprint,approved,active}`；宿主需要看到待批准的准确命令，`command` 仅用于显式管理响应，不作为权限或模型运行事件的额外载荷。变更只在空闲时执行；存量 Python Hook 命令含义不变。取消、超时与关闭须回收并等待本次拥有的进程树，Windows 使用既有 Job 所有权，POSIX 使用进程组。
+
+Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用 shell 启动路径处理带空格或 Unicode 的可执行文件/脚本路径，避免把 cmd 命令误按普通 CRT argv 转义。沿用先挂起创建、加入本次 Job 再恢复的进程树归属；其他既有 exec 调用默认启动方式不变，事件 JSON 仍仅经 stdin 传入。
+
+`runtime.invoke_tool_with_permissions` 增加可选 `on_invoke: Callable[[], None] | None = None`，在完成 schema/权限前置门后的真实调用开始处触发；省略时保持原行为。批处理子代理据此只为实际调用过的工具派发 PostToolUse，不为前置拒绝伪造后置事件。内部可选只读预算端口不改变现有 ToolEnginePort 的必选成员，预算收尾不得被停止钩子续跑。
+
+实际事件接线如下；Notification 本批只消费权限请求类型，U23 的其他桌面通知界面不在本批实现范围。
+
+| 事件 | 触发与来源 |
+| --- | --- |
+| PreToolUse / PostToolUse | `tools/engine/engine.py` 的真实工具前后门；批处理预读经 `tools/sub_agent_tool.py` 走同一HookBus和实际调用回执 |
+| UserPromptSubmit | `Agent._prepare_project_input`，由异步新增输入与 `prepare_injected_input` 在接受前调用；内部续跑显式不触发 |
+| Stop / SubagentStop | `kernel/loop.py` 正常完成门；child独立provider，batch固定调用结果由其明确阻断分支处理 |
+| SessionStart / SessionEnd | `session_assembly.prepare_project_services` 的真实open（startup/resume/reconfigure）；同步构造Session在首次使用补startup；`AgentSession.aclose`派发End后仍完成清理 |
+| PreCompact | `kernel/context_engine.py` 候选尝试门，经循环或 `context_control.compact_session` 桥接，不在SessionLog写锁中等命令 |
+| Notification | `tools/engine/execution.py` 在权限协商前派发 `{type:"permission_request",request}`，由共享命令runtime处理；Hook错误不递归制造通知 |
+
+服务实现为 `command_hooks.CommandHookRuntime` 与 `command_hook_process.run_command_hook`；运行门类型见 `kernel/ports.py:HookRunGatePort`。新增真实入口验收为 `tests/test_project_services_process.py`，覆盖生产ACP stdio、两工作区、批准/修订冲突、Hook阻断及stdout隔离。
+
+## 14. 分层项目指令
+
+同一 ProjectInstructionRuntime 为所有入口管理来源、导入图、已激活目录和内容摘要。顺序为用户 `<home>/AGENTS.md`、`CLAUDE.md` → 工作区祖先由远到近 → 工作区 → 实际访问子目录由浅到深；同目录 AGENTS 在 CLAUDE 前，正文带作用域。只扩展原有项目指令块，不修改三份内置模板、固定能力提示、认证或请求标识。
+
+没有有效指令正文时不向模型追加说明、目录清单或空的动态块；宿主仍可列出可管理的缺失来源。原先有正文而之后被移除时，投影删除该受管块并保留其他系统内容，避免为空项目增加固定请求开销。
+
+每轮用户输入按内容摘要刷新已激活来源，已获授权的文件/目录访问增量激活局部来源。按访问发现只限工作区与显式附加目录；full 或单次批准对其他外部路径的访问不额外扫描其目录指令，原文件访问权限不变。首次写入前发现新指令须先交付该指令并要求重试，不能写完再加载。动态块替换已有块，不重复追加；父/子代理在模型请求边界取得一致快照。输入附件从已验证 context.files 取路径；文件工具只使用自身已解析并授权的实际目标。
+
+独立的 `@path` 或 `@"含空格路径"` 行导入文件，围栏代码不导入，不改变用户消息附件语法。相对路径基于声明文件目录；用户来源导入只能位于用户指令根，项目来源每一跳只能位于工作区与明确附加目录。固定祖先文件发现不额外授权其目录；规范化真实目标和符号链接不能扩大范围。限制为导入深度 8、64 个文件、单文件 64 KiB、总计 512 KiB；循环、缺失、越界、错误编码或超限给出诊断并阻断相关提交，不静默截断。初始错误保留宿主查看/修复入口，但不得向模型提交不完整指令。
+
+宿主接口 `project/instructions/list`、`read`、`write`（ACP 对应 `_project/instructions/*`）与 `/memory instructions list|show ID|set ID FILE` 共用服务。list 接受 sessionId，返回 revision、sources（id、scope、path、revision、editable、active）及 diagnostics；read 加 id，返回正文与修订；write 加 id、content、expectedRevision，缺失文件的期望修订为 null，已有文件必须精确匹配。只允许管理目标，祖先默认只读；用户/工作区固定文件及已激活授权子目录可编辑。写入原子完成并在下一请求刷新。空闲才可修改，错误与冲突不能伪造成功。
+
+单文件超过 64 KiB 时保留稳定来源 ID 与 `PROJECT_INSTRUCTION_SIZE_LIMIT` 诊断，`editable=false`，未取得完整摘要则 `revision=null`。这不代表文件缺失，不能用 null 修订绕过只读状态。read 明确报告大小和上限，不返回伪造的完整正文；可编辑其导入父文件解除阻断，超大根文件由外部文件编辑手段缩减。其他可有界完整读取的错误来源仍保留摘要与宿主修复能力，不为计算超大源摘要或回滚无限读取原文。
+
+`/memory review` 与原生 MEMORY.md 后端语义保留；项目指令编辑不绕过 MemoryManager、远端或桌面记忆接口。全部有效指令来源进入资源 pin 集合，后续 T04 不卸载它们。

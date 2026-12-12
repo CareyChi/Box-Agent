@@ -180,6 +180,8 @@
   - `3. No, and tell Box Agent what to do differently (esc)`
 - 数字键直选，↑/↓ 与 Enter 选择，Esc 等同选项 3；选项 3 拒绝本次调用后回到输入框等待用户输入。
 
+- T02 的持久规则批准是独立的 `approve_rule` 选项，只在后端提供可安全保存的 suggested_rule 且 persist_rule_supported 为真时可用，文案说明将规则保存到本机项目设置。原会话授权与切换 acceptEdits 的选项含义不变；显式 ask 不提供持久放行。此批提供选项与应答接线，U18 管理面板不在本轮实施。
+
 ### 4.9 压缩、退出
 
 - 压缩进行中由 §4.5 的指示器显示；完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。压缩失败按 §4.4 的错误格式。
@@ -205,6 +207,7 @@
 - `/model`（别名 `/providers`）列出配置与模型档案中的模型；`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
 - `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
 - 权限模式：`default` 沿用工作区权限与审批，交互终端中文件工具（`write_file`、`append_file`、`edit_file`、`staged_file_write`）对工作区内文件的创建与编辑也先经权限对话确认（§4.8，附 diff）；shell 命令的写入不属于编辑确认，按命令权限判定（危险命令与工作区外路径需审批）；`acceptEdits` 自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；无头模式与 ACP 中 `acceptEdits` 与 `default` 相同，工作区内编辑不需确认；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
+- `/permissions rules list|reload|approve ID|revoke ID` 管理共享规则快照；项目放行必须批准当前配置指纹。磁盘编辑不自动改变当前授权，错误与待批准项可查看。变更只在空闲执行，当前权限对话的 approve_rule 应答除外。
 - `/plan` 读取计划，`/plan on|off` 控制计划批准，`/approve` 以原生请求与计划 ID 继续，`/deny` 拒绝。无头计划批准分两次调用：首次返回退出码 2 与 `pending_plan_approval`，第二次 `--resume SESSION_ID --approve-plan`；没有待批准计划时不伪造批准。
 - `--execution-profile fast|standard|deep` 与 effort 无关：`fast` 限制可选研究 Skill，`standard` 恢复，`deep` 增加深入调查与验证的工作策略；`/fast` 在 `fast` 与 `standard` 间切换。
 
@@ -227,14 +230,17 @@
 
 | 命令 | 行为 |
 | --- | --- |
-| `/mcp status|add NAME JSON|remove|enable|disable|reconnect NAME` | 保存用户级 MCP 配置，并经原生连接、发现与重连流程更新当前会话 |
-| `/computer-use status|enable|disable|start|probe`（别名 `/cua`） | `status` 区分 disabled、not_probed、ready、unavailable；其余做真实准备或探测 |
-| `/skills list|show|reload|install DIR|uninstall NAME|use NAME [TASK]`，`--scope user|project` | 读取原生 Skill 目录；安装校验后复制，遵守内置名保留；`/NAME TASK` 等同 `use` |
-| `/hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload` | 变更在当前运行结束后处理：保存失败时保留原会话；成功后关闭旧会话并同 ID 重开装配 |
-| `/plugins list|show|install SOURCE [--ref]|enable|disable|update|uninstall NAME`，`configure cua|repl JSON` | 插件包生命周期（[interfaces.md](interfaces.md) §6）；本地目录为快照，Git 来源可更新；修改后先执行旧插件的 disposer 再同 ID 重开 |
+| `/mcp status\|add NAME JSON\|remove\|enable\|disable\|reconnect NAME` | 保存用户级 MCP 配置，并经原生连接、发现与重连流程更新当前会话 |
+| `/computer-use status\|enable\|disable\|start\|probe`（别名 `/cua`） | `status` 区分 disabled、not_probed、ready、unavailable；其余做真实准备或探测 |
+| `/skills list\|show\|reload\|install DIR\|uninstall NAME\|use NAME [TASK]`，`--scope user\|project` | 读取原生 Skill 目录；安装校验后复制，遵守内置名保留；`/NAME TASK` 等同 `use` |
+| `/hooks list\|add MODULE.CLASS\|remove MODULE.CLASS\|reload` | 保留 Python Hook 管理：变更在当前运行结束后处理，保存失败时保留原会话；成功后关闭旧会话并同 ID 重开装配 |
+| `/hooks commands list\|reload\|approve ID\|revoke ID` | 管理共享设置中的命令 Hook；项目及本机来源须批准当前指纹，变更只在空闲执行；不改变旧 Python Hook 命令 |
+| `/plugins list\|show\|install SOURCE [--ref]\|enable\|disable\|update\|uninstall NAME`，`configure cua\|repl JSON` | 插件包生命周期（[interfaces.md](interfaces.md) §6）；本地目录为快照，Git 来源可更新；修改后先执行旧插件的 disposer 再同 ID 重开 |
 
-- 只支持 Box-Agent 原生插件与 Hook 格式，不加载其他产品的插件或市场包。
+- 保留 Box-Agent 原生插件与 Python Hook；命令 Hook 的设置格式与事件见 [interfaces.md](interfaces.md) §13，不加载其他产品的插件或市场包。
 - 首个任务前完成预配置 MCP 的后台发现；切换主 Agent 时已连接的 MCP 工具按新限制保留或隐藏。
+
+- `/memory instructions list|show ID|set ID FILE` 查看和编辑分层项目指令；文件正文按 UTF-8 读取，编辑使用当前修订并在冲突时报错。`/memory review` 保持原记忆审查行为；项目指令不能直接冒用原生 MEMORY.md 后端写入。
 
 ### 6.2 项目工作流
 

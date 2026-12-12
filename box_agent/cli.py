@@ -45,7 +45,6 @@ from box_agent.agent_session import AgentSession
 from box_agent.agent_service import AgentService
 from box_agent.api import RunRequest, UserInput
 from box_agent.session_context import HostBindings, SessionOptions
-from box_agent.tools.engine.execution import InvocationToolRules, invocation_tool_rules
 from box_agent.tools.tool_rules import parse_tool_rules, tool_is_hidden
 from box_agent.cli_renderer import render_agent_events
 from box_agent.agent_runtime import (
@@ -2559,12 +2558,8 @@ async def run_agent(
             permission_mode={"full": "full_access", "acceptEdits": "default"}.get(
                 terminal_settings.permission_mode, terminal_settings.permission_mode,
             ) if terminal_settings else None,
+            state={"project_service_snapshot": (cli_options or {}).get("project_service_snapshot")},
         )
-        if session_options.allowed_tool_rules or session_options.disallowed_tool_rules:
-            rules = InvocationToolRules(
-                workspace_dir, session_options.allowed_tool_rules, session_options.disallowed_tool_rules,
-            )
-            memory_log_scope.callback(invocation_tool_rules.reset, invocation_tool_rules.set(rules))
         agent_session = await AgentSession.open(
             config=config, agent_factory=Agent,
             **({"runtime": terminal_runtime} if terminal_runtime is not None else {}),
@@ -3145,11 +3140,13 @@ async def run_agent(
                         head, tail = split_command(user_input)
                         command = head + (f" {tail}" if tail else "")
                         user_input = command
-                        if head not in {"/help", "/clear", "/clear_all", "/history", "/stats", "/sandbox",
-                                        "/log", "/goal", "/memory", "/exit"}:
+                        if (head not in {"/help", "/clear", "/clear_all", "/history", "/stats", "/sandbox",
+                                         "/log", "/goal", "/memory", "/exit"}
+                                or head == "/memory" and (tail == "instructions" or tail.startswith("instructions "))):
                             outcome = await command_controller.dispatch(user_input)
                             if outcome.resume:
-                                raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace)
+                                raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
+                                                    previous_session=agent_session)
                             if outcome.exit:
                                 break
                             if outcome.prompt is not None:
@@ -3773,7 +3770,8 @@ async def _run_interactive_terminal(
                     user_text = command + (f" {arguments}" if arguments else "")
                     outcome = await controller.dispatch(user_text)
                     if outcome.resume:
-                        raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace)
+                        raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
+                                            previous_session=session)
                     if outcome.exit:
                         break
                     if outcome.prompt is not None:
@@ -4423,7 +4421,8 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             if switch.workspace is not None:
                 workspace_dir = switch.workspace
             options = {"extra_mcp_sources": args.extra_mcp_sources,
-                       "extra_allowed_directories": (),
+                       "extra_allowed_directories": switch.extra_allowed_directories,
+                       "project_service_snapshot": switch.project_services,
                        "allowed_tool_rules": args.allowed_tool_rules,
                        "disallowed_tool_rules": args.disallowed_tool_rules,
                        "max_turns": args.max_turns,

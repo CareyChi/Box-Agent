@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -20,7 +20,7 @@ from ..bash_tool import BashTool
 from ..delegated_budget import current_budgets
 from ..schema_validation import validate_tool_arguments, ToolSchemaValidationError
 from ..chat_references import bind_chat_references
-from ..tool_rules import ToolRule, matching_denied_tool_rule, matching_tool_rule
+from ..tool_rules import ToolRule, matching_denied_tool_rule, matching_tool_rule, parse_tool_rules
 
 if TYPE_CHECKING:
     from .scheduler import ToolEngineRecord
@@ -38,6 +38,12 @@ class InvocationToolRules:
     workspace: Path
     allowed: tuple[ToolRule, ...]
     denied: tuple[ToolRule, ...]
+    asked: tuple[ToolRule, ...] = ()
+    origins: tuple[tuple[str, str, str, str], ...] = ()
+    generation: int = 0
+    save_rule: Callable[[str, int], Awaitable[bool]] | None = None
+    error: str | None = None
+    notify_permission: Callable[[dict[str, Any]], Awaitable[Any]] | None = None
 
 
 invocation_tool_rules: ContextVar[InvocationToolRules | None] = ContextVar(
@@ -46,6 +52,72 @@ invocation_tool_rules: ContextVar[InvocationToolRules | None] = ContextVar(
 rule_bash_approval: ContextVar[tuple[Tool, dict[str, Any]] | None] = ContextVar(
     "rule_bash_approval", default=None,
 )
+_rule_ask_approval: ContextVar[tuple[Any, str, str] | None] = ContextVar("rule_ask_approval", default=None)
+
+
+def _call_key(tool, arguments, call_id=""):
+    return tool, json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str), call_id
+
+
+class _RuleApprovedEvents:
+    def __init__(self, events, approval):
+        self.events, self.approval = events.__aiter__(), approval
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        token = _rule_ask_approval.set(self.approval)
+        try:
+            return await self.events.__anext__()
+        finally:
+            _rule_ask_approval.reset(token)
+
+    async def aclose(self):
+        if close := getattr(self.events, "aclose", None):
+            token = _rule_ask_approval.set(self.approval)
+            try:
+                await close()
+            finally:
+                _rule_ask_approval.reset(token)
+
+
+def _rule_source(rules, decision, rule):
+    for kind, text, scope, path in rules.origins:
+        if kind == decision and text == rule.text:
+            return {"scope": scope, "path": path}
+    return {"scope": "cli", "path": ""}
+
+
+def _suggest_exact_rule(tool, arguments, request, workspace):
+    if not _rule_can_approve(tool, request):
+        return None
+    if tool.name == "bash":
+        command = arguments.get("command")
+        if not isinstance(command, str) or any(c in command for c in "\r\n\x00") or command.endswith(":*"):
+            return None
+        text = f"Bash({command})"
+    elif tool.name in {"write_file", "edit_file", "append_file"}:
+        path = request.get("path")
+        if not isinstance(path, str) or not path or any(c in path for c in "*?[]()\r\n\x00"):
+            return None
+        text = f"{tool.name}({Path(path).resolve().as_posix()})"
+    else:
+        return None
+    try:
+        parsed = parse_tool_rules((text,))
+    except ValueError:
+        return None
+    return text if len(parsed) == 1 and matching_tool_rule(tool, arguments, workspace, parsed) else None
+
+
+async def approve_permission_rule(request) -> bool:
+    rules = invocation_tool_rules.get()
+    suggested = request.get("suggested_rule")
+    if (rules is None or rules.save_rule is None or request.get("persist_rule_supported") is not True
+            or not isinstance(suggested, str) or request.get("scope") == "tool_rule"):
+        return False
+    return await rules.save_rule(suggested, request.get("_rule_generation", -1))
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +142,14 @@ async def invoke_tool_once(
     if isinstance(tool, Tool):
         arguments = tool.normalize_arguments(arguments)
     rules = invocation_tool_rules.get()
+    asked = None
+    ask_approved = _rule_ask_approval.get() == _call_key(tool, arguments, context.parent_tool_call_id)
     if rules is not None:
+        if rules.error:
+            result = ToolResult(success=False, error=f"INVALID_PERMISSION_RULES: {rules.error}")
+            result._invocation_rejected = True
+            context.budget_charge.release_unexecuted()
+            return result
         denied = matching_denied_tool_rule(tool, arguments, rules.workspace, rules.denied)
         if denied is not None:
             result = ToolResult(
@@ -79,6 +158,7 @@ async def invoke_tool_once(
             result._invocation_rejected = True
             context.budget_charge.release_unexecuted()
             return result
+        asked = matching_denied_tool_rule(tool, arguments, rules.workspace, rules.asked)
     for gate in context.capability_gates:
         check = getattr(gate, "check_invocation", None)
         if check is None:
@@ -137,6 +217,27 @@ async def invoke_tool_once(
         if error:
             context.budget_charge.release_unexecuted()
             return ToolResult(success=False, error=error)
+    if asked is not None and not ask_approved:
+        if isinstance(tool, Tool):
+            try:
+                issues = validate_tool_arguments(tool.parameters, arguments)
+            except ToolSchemaValidationError:
+                rejected = tool._invalid_schema_result()
+            else:
+                rejected = tool._invalid_arguments_result(issues) if issues else None
+            if rejected is not None:
+                rejected._invocation_rejected = True
+                context.budget_charge.release_unexecuted()
+                return rejected
+        reason = f"Explicit ask rule requires one-call approval: {asked.text}"
+        request = {"type": "permission_request", "scope": "tool_rule", "requested_scope": "ask",
+                   "reason": reason, "tool_name": tool.name, "tool_call_id": context.parent_tool_call_id,
+                   "command": str(arguments.get("command") or ""), "path": str(arguments.get("path") or ""),
+                   "temporary_supported": True, "persistent_supported": False,
+                   "persist_rule_supported": False, "matched_rule": asked.text,
+                   "rule_source": _rule_source(rules, "ask", asked)}
+        context.budget_charge.release_unexecuted()
+        return ToolResult(success=False, error=f"TOOL_RULE_ASK_REQUIRES_APPROVAL: {reason}", permission_request=request)
     try:
         if approved_permission_request is not None:
             _approve_tool_permission(tool, approved_permission_request)
@@ -155,10 +256,20 @@ async def invoke_tool_once(
     if result.permission_request or result._invocation_rejected:
         context.budget_charge.release_unexecuted()
     permission_request = result.permission_request
+    if rules is not None and permission_request:
+        suggested = _suggest_exact_rule(tool, arguments, permission_request, rules.workspace) if asked is None else None
+        if rules.save_rule is not None or asked is not None:
+            permission_request["persist_rule_supported"] = bool(suggested and rules.save_rule)
+        if suggested and rules.save_rule:
+            permission_request.update(suggested_rule=suggested, _rule_generation=rules.generation)
+        if asked is not None:
+            permission_request.update(matched_rule=asked.text, rule_source=_rule_source(rules, "ask", asked))
     if (
-        rules is not None and permission_request and approved_permission_request is None
+        rules is not None and permission_request
+        and (approved_permission_request is None or approved_permission_request.get("scope") == "tool_rule")
         and _rule_can_approve(tool, permission_request)
-        and matching_tool_rule(tool, arguments, rules.workspace, rules.allowed) is not None
+        and (ask_approved or (asked is None
+                             and matching_tool_rule(tool, arguments, rules.workspace, rules.allowed) is not None))
     ):
         # 只重试尚未执行的请求，重新经过调用门禁和取消检查。
         token = rule_bash_approval.set((tool, permission_request)) if (
@@ -197,6 +308,7 @@ async def stream_tool_invocation(
     is_cancelled: Callable[[], bool] | None = None,
     passthrough_exceptions: tuple[type[BaseException], ...] = (),
     approved_permission_request: dict[str, Any] | None = None,
+    on_invoke: Callable[[], None] | None = None,
 ) -> AsyncIterator[ToolEngineRecord]:
     """Schedule one standalone attempt with an owned progress queue."""
     # Local import keeps the scheduler -> invoke_tool_once dependency acyclic.
@@ -225,6 +337,7 @@ async def stream_tool_invocation(
         arguments=arguments,
         invocation_context=invocation_context,
         approved_permission_request=approved_permission_request,
+        on_invoke=on_invoke,
     )
     async with aclosing(scheduler.invoke_serial(request)) as records:
         async for record in records:
@@ -249,12 +362,15 @@ def _permission_event_kwargs(permission_request: dict[str, Any]) -> dict[str, An
         "persistent_label": str(permission_request.get("persistent_label") or ""),
         "command": str(permission_request.get("command") or ""),
         "risk": str(permission_request.get("risk") or ""),
-        **{key: permission_request[key] for key in ("operation", "diff") if key in permission_request},
+        **{key: permission_request[key] for key in ("operation", "diff", "rule_source", "matched_rule",
+                                                   "persist_rule_supported", "suggested_rule") if key in permission_request},
     }
 
 
 def _approve_tool_permission(tool: Tool, permission_request: dict[str, Any]) -> None:
     """Let a tool consume one-shot approval state before core retries it."""
+    if permission_request.get("scope") == "tool_rule":
+        return
     rule_approval = rule_bash_approval.get()
     if rule_approval is not None and rule_approval[0] is tool and rule_approval[1] is permission_request:
         # 本次调用已持有规则批准，无需写入 Bash 实例的共享批准集合。
@@ -334,6 +450,7 @@ async def stream_tool_permission_chain(
     policy_decision: dict[str, Any] | None = None
     retry_count = 0
     seen_requests: set[str] = set()
+    ask_approval = None
 
     while (
         permission_negotiator is not None
@@ -384,6 +501,9 @@ async def stream_tool_permission_chain(
             retry_count=retry_count,
         )
         try:
+            rules = invocation_tool_rules.get()
+            if rules is not None and rules.notify_permission is not None:
+                await rules.notify_permission(permission_request)
             granted = await permission_negotiator.negotiate(permission_request)
         except SessionLogDurabilityError:
             raise
@@ -413,6 +533,9 @@ async def stream_tool_permission_chain(
             break
 
         retry_count += 1
+        if permission_request.get("scope") == "tool_rule":
+            normalized = tool.normalize_arguments(arguments) if isinstance(tool, Tool) else arguments
+            ask_approval = _call_key(tool, normalized, str(permission_request.get("tool_call_id") or ""))
         policy_decision = _policy_decision_payload(
             tool_name=tool_name,
             permission_request=permission_request,
@@ -436,6 +559,8 @@ async def stream_tool_permission_chain(
                     tool, arguments, approved_permission_request=permission_request,
                 )
             )
+            if ask_approval is not None:
+                records = _RuleApprovedEvents(records, ask_approval)
             async with aclosing(records):
                 async for record in records:
                     if isinstance(record, (ToolEngineProgress, ToolEngineActivity)):

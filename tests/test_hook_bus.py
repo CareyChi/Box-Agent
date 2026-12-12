@@ -228,6 +228,34 @@ async def test_timeout_does_not_release_a_handler_that_ignores_cancellation():
     assert bus.state == "Closed" and not bus._tasks and token._disposed
 
 
+async def test_owned_handler_timeout_cleanup_preserves_later_caller_cancellation():
+    bus = HookBus(interceptor_timeout_ms=10)
+    cleaning, release = asyncio.Event(), asyncio.Event()
+
+    class OwnedHandler:
+        wait_on_cancel = True
+
+        async def handle(self, ctx):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+
+    register(bus, "owned", OwnedHandler())
+    bus.freeze()
+    dispatch = asyncio.create_task(bus.before_tool(context(bus), {}))
+    await asyncio.wait_for(cleaning.wait(), 1)
+    dispatch.cancel()
+    await asyncio.sleep(0)
+    assert not dispatch.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(dispatch, 1)
+    await bus.close()
+    assert not bus._tasks and not bus._dispatches
+
+
 async def test_matcher_and_handler_share_one_deadline_and_run_deadline_caps_it():
     import time
 

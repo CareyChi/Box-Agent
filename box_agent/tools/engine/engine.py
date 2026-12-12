@@ -172,6 +172,13 @@ class DefaultToolEngine:
             await self._active_calls.aclose()
             self._active_calls = None
 
+    @property
+    def tool_budget_exhausted(self) -> bool:
+        return (
+            self._options.max_tool_calls is not None
+            and self._budget.tool_call_total >= self._options.max_tool_calls
+        ) or any(budget.used >= budget.limit for budget in self._ancestor_budgets)
+
     def budget_guidance(self) -> list[str]:
         """Return original one-shot budget notices at the next request boundary."""
         budget, options = self._budget, self._options

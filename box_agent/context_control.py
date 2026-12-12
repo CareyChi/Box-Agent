@@ -197,8 +197,22 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
         raise RuntimeError("Finish the active turn before compacting")
     if not isinstance(instructions, str):
         raise ValueError("Compaction instructions must be text")
-    agent, log = session.agent, session.agent.session_log
     session.turn_active = True
+    try:
+        from .project_instructions import bind_project_instructions
+
+        runtime = getattr(session, "project_instructions", None)
+        if runtime is None:
+            return await _compact_session(session, instructions=instructions)
+        await runtime.snapshot_for_request()
+        with bind_project_instructions(runtime):
+            return await _compact_session(session, instructions=instructions)
+    finally:
+        session.turn_active = False
+
+
+async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]:
+    agent, log = session.agent, session.agent.session_log
     started = False
     turn = log.next_turn_number() if log is not None else 1
     original_system = agent.messages[0]
@@ -251,6 +265,11 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
 
         from .agent_profiles import current_policy_messages
 
+        command_hooks = getattr(session, "command_hooks", None)
+
+        async def before_compact_async(payload):
+            return await command_hooks.before_compact({**payload, "reason": "manual"})
+
         result = await ControlledCompactEngine(policy_messages=current_policy_messages(session)).compact_if_needed(CompactionInput(
             history=tuple(effective), durable_history=tuple(agent.messages), token_limit=agent.token_limit,
             llm=llm, summary_llm=session.summary_llm, tools=agent.tools, force=True,
@@ -263,6 +282,7 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
             summary_input_token_limit=agent.token_limit, summary_projector=summary_projector,
             compacted_history_projector=compacted_projector,
             compaction_source_projector=context.compaction_source, calibration=agent._context_token_calibration,
+            before_compact_async=before_compact_async if command_hooks is not None else None,
         ))
         if result.messages is None or result.blocked:
             await run_session_write(log, finish_failed, result.error or "No valid compaction cut")
@@ -302,5 +322,3 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
         if started:
             await run_session_write(log, finish_failed, str(error) or "Compaction cancelled")
         raise
-    finally:
-        session.turn_active = False

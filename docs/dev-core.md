@@ -92,6 +92,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| K01 | 命令 Hook 与生命周期 | 按 interfaces.md §13、data-model.md §3.2 实现九事件命令 Hook、来源批准、宿主控制与 CLI/ACP 接线，保留 Python Hook。仅为现有 observer 无法表达的正常完成阻断增加 run.before_finish，为真实压缩前异步命令增加持日志锁之前的接缝，不新增执行循环 | JSON/CJK、大输出、非零/超时/取消进程树；未批准项目不启动；真实会话生命周期、输入幂等、改写后参数与权限复核；父子 Stop 次数、batch阻断保持一次调用与异常退出不复活；压缩尝试门仅执行一次、无阈值不触发、候选cut不改变保护语义，阻断不经 fallback 绕过；旧 Hook 兼容与 ACP stdout 纯净；命令进程、批准及指令等新增跨平台测试精确接入既有三平台terminal门禁和路径触发 | ✔ 完成（开发）；审查见 dev-plan1 |
 
 ## 3. 终端宿主服务与 CLI 接线（L）
 
@@ -135,6 +136,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| T02 | 共享权限规则与持久批准 | 按 interfaces.md §12、ui.md §4.8/§5.3 实现带来源的 deny/ask/allow、共享执行与宿主快照发布；approve_rule 写本机规则及指纹批准，保持旧会话许可含义；项目 allow 待批准，直接控制路径写入按D33约束 | 全层合并、Bash 子命令、CLI/ACP/SDK/child、无头 ask 拒绝、单调用不重复 ask；保存失败/CAS冲突/取消；同ID重开不热读、配置变更指纹失效、host-only管理与控制路径别名/祖先检查；事件与契约同步 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T01 | 工作区编辑确认 | 运行设置 `confirm_workspace_edits` 时，`write_file`、`append_file`、`edit_file` 与 `staged_file_write` 的提交在写入工作区前返回权限请求，携带操作类型（创建或编辑）、路径与统一 diff（新建文件为全部新增行）；批准后按原路径写入，拒绝时不写入并返回拒绝结果；未设置时行为不变。实现：四个工具新增布尔属性 `confirm_workspace_edits`（默认 False），由 `set_permission_mode`（`agent_profiles.py`）与现有权限属性一起改写；为真时在写盘前返回 `permission_request`（`requested_scope: workspace_edit`，新增可选字段 `operation`、`diff`，同步 `PermissionRequestEvent` 与 `tools/engine/execution.py` 的转换），批准经工具的 `approve_permission_request` 放行本次提交，参照 `bash_tool.py` 的现有写法；统一 diff 由新模块生成。CLI 侧的“本会话允许全部编辑”选项与编辑确认界面归 U07 | 单测：设置与未设置两种情况下四个工具的行为、diff 内容、拒绝不写文件、选择会话允许后后续编辑不再请求 | ✔ 完成 |
 
 ## 7. Skill 与插件（P）
@@ -152,6 +154,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| E01 | 分层项目指令与编辑服务 | 按 interfaces.md §14、data-model.md §3.3 管理用户/祖先/项目/按访问子目录的 AGENTS/CLAUDE 和有限 @ 导入，提供共享宿主 list/read/write 与 /memory 接线；仅动态项目块变更，原生记忆和固定模板不变 | 来源顺序、导入环/深度/大小/越界/符号链接、按摘要刷新不重复、首次写前发现规则及重试、CAS冲突、初始错误保留修复入口、输入接受事实与父子视图；CLI/ACP/SDK接线、指令pin、提示词快照重生成与差异摘要 | ✔ 完成（开发）；审查见 dev-plan1 |
 
 ## 9. 调研与整理（X）
 
@@ -159,7 +162,7 @@
 | --- | --- | --- | --- | --- |
 | X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | ✔ 完成 |
 | X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | ✔ 完成 |
-| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux 基线已采集；Windows 待验 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux已采集；Windows全量首轮达时限取消，待修复定位后采集完整结果 |
 
 ## 10. 构建与 CI
 

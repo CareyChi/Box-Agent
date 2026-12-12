@@ -250,6 +250,16 @@ class DefaultContextEngine:
 
     def _project_visible(self, visible: list[Message]) -> list[Message]:
         from .memory import project_memory_system
+        from .project_instructions import current_project_instructions
+        from .project_context import replace_project_instruction_block
+
+        instructions = current_project_instructions()
+        if instructions is not None:
+            prompt = getattr(self, "_project_instruction_prompt", instructions.snapshot.prompt)
+            visible = [message.model_copy(update={"content": replace_project_instruction_block(
+                           message.content, prompt,
+                       )}) if message.role == "system" and isinstance(message.content, str) else message
+                       for message in visible]
 
         memory = self._memory_history
         system_memory = memory is not None and memory.uses_system_prompt
@@ -395,6 +405,11 @@ class DefaultContextEngine:
         return self.references.source_names([*messages, *extra, *((transient,) if transient is not None else ())])
 
     async def aprepare_request(self, messages: list[Message], **arguments: Any) -> PreparedContext:
+        from .project_instructions import current_project_instructions, project_request_messages
+
+        messages = await project_request_messages(messages)
+        if instructions := current_project_instructions():
+            self._project_instruction_prompt = instructions.snapshot.prompt
         if self._local_memory_refresh is not None:
             from .memory import arefresh_local_memory
 

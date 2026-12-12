@@ -52,6 +52,11 @@ class AgentSession:
     skill_scratch_dir: SessionSkillScratch | SkillScratchDirectory | None = None
     permission_engine: PermissionEngine | None = None
     grant_store: GrantStore | None = None
+    permission_rules: Any | None = field(default=None, kw_only=True)
+    project_approvals: Any | None = field(default=None, kw_only=True)
+    command_hooks: Any | None = field(default=None, kw_only=True)
+    project_instructions: Any | None = field(default=None, kw_only=True)
+    project_service_snapshot: Any | None = field(default=None, kw_only=True, repr=False)
     memory_extractor: Any | None = None
     memory_manager: Any | None = field(default=None, kw_only=True)
     memory_runtime: Any | None = field(default=None, kw_only=True)
@@ -112,13 +117,25 @@ class AgentSession:
 
     async def add_user_input(self, value, **kwargs) -> None:
         if (self._closed or self._closing or self.turn_active or self._run_handle.is_active
+                or getattr(self, "_host_configuration_busy", False)
                 or getattr(self, "_preparing_input", False)):
             raise RuntimeError("session is not available for input")
         self._preparing_input = True
         try:
+            await self._ensure_project_service_bindings()
             await self.agent.aadd_user_input(value, **kwargs)
         finally:
             self._preparing_input = False
+
+    async def _ensure_project_service_bindings(self) -> None:
+        await self.agent._ensure_project_services()
+        self.permission_rules = self.agent.permission_rules
+        self.command_hooks = self.agent.command_hooks
+        self.project_instructions = self.agent.project_instructions
+        self.project_approvals = self.permission_rules.approvals
+        if not getattr(self, "_command_session_started", False):
+            await self.command_hooks.require("SessionStart", {"reason": "startup"})
+            self._command_session_started = True
 
     @classmethod
     def create(
@@ -278,6 +295,8 @@ class AgentSession:
             from .session_assembly import finish_session
 
             await finish_session(session, resources)
+            from .session_assembly import prepare_project_services
+            await prepare_project_services(session, resources)
             if runtime._closing:
                 raise RuntimeError("plugin runtime is closing")
             return session
@@ -332,6 +351,8 @@ class AgentSession:
 
         if self._closed or self._closing:
             raise RuntimeError("agent session is closed")
+        if getattr(self, "_host_configuration_busy", False):
+            raise RuntimeError("Session configuration is being updated")
         if self._active_run_task is not None:
             raise RuntimeError("session already has an active run")
         if (self._run_handle.is_active
@@ -351,7 +372,9 @@ class AgentSession:
         activation = None
         primary_error = None
         try:
+            await self._ensure_project_service_bindings()
             effective_options = options if options is not None else self.build_run_options()
+            effective_options = self.agent._bind_project_hook_options(effective_options)
             if self.plugin_session is not None:
                 from .kernel.ports import KernelServices
                 from .session_context import RunContext
@@ -490,13 +513,22 @@ class AgentSession:
                         self._active_run_finished = None
                     if cleanup_error is not None:
                         raise cleanup_error
-            if self.plugin_session is not None:
-                await self.plugin_session.aclose()
-                runtime = self.plugin_session.runtime
-                if self._owns_plugin_runtime and not runtime._closing:
-                    await runtime.aclose()
-            self._closed = True
-            self.turn_active = False
+            try:
+                if getattr(self, "_command_session_started", False):
+                    self._command_session_started = False
+                    await self.command_hooks.dispatch(
+                        "SessionEnd", {"reason": getattr(self, "_close_reason", "close")},
+                    )
+            finally:
+                if self.plugin_session is not None:
+                    await self.plugin_session.aclose()
+                    runtime = self.plugin_session.runtime
+                    if self._owns_plugin_runtime and not runtime._closing:
+                        await runtime.aclose()
+                elif self.command_hooks is not None:
+                    await self.command_hooks.close()
+                self._closed = True
+                self.turn_active = False
 
 
 __all__ = ["AgentSession"]

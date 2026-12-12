@@ -971,6 +971,7 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
             runtime_env=runtime_context.env(),
             process_owner_id=process_owner_id,
             skill_scratch_dir=skill_scratch_dir,
+            allow_full_access=allow_full_access,
         )
         tools.append(sandbox_tool)
         # Also add sandbox status tool

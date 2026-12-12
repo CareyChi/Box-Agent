@@ -78,7 +78,7 @@ from .context_types import (
     CompactionInput, CompactionOutcome, ContextCompactionState, InitialContextTransition,
     RequestInputMeasurement, project_ordered_history,
 )
-from .ports import KernelServices
+from .ports import KernelServices, ToolBudgetStatusPort
 from .tool_messages import ToolMessageCommitter, session_log_messages
 from ..injections import InjectionKind, InjectionManager, MessageInjection, parse_queued_injection
 from ..tools.engine.call_contracts import (
@@ -901,6 +901,7 @@ async def _run_agent_loop_impl(
     api_total_tokens = 0
     api_prompt_tokens = 0
     reactive_compaction_attempts = 0
+    hook_stop_continuations = 0
     # Provider-reported limits stay distinct: a total window also bounds later
     # requests' max_tokens, while an input-only limit never reserves output.
     reactive_window: int | None = None
@@ -1345,6 +1346,13 @@ async def _run_agent_loop_impl(
         # Request-only tool follow-ups and embedded Skill references are priced
         # in the main request, but must not be forwarded to the summary.
         share_prefix = transient_message is None and not getattr(main_projection, "input_tokens", 0)
+
+        async def before_compact_async(payload):
+            return await _services.hook_run_gate.before_compact(replace(
+                _services.hook_context, event="context.before_compact", step=step + 1,
+                payload=payload,
+            ))
+
         inputs = CompactionInput(
             history=tuple(effective_messages), durable_history=tuple(messages), token_limit=history_token_limit,
             llm=llm, api_total_tokens=api_total_tokens,
@@ -1365,6 +1373,7 @@ async def _run_agent_loop_impl(
             summary_tools=tuple(tool_list),
             main_request_history=main_request, summary_request_history=main_request if share_prefix else None,
             rejected_request_input=rejected_request_input,
+            before_compact_async=before_compact_async if _services.hook_run_gate is not None else None,
         )
         try:
             result = await compact_engine.compact_if_needed(inputs)
@@ -1858,13 +1867,14 @@ async def _run_agent_loop_impl(
                     "extraInputTokens": extra_tokens, "transientInputTokens": transient_tokens,
                     "skillReferenceTokens": 0,
                 }
-                msg = _COMPACTION_THRASHING_MESSAGE if result.error_code == _COMPACTION_THRASHING_CODE else (
+                msg = result.error if result.mode == "hook_blocked" else (
+                    _COMPACTION_THRASHING_MESSAGE if result.error_code == _COMPACTION_THRASHING_CODE else (
                     "Context remains above the safe context budget after bounded compaction "
                     f"({result.estimated_after} estimated history tokens; history limit {compaction_limit}; "
                     f"total input limit {token_limit}; extra input {extra_tokens}; transient input {transient_tokens}; "
                     "Skill references not yet projected). "
                     "Start a new session or reduce active instructions/tool output before retrying."
-                )
+                ))
                 if hook_mgr.hooks:
                     await hook_mgr.fire_error(message=msg, is_fatal=True, exception=None)
                     await hook_mgr.fire_done(stop_reason=StopReason.ERROR, final_content=msg)
@@ -3172,6 +3182,37 @@ async def _run_agent_loop_impl(
                 yield ErrorEvent(message=message, is_fatal=True, error_code="COMPLETION_GATE_UNSATISFIED")
                 yield DoneEvent(stop_reason=StopReason.ERROR, final_content=message)
                 return
+
+            if (not step_budget_exhausted and response.finish_reason in (None, "stop", "end_turn")
+                    and response.content.strip() and _services.hook_run_gate is not None
+                    and not (isinstance(tool_engine, ToolBudgetStatusPort) and tool_engine.tool_budget_exhausted)):
+                decision = await _services.hook_run_gate.before_finish(replace(
+                    _services.hook_context, event="run.before_finish", step=step + 1,
+                    payload={"final_content": response.content, "continuations": hook_stop_continuations},
+                ))
+                if cancelled():
+                    yield await cancellation_done_event()
+                    return
+                if decision.action != "allow":
+                    elapsed = perf_counter() - step_start
+                    total = perf_counter() - run_start
+                    if hook_mgr.hooks:
+                        await hook_mgr.fire_step_end(step=step + 1, elapsed_seconds=elapsed,
+                                                     total_elapsed_seconds=total)
+                    yield StepEnd(step=step + 1, elapsed_seconds=elapsed, total_elapsed_seconds=total)
+                    if decision.action == "continue" and hook_stop_continuations < 2 and step + 1 < max_steps:
+                        hook_stop_continuations += 1
+                        yield MessageInjection(InjectionKind.TASK_CONTINUATION, decision.reason).apply(messages)
+                        continue
+                    code = "HOOK_STOP_LIMIT" if decision.action == "continue" else decision.code
+                    message = ("Stop Hook continuation limit reached: " + decision.reason
+                               if decision.action == "continue" else decision.reason)
+                    if hook_mgr.hooks:
+                        await hook_mgr.fire_error(message=message, is_fatal=True, exception=None)
+                        await hook_mgr.fire_done(stop_reason=StopReason.ERROR, final_content=message)
+                    yield ErrorEvent(message=message, is_fatal=True, error_code=code)
+                    yield DoneEvent(stop_reason=StopReason.ERROR, final_content=message)
+                    return
 
             elapsed = perf_counter() - step_start
             total = perf_counter() - run_start

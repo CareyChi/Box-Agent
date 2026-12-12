@@ -517,6 +517,55 @@ async def prepare_hooks(resources: SessionResources) -> None:
         resources.hooks = load_hooks(configured) if configured else None
 
 
+async def prepare_project_services(session: Any, resources: SessionResources) -> None:
+    from .permission_rules import PermissionRulesRuntime
+    from .project_approvals import ProjectApprovalStore
+    from .command_hooks import CommandHookRuntime
+    from .project_instructions import ProjectInstructionRuntime
+
+    options = resources.context.options
+    agent = session.agent
+    instruction_directories = tuple(dict.fromkeys((*options.extra_allowed_directories,
+        *(options.effective_policy.allowed_directories if options.effective_policy is not None else ()))))
+    inherited = options.state.get("project_service_snapshot")
+    session.project_service_snapshot = None
+    if inherited is not None and inherited["workspace"] == str(agent.workspace_dir.resolve()):
+        session.project_approvals = inherited["approvals"].rebind()
+        session.permission_rules = inherited["permissions"].rebind(session.project_approvals)
+        session.command_hooks = inherited["hooks"].rebind(agent.session_id)
+        session.command_hooks.approvals = session.project_approvals
+        session.project_instructions = inherited["instructions"].rebind()
+        await session.project_instructions.set_extra_allowed_directories(instruction_directories)
+        reason = "reconfigure"
+    else:
+        session.project_approvals = await ProjectApprovalStore.open(agent.workspace_dir)
+        session.permission_rules = await PermissionRulesRuntime.load(
+            agent.workspace_dir, approvals=session.project_approvals,
+            allowed=options.allowed_tool_rules, denied=options.disallowed_tool_rules,
+        )
+        session.command_hooks = await CommandHookRuntime.load(
+            agent.workspace_dir, agent.session_id, approvals=session.project_approvals,
+        )
+        session.project_instructions = ProjectInstructionRuntime(
+            agent.workspace_dir, extra_allowed_directories=instruction_directories,
+        )
+        await session.project_instructions.refresh()
+        reason = "resume" if options.resume_session_log else "startup"
+    agent.permission_rules = session.permission_rules
+    agent.command_hooks = session.command_hooks
+    agent.project_instructions = session.project_instructions
+    session.permission_rules.notify_permission = lambda request: session.command_hooks.dispatch(
+        "Notification", {"type": "permission_request", "request": request},
+    )
+    agent._bind_project_hook_options()
+    subagent = agent.tools.get("sub_agent")
+    if setter := getattr(subagent, "set_command_hook_runtime", None):
+        setter(session.command_hooks)
+    resources.cleanup.push_async_callback(session.command_hooks.close)
+    await session.command_hooks.require("SessionStart", {"reason": reason})
+    session._command_session_started = True
+
+
 async def finish_session(session: Any, resources: SessionResources) -> None:
     """Restore and bind shared Skills only after the Agent owns its prompt."""
     from .memory import ExternalMemoryBackend

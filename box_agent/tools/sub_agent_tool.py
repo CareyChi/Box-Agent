@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
@@ -249,6 +250,7 @@ class SubAgentTool(EventEmittingTool):
         self._skill_access_filter: Callable[[Any], bool] | None = None
         self._capability_state_provider: Callable[[], Any] | None = None
         self._permission_negotiator: Any | None = None
+        self._command_hook_runtime: Any | None = None
         self._workspace_dir = workspace_dir
         self._tool_limits = tool_limits or ToolLimitsConfig()
         self._token_limit = token_limit
@@ -266,6 +268,9 @@ class SubAgentTool(EventEmittingTool):
         self._parent_session_log: SessionLog | None = None
         self._pending_handoffs: dict[str, tuple[dict[str, Any], SubAgentHandoff]] = {}
         self._resource_cleanups: dict[object, Callable[[], Awaitable[None]]] = {}
+
+    def set_command_hook_runtime(self, runtime: Any) -> None:
+        self._command_hook_runtime = runtime
 
     async def shutdown_owned_resources(self) -> None:
         """Retry this tool instance's captured child resources during retirement."""
@@ -427,6 +432,7 @@ class SubAgentTool(EventEmittingTool):
         arguments: dict[str, Any],
         *,
         invocation_context: ToolInvocationContext | None = None,
+        on_invoke: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Use the public standalone execution boundary for direct child calls."""
         # Runtime also composes sub-agents; import only when executing a child.
@@ -437,6 +443,7 @@ class SubAgentTool(EventEmittingTool):
             arguments,
             permission_negotiator=self._permission_negotiator,
             invocation_context=invocation_context,
+            on_invoke=on_invoke,
         )
         return result
 
@@ -951,6 +958,10 @@ class SubAgentTool(EventEmittingTool):
             no_progress_limit=self._no_progress_limit,
             artifact_detection_enabled=self._artifact_detection_enabled,
             permission_negotiator=self._permission_negotiator,
+            hooks=([self._command_hook_runtime.provider(
+                parent_tool_call_id=parent_tool_call_id, sub_agent_id=sub_agent_id,
+                tool_resolver=child_tools.get,
+            )] if self._command_hook_runtime is not None else []),
             cache_fingerprint_context={
                 "sub_agent_strategy": diagnostic.get("strategy"),
                 "resolved_skills": diagnostic.get("resolved_skills", []),
@@ -1141,7 +1152,21 @@ class SubAgentTool(EventEmittingTool):
             )
         return ToolResult(success=True, content=final_content, raw_output=raw_output)
 
-    async def _run_batch_files(
+    async def _run_batch_files(self, **arguments: Any) -> ToolResult:
+        if self._command_hook_runtime is None:
+            return await self._run_batch_files_impl(**arguments)
+        from ..composition import standalone_tool_hooks
+
+        bundle = arguments["bundle"]
+        provider = self._command_hook_runtime.provider(
+            parent_tool_call_id=arguments["parent_tool_call_id"], sub_agent_id=arguments["sub_agent_id"],
+            tool_resolver=bundle.tools.get,
+        )
+        async with standalone_tool_hooks({"llm": arguments["llm"], "tools": bundle.tools,
+                "hooks": [provider], "session_id": self._command_hook_runtime.session_id}) as bus:
+            return await self._run_batch_files_impl(**arguments, hook_bus=bus)
+
+    async def _run_batch_files_impl(
         self,
         *,
         llm: Any,
@@ -1157,6 +1182,7 @@ class SubAgentTool(EventEmittingTool):
         token_limit: int | None = None,
         parallel_window: ParallelToolWindow | None = None,
         wrapup_result: Callable[[], ToolResult] | None = None,
+        hook_bus: Any = None,
     ) -> ToolResult:
         token_limit = bound_context_token_limit(llm, self._token_limit if token_limit is None else token_limit)
         files = list(bundle.spec.files)
@@ -1167,7 +1193,7 @@ class SubAgentTool(EventEmittingTool):
         def record_finish(result: ToolResult) -> ToolResult:
             if session_log is None:
                 return result
-            if result.success and result.content:
+            if result.content and (result.success or result.raw_output.get("hook_blocked")):
                 messages.append(Message(role="assistant", content=result.content))
                 session_log.append_unlogged_messages(messages[1:], turn=1, step=1)
             session_log.append("step/end", {"turn": 1, "step": 1})
@@ -1188,14 +1214,41 @@ class SubAgentTool(EventEmittingTool):
 
         async def read_one(path: str) -> tuple[str, ToolResult | Exception]:
             try:
-                return path, await self._invoke_with_permission_retry(
+                arguments = {"path": path}
+                executed = False
+
+                def on_invoke() -> None:
+                    nonlocal executed
+                    executed = True
+
+                context = None
+                if hook_bus is not None:
+                    from ..kernel.hook_types import ResultText, copy_data
+
+                    call_id = uuid4().hex
+                    context = replace(hook_bus.context, event="tool.before_execution", tool_call_id=call_id,
+                        payload={"tool_name": read_tool.name, "tool_call_id": call_id, "arguments": arguments})
+                    decision = await hook_bus.before_tool(context, arguments)
+                    if decision.action == "deny":
+                        return path, ToolResult(success=False, error=decision.reason,
+                            raw_output={"type": "hook_rejection", "code": decision.code})
+                    arguments = copy_data(decision.arguments)
+                result = await self._invoke_with_permission_retry(
                     read_tool,
-                    {"path": path},
+                    arguments,
                     invocation_context=ToolInvocationContext(
                         event_queue=queue,
                         parent_tool_call_id=parent_tool_call_id,
                     ),
+                    on_invoke=on_invoke,
                 )
+                if context is not None and executed:
+                    await hook_bus.after_tool(replace(context, event="tool.after_execution", payload={
+                        "tool_name": read_tool.name, "tool_call_id": context.tool_call_id,
+                        "arguments": arguments, "executed": True,
+                        "success": result.success,
+                    }), ResultText(result.content, result.error))
+                return path, result
             except SessionLogDurabilityError:
                 raise
             except Exception as exc:
@@ -1338,6 +1391,9 @@ class SubAgentTool(EventEmittingTool):
         messages[-1].content = f"{messages[-1].content}\n\n" + "\n".join(blocks)
 
         from ..kernel.context_engine import request_input_tokens
+        from ..project_instructions import project_request_messages
+
+        messages[:] = await project_request_messages(messages)
 
         estimated = request_input_tokens(messages, None, llm=llm)
         if estimated > token_limit:
@@ -1478,6 +1534,14 @@ class SubAgentTool(EventEmittingTool):
                 error="Sub-agent batch synthesis produced no output.",
                 raw_output=raw_output,
             ))
+        if (hook_bus is not None and getattr(response, "finish_reason", "stop") in {None, "stop", "end_turn"}
+                and (parallel_window is None or not parallel_window.wrapping_up())):
+            decision = await hook_bus.before_finish(replace(hook_bus.context, event="run.before_finish",
+                payload={"final_content": content, "continuations": 0, "strategy": "batch_files"}))
+            if decision.action != "allow":
+                code = "HOOK_STOP_BLOCKED" if decision.action == "continue" else decision.code
+                return await finish(ToolResult(success=False, content=content, error=decision.reason,
+                    raw_output={**raw_output, "error_code": code, "hook_blocked": True}))
         return await finish(ToolResult(success=True, content=content, raw_output=raw_output))
 
     def _resolve_task_llm(

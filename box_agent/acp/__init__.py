@@ -1525,6 +1525,7 @@ class BoxACPAgent:
         # original connection-scoped binding survives eviction, never the Agent,
         # log, tool instances or conversation history. Desktop owns its own binding.
         self._dormant: dict[str, NewSessionRequest] = {}
+        self._project_service_snapshots: dict[str, dict] = {}
         self._waking_prompts: dict[str, tuple[str, asyncio.Event]] = {}
         from .mcp_apps import McpAppsACP
         self._mcp_apps = McpAppsACP(self._sessions, self._notify_mcp_status_changed)
@@ -1597,6 +1598,7 @@ class BoxACPAgent:
                             done.exception()
                     task.add_done_callback(finished_retry)
             self._dormant.clear()
+            self._project_service_snapshots.clear()
             await self._history_imports.aclose()
             await self._mcp_apps.close()
             try:
@@ -2114,6 +2116,10 @@ class BoxACPAgent:
         self._sessions.pop(handle)
 
     def _start_retirement(self, handle: str, state: SessionState, *, idle: bool = False) -> asyncio.Task[None]:
+        if idle and state.permission_rules is not None:
+            from box_agent.session_control import project_service_snapshot
+            self._project_service_snapshots[handle] = project_service_snapshot(state)
+            state._close_reason = "reconfigure"
         # Reserve synchronously. An arriving prompt cannot race a closing writer.
         async def retire() -> None:
             try:
@@ -2333,6 +2339,10 @@ class BoxACPAgent:
         if key in self._retired_cleanups:
             self._launch_cancelled_retirement(handle, self._retired_cleanups[key])
             return
+        if state.permission_rules is not None:
+            from box_agent.session_control import project_service_snapshot
+            self._project_service_snapshots[handle] = project_service_snapshot(state)
+            state._close_reason = "reconfigure"
         state._retired_after_cancel = True
         state.request_cancel()
         record = self._retired_cleanups[key] = _RetiredCleanup(
@@ -2456,6 +2466,7 @@ class BoxACPAgent:
             self._start_retirement(session_id, state)
         await self._wait_for_retirement(session_id)
         self._dormant.pop(session_id, None)
+        self._project_service_snapshots.pop(session_id, None)
         return CloseSessionResponse()
 
     async def _new_session_with_binding(
@@ -2517,6 +2528,10 @@ class BoxACPAgent:
         import base64
         session_id = "acp-v1-" + base64.urlsafe_b64encode(upstream_session_id.encode()).decode().rstrip("=")
         previous = self._sessions.get(session_id)
+        from box_agent.session_control import project_service_snapshot
+        project_snapshot = (project_service_snapshot(previous)
+                            if previous is not None and previous.permission_rules is not None
+                            else self._project_service_snapshots.get(session_id))
         llm_binding = (_normalize_llm_binding(meta)
                        or (previous.pending_llm_binding if previous is not None else None)
                        or self._default_llm_binding)
@@ -2959,6 +2974,7 @@ class BoxACPAgent:
                 existing_log = existing_state.agent.session_log
                 if existing_log is not None:
                     existing_log.assert_workspace(workspace)
+                existing_state._close_reason = "reconfigure"
                 await self._release_session(existing_handle, existing_state, close_browser=True)
 
             def open_log():
@@ -3061,6 +3077,7 @@ class BoxACPAgent:
                     workspace_layout=_normalize_workspace_layout(meta.get("workspace_layout") or meta.get("workspaceLayout") if isinstance(meta, dict) else None),
                     follow_up_suggestions_enabled=follow_up_suggestions_enabled,
                     auto_resolve_decisions=auto_resolve_decisions,
+                    state={"project_service_snapshot": project_snapshot},
                 ),
                 host=HostBindings(
                     llm_client=session_llm, summary_llm=summary_llm,
@@ -3298,6 +3315,7 @@ class BoxACPAgent:
         state.host_can_resume = meta.get("idle_session_resume") is True
         state.last_used = perf_counter()
         self._dormant.pop(session_id, None)
+        self._project_service_snapshots.pop(session_id, None)
         self._sessions[session_id] = state
         return response
 
@@ -3744,7 +3762,8 @@ class BoxACPAgent:
         # AgentService only guards the inner run; preparation and finalization
         # also own history, grants, cancellation and the injection queue.
         # There is no await between checking and claiming this event-loop flag.
-        if state._prompt_in_progress or state.run_handle.is_active:
+        if (state._prompt_in_progress or state.run_handle.is_active
+                or getattr(state, "_host_configuration_busy", False)):
             raise _session_busy_error(session_id)
         state._prompt_in_progress = True
         state._prompt_turn_id = _meta_string(meta, "turn_id", "turnId")
@@ -3822,12 +3841,16 @@ class BoxACPAgent:
                             return await self._prompt_for_session(
                                 params, session_id, state, turn_id, context, prepared_input,
                             )
-                        except Exception:
+                        except Exception as error:
                             if state._retired_after_cancel:
                                 # A revoked runtime may reach a closed log while
                                 # unwinding. Resource cleanup has its own tracked
                                 # outcomes; this retired request ends cancelled.
                                 return PromptResponse(stop_reason="cancelled")
+                            from box_agent.command_hooks import CommandHookError
+                            from box_agent.project_instructions import ProjectInstructionError
+                            if isinstance(error, (CommandHookError, ProjectInstructionError)):
+                                raise RequestError(-32000, str(error), {"code": error.code}) from error
                             raise
 
                 task = state._prompt_task = asyncio.create_task(execute_prompt(), name="acp-prompt-execution")
@@ -4678,7 +4701,7 @@ class BoxACPAgent:
                         continuation=autopilot.continuations,
                         max_continuations=state.config.agent.goal_autopilot_max_turns,
                     )
-                    await state.agent.aadd_user_message(continuation)
+                    await state.agent.aadd_user_message(continuation, _submit_hook=False)
                     before_signature = goal_autopilot_progress_signature(state.agent.goal)
                     stop_reason = await self._run_turn(
                         state,
@@ -5108,7 +5131,9 @@ class BoxACPAgent:
             # Optional view cleanup must not wake a dormant/retired session.
             return {}
         session_method = method in {"goal", "inject", "cancel_inject", "request_wrap_up",
-                                    "memory_proposal_list", "memory_proposal_apply"} or mcp_app
+                                    "memory_proposal_list", "memory_proposal_apply", "permissions/rules",
+                                    "hooks/commands", "project/instructions/list", "project/instructions/read",
+                                    "project/instructions/write"} or mcp_app
         if not session_method or not isinstance(handle, str):
             return await self._dispatch_ext_method(method, params)
         # Explicit rebinding revokes admission and settles MCP interaction receipts.
@@ -5136,6 +5161,62 @@ class BoxACPAgent:
             self._trim_idle_sessions()
 
     async def _dispatch_ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method in {"permissions/rules", "hooks/commands", "project/instructions/list",
+                      "project/instructions/read", "project/instructions/write"}:
+            from box_agent.session_control import (
+                SessionConfigurationBusyError, manage_project_instructions, manage_session_rules,
+            )
+            from box_agent.project_instructions import ProjectInstructionConflict, ProjectInstructionError
+            from box_agent.settings_store import SettingsConflictError
+
+            self._require_accepting_requests()
+            handle = params.get("sessionId")
+            if not isinstance(handle, str) or not handle or len(handle) > 4096:
+                raise RequestError(-32602, "sessionId is required")
+            state = self._sessions.get(handle)
+            if state is None:
+                raise RequestError(-32602, "UNKNOWN_SESSION_ID")
+            try:
+                if method in {"permissions/rules", "hooks/commands"}:
+                    action = params.get("action", "list")
+                    if action not in {"list", "reload", "approve", "revoke"}:
+                        raise ValueError("Invalid configuration action")
+                    entry_id, fingerprint = params.get("entryId"), params.get("expectedFingerprint")
+                    if action in {"approve", "revoke"} and (
+                        not isinstance(entry_id, str) or not entry_id
+                        or not isinstance(fingerprint, str) or len(fingerprint) != 64
+                    ):
+                        raise ValueError("entryId and expectedFingerprint are required")
+                    return await manage_session_rules(state, "permissions" if method == "permissions/rules" else "hooks",
+                                                      action, entry_id=entry_id, expected_fingerprint=fingerprint)
+                action = method.rsplit("/", 1)[1]
+                source_id = params.get("id")
+                if action != "list" and (not isinstance(source_id, str) or not source_id):
+                    raise ValueError("Instruction source id is required")
+                if action == "write" and (not isinstance(params.get("content"), str)
+                                           or "expectedRevision" not in params):
+                    raise ValueError("content and expectedRevision are required")
+                return await manage_project_instructions(
+                    state, action, source_id=source_id, content=params.get("content"),
+                    expected_revision=params.get("expectedRevision"),
+                )
+            except SettingsConflictError as error:
+                raise RequestError(-32000, "CONFIGURATION_CONFLICT", {
+                    "code": "CONFIGURATION_CONFLICT", "message": str(error),
+                }) from error
+            except SessionConfigurationBusyError as error:
+                raise RequestError(-32000, str(error), {"code": error.code}) from error
+            except ProjectInstructionConflict as error:
+                raise RequestError(-32000, str(error), {"code": error.code,
+                    "diagnostics": [item.to_dict() for item in error.diagnostics]}) from error
+            except ProjectInstructionError as error:
+                code = -32000 if error.code == "PROJECT_INSTRUCTION_WRITE_FAILED" else -32602
+                raise RequestError(code, str(error), {"code": error.code,
+                    "diagnostics": [item.to_dict() for item in error.diagnostics]}) from error
+            except (ValueError, TypeError) as error:
+                raise RequestError(-32602, str(error)) from error
+            except (RuntimeError, OSError) as error:
+                raise RequestError(-32000, str(error)) from error
         if method == "session/ping":
             nonce = params.get("nonce")
             if not isinstance(nonce, str) or not 1 <= len(nonce) <= 128:
@@ -7321,7 +7402,7 @@ class _PermissionNegotiator:
 
     async def negotiate(self, permission_request: dict) -> bool:
         """Coalesce identical requests and serialize host approval prompts."""
-        if permission_request.get("scope") == "safety":
+        if permission_request.get("scope") in {"safety", "tool_rule"}:
             async with self._prompt_lock:
                 return await self._negotiate_once(permission_request.copy())
 
@@ -7384,7 +7465,7 @@ class _PermissionNegotiator:
         scope = permission_request.get("scope", "")
         requested_scope = permission_request.get("requested_scope", "")
         path_hint = permission_request.get("path", "")
-        is_safety_request = scope == "safety"
+        is_safety_request = scope in {"safety", "tool_rule"}
 
         # Dedup: filesystem requests check the directory grant table; other
         # capabilities (memory) use the legacy (scope, requested_scope) key.
@@ -7439,6 +7520,9 @@ class _PermissionNegotiator:
                     kind="allow_always",
                 )
             )
+        if permission_request.get("persist_rule_supported") and permission_request.get("suggested_rule"):
+            options.append(PermissionOption(option_id="approve_rule", name="保存此精确规则到本机项目设置",
+                                            kind="allow_always"))
         options.append(PermissionOption(option_id="reject", name="拒绝", kind="reject_once"))
 
         log.info(
@@ -7480,7 +7564,13 @@ class _PermissionNegotiator:
                     requested_scope=requested_scope,
                 )
                 return False
-            grant_scope = self._OPTION_TO_SCOPE.get(response.outcome.option_id)
+            if response.outcome.option_id == "approve_rule":
+                from box_agent.tools.engine.execution import approve_permission_rule
+                if not await approve_permission_rule(permission_request):
+                    return False
+                grant_scope = "prompt"
+            else:
+                grant_scope = self._OPTION_TO_SCOPE.get(response.outcome.option_id)
             if grant_scope is None:
                 return False
             granted = self._store.apply_permission_grant(permission_request, grant_scope)

@@ -12,7 +12,7 @@
 - 原脚本因主套件失败在 `set -e` 处停止。随后独立执行原脚本的 ACP 离线段：`PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}" uv run pytest test_workspace/acp_eval/tests -q --tb=short -n auto --maxprocesses=2 --dist=load --durations=20`；退出码 0，`247 passed, 1 skipped in 15.80s`。
 - 完成状态：Linux 基线采集完成，不能把本次主套件标为通过。没有修改产品、测试断言或跳过条件。
 
-X03 的原验收要求是 Windows x64 全量基线。本次 Linux 测试与已有 Windows CI 证据分别记录，不能替代该项本机验收。
+X03 的原验收要求是 Windows x64 全量基线。本次 Linux 测试与已有 Windows 终端专项分别记录，不能替代全量；按D27可由Windows Actions采集原始脚本的完整结果，D08本机Office冒烟仍独立保留。
 
 ### 1.1 44 项失败分类
 
@@ -76,3 +76,17 @@ PPT 组的最小复现证据：
 - D08 真实 Office 冒烟：未执行；不能访问用户本机只读 Office 凭据。
 - 未发起付费模型、生产 MCP 市场或 Computer Use 请求。
 - 本轮源码基线已采集且存在 §1 的 44 项失败；ACP 离线评测通过。所列历史 CI 的成功不替代本轮失败记录。
+
+## 5. Windows 全量第一次执行
+
+- 提交：`4ee9c6df2658a088aa385de7c346f657a70e787a`，仅新增基线入口与规格，产品源码保持补充批次基线。运行：[49018431715](https://github.com/CareyChi/Box-Agent/actions/runs/49018431715)，job `150774006244`。
+- 平台：Windows 2022 x64、Python 3.12；锁定依赖与ripgrep安装通过。原样执行 `bash general_review/ci/test.sh`，没有缩减用例或放宽退出码。
+- 作业从2026-12-12 19:49:06 UTC至20:49:19 UTC；主测试从19:49:49开始，20:26已到99%。20:27:13出现 `test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer` 中driver与fake_turn两个 `Task exception was never retrieved` / `TimeoutError`，随后没有测试进度，20:49达到60分钟作业上限取消。
+- GitHub记录为 `completed/cancelled`；主步骤 cancelled，ACP补充步骤 skipped。没有最终通过/失败/跳过数或完整失败清单，不能把进度99%视为通过，也不能凭进度中的F符号推算失败用例。
+- 当前动作：保留完整日志，检查驱动失败后应用/任务是否回收，以及并发负载是否暴露产品错误；不直接延长时限、不新增skip。相同用例在后续bf82a82的普通Windows终端作业通过，这只说明需继续定位全量执行条件，不证明根因已消失。
+
+### 5.1 测试驱动清理修复
+
+`tests/test_cli_runtime_permission_switch.py` 的驱动任务先被create_task，只有CLI正常返回后才await；驱动提前失败时没有共同监督或finally回收。隔离旧副本中受控抛出driver错误，旧测试先耗尽外层5秒再报无消息TimeoutError（pytest 7.03秒），原错误另报未取走任务异常，证实异常归属缺陷。
+
+最小修复用共同监督管理应用与driver，finally释放mock回合、关闭pipe并cancel/gather所捕获任务；三个原用例复用，保留原2/3/5秒界限与成功行为断言。增加实际终端驱动失败分支，验证原错误传播、回合释放及prompt_task清理。隔离副本4通过（1.56秒），主副本4通过（1.54秒）。修复已独立推送 `5bc130b5b0a956701c2a4fe36b1f1383e8c725af`，仅改该测试文件。新Windows全量运行[49025569336](https://github.com/CareyChi/Box-Agent/actions/runs/49025569336)（job150797181747）在20:59:40 UTC启动，继续原60分钟上限与原脚本，普通作业按基线模式跳过。本机没有重现22分钟永久停滞，不能将其唯一归因于此；新运行完成前仍不算全量通过。

@@ -70,6 +70,7 @@ class AgentService:
         current_handle = getattr(session, "_run_handle", None)
         if (getattr(current_handle, "is_active", False)
                 or getattr(session, "_active_run_task", None) is not None
+                or getattr(session, "_host_configuration_busy", False)
                 or getattr(session, "_preparing_input", False)):
             raise RuntimeError("session already has an active run")
         previous_control = getattr(current_handle, "_control", None)
@@ -134,13 +135,8 @@ class AgentService:
                 getattr(session, "utility_session", False)
                 or request.metadata.get("synthetic_continuation") is True
             )
-            if request.user_input is not None:
-                await session.add_user_input(value, input_facts=record, image_content=images)
-            elif validation is not None:
-                with runtime.reference_scope(validation):
-                    session.agent.add_user_message(value, input_facts=record)
-            else:
-                session.agent.add_user_message(value, input_facts=record)
+            await session.add_user_input(value, input_facts=record, image_content=images,
+                                         _submit_hook=request.metadata.get("synthetic_continuation") is not True)
             grant_store = getattr(session, "grant_store", None)
             if grant_store is not None:
                 grant_store.clear_prompt_grants()

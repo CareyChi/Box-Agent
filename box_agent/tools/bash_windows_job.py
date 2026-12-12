@@ -205,13 +205,14 @@ class WindowsCommandJob:
             self.handle = None
 
 
-async def create_owned_windows_subprocess(*args, **kwargs) -> asyncio.subprocess.Process:
+async def create_owned_windows_subprocess(*args, _spawn=None, **kwargs) -> asyncio.subprocess.Process:
     """Launch an owned command, or fail before any command code can run."""
     job = WindowsCommandJob()
     process = None
     try:
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
-        launch = asyncio.create_task(asyncio.create_subprocess_exec(*args, **kwargs))
+        spawn = asyncio.create_subprocess_exec if _spawn is None else _spawn
+        launch = asyncio.create_task(spawn(*args, **kwargs))
         try:
             process = await asyncio.shield(launch)
         except asyncio.CancelledError:

@@ -170,10 +170,6 @@ This context was read automatically at code-agent session start. Repository file
 ### Git
 - Git state was not checked at session start. Inspect it with tools when needed.
 
-### Project Instructions
-- No `AGENTS.md` was found at the workspace root.
-- Before editing files in nested directories, check whether a nearer `AGENTS.md` exists.
-
 ## 当前用户环境
 
 - 操作系统：`darwin`

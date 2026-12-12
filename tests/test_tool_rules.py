@@ -110,12 +110,13 @@ def test_incomplete_bash_command_only_uses_whole_command_denial(tmp_path, comman
 
 
 @pytest.mark.parametrize("command", ["echo a && echo b", "echo $(echo b)"])
-def test_exact_bash_rule_requires_a_simple_command(tmp_path, command):
+def test_exact_bash_allow_requires_simple_command_but_deny_matches_subcommand(tmp_path, command):
     tool = SimpleNamespace(name="bash")
     args = {"command": command}
     rules = parse_tool_rules([f"Bash({command}) Bash(echo b)"])
     assert matching_tool_rule(tool, args, tmp_path, rules) is None
-    assert matching_denied_tool_rule(tool, args, tmp_path, rules) is None
+    assert matching_denied_tool_rule(tool, args, tmp_path, rules) in rules
+    assert matching_denied_tool_rule(tool, args, tmp_path, rules[1:]) is rules[1]
 
 
 def test_path_glob_uses_workspace_and_normalized_paths(tmp_path):

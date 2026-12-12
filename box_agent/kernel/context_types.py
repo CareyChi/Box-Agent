@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from ..events import CompactionDegradation, ErrorEvent
 from ..schema import Message
 from ..tools.base import Tool
+from .hook_types import BeforeCompactDecision
 
 if TYPE_CHECKING:
     from ..tools.engine.contracts import ToolDefinitionView
@@ -107,6 +108,7 @@ class CompactionInput:
     main_request_history: tuple[Message, ...] | None = None
     # Required host context participates in every summary/fallback fit and plan.
     required_history_projector: CompactedHistoryProjector | None = None
+    before_compact_async: Callable[[dict[str, Any]], Awaitable[BeforeCompactDecision]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +153,9 @@ class CompactionOutcome:
     summary_omitted: list[tuple[int, int]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if self.mode == "hook_blocked":
+            object.__setattr__(self, "still_over_limit", bool(self.still_over_limit))
+            return
         blocked = self.mode == "blocked"
         if self.still_over_limit is not None and self.still_over_limit != blocked:
             raise ValueError("still_over_limit must match the blocked compaction mode")
@@ -158,7 +163,7 @@ class CompactionOutcome:
 
     @property
     def blocked(self) -> bool:
-        return self.mode == "blocked"
+        return self.mode in {"blocked", "hook_blocked"}
 
     def __iter__(self):
         yield self.messages

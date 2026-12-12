@@ -9,6 +9,7 @@ import logging
 import math
 import re
 from collections import Counter
+from collections.abc import Awaitable
 from pathlib import Path, PurePath
 from typing import Any, Callable, Final
 from uuid import uuid4
@@ -29,6 +30,7 @@ from ..tools.base import Tool, ToolResult
 from ..tools.engine.contracts import ToolDefinitionView
 from .context_types import CompactedHistoryProjector, CompactionOutcome, CompactionPlan, RequestInputMeasurement
 from .tool_messages import InvalidToolHistory, tool_message_groups
+from .hook_types import BeforeCompactDecision
 
 
 _log = logging.getLogger("box_agent.core")
@@ -1417,6 +1419,7 @@ async def _maybe_summarize(
     rejected_request_input: RequestInputMeasurement | None = None,
     main_request_history: tuple[Message, ...] | None = None,
     required_history_projector: CompactedHistoryProjector | None = None,
+    before_compact_async: Callable[[dict[str, Any]], Awaitable[BeforeCompactDecision]] | None = None,
 ) -> CompactionOutcome:
     """Compact once when the complete next request exceeds its safe limit."""
     if skip_check:
@@ -1461,6 +1464,23 @@ async def _maybe_summarize(
         first = next(tool_message_groups(messages, cut))
         if not messages[1].is_model_response or any(m.is_model_response for m in messages[first.stop:]):
             cut = first.stop
+
+    if before_compact_async is not None:
+        try:
+            decision = await before_compact_async({
+                "estimatedTokens": estimated, "tokenLimit": token_limit,
+                "cutIndex": cut, "messageCount": len(messages), "forced": force,
+            })
+            if not isinstance(decision, BeforeCompactDecision):
+                raise ValueError("PreCompact must return BeforeCompactDecision")
+        except Exception as exc:
+            decision = BeforeCompactDecision(False, str(exc) or type(exc).__name__, "HOOK_EXECUTION_FAILED")
+        if not decision.allowed:
+            return CompactionOutcome(
+                None, estimated, estimated, mode="hook_blocked", error=decision.reason,
+                error_code=decision.code, trigger_source=trigger_source,
+                still_over_limit=estimated >= token_limit,
+            )
 
     if before_summary is not None:
         await run_session_write(session_log, before_summary, estimated)

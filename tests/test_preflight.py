@@ -142,6 +142,16 @@ def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path
                    for argument in arguments)
 
 
+@pytest.mark.parametrize("path", [
+    "tests/test_permission_rules_runtime.py", "tests/test_permission_rules_execution.py",
+    "tests/test_tool_rules.py", "tests/test_control_paths.py", "tests/test_command_hooks.py",
+    "tests/test_command_hook_gates.py", "tests/test_project_instructions.py",
+    "tests/test_project_instruction_edits.py", "tests/test_project_services.py", "tests/test_project_services_process.py",
+])
+def test_project_configuration_tests_run_in_three_platform_terminal_gate(path):
+    test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path)
+
+
 @pytest.mark.parametrize("failed_gate,count", [
     ("sync", 1), ("compileall", 2), ("pytest", 3),
     ("test_workspace/acp_eval/tests", 4),
