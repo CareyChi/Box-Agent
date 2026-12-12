@@ -90,3 +90,17 @@ PPT 组的最小复现证据：
 `tests/test_cli_runtime_permission_switch.py` 的驱动任务先被create_task，只有CLI正常返回后才await；驱动提前失败时没有共同监督或finally回收。隔离旧副本中受控抛出driver错误，旧测试先耗尽外层5秒再报无消息TimeoutError（pytest 7.03秒），原错误另报未取走任务异常，证实异常归属缺陷。
 
 最小修复用共同监督管理应用与driver，finally释放mock回合、关闭pipe并cancel/gather所捕获任务；三个原用例复用，保留原2/3/5秒界限与成功行为断言。增加实际终端驱动失败分支，验证原错误传播、回合释放及prompt_task清理。隔离副本4通过（1.56秒），主副本4通过（1.54秒）。修复已独立推送 `5bc130b5b0a956701c2a4fe36b1f1383e8c725af`，仅改该测试文件。新Windows全量运行[49025569336](https://github.com/CareyChi/Box-Agent/actions/runs/49025569336)（job150797181747）在20:59:40 UTC启动，继续原60分钟上限与原脚本，普通作业按基线模式跳过。本机没有重现22分钟永久停滞，不能将其唯一归因于此；新运行完成前仍不算全量通过。
+
+
+## 6. Windows 全量第二次执行
+
+- 基线 `5bc130b5b0a956701c2a4fe36b1f1383e8c725af`，运行 [49025569336](https://github.com/CareyChi/Box-Agent/actions/runs/49025569336)，job `150797181747`；20:59:40 UTC启动，21:59:48 UTC因原60分钟上限取消。
+- 最后带百分比的输出为21:40:31.527 UTC的99%，随后约19分16.9秒无新进度。取消时冲出13个缓冲标记，不能据此确认未完成用例。日志中9个F只是进度标记，没有最终失败清单或统计；主步骤cancelled，ACP补跑skipped。
+- 本轮没有重现第一轮driver/fake_turn的未处理任务异常或TimeoutError；驱动清理修复未解决整段停滞，也没有证据证明剩余阻塞仍由同一用例引起。原始日志保存于仓库外，不提交公开仓库。
+- 现有quiet xdist输出不能区分用例call、fixture teardown或worker关闭阶段。按D27先加只在windows-baseline启用的dump-only线程栈及有界node/phase心跳；保留全量选择、4worker、60分钟和原退出码。诊断实现、最小验证及第三次采集结果随后补记，当前仍不能标为Windows全量通过。
+
+### 6.1 定位能力接线与验证
+
+仅windows-baseline启用独立pytest诊断插件与faulthandler_timeout=120，PYTHONPATH保留仓库根使实际uv入口及ACP前缀均可加载。worker报告实际setup/call/teardown；controller保留最多8个活跃项，单node最多300字符，无worker信息时明确unknown；sessionfinish/unconfigure/pytest-return仍有诊断，不改变测试判定。
+
+精确命令 `uv run pytest tests/test_windows_baseline_diagnostics.py tests/test_preflight.py -q --tb=short`：30通过（6.12秒）。两个真实xdist临时进程分别阻塞call及teardown；在释放文件尚不存在、子进程仍存活时，父stdout PIPE已读到worker实际阶段心跳及wait_for_release线程栈。释放后原故意失败仍为exit1/1failed，pytest-return可见；覆盖ACP的PYTHONPATH前缀、超长node、活跃数量上限及缺worker_id崩溃报告。这里只证明定位能力，第三次Windows全量结果待采集。
