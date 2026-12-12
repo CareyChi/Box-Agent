@@ -47,8 +47,12 @@ def _within(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _file_content_version(status: os.stat_result) -> tuple[int, ...]:
+    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+
+
 def _file_version(status: os.stat_result) -> tuple[int, ...]:
-    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
+    return (*_file_content_version(status), status.st_ctime_ns)
 
 
 def _read_source_bytes(path: Path, status: os.stat_result) -> bytes:
@@ -56,11 +60,13 @@ def _read_source_bytes(path: Path, status: os.stat_result) -> bytes:
                          | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as stream:
         opened = os.fstat(stream.fileno())
-        if not stat.S_ISREG(opened.st_mode) or _file_version(opened) != _file_version(status):
+        # Windows stat/fstat can expose birth/change time respectively as ctime.
+        # Retain ctime checks within each API instead of comparing those meanings.
+        if not stat.S_ISREG(opened.st_mode) or _file_content_version(opened) != _file_content_version(status):
             raise ProjectInstructionConflict("Instruction source changed before it could be read")
         raw = stream.read(MAX_INSTRUCTION_FILE_BYTES + 1)
         if (_file_version(os.fstat(stream.fileno())) != _file_version(opened)
-                or _file_version(path.stat()) != _file_version(opened)):
+                or _file_version(path.stat()) != _file_version(status)):
             raise ProjectInstructionConflict("Instruction source changed while it was being read")
         return raw
 

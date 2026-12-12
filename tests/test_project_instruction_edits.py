@@ -5,11 +5,77 @@ import hashlib
 import os
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
 import box_agent.project_instructions as instructions
 from box_agent.project_instructions import ProjectInstructionConflict, ProjectInstructionError, ProjectInstructionRuntime
+
+
+def _status_with(status, **updates):
+    fields = ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+    return SimpleNamespace(**{**{name: getattr(status, name) for name in fields}, **updates})
+
+
+def test_source_read_accepts_different_stat_and_fstat_ctime_semantics(tmp_path, monkeypatch):
+    path = tmp_path / "AGENTS.md"
+    path.write_bytes(b"unchanged instruction\r\n")
+    status = path.stat()
+    original_fstat = os.fstat
+
+    def windows_style_fstat(descriptor):
+        opened = original_fstat(descriptor)
+        return _status_with(opened, st_ctime_ns=status.st_ctime_ns + 100)
+
+    monkeypatch.setattr(instructions.os, "fstat", windows_style_fstat)
+    assert instructions._read_source_bytes(path, status) == b"unchanged instruction\r\n"
+
+
+@pytest.mark.parametrize("channel", ["descriptor", "path"])
+def test_source_read_still_rejects_metadata_change_within_each_stat_api(tmp_path, monkeypatch, channel):
+    path = tmp_path / "AGENTS.md"
+    path.write_bytes(b"instruction")
+    status = path.stat()
+    original_fstat, original_stat = os.fstat, Path.stat
+    calls = 0
+
+    def changed_fstat(descriptor):
+        nonlocal calls
+        calls += 1
+        opened = original_fstat(descriptor)
+        return _status_with(opened, st_ctime_ns=status.st_ctime_ns + 100 + (calls if channel == "descriptor" else 0))
+
+    def changed_stat(target, *args, **kwargs):
+        current = original_stat(target, *args, **kwargs)
+        return _status_with(current, st_ctime_ns=current.st_ctime_ns + 1) if target == path else current
+
+    monkeypatch.setattr(instructions.os, "fstat", changed_fstat)
+    if channel == "path":
+        monkeypatch.setattr(Path, "stat", changed_stat)
+    with pytest.raises(ProjectInstructionConflict, match="while it was being read"):
+        instructions._read_source_bytes(path, status)
+
+
+@pytest.mark.parametrize("moment", ["before_open", "after_read"])
+def test_source_read_rejects_replacement_even_when_size_and_mtime_match(tmp_path, monkeypatch, moment):
+    path, replacement = tmp_path / "AGENTS.md", tmp_path / "replacement.md"
+    path.write_bytes(b"old rule")
+    status = path.stat()
+    replacement.write_bytes(b"new rule")
+    os.utime(replacement, ns=(status.st_atime_ns, status.st_mtime_ns))
+    if moment == "before_open":
+        os.replace(replacement, path)
+    else:
+        original_stat = Path.stat
+
+        def replaced_path(target, *args, **kwargs):
+            current = original_stat(target, *args, **kwargs)
+            return _status_with(current, st_ino=current.st_ino + 1) if target == path else current
+
+        monkeypatch.setattr(Path, "stat", replaced_path)
+    with pytest.raises(ProjectInstructionConflict):
+        instructions._read_source_bytes(path, status)
 
 
 def _runtime(tmp_path: Path) -> ProjectInstructionRuntime:
@@ -270,7 +336,7 @@ async def test_replacement_between_stat_and_read_is_reported_not_mixed(tmp_path,
     assert "external replacement" in (await runtime.snapshot_for_request()).prompt
 
 
-@pytest.mark.parametrize("invalid", ["x" * (64 * 1024 + 1), "\ud800"])
+@pytest.mark.parametrize("invalid", ["x" * (64 * 1024 + 1), "\ud800"], ids=["oversized", "invalid-utf8"])
 async def test_invalid_host_content_fails_before_creating_target(tmp_path, invalid):
     runtime = _runtime(tmp_path)
     path = runtime.workspace / "AGENTS.md"

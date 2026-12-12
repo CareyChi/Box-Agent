@@ -38,6 +38,10 @@ class _Session:
         self.cancelled = False
         self.grant_store = GrantStore()
 
+    async def add_user_input(self, value, *, input_facts, image_content, _submit_hook):
+        assert not image_content
+        self.agent.add_user_message(value, input_facts=input_facts)
+
     def build_run_options(self, **overrides: object) -> _Options:
         return _Options()
 

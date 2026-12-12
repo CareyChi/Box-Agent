@@ -256,10 +256,14 @@ class DefaultContextEngine:
         instructions = current_project_instructions()
         if instructions is not None:
             prompt = getattr(self, "_project_instruction_prompt", instructions.snapshot.prompt)
-            visible = [message.model_copy(update={"content": replace_project_instruction_block(
-                           message.content, prompt,
-                       )}) if message.role == "system" and isinstance(message.content, str) else message
-                       for message in visible]
+            projected_instructions = []
+            for message in visible:
+                if message.role == "system" and isinstance(message.content, str):
+                    content = replace_project_instruction_block(message.content, prompt)
+                    if content != message.content:
+                        message = message.model_copy(update={"content": content})
+                projected_instructions.append(message)
+            visible = projected_instructions
 
         memory = self._memory_history
         system_memory = memory is not None and memory.uses_system_prompt

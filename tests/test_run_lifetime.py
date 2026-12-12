@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import aclosing
 import gc
+from pathlib import Path
 from types import SimpleNamespace
 import weakref
 
@@ -401,20 +402,24 @@ async def test_run_can_finish_during_eager_task_creation(failure):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [ValueError, asyncio.CancelledError])
 async def test_session_releases_propagated_failure_locals(without_cyclic_gc, error_type):
+    from box_agent.agent import Agent, AgentRunOptions
     from box_agent.agent_session import AgentSession
 
     references = []
 
-    class Agent:
+    class FailingAgent(Agent):
         async def run_events(self, *, options):
             local = _Payload()
             references.append(weakref.ref(local))
             raise error_type("session failure")
             yield
 
-    session = AgentSession(agent=Agent())
+    session = AgentSession(agent=FailingAgent(
+        llm_client=None, system_prompt="failure lifecycle fixture", tools=[],
+        workspace_dir=str(Path.home()), enable_builtin_tools=False,
+    ))
     try:
-        async for _ in session.run_events(options=object()):
+        async for _ in session.run_events(options=AgentRunOptions(llm=None)):
             pass
     except error_type as error:
         assert str(error) == "session failure"

@@ -103,12 +103,12 @@
    }
   },
   "acp_code_agent_chat": {
-   "system_bytes": 38403,
-   "system_sha256": "a09665ba83a797b3",
+   "system_bytes": 38238,
+   "system_sha256": "e76171b5a7b1f12f",
    "tools_bytes": 36447,
    "tool_count": 17,
    "messages_bytes": 218,
-   "request_bytes": 75405,
+   "request_bytes": 75236,
    "tools": {
     "bash": {
      "bytes": 3602,

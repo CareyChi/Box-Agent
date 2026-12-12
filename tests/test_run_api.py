@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 
 from box_agent.agent_service import AgentService
-from box_agent.agent import AgentRunOptions
+from box_agent.agent import Agent, AgentRunOptions
 from box_agent.agent_session import AgentSession
 from box_agent.api import ControlCommand, RunRequest
 from box_agent.events import ContentEvent, DoneEvent, StopReason, TokenUsageEvent
@@ -29,6 +30,10 @@ class _FakeSession:
         self.inject_queue: asyncio.Queue[object] = asyncio.Queue()
         self.started = asyncio.Event()
         self.options = None
+
+    async def add_user_input(self, value, *, input_facts, image_content, _submit_hook):
+        assert not image_content
+        self.agent.add_user_message(value, input_facts=input_facts)
 
     def build_run_options(self, **overrides: object) -> dict[str, object]:
         self.options = overrides
@@ -217,7 +222,11 @@ async def test_closing_handle_after_done_preserves_completed_result() -> None:
     assert result.final_content == "finished"
 
 
-class _SessionAgent(_FakeAgent):
+class _SessionAgent(Agent):
+    def __init__(self):
+        super().__init__(llm_client=None, system_prompt="run lifecycle fixture", tools=[],
+                         workspace_dir=str(Path.home()), enable_builtin_tools=False)
+
     def default_run_options(self):
         return AgentRunOptions(llm=None)
 
@@ -238,7 +247,7 @@ async def test_busy_start_preserves_history_and_current_handle():
         for _ in range(2):
             with pytest.raises(RuntimeError, match="active run"):
                 await service.start(RunRequest("second", "session", "rejected"), session=session)
-            assert session.agent.messages == ["accepted"]
+            assert [message.content for message in session.agent.messages if message.role == "user"] == ["accepted"]
             assert session.run_handle is first
             await asyncio.sleep(0)
     finally:
@@ -266,7 +275,7 @@ async def test_closed_session_rejects_start_without_appending_message():
     await session.aclose()
     with pytest.raises(RuntimeError, match="closed"):
         await AgentService().start(RunRequest("run", "session", "rejected"), session=session)
-    assert session.agent.messages == []
+    assert all(message.role != "user" for message in session.agent.messages)
 
 
 @pytest.mark.asyncio
@@ -323,6 +332,7 @@ async def test_foreign_permission_broker_rejects_start_without_changing_session(
 
     session = AgentSession(agent=_SessionAgent(), grant_store=GrantStore())
     original_handle = session.run_handle
+    original_messages = list(session.agent.messages)
     broker = PermissionBroker(
         run_id="different" if mismatch == "run" else "run",
         grant_store=GrantStore() if mismatch == "store" else session.grant_store,
@@ -333,7 +343,7 @@ async def test_foreign_permission_broker_rejects_start_without_changing_session(
             RunRequest("run", "session", "rejected"), session=session,
             options=session.build_run_options(permission_negotiator=broker),
         )
-    assert session.agent.messages == []
+    assert session.agent.messages == original_messages
     assert session.run_handle is original_handle
 
 

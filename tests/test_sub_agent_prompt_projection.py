@@ -8,8 +8,11 @@ import pytest
 from box_agent.agent_session import AgentSession
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
 from box_agent.memory import MemoryManager
-from box_agent.schema import StreamEvent
+from box_agent.schema import Message, StreamEvent
 from box_agent.project_context import compose_prompt_segments
+from box_agent.project_instructions import (
+    ProjectInstructionRuntime, bind_project_instructions, project_request_messages,
+)
 from box_agent.session_assembly import build_session_prompt
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.tools.sub_agent_tool import SubAgentTool, _child_safe_parent_prompt
@@ -56,11 +59,18 @@ def test_child_excludes_complete_generated_memory_with_embedded_end_marker(tmp_p
     "## 用户引导提示 (Action Hint)", "## 后续建议（仅供本地 Agent 输入框使用）",
     "<workflow>\nproject workflow\n</workflow>",
 ])
-def test_project_instructions_with_parent_headings_remain_in_child(tmp_path, heading):
+async def test_project_instructions_with_parent_headings_remain_in_child(tmp_path, heading):
     instruction = f"{heading}\nPROJECT_SAFETY_DO_NOT_PUBLISH\n"
     (tmp_path / "AGENTS.md").write_text(instruction, encoding="utf-8")
     parent, child = prompts(tmp_path, skills_slot=True, host_ui_hints=True,
                             follow_up_suggestions_enabled=True)
+    runtime = ProjectInstructionRuntime(tmp_path)
+    parent_history = Message(role="system", content=parent)
+    child_history = Message(role="system", content=child)
+    parent_request = await project_request_messages([parent_history], runtime=runtime)
+    child_request = await project_request_messages([child_history], runtime=runtime)
+    assert parent_history.content == parent and child_history.content == child
+    parent, child = parent_request[0].content, child_request[0].content
     assert instruction.strip() in parent
     assert instruction.strip() in child
     assert "PROJECT_SAFETY_DO_NOT_PUBLISH" in child
@@ -98,16 +108,21 @@ async def test_real_session_binds_child_projection_and_custom_replacement_takes_
     try:
         tool = session.agent.tools["sub_agent"]
         child = tool._parent_system_prompt
-        assert child is not None and "PROJECT_SAFETY_DO_NOT_PUBLISH" in child
+        assert child is not None
         assert "HOST_RECOVERY_VERIFY_FIRST" in child
         assert "<workflow>\n1." not in child
         assert "## Native Image Generation" not in child
         # The catalog belongs only to the parent; the project's same heading stays.
         session.agent.set_system_prompt(session.agent.system_prompt + "\n\n## Available Skills\nPARENT_CATALOG",
                                         preserve_child_prompt=True)
-        assert "PARENT_CATALOG" not in tool._parent_system_prompt
-        assert "PROJECT_SAFETY_DO_NOT_PUBLISH" in tool._parent_system_prompt
-        result = await tool.execute(task="Summarize the project constraints")
+        assert tool._parent_system_prompt == child
+        await session.add_user_input("Summarize the project constraints")
+        async for _ in session.run_events():
+            pass
+        assert "PROJECT_SAFETY_DO_NOT_PUBLISH" in captured[-1]
+        assert "PARENT_CATALOG" in captured[-1]
+        with bind_project_instructions(session.project_instructions):
+            result = await tool.execute(task="Summarize the project constraints")
         assert result.success and captured
         assert "PROJECT_SAFETY_DO_NOT_PUBLISH" in captured[-1]
         assert "HOST_RECOVERY_VERIFY_FIRST" in captured[-1]

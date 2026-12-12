@@ -42,8 +42,8 @@ async def test_project_controls_and_hooks_use_real_acp_stdio_and_session_scope(t
     for workspace in (first_work, peer_work):
         _write_json(workspace / ".box-agent/settings.json", project)
     first_source, peer_source = first_work / "AGENTS.md", peer_work / "AGENTS.md"
-    first_source.write_text("Original first-workspace instruction.\n", encoding="utf-8")
-    peer_source.write_text("Independent peer-workspace instruction.\n", encoding="utf-8")
+    first_source.write_bytes(b"Original first-workspace instruction.\n")
+    peer_source.write_bytes(b"Independent peer-workspace instruction.\n")
     (home / "config/config.yaml").write_text(yaml.safe_dump({
         "provider": "openai", "api_key": "synthetic-project-services-fixture-key",
         "api_base": "http://127.0.0.1:1/v1", "model": "fixture-never-called",
