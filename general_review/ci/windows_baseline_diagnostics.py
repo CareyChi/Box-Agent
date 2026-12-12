@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 import os
 import threading
-import time
+from time import monotonic as _monotonic
 
 import pytest
 
@@ -36,7 +36,7 @@ class _Monitor:
         self.stage = "configure"
         self.active: dict[str, dict] = {}
         self.workers: dict[str, str] = {}
-        self.changed = time.monotonic()
+        self.changed = _monotonic()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="windows-baseline-heartbeat", daemon=True)
@@ -52,7 +52,7 @@ class _Monitor:
     def set_stage(self, stage: str, *, announce: bool = False):
         with self._lock:
             self.stage = stage
-            self.changed = time.monotonic()
+            self.changed = _monotonic()
         if announce:
             self.emit("stage")
 
@@ -60,8 +60,8 @@ class _Monitor:
         with self._lock:
             if len(self.active) < MAX_ACTIVE_NODES:
                 self.active[nodeid] = {"node": _node_label(nodeid), "worker": worker,
-                                       "phase": phase, "since": time.monotonic()}
-            self.changed = time.monotonic()
+                                       "phase": phase, "since": _monotonic()}
+            self.changed = _monotonic()
 
     def phase(self, nodeid: str, phase: str, worker: str | None = None):
         with self._lock:
@@ -70,12 +70,12 @@ class _Monitor:
                 entry["phase"] = phase
                 if worker is not None:
                     entry["worker"] = worker
-            self.changed = time.monotonic()
+            self.changed = _monotonic()
 
     def finish(self, nodeid: str):
         with self._lock:
             self.active.pop(nodeid, None)
-            self.changed = time.monotonic()
+            self.changed = _monotonic()
 
     def worker_state(self, worker: str, state: str):
         with self._lock:
@@ -84,10 +84,10 @@ class _Monitor:
             if state in {"finished", "error"}:
                 self.active = {node: entry for node, entry in self.active.items()
                                if entry["worker"] != worker}
-            self.changed = time.monotonic()
+            self.changed = _monotonic()
 
     def snapshot(self):
-        now = time.monotonic()
+        now = _monotonic()
         with self._lock:
             return {"worker": self.worker, "pid": os.getpid(), "stage": self.stage,
                     "idle_seconds": round(now - self.changed, 2), "workers": dict(self.workers),

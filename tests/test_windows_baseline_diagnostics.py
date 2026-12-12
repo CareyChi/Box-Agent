@@ -6,6 +6,7 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -105,6 +106,43 @@ def test_diagnostics_are_limited_to_windows_baseline_and_terminal():
     acp = next(step for step in job["steps"] if "ACP offline" in step.get("name", ""))
     assert acp["if"] == "${{ always() && steps.baseline.outcome == 'failure' }}"
     assert 'PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}"' in acp["run"]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["pass", "fail"])
+def test_enabled_plugin_does_not_consume_a_tests_finite_monotonic_clock(tmp_path, fails):
+    fixture = tmp_path / "test_finite_clock.py"
+    fixture.write_text(
+        "import time\nimport pytest\n"
+        "@pytest.fixture\ndef finite_clock(monkeypatch):\n"
+        "    times = iter([0, 11])\n"
+        "    calls = []\n"
+        "    def monotonic():\n"
+        "        value = next(times)\n"
+        "        calls.append(value)\n"
+        "        return value\n"
+        "    monkeypatch.setattr(time, 'monotonic', monotonic)\n"
+        "    yield\n"
+        "    assert calls == [0, 11]\n"
+        "def test_finite_clock(finite_clock):\n"
+        "    assert time.monotonic() == 0\n"
+        "    assert time.monotonic() == 11\n"
+        + ("    assert False, 'deliberate finite-clock failure'\n" if fails else ""),
+        encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT)
+    env["PYTEST_ADDOPTS"] = ""
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", str(fixture), "-q", "--tb=short",
+         "-p", "general_review.ci.windows_baseline_diagnostics", "-n", "2", "--dist=loadfile"],
+        cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", timeout=30)
+    assert result.returncode == (1 if fails else 0), result.stdout
+    assert ("1 failed" if fails else "1 passed") in result.stdout
+    assert '"stage": "pytest-return"' in result.stdout
+    assert "INTERNALERROR" not in result.stdout
+    assert "StopIteration" not in result.stdout
+    if fails:
+        assert "deliberate finite-clock failure" in result.stdout
 
 
 @pytest.mark.parametrize("phase,acp_prefix", [("call", False), ("teardown", True)])
