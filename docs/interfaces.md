@@ -409,3 +409,9 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 `async terminal_utilities.copy_last_response(session)` 优先使用有效 Session Log 原始历史，无日志时使用内存消息；跳过 runtime、压缩节点、思考和工具内容，移除终端控制序列，保留正文的 Unicode 与换行。成功仅返回 `{"copied":true,"characters":int}`。Windows 使用已有 `clip.exe` 与带 BOM 的 UTF-16LE stdin；macOS 使用已有 `pbcopy`，Wayland 使用 `wl-copy`，X11 使用 `xclip`/`xsel`，WSL 可使用 `clip.exe`。不安装工具，不输出被复制的正文；无正文、提供者缺失、进程失败或五秒超时抛出 `ValueError`/`RuntimeError`，取消终止并回收进程后传播 `CancelledError`。
 
 `terminal_utilities.terminal_setup_report(*, environment=None, platform=None)` 为同步诊断，结果 `bindings` 是 `{keys,action,availability}` 列表；`availability` 明确区分已由输入层支持的按键与取决于宿主的映射。识别到终端不代表 Shift+Enter 已配置，结果始终 `changed:false`，不写第三方终端配置。U17 命令面板与 U22 宿主按键配置界面消费上述数据，未包含在 L05 后端实现中。
+
+### 10.3 共享 Shell 子进程输出
+
+`BashTool` 的前台、后台与 `run_foreground_command` 使用同一 Shell 启动器，输出按 UTF-8 解码。Windows PowerShell 子进程在执行用户命令之前将自身文本 stdout/stderr 配置为无 BOM 的 UTF-8；不修改宿主终端配置或系统代码页，原命令的退出码、取消、超时及进程树归属保持原语义。
+
+此设置不改变 `Get-Content`、`Set-Content` 等文件命令的默认编码。读取已知 UTF-8 文件时应显式指定 `-Encoding UTF8`，其他文件按其实际编码选择参数。任意第三方程序直接输出的字节仍由该程序的编码选项决定，不保证自动识别或转换（D29）。

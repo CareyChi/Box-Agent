@@ -65,7 +65,7 @@ async def test_directory_grants_rebind_files_shell_and_input_together(directory_
     assert "目录内容" in (await reader.execute(path=str(target))).content
     assert (await writer.execute(path=str(shared / "written.txt"), content="permitted")).success
     assert not (await writer.execute(path=str(outside / "denied.txt"), content="forbidden")).success
-    read_command = "Get-Content" if sys.platform == "win32" else "cat"
+    read_command = "Get-Content -Encoding UTF8" if sys.platform == "win32" else "cat"
     assert "目录内容" in (await shell.execute(command=f'{read_command} "{target}"')).content
     assert "ungranted content" not in (await shell.execute(command=f'{read_command} "{denied}"')).content
     prepared = prepare_input(f'Inspect @"{target}"', session.agent.workspace_dir,

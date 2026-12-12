@@ -568,6 +568,7 @@ def test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice(tmp
         _cli_renderer=renderer,
         _permission_negotiator=None,
         _proposal_negotiator=None,
+        _input_allowed_directories=(),
         session_log=log,
         tools={},
         messages=[],

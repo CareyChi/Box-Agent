@@ -267,7 +267,7 @@ def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, 
     clipboard = tmp_path / "clipboard.txt"
     providers = tmp_path / "clipboard-provider"
     providers.mkdir()
-    provider = providers / "wl-copy"
+    provider = providers / ("pbcopy" if sys.platform == "darwin" else "wl-copy")
     provider.write_text(f"#!{sys.executable}\nimport pathlib, sys\npathlib.Path({str(clipboard)!r}).write_bytes(sys.stdin.buffer.read())\n",
                         encoding="utf-8")
     provider.chmod(0o755)

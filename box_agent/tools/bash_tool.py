@@ -1137,8 +1137,13 @@ class _ShellProcessRunner:
                 "bash/spawn shell=powershell cmd=%r cwd=%s merge_stderr=%s",
                 redact_diagnostic_text(command)[:500], self.workspace_dir, merge_stderr,
             )
+            # Match the UTF-8 readers without changing file-cmdlet encodings.
+            powershell_command = (
+                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n"
+                + command
+            )
             return await create_owned_windows_subprocess(
-                self._powershell_executable, "-NoProfile", "-Command", command,
+                self._powershell_executable, "-NoProfile", "-Command", powershell_command,
                 stdin=asyncio.subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdout=asyncio.subprocess.PIPE,
