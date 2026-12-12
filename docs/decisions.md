@@ -16,3 +16,14 @@
 | D10 | 2026-12-11 | 子代理与测试不启动 Claude Code（含隔离配置目录与模拟服务的方式）；与 Claude Code 的最终界面对照由用户在本机进行 | 首次引导中选择默认项会触发 claude.ai 登录并打开授权页，可能被判定为异常登录而影响用户账户；用户决定不做自动录屏，直接参考 claw-code 开发 | X11、U 任务与界面验收 |
 | D11 | 2026-12-11 | 终端界面的符号、文案、颜色令牌与布局按 Claude Code 的可观察表现逐项写入 [ui.md](ui.md) §3、§4，作为实现与验收的唯一依据；官方文档未写明的取值由主会话按 Claude Code 的实际界面确定，用户对照发现差异时先改 ui.md；claw-code 只作实现参考，不照搬其品牌元素；Box-Agent 原有的状态栏（Agent、模型、effort 常驻显示）与 Alt+M/E/A 取消，改由 `/status` 与选择器查看 | claw-code 没有弹出菜单、输入框与底部栏，且带有自身品牌，不能直接作为样式依据；把取值写进文档才能逐项实现、测试与修正 | ui.md §3、§4，U01–U09 |
 | D12 | 2026-12-11 | 交互终端的 `default` 模式在工作区内创建与编辑文件前先确认（附 diff），新增独立的 `acceptEdits` 模式自动批准这类编辑；该确认只由交互终端经运行设置开启，无头模式与 ACP 的行为不变。`!` shell 模式的输出以 `$ <命令>`、输出、`(exit code N)` 的纯文本写入用户消息，不使用 Claude Code 的内部标记 | 与 Claude Code 的编辑审批、Shift+Tab 模式循环与权限对话一致；ACP 宿主与无头脚本依赖现有的免确认行为，不改其契约；内部标记属于 Claude Code 的请求结构，不搬运 | ui.md §3.1、§5.3，L03、L04、T01 |
+| D13 | 2026-12-12 | 无头 `-p TEXT` 与管道输入合并时，管道内容在前、TEXT 在后，以空行连接；给出 TEXT 时 stdin 3 秒内无数据则忽略（L08） | 与 interfaces.md §3 的“以空行连接”一致；避免脚本与后台环境中 stdin 保持打开而挂起（B03） | `cli.py` 无头路径 |
+| D14 | 2026-12-12 | `--add-dir` 与 `--mcp-config` 作为会话级运行选项传入（`SessionOptions` 新字段），权限策略重建（含权限模式切换）时保留附加目录；MCP 参数来源以最高优先级接入现有来源解析，同名覆盖（L13） | 仅在 `cli.py` 追加配置会被 `set_permission_mode` 重建策略时清空；复用来源解析避免另写合并逻辑 | `session_context.py`、`session_assembly.py`、`agent_profiles.py`、`tools/mcp_*` |
+| D15 | 2026-12-12 | `--allowedTools/--disallowedTools` 规则语法为 `Tool` 与 `Tool(specifier)`（Bash 前缀 `前缀:*`、路径 glob、`domain:`），解析与匹配为纯函数模块 `tools/tool_rules.py`，供后续权限规则（T02）复用；deny 优先，整工具 deny 从工具列表移除，allow 只免确认不绕过沙箱与 plan 限制（L12） | 与 Claude Code 的规则写法一致，匹配器与 CLI 解耦 | `tools/tool_rules.py`、`tools/engine/execution.py`、`session_assembly.py` |
+| D16 | 2026-12-12 | `--append-system-prompt` 走主 Agent 配置档指令通道，不改三份内置提示词模板与固定能力提示；压缩、恢复、切换配置档后仍保留追加文本（L07） | 保持请求结构原样，默认路径的提示词快照不变 | `agent_profiles.py`、`cli.py` |
+| D17 | 2026-12-12 | `prefers_reduced_motion` 只作为 `TerminalRenderer` 的构造参数，不读取环境变量或设置键 | 不新增文档之外的对外配置面（AGENTS.md「功能范围」） | `cli_renderer.py`、`cli.py` |
+| D18 | 2026-12-12 | 输入层按键间隔：空闲连按两次 Ctrl+C 取 1.5 秒，连按两次 Esc 取 0.6 秒；单行超 800 字符的粘贴折叠显示为 `+1 lines`（U04） | ui.md 未规定取值，按 Claude Code 的实际手感取值 | `cli_input.py` |
+| D19 | 2026-12-12 | 压缩摘要的 Ctrl+O 展开读取压缩锚点消息的 `summary_body`，不读取 `summary_path`（它不是磁盘文件路径） | 按实际字段含义取数，不改事件结构 | `cli.py` |
+| D20 | 2026-12-12 | `BOX_AGENT_HOME` 不隔离 Office 登录文件（`auth_file`）是设计如此；plan 模式对问候与短确认不强制先出计划（`turn_policy.py` 的短非任务回复判定）是有意设计，只读保证由计划批准门禁加交互编辑确认承担 | AGENTS.md 规定 Office 登录凭据由 Office 管理，只读取与按原生流程刷新；短确认不应被计划流程打断 | bugs.md 不再记录 B13、B15 |
+| D21 | 2026-12-12 | CLI 入口统一标准流编码：stdout/stderr 为管道或文件时用 UTF-8（严格），为终端时保留控制台编码并 `errors="replace"`；B04（中文参数乱码）在本机复现不出，以 `tests/test_cli_encoding.py` 固化中文参数到会话追踪的链路后从缺陷表移除 | 无头 JSON 输出要求 UTF-8（interfaces.md §3）；终端输出不应因编码抛异常 | `cli.py`、子进程类测试需显式 `encoding="utf-8"` 解码 |
+| D22 | 2026-12-12 | M1 修复批只处理“基线通过、当前失败”的回归与本批新增的缺陷；基线同样失败的 Windows 环境类失败（B17、B18）不并入 M1，列入缺陷表后续处理，Linux CI 为准 | 逐文件基线对比显示 851 个失败中仅 10 个为本批回归；其余在 HEAD 同样失败，范围远超 M1 | docs/bugs.md |
+

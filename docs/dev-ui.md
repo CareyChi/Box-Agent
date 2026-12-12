@@ -56,12 +56,12 @@ box_agent/
 | --- | --- | --- | --- | --- |
 | U01 | 主题令牌 | 新建 `box_agent/cli_theme.py`：按 [ui.md](ui.md) §4.1 定义 dark、light 令牌与 `auto`、`plain`、`NO_COLOR`、非 TTY 的处理，提供 prompt_toolkit 样式与 ANSI 序列两种输出；`cli_input.py` 的 `_style` 与 `cli_renderer.py` 的颜色类改为引用令牌，现有用法按语义映射到最接近的令牌，显示随之改为令牌取值；ANSI 输出在 `COLORTERM` 为 `truecolor`/`24bit` 或 Windows Terminal（`WT_SESSION`）下用 24 位色，否则用最接近的 256 色 | `cli_input.py`、`cli_renderer.py` 中无字面颜色值与转义序列；单测覆盖四种主题、`NO_COLOR` 与非 TTY 的输出 | ✔ 完成 |
 | U02 | 斜杠命令联想菜单 | [ui.md](ui.md) §3.2 | pipe-input 测试逐步断言：`/`、`/co`、↓↓、Tab、Enter、Esc、`/adddir`（别名与忽略分隔符）、无匹配；窄终端（60 列）截断 | ✔ 完成 |
-| U03 | 文件联想菜单 | [ui.md](ui.md) §3.3 | pipe-input 测试：`@`、`@sr`、目录下钻、含空格路径、`.gitignore` 排除 | 未开始 |
-| U04 | 输入框与按键 | [ui.md](ui.md) §3.1（`!` 除外）、§4.2 的输入框与其上方区域（排队消息、任务列表、运行中指示器的位置）、§4.3；Shift+Tab 循环使用终端宿主服务提供的可用模式列表 | pipe-input 测试覆盖 §3.1 各按键、长粘贴折叠、Esc Esc、Ctrl+C/Ctrl+D 双按、`?` 面板、模式标签与上下文提示 | 未开始 |
-| U05 | 消息与运行中指示器 | [ui.md](ui.md) §4.4、§4.5：用户回显、助手正文与 Markdown、思考折叠、中断与错误、指示器内容（符号、动词、秒数、token）；渲染器全部按 `cli_theme` 的主题输出，移除旧渲染路径的强制着色 | 渲染单测逐项断言输出文本与令牌；流式 Markdown 与 CJK 折行 | 未开始 |
-| U06 | 工具调用、diff 与任务列表 | [ui.md](ui.md) §4.6、§4.7（diff、任务列表）、§4.9 压缩提示；显示名映射按 `tools/` 注册名逐项列出 | 渲染单测：各类工具的调用行与结果摘要、折叠与展开、diff 行号与背景、MCP 连续调用折叠、任务列表三种状态 | 未开始 |
-| U07 | 权限对话、计划批准与选择器 | [ui.md](ui.md) §4.8、§4.7 计划批准、§3.1 选择器 | pipe-input 测试：数字键直选、↑/↓、Esc 等同拒绝、会话授权项的显隐、计划批准三选项的结果、选择器筛选 | 未开始 |
-| U08 | 欢迎框与退出提示 | [ui.md](ui.md) §4.2 欢迎框、§4.9 退出提示；`cli.py` 把当前主题（`--theme`、用户设置、`/theme` 切换）传给渲染器与输入层，`/theme` 切换即时生效 | 进程测试断言欢迎框各行与退出行；窄终端下欢迎框宽度 | 未开始 |
+| U03 | 文件联想菜单 | [ui.md](ui.md) §3.3 | pipe-input 测试：`@`、`@sr`、目录下钻、含空格路径、`.gitignore` 排除 | ✔ 完成 |
+| U04 | 输入框与按键 | [ui.md](ui.md) §3.1（`!` 除外）、§4.2 的输入框与其上方区域（排队消息、任务列表、运行中指示器的位置）、§4.3；Shift+Tab 循环使用终端宿主服务提供的可用模式列表 | pipe-input 测试覆盖 §3.1 各按键、长粘贴折叠、Esc Esc、Ctrl+C/Ctrl+D 双按、`?` 面板、模式标签与上下文提示 | ✔ 完成 |
+| U05 | 消息与运行中指示器 | [ui.md](ui.md) §4.4、§4.5：用户回显、助手正文与 Markdown、思考折叠、中断与错误、指示器内容（符号、动词、秒数、token）；渲染器全部按 `cli_theme` 的主题输出，移除旧渲染路径的强制着色 | 渲染单测逐项断言输出文本与令牌；流式 Markdown 与 CJK 折行 | ✔ 完成 |
+| U06 | 工具调用、diff 与任务列表 | [ui.md](ui.md) §4.6、§4.7（diff、任务列表）、§4.9 压缩提示；显示名映射按 `tools/` 注册名逐项列出 | 渲染单测：各类工具的调用行与结果摘要、折叠与展开、diff 行号与背景、MCP 连续调用折叠、任务列表三种状态 | ✔ 完成 |
+| U07 | 权限对话、计划批准与选择器 | [ui.md](ui.md) §4.8、§4.7 计划批准、§3.1 选择器；编辑确认对话渲染 T01 的 `workspace_edit` 请求（操作类型、路径、diff），含“本会话允许全部编辑”选项，选择后经 L03 接口切换到 `acceptEdits`；涉及 `cli_input.py`、`cli_permissions.py`、`cli_commands.py` 与 `cli_renderer.py` 的计划批准提示 | pipe-input 测试：编辑确认两种操作的显示、选择会话允许后切到 `acceptEdits` 且后续编辑不再询问；数字键直选、↑/↓、Esc 等同拒绝、会话授权项的显隐、计划批准三选项的结果、选择器筛选 | ✔ 完成 |
+| U08 | 欢迎框与退出提示 | [ui.md](ui.md) §4.2 欢迎框、§4.9 退出提示；`cli.py` 把当前主题（`--theme`、用户设置、`/theme` 切换）传给渲染器与输入层，`/theme` 切换即时生效 | 进程测试断言欢迎框各行与退出行；窄终端下欢迎框宽度 | ✔ 完成 |
 | U09 | shell 模式 | [ui.md](ui.md) §3.1 的 `!`：输入框模式切换与显示；执行与写入上下文经终端宿主服务（[dev-core.md](dev-core.md) L04） | pipe-input 测试：进入与退出（空输入时 Esc、Backspace、Ctrl+U）、`! <命令>` 回显与输出折叠、不启动模型运行 | 未开始 |
 
 - 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。

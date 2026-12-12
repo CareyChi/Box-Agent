@@ -34,7 +34,7 @@
 
 ## 2. 配置查找
 
-- 设置了 `BOX_AGENT_HOME`：只查 `<home>/config/`；只有三份内置提示词模板（`system_prompt.md`、`analysis_prompt.md`、`code_prompt.md`）可回落到包内资源，配置、凭据与 MCP 不回落。缺少 `config.yaml` 时报错。
+- 设置了 `BOX_AGENT_HOME`：只查 `<home>/config/`；只有三份内置提示词模板（`system_prompt.md`、`analysis_prompt.md`、`code_prompt.md`）可回落到包内资源，配置、凭据与 MCP 不回落。终端入口在 `<home>/config/` 下缺少 `config.yaml` 时从样例生成到该目录（样例中的 `memory_dir` 不设值，解析到 `<home>/memory`）；直接调用 `Config.load()` 的入口缺少 `config.yaml` 时报错。
 - 未设置：依次查当前目录的 `box_agent/config/`（开发态）、`~/.box-agent/config/`、包内资源；都没有 `config.yaml` 时从样例生成。
 - 终端的配置优先级：显式 `--config` → 同目录的 `terminal-config.yaml` → 上述查找。
 - 终端设置的优先级：本次调用的显式参数 → 恢复的会话选择 → 项目设置 → 用户设置 → 内置默认值。主 Agent 的默认值只作为缺省，不覆盖显式选择。
