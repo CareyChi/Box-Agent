@@ -87,9 +87,11 @@ def test_diagnostics_are_limited_to_windows_baseline_and_terminal():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     job = jobs["windows-baseline"]
     assert job["timeout-minutes"] == 60
-    assert job["env"]["PYTHONPATH"] == "${{ github.workspace }}"
     assert job["env"]["PYTEST_ADDOPTS"] == (
-        "-ra -p general_review.ci.windows_baseline_diagnostics -o faulthandler_timeout=120")
+        "-ra -p box_agent_ci_windows_diagnostics -o faulthandler_timeout=120")
+    checkouts = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+    assert [step["with"]["ref"] for step in checkouts] == [
+        "${{ github.sha }}", "${{ inputs.baseline_ref || github.sha }}"]
     assert diagnostics.HEARTBEAT_SECONDS == 120
     terminal = jobs["terminal"]
     assert terminal["timeout-minutes"] == 30
@@ -106,6 +108,93 @@ def test_diagnostics_are_limited_to_windows_baseline_and_terminal():
     acp = next(step for step in job["steps"] if "ACP offline" in step.get("name", ""))
     assert acp["if"] == "${{ always() && steps.baseline.outcome == 'failure' }}"
     assert 'PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}"' in acp["run"]
+
+
+@pytest.mark.parametrize("failure_stage", ["none", "main", "acp"])
+def test_external_observer_survives_old_tree_checkout_and_original_suite_entries(tmp_path, failure_stage):
+    bash = shutil.which("bash")
+    assert bash is not None, "The Windows baseline workflow requires Bash"
+    job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["windows-baseline"]
+    stage = next(step for step in job["steps"] if step.get("name") == "Stage independent baseline diagnostics")
+    baseline = next(step for step in job["steps"] if step.get("id") == "baseline")
+    fallback = next(step for step in job["steps"] if "ACP offline" in step.get("name", ""))
+    workspace = tmp_path / "old tree"
+    source_dir = workspace / "general_review" / "ci"
+    source_dir.mkdir(parents=True)
+    shutil.copy2(ROOT / "general_review/ci/windows_baseline_diagnostics.py", source_dir)
+    runner_temp = tmp_path / "runner temp"
+    runner_temp.mkdir()
+    environment_file = tmp_path / "github-env"
+    observer = runner_temp / "box-agent-ci-diagnostics/box_agent_ci_windows_diagnostics.py"
+    env = os.environ.copy()
+    env.update(RUNNER_TEMP=str(runner_temp), GITHUB_ENV=str(environment_file),
+               DIAGNOSTICS_SHA="a" * 40, PYTEST_ADDOPTS=job["env"]["PYTEST_ADDOPTS"],
+               BOX_AGENT_HOME=str(tmp_path / "agent-home"), PYTHONDONTWRITEBYTECODE="1")
+
+    def run_step(step):
+        return subprocess.run(
+            [bash, "-e", "-o", "pipefail", "-c", step["run"]], cwd=workspace, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace", timeout=30)
+
+    staged = run_step(stage)
+    assert staged.returncode == 0, staged.stdout
+    assert "Diagnostics commit: " + "a" * 40 in staged.stdout
+    assert observer.read_bytes() == (source_dir / "windows_baseline_diagnostics.py").read_bytes()
+    env.update(line.split("=", 1) for line in environment_file.read_text(encoding="utf-8").splitlines())
+    # The second checkout removes the newer tree, including its diagnostic module.
+    shutil.rmtree(workspace / "general_review")
+    source_dir.mkdir(parents=True)
+    shutil.copy2(ROOT / "general_review/ci/test.sh", source_dir)
+    (workspace / "general_review/__init__.py").write_text("", encoding="utf-8")
+    (source_dir / "__init__.py").write_text("", encoding="utf-8")
+    calls = tmp_path / "calls.jsonl"
+    proxy = tmp_path / "uv_proxy.py"
+    proxy.write_text(
+        "import json, os, sys\nfrom pathlib import Path\n"
+        "args = sys.argv[1:]\nassert args[:2] == ['run', 'pytest'], args\n"
+        "with Path(os.environ['BASELINE_ENTRY_CALLS']).open('a', encoding='utf-8') as output:\n"
+        "    output.write(json.dumps(args) + '\\n')\n"
+        "os.execv(sys.executable, [sys.executable, '-m', 'pytest', *args[2:]])\n",
+        encoding="utf-8")
+    proxy_bin = tmp_path / "proxy-bin"
+    proxy_bin.mkdir()
+    uv = proxy_bin / "uv"
+    uv.write_bytes(b'#!/usr/bin/env bash\nexec "$BASELINE_ENTRY_PYTHON" "$BASELINE_ENTRY_PROXY" "$@"\n')
+    uv.chmod(0o755)
+    env.update(PATH=str(proxy_bin) + os.pathsep + env["PATH"],
+               BASELINE_ENTRY_PYTHON=sys.executable, BASELINE_ENTRY_PROXY=str(proxy),
+               BASELINE_ENTRY_CALLS=str(calls))
+    main_tests = workspace / "tests"
+    main_tests.mkdir()
+    acp_root = workspace / "test_workspace/acp_eval"
+    (acp_root / "tests").mkdir(parents=True)
+    (acp_root / "src/acp_eval").mkdir(parents=True)
+    (acp_root / "src/acp_eval/__init__.py").write_text("", encoding="utf-8")
+    for name, directory in (("main", main_tests), ("acp", acp_root / "tests")):
+        (directory / f"test_{name}_entry.py").write_text(
+            "from pathlib import Path\nimport box_agent_ci_windows_diagnostics as observer\n"
+            + ("import acp_eval\n" if name == "acp" else "")
+            + f"def test_{name}_entry():\n"
+            + f"    assert Path(observer.__file__).resolve() == Path({str(observer)!r}).resolve()\n"
+            + f"    assert {failure_stage != name!r}, 'deliberate {name} entry failure'\n",
+            encoding="utf-8")
+
+    result = run_step(baseline)
+    assert result.returncode == (0 if failure_stage == "none" else 1), result.stdout
+    assert '"stage": "pytest-return"' in result.stdout
+    if failure_stage != "none":
+        assert f"deliberate {failure_stage} entry failure" in result.stdout
+        recovered = run_step(fallback)
+        assert recovered.returncode == 0, recovered.stdout
+        if failure_stage == "main":
+            assert "1 passed" in recovered.stdout
+            assert '"stage": "pytest-return"' in recovered.stdout
+        else:
+            assert "ACP offline checks already ran" in recovered.stdout
+    invocations = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+    assert [args[2] for args in invocations] == ["tests/", "test_workspace/acp_eval/tests"]
+    assert not (source_dir / "windows_baseline_diagnostics.py").exists()
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["pass", "fail"])
@@ -146,12 +235,18 @@ def test_enabled_plugin_does_not_consume_a_tests_finite_monotonic_clock(tmp_path
 
 
 @pytest.mark.parametrize("phase,acp_prefix", [("call", False), ("teardown", True)])
-def test_uv_xdist_heartbeats_are_visible_before_blocked_phase_finishes(tmp_path, phase, acp_prefix):
+@pytest.mark.parametrize("windows_fd", [False, True], ids=["native-fd", "windows-execnet-fd"])
+def test_uv_xdist_heartbeats_are_visible_before_blocked_phase_finishes(tmp_path, phase, acp_prefix, windows_fd):
     uv = shutil.which("uv")
     assert uv is not None, "The CI diagnostic entry point requires uv"
     release = tmp_path / "release"
     (tmp_path / "short_diagnostic_clock.py").write_text(
-        "from general_review.ci import windows_baseline_diagnostics as diagnostics\n"
+        "import os\nimport sys\n"
+        + ("if os.environ.get('PYTEST_XDIST_WORKER') and os.name != 'nt':\n"
+           "    sys.stderr = os.fdopen(os.dup(2), 'w', buffering=1, encoding='utf-8')\n"
+           "    with open(os.devnull, 'w') as null:\n"
+           "        os.dup2(null.fileno(), 2)\n" if windows_fd else "")
+        + "from general_review.ci import windows_baseline_diagnostics as diagnostics\n"
         "diagnostics.HEARTBEAT_SECONDS = 0.05\n", encoding="utf-8")
     fixture = tmp_path / "test_held.py"
     fixture.write_text(

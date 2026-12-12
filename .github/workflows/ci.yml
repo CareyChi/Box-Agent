@@ -35,13 +35,26 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
-      PYTHONPATH: ${{ github.workspace }}
-      PYTEST_ADDOPTS: -ra -p general_review.ci.windows_baseline_diagnostics -o faulthandler_timeout=120
+      PYTEST_ADDOPTS: -ra -p box_agent_ci_windows_diagnostics -o faulthandler_timeout=120
       BOX_AGENT_TEST_REQUIRE_RG: '1'
     defaults:
       run:
         shell: bash
     steps:
+      - name: Check out diagnostic source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Stage independent baseline diagnostics
+        env:
+          DIAGNOSTICS_SHA: ${{ github.sha }}
+        run: |
+          diagnostics_dir="$RUNNER_TEMP/box-agent-ci-diagnostics"
+          mkdir -p "$diagnostics_dir"
+          cp general_review/ci/windows_baseline_diagnostics.py "$diagnostics_dir/box_agent_ci_windows_diagnostics.py"
+          diagnostics_path="$(cd "$diagnostics_dir" && pwd -P)"
+          printf 'Diagnostics commit: %s\n' "$DIAGNOSTICS_SHA"
+          printf 'PYTHONPATH=%s:%s\n' "$diagnostics_path" "$PWD" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.baseline_ref || github.sha }}

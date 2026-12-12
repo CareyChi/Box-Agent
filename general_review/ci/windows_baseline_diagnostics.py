@@ -7,6 +7,7 @@ import faulthandler
 from hashlib import sha256
 import json
 import os
+import sys
 import threading
 from time import monotonic as _monotonic
 
@@ -203,8 +204,8 @@ class _Hooks:
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_load_initial_conftests(early_config):
-    # Keep a real output FD before capture or xdist replaces Python streams.
-    early_config.stash[_OUTPUT_FD] = os.dup(2)
+    # execnet preserves stderr on another FD before redirecting Windows fd 2 to NUL.
+    early_config.stash[_OUTPUT_FD] = os.dup(sys.stderr.fileno())
     return (yield)
 
 
