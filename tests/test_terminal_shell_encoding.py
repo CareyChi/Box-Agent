@@ -63,7 +63,7 @@ async def test_windows_powershell_combined_output_uses_utf8(tmp_path, consumer):
 
             await asyncio.wait_for(wait_for_output(), timeout=30)
             result = await BashOutputTool(process_owner_id=owner).execute(bash_id=started.bash_id)
-            assert result.status == "failed", result.content
+            assert result.success, result.content
             exit_code, output = result.exit_code, result.stdout
         finally:
             await BackgroundShellManager.terminate(started.bash_id, owner)
@@ -75,19 +75,15 @@ async def test_windows_powershell_combined_output_uses_utf8(tmp_path, consumer):
 
 async def test_windows_powershell_keeps_default_file_decoding(tmp_path):
     target = tmp_path / "legacy.txt"
-    target.write_bytes(b"\xe9 A")
+    encoded = "ANSI café 目录".encode("mbcs", errors="replace")
+    expected = encoded.decode("mbcs")
+    target.write_bytes(encoded)
     escaped = str(target).replace("'", "''")
-    command = (
-        f"$path = '{escaped}'; "
-        "$expected = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::Default); "
-        "$actual = Get-Content -LiteralPath $path -Raw; "
-        "if ($actual -cne $expected) { throw 'File decoding changed' }; "
-        "Write-Output 'DEFAULT_ENCODING_OK'"
-    )
+    command = f"Get-Content -LiteralPath '{escaped}' -Raw"
     tool = BashTool(workspace_dir=str(tmp_path), non_interactive=True, runtime_env=_POWERSHELL_ENV)
 
     result = await tool.execute(command=command, timeout=30)
 
     assert result.success, result.content
-    assert result.stdout.strip() == "DEFAULT_ENCODING_OK"
-    assert target.read_bytes() == b"\xe9 A"
+    assert result.stdout.rstrip("\r\n") == expected
+    assert target.read_bytes() == encoded
