@@ -17,7 +17,7 @@ from threading import RLock
 
 from .input_images import MAX_INPUT_IMAGES
 from .project_mcp import ProjectMCPError
-from .session_log import run_session_io
+from .session_log import SessionLog, run_session_io
 
 
 MAX_RESOURCE_TEXT = 1024 * 1024
@@ -77,7 +77,8 @@ def has_mcp_resources(value):
 
 class SessionResourceStore:
     def __init__(self, session_log=None, *, grant_store=None):
-        self._temporary = tempfile.TemporaryDirectory(prefix="box-agent-resources-") if session_log is None else None
+        self._temporary = (None if isinstance(session_log, SessionLog)
+                           else tempfile.TemporaryDirectory(prefix="box-agent-resources-"))
         self.root = (Path(self._temporary.name) if self._temporary else session_log.path.parent / "resources").absolute()
         self._parent = self.root.parent.resolve()
         self._lock = RLock()

@@ -102,7 +102,7 @@
 - L05 的会话附加目录保存为 `cli/metadata` 事件中的 `extra_allowed_directories: string[]`，内容是规范化、去重后的绝对目录路径；旧会话缺失时按空集合读取。目录只属于当前 ID，同 ID 重开会重新检查存在性并合并本次显式 `--add-dir`；新会话、工作区切换与分叉的新 ID 不继承。失败不发布新权限，磁盘 I/O 故障沿 Session Log 原有不可继续状态处理。该字段不进入用户或项目设置，调用与错误契约见 [interfaces.md](interfaces.md) §10。
 
 - 自定义命令与MCP资源沿原输入事实做增量记录：原请求指纹与冻结展开、定义修订、引用来源、文本或附件哈希分别保存，旧schemaVersion=1输入仍可读。内部受管资源事实由宿主准备服务生成，不能从用户context接收授权标记。
-- MCP二进制附件存会话owned sidecar，按内容摘要命名，引用先持久化再接纳；恢复校验哈希且不重读远端；fork复制被引用的owned附件并归新Session，原输入指纹不变、不授予旧Session目录访问。没有SessionLog的直接Agent使用自有临时store并在close释放，不承诺跨进程恢复。单输入界限与精确只读授权见 interfaces.md §15.3。
+- MCP二进制附件存会话owned sidecar，按内容摘要命名，引用先持久化再接纳；恢复校验哈希且不重读远端；fork复制被引用的owned附件并归新Session，原输入指纹不变、不授予旧Session目录访问。没有原生SessionLog的直接Agent使用自有临时store并在close释放，不承诺跨进程恢复；SessionStorePort不要求path，其他合法存储沿此临时归属，不从其推断磁盘目录。单输入界限与精确只读授权见 interfaces.md §15.3。
 - 冻结命令的schemaVersion=1字段与MCP资源事实的各content形状分别见interfaces.md §16.3、§15.4，避免用变化定义或远端数据重解释旧输入。
 - 子代理handoff仍是同实例、最多32项的一次性内存状态，保存解析类型和实际capability/specifier/model纯值快照；不是可跨重启的会话恢复格式。
 

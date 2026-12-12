@@ -192,6 +192,8 @@ async def test_prompt_failure_keeps_sanitized_diagnostics_and_releases_reservati
     tmp_path, monkeypatch, capsys, cancelled, backend,
 ):
     from box_agent.acp import BoxACPAgent, SessionState
+    from box_agent.agent import Agent
+    from tests.test_acp import DoneLLM
     from tests.test_agent_session import session_config
 
     monkeypatch.setenv("BOX_AGENT_LOG_LEVEL", "debug")
@@ -200,7 +202,9 @@ async def test_prompt_failure_keeps_sanitized_diagnostics_and_releases_reservati
     logger = ACPDebugLogger()
     config = session_config(tmp_path)
     config.agent.memory_backend_type = backend
-    state = SessionState(agent=SimpleNamespace(session_log=None, workspace_dir=tmp_path), config=config)
+    state = SessionState(agent=Agent(
+        DoneLLM(), "test", [], workspace_dir=tmp_path, enable_builtin_tools=False,
+    ), config=config)
 
     async def fail_prompt(*_):
         try:

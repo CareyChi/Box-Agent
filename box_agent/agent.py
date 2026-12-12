@@ -1051,6 +1051,7 @@ class Agent:
         if getattr(self, "project_mcp", None) is None:
             self.project_mcp = await ProjectMCPRuntime.load(
                 self.workspace_dir, self.session_id, approvals=self.permission_rules.approvals,
+                base_catalog=self.mcp_tool_exposure._catalog if self.mcp_tool_exposure is not None else None,
             )
             self._bind_project_mcp()
         if getattr(self, "input_resource_store", None) is None:

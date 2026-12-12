@@ -562,6 +562,7 @@ async def prepare_project_services(session: Any, resources: SessionResources) ->
             sources = (*sources, options.mcp_config["mcpServers"])
         session.project_mcp = await ProjectMCPRuntime.load(
             agent.workspace_dir, agent.session_id, approvals=session.project_approvals, explicit_sources=sources,
+            base_catalog=agent.mcp_tool_exposure._catalog if agent.mcp_tool_exposure is not None else None,
         )
     agent.project_mcp = session.project_mcp
     agent._bind_project_mcp()

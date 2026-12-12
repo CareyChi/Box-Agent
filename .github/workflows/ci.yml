@@ -35,7 +35,7 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
-      PYTHONPATH: .
+      PYTHONPATH: ${{ github.workspace }}
       PYTEST_ADDOPTS: -ra -p general_review.ci.windows_baseline_diagnostics -o faulthandler_timeout=120
       BOX_AGENT_TEST_REQUIRE_RG: '1'
     defaults:
@@ -146,7 +146,8 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
-      PYTEST_ADDOPTS: -ra
+      PYTHONPATH: ${{ matrix.os == 'windows-latest' && github.workspace || '' }}
+      PYTEST_ADDOPTS: ${{ matrix.os == 'windows-latest' && '-ra -p general_review.ci.windows_baseline_diagnostics -o faulthandler_timeout=120' || '-ra' }}
     defaults:
       run:
         shell: bash

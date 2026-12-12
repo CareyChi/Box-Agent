@@ -692,6 +692,14 @@ async def test_turn_numbers_advance_across_completed_requests(make_turn_agent, s
     assert [message.content for message in agent.messages if message.role == "user"] == [
         "request-1", "request-2", "request-3",
     ]
+    resource_root = agent.input_resource_store.root
+    if store_kind == "native":
+        assert resource_root == log.path.parent / "resources"
+    else:
+        assert resource_root.exists() and resource_root != log.path.parent / "resources"
+    await agent.aclose()
+    if store_kind != "native":
+        assert not resource_root.exists()
 
 
 @pytest.mark.parametrize(

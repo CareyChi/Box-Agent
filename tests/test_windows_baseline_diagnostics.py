@@ -82,16 +82,22 @@ def test_protocol_and_shutdown_observers_preserve_exceptions(tmp_path):
             os.close(monitor.fd)
 
 
-def test_only_windows_baseline_enables_diagnostics():
+def test_diagnostics_are_limited_to_windows_baseline_and_terminal():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     job = jobs["windows-baseline"]
     assert job["timeout-minutes"] == 60
-    assert job["env"]["PYTHONPATH"] == "."
+    assert job["env"]["PYTHONPATH"] == "${{ github.workspace }}"
     assert job["env"]["PYTEST_ADDOPTS"] == (
         "-ra -p general_review.ci.windows_baseline_diagnostics -o faulthandler_timeout=120")
     assert diagnostics.HEARTBEAT_SECONDS == 120
+    terminal = jobs["terminal"]
+    assert terminal["timeout-minutes"] == 30
+    assert terminal["env"]["PYTHONPATH"] == "${{ matrix.os == 'windows-latest' && github.workspace || '' }}"
+    assert terminal["env"]["PYTEST_ADDOPTS"] == (
+        "${{ matrix.os == 'windows-latest' && '-ra -p general_review.ci.windows_baseline_diagnostics "
+        "-o faulthandler_timeout=120' || '-ra' }}")
     for name, other in jobs.items():
-        if name != "windows-baseline":
+        if name not in {"windows-baseline", "terminal"}:
             assert "windows_baseline_diagnostics" not in json.dumps(other)
     step = next(step for step in job["steps"] if step.get("id") == "baseline")
     assert "set -o pipefail" in step["run"]

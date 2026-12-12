@@ -561,6 +561,13 @@ def _assert_schema_contract(tools, profile):
                 "to resume only the checkpoint's pending items, once."
             )
             entry["schema"]["input_schema"]["properties"].update({
+                "agent_type": {
+                    "type": "string",
+                    "description": (
+                        "Optional named AgentRegistry type. Omitted tool/Skill selections use its declarations; "
+                        "parent capabilities remain the upper bound."
+                    ),
+                },
                 "work_items": {
                     "type": "array",
                     "minItems": 1,
