@@ -1291,6 +1291,7 @@ Examples:
     for name, help_text in (
         ("agents", "Manage main-session agent profiles"),
         ("settings", "Manage terminal defaults without connecting to an API"),
+        ("mcp", "Manage scoped MCP configuration without starting a server"),
         ("sessions", "Manage durable sessions and their recycle directory"),
         ("plugins", "Install and manage native Python plugin packages"),
         ("skills", "Install and manage local or project skills"),
@@ -2148,6 +2149,8 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     run_id = f"run-{uuid4().hex}"
     turn_id = overrides.pop("turn_id", run_id)
     synthetic_continuation = overrides.pop("synthetic_continuation", False)
+    command_invocation = overrides.pop("command_invocation", None)
+    explicit_skill_invocation = overrides.pop("explicit_skill_invocation", False)
     on_result = overrides.pop("on_result", None)
     terminal_enabled = getattr(session, "_terminal_settings", None) is not None
     plan_response = getattr(session, "_terminal_plan_response", None)
@@ -2163,7 +2166,9 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     prepared = {"user_input": user_message} if isinstance(user_message, UserInput) else {"user_message": user_message}
     handle = await AgentService().start(
         RunRequest(run_id, session_id, **prepared,
-                   metadata={"synthetic_continuation": True} if synthetic_continuation else {}),
+                   command_invocation=command_invocation,
+                   metadata={**({"synthetic_continuation": True} if synthetic_continuation else {}),
+                             **({"explicit_skill_invocation": True} if explicit_skill_invocation else {})}),
         session=session,
         options=options,
     )
@@ -3130,20 +3135,21 @@ async def run_agent(
                         multiline=False,
                         enable_history_search=True,
                     )
-                    user_input = user_input.strip()
-
-                    if not user_input:
+                    if not user_input.strip():
                         continue
+                    raw_user_input = user_input
+                    command_invocation = None
+                    explicit_skill_invocation = False
 
                     # Handle commands
-                    if user_input.startswith("/"):
+                    if user_input.lstrip().startswith("/"):
                         head, tail = split_command(user_input)
                         command = head + (f" {tail}" if tail else "")
                         user_input = command
                         if (head not in {"/help", "/clear", "/clear_all", "/history", "/stats", "/sandbox",
                                          "/log", "/goal", "/memory", "/exit"}
                                 or head == "/memory" and (tail == "instructions" or tail.startswith("instructions "))):
-                            outcome = await command_controller.dispatch(user_input)
+                            outcome = await command_controller.dispatch(raw_user_input)
                             if outcome.resume:
                                 raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
                                                     previous_session=agent_session)
@@ -3151,6 +3157,8 @@ async def run_agent(
                                 break
                             if outcome.prompt is not None:
                                 user_input, command = outcome.prompt, ""
+                                command_invocation = outcome.command_invocation
+                                explicit_skill_invocation = outcome.explicit_skill_invocation
                             elif outcome.handled:
                                 continue
 
@@ -3281,8 +3289,10 @@ async def run_agent(
                         f"\n{Colors.BRIGHT_BLUE}Agent{Colors.RESET} {Colors.DIM}›{Colors.RESET} "
                         f"{Colors.DIM}Thinking... (Esc to cancel){Colors.RESET}\n"
                     )
-                    await _select_cli_skills(user_input)
-                    _apply_skill_filter(user_input)
+                    selection_text = ("\n".join(block["text"] for block in command_invocation["expandedInput"]["blocks"]
+                                               if block["type"] == "text") if command_invocation else user_input)
+                    await _select_cli_skills(selection_text)
+                    _apply_skill_filter(selection_text)
                     agent_session.source_text = bind_user_source_text(
                         agent.tools, agent_session.source_text, user_input
                     )
@@ -3352,6 +3362,8 @@ async def run_agent(
                                 _run_session_turn(
                                     agent_session,
                                     user_message=prepared_input,
+                                    command_invocation=command_invocation,
+                                    explicit_skill_invocation=explicit_skill_invocation,
                                     session_id=logical_session_id,
                                     turn_id=traced_turn.turn_id,
                                     force_plan_start=agent_session.force_plan_start,
@@ -3759,16 +3771,17 @@ async def _run_interactive_terminal(
                     user_text = await pending
                 else:
                     user_text = await terminal.read()
-                user_text = user_text.strip()
-                if not user_text:
+                if not user_text.strip():
                     continue
+                command_invocation = None
+                explicit_skill_invocation = False
                 submitted_text = user_text
                 if user_text.lower() in {"exit", "quit", "q", "/exit", "/quit", "/q"}:
                     break
-                if user_text.startswith("/"):
+                if user_text.lstrip().startswith("/"):
                     command, arguments = split_command(user_text)
                     user_text = command + (f" {arguments}" if arguments else "")
-                    outcome = await controller.dispatch(user_text)
+                    outcome = await controller.dispatch(submitted_text)
                     if outcome.resume:
                         raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
                                             previous_session=session)
@@ -3776,6 +3789,8 @@ async def _run_interactive_terminal(
                         break
                     if outcome.prompt is not None:
                         user_text = outcome.prompt
+                        command_invocation = outcome.command_invocation
+                        explicit_skill_invocation = outcome.explicit_skill_invocation
                     elif outcome.handled:
                         continue
                     elif user_text in {"/clear", "/clear_all"}:
@@ -3840,8 +3855,10 @@ async def _run_interactive_terminal(
 
                 await _complete_cli_mcp_loading(session, mcp_task)
                 mcp_task = None
-                await select_skills(user_text)
-                filter_skills(user_text)
+                selection_text = ("\n".join(block["text"] for block in command_invocation["expandedInput"]["blocks"]
+                                           if block["type"] == "text") if command_invocation else user_text)
+                await select_skills(selection_text)
+                filter_skills(selection_text)
                 prepared = prepare_input(user_text, workspace_dir, controller.attachments,
                     extra_allowed_directories=session.agent._input_allowed_directories)
                 session.source_text = bind_user_source_text(agent.tools, session.source_text, user_text)
@@ -3860,6 +3877,8 @@ async def _run_interactive_terminal(
                                                     turn_id=traced_turn.turn_id):
                             agent_task = asyncio.create_task(_run_session_turn(
                                 session, user_message=prepared, session_id=session_id,
+                                command_invocation=command_invocation,
+                                explicit_skill_invocation=explicit_skill_invocation,
                                 turn_id=traced_turn.turn_id, force_plan_start=session.force_plan_start,
                                 current_turn_text=user_text,
                             ))
@@ -3949,9 +3968,15 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
     from box_agent.cli_commands import auth_command, initialize_project, parse_settings_assignment, print_value
     from box_agent.session_control import SessionService
 
-    if args.command not in {"agents", "settings", "sessions", "login", "logout", "auth", "init", "plugins", "skills"}:
+    if args.command not in {"agents", "settings", "sessions", "login", "logout", "auth", "init", "plugins", "skills", "mcp"}:
         return None
     values = list(args.arguments)
+    if args.command == "mcp":
+        from box_agent.mcp_configuration import manage_mcp_configuration, parse_mcp_cli_arguments
+        from box_agent.project_mcp import ProjectMCPRuntime
+        arguments = parse_mcp_cli_arguments(values, workspace=workspace)
+        print_value(manage_mcp_configuration(workspace, protected_names=ProjectMCPRuntime.protected_names(), **arguments))
+        return 0
     if args.command in {"plugins", "skills"}:
         from box_agent.cli_commands import manage_extension
         with redirect_stdout(sys.stderr):

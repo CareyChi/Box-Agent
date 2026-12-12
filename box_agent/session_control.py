@@ -70,7 +70,8 @@ def project_service_snapshot(session):
     hooks.approvals = approvals
     return {"workspace": str(session.agent.workspace_dir.resolve()), "approvals": approvals,
             "permissions": session.permission_rules.rebind(approvals), "hooks": hooks,
-            "instructions": session.project_instructions.rebind()}
+            "instructions": session.project_instructions.rebind(),
+            "mcp": session.project_mcp.rebind(session.agent.session_id, approvals) if session.project_mcp else None}
 
 
 async def manage_project_instructions(session, action="list", *, source_id=None, content=None,
@@ -84,6 +85,26 @@ async def manage_project_instructions(session, action="list", *, source_id=None,
         raise ValueError("Unknown project instruction operation")
     async with session_configuration_change(session):
         return await runtime.write_source(source_id, content, expected_revision=expected_revision)
+
+
+async def manage_session_mcp_project(session, action="status", *, name=None, expected_fingerprint=None):
+    if action == "status":
+        return session.project_mcp.list()
+    async with session_configuration_change(session):
+        result = await session.project_mcp.manage(action, name=name, expected_fingerprint=expected_fingerprint,
+                                                is_idle=lambda: session_configuration_idle(session))
+        session.agent._bind_project_mcp()
+        return result
+
+
+async def manage_session_mcp_config(session, action="list", *, scope="user", name=None, config=None):
+    from .mcp_configuration import amanage_mcp_configuration
+    arguments = {"scope": scope, "name": name, "config": config,
+                 "protected_names": session.project_mcp.protected_names()}
+    if action in {"list", "get"}:
+        return await amanage_mcp_configuration(session.agent.workspace_dir, action, **arguments)
+    async with session_configuration_change(session):
+        return await amanage_mcp_configuration(session.agent.workspace_dir, action, **arguments)
 
 
 @dataclass(frozen=True)
@@ -394,6 +415,8 @@ class SessionService:
                 parent_session=source.header["id"], origin="cli-fork",
             )
             try:
+                from .mcp_input_resources import copy_session_resources
+                events = copy_session_resources(source, target, events)
                 for event in events:
                     target.append(
                         event["type"], event["data"], surface_op=event.get("surfaceOp"),

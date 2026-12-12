@@ -141,6 +141,25 @@ async def invoke_tool_once(
     context = context or ToolInvocationContext()
     if isinstance(tool, Tool):
         arguments = tool.normalize_arguments(arguments)
+    from ...invocation_capabilities import current_invocation_capabilities
+    from ...project_mcp import ProjectMCPError, current_project_mcp
+
+    owner = current_project_mcp()
+    if owner is not None and getattr(tool, "mcp_tool_id", None) is not None:
+        try:
+            owner.require_tool_binding(tool)
+        except ProjectMCPError as error:
+            result = ToolResult(success=False, error=f"{error.code}: {error}")
+            result._invocation_rejected = True
+            context.budget_charge.release_unexecuted()
+            return result
+
+    capability_error = current_invocation_capabilities().check_invocation(tool, arguments)
+    if capability_error is not None:
+        result = ToolResult(success=False, error=capability_error)
+        result._invocation_rejected = True
+        context.budget_charge.release_unexecuted()
+        return result
     rules = invocation_tool_rules.get()
     asked = None
     ask_approved = _rule_ask_approval.get() == _call_key(tool, arguments, context.parent_tool_call_id)

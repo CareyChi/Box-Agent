@@ -109,4 +109,4 @@ def test_jupyter_audit_protocol_rejects_control_writes_and_ancestors(control_hom
 def test_full_kernel_binding_omits_only_the_new_control_restriction(control_home):
     code = _kernel_write_guard_setup_code(control_home, protect_controls=False)
     assert "_box_guard_sys._box_agent_host_controls = []" in code
-    assert len(host_control_paths()) == 3
+    assert control_home / "config" / "mcp.json" in host_control_paths()

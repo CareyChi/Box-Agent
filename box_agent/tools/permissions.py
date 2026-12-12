@@ -414,10 +414,22 @@ class PermissionEngine:
         except (OSError, RuntimeError, ValueError):
             return PermissionDecision(allowed=False, reason=f"Access denied: cannot resolve {path}")
 
+        from ..mcp_input_resources import input_resource_access
+        resource_access = input_resource_access(resolved, operation)
+        if resource_access is not None:
+            return PermissionDecision(allowed=resource_access,
+                reason=None if resource_access else "MCP_RESOURCE_READ_ONLY: only verified attached resource files may be read")
+
         if operation == "write":
             from .control_paths import control_write_error
             if error := control_write_error(path):
                 return PermissionDecision(allowed=False, reason=error)
+
+        if self._grant_store is not None:
+            resource_decision = self._grant_store.input_resource_access(resolved, operation)
+            if resource_decision is not None:
+                return PermissionDecision(allowed=resource_decision,
+                    reason=None if resource_decision else "MCP_RESOURCE_READ_ONLY: only verified attached resource files may be read")
 
         if operation == "write" and self._builtin_skills_dir:
             if error := builtin_skill_write_error(resolved, self._builtin_skills_dir):
@@ -623,6 +635,38 @@ class GrantStore:
         self._prompt_grants: set[tuple[str, str]] = set()
         self._session_dirs: set[Path] = set()
         self._prompt_dirs: set[Path] = set()
+        self._input_resource_roots: set[Path] = set()
+        self._input_resources: dict[Path, str] = {}
+
+    def register_input_resource_root(self, directory: Path) -> None:
+        self._input_resource_roots.add(directory.resolve())
+
+    def register_input_resource(self, path: Path, digest: str) -> None:
+        self._input_resources[path.resolve()] = digest
+
+    def input_resource_access(self, target: Path, operation: str) -> bool | None:
+        if operation == "write" and any(root.is_relative_to(target) for root in self._input_resource_roots):
+            return False
+        if not any(target == root or target.is_relative_to(root) for root in tuple(self._input_resource_roots)):
+            return None
+        digest = self._input_resources.get(target)
+        if operation != "read" or digest is None:
+            return False
+        try:
+            import hashlib
+            fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 8 * 1024 * 1024 or info.st_nlink != 1:
+                    return False
+                result = hashlib.sha256()
+                data = stream.read(8 * 1024 * 1024 + 1)
+                if len(data) != info.st_size:
+                    return False
+                result.update(data)
+            return result.hexdigest() == digest
+        except OSError:
+            return False
 
     # ── capability-style grants ──
 

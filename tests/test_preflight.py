@@ -147,6 +147,11 @@ def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path
     "tests/test_tool_rules.py", "tests/test_control_paths.py", "tests/test_command_hooks.py",
     "tests/test_command_hook_gates.py", "tests/test_project_instructions.py",
     "tests/test_project_instruction_edits.py", "tests/test_project_services.py", "tests/test_project_services_process.py",
+    "tests/test_custom_commands.py", "tests/test_invocation_capabilities.py", "tests/test_invocation_model_policy.py",
+    "tests/test_agent_types.py", "tests/test_sub_agent_types.py", "tests/test_mcp_input_resources.py",
+    "tests/test_command_entrypoints.py", "tests/test_custom_command_process.py",
+    "tests/test_project_mcp.py", "tests/test_project_mcp_process.py", "tests/test_project_mcp_owned_resources.py",
+    "tests/test_mcp_configuration.py",
 ])
 def test_project_configuration_tests_run_in_three_platform_terminal_gate(path):
     test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path)

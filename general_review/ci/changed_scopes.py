@@ -11,6 +11,9 @@ SCOPES = {'terminal': ['box_agent/**', 'tests/test_cli*.py', 'tests/test_termina
 SCOPES["terminal"].extend([
     "tests/test_permission_rules_*.py", "tests/test_tool_rules.py", "tests/test_control_paths.py",
     "tests/test_command_hook*.py", "tests/test_project_instruction*.py", "tests/test_project_services*.py",
+    "tests/test_custom_commands.py", "tests/test_custom_command_process.py", "tests/test_command_entrypoints.py", "tests/test_invocation_capabilities.py",
+    "tests/test_agent_types.py", "tests/test_invocation_model_policy.py", "tests/test_sub_agent_types.py",
+    "tests/test_project_mcp*.py", "tests/test_mcp_configuration*.py", "tests/test_mcp_input_resources.py",
 ])
 
 

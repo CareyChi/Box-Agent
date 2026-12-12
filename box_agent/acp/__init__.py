@@ -215,7 +215,7 @@ from box_agent.session_log import (
 )
 from box_agent.windows_session_lock import ERROR_ACCESS_DENIED
 from box_agent.api.input import UserInput
-from box_agent.input_preparation import prepare_user_input, resource_image_paths
+from box_agent.input_preparation import PreparedUserInput, aprepare_user_input, resource_image_paths
 from box_agent.input_images import MAX_INPUT_IMAGES
 from box_agent.task_context import TaskContext, normalize_task_id
 from box_agent.session_continuation import import_continuation_images, parse_session_continuation
@@ -1867,7 +1867,23 @@ class BoxACPAgent:
         self._mcp_controller.base_tools = self._base_tools
         self._mcp_controller.base_fallback_tools = self._base_mcp_fallback_tools
         self._mcp_controller.base_sync = sync_mcp_tool_list
-        self._mcp_controller.session_sync = sync_mcp_tools
+        sessions = {id(state.agent.tools): state for state in self._sessions.values()}
+
+        def sync_session(tool_map, tools, fallbacks):
+            state = sessions[id(tool_map)]
+            runtime = getattr(state, "project_mcp", None)
+            if runtime is not None:
+                if runtime._eager_base_bound:
+                    runtime.bind_existing_tools(tools)
+                tools = ([] if runtime._diagnostics else
+                         [tool for tool in tools if getattr(tool, "server_name", None) not in runtime.shadowed_names]
+                         + [entry.tool for entry in runtime.owned_catalog.snapshot()])
+            sync_mcp_tools(tool_map, tools, fallbacks)
+            exposure = state.agent.mcp_tool_exposure
+            if exposure is not None:
+                exposure._stable_direct = None
+
+        self._mcp_controller.session_sync = sync_session
         self._mcp_controller.reconcile(mcp_tools)
 
     def _sync_current_mcp_registries(self) -> None:
@@ -3317,6 +3333,7 @@ class BoxACPAgent:
         self._dormant.pop(session_id, None)
         self._project_service_snapshots.pop(session_id, None)
         self._sessions[session_id] = state
+        await self._publish_custom_commands(session_id, state)
         return response
 
     @staticmethod
@@ -3629,6 +3646,56 @@ class BoxACPAgent:
                     error.data = data
             raise
 
+    async def _publish_custom_commands(self, session_id, state):
+        from acp.schema import AvailableCommand, AvailableCommandsUpdate
+        from box_agent.input_preparation import invocable_command_catalog
+
+        _, catalog = await invocable_command_catalog(state.agent)
+        previous = getattr(state, "_available_custom_commands", None)
+        if previous == catalog or previous is None and not catalog["commands"] and not catalog["diagnostics"]:
+            return
+        update = AvailableCommandsUpdate(session_update="available_commands_update", available_commands=[
+            AvailableCommand(name=entry["name"], description=entry["description"],
+                input={"hint": entry["argumentHint"]} if entry["argumentHint"] else None,
+                field_meta={"source": entry["source"], "revision": entry["revision"]})
+            for entry in catalog["commands"]], field_meta={"diagnostics": catalog["diagnostics"]})
+        if await self._send(session_id, update, best_effort=True):
+            state._available_custom_commands = catalog
+
+    async def _freeze_prompt_input(self, session_id, state, value, *, local_reply):
+        if getattr(state, "_preparing_input", False) or getattr(state, "_host_configuration_busy", False):
+            raise _session_busy_error(session_id)
+        state._preparing_input = True
+        cancelled = asyncio.Event()
+        reservation = (value.input_id or "", cancelled)
+        self._waking_prompts[session_id] = reservation
+        task = asyncio.create_task(aprepare_user_input(value, state.agent, local_reply=local_reply),
+                                   name="acp-input-preparation")
+        self._session_creation_tasks.add(task)
+        waiter = asyncio.create_task(cancelled.wait())
+        try:
+            await asyncio.wait((task, waiter), return_when=asyncio.FIRST_COMPLETED)
+            if cancelled.is_set():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                return None
+            return task.result()
+        except (ValueError, RuntimeError) as error:
+            code = getattr(error, "code", None)
+            if code is not None:
+                raise RequestError(-32602 if isinstance(error, ValueError) else -32000,
+                                   str(error), {"code": code}) from error
+            raise
+        finally:
+            waiter.cancel()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, waiter, return_exceptions=True)
+            self._session_creation_tasks.discard(task)
+            if self._waking_prompts.get(session_id) is reservation:
+                self._waking_prompts.pop(session_id, None)
+            state._preparing_input = False
+
     async def _prompt(
         self, session_id: str, prompt: list[Any], **meta: Any,
     ) -> PromptResponse:
@@ -3742,10 +3809,12 @@ class BoxACPAgent:
             original_request(input_value.user_text, context),
             _meta_string(meta, "ui_language", "uiLanguage").lower(),
         ) if self._input_policy is not None and not state.utility_session else None)
-        prepared_input, _ = prepare_user_input(
-            input_value, state.agent.workspace_dir, state.permission_engine, local_reply=policy_reply,
-        )
-        context = prepared_input["context"]
+        prepared_input = await self._freeze_prompt_input(session_id, state, input_value, local_reply=policy_reply)
+        if prepared_input is None:
+            return PromptResponse(stop_reason="cancelled", field_meta={"turn_id": input_value.input_id or ""})
+        if prepared_input.deduplicated:
+            raise ValueError("TURN_ALREADY_ACCEPTED")
+        context = prepared_input.record["context"]
         if edit is not None:
             try:
                 state = await self._revise_session_history(params, state, edit, context)
@@ -3789,6 +3858,7 @@ class BoxACPAgent:
             return response
 
         try:
+            await self._publish_custom_commands(session_id, state)
             log_store = state.agent.session_log
             turn_id = state._prompt_turn_id
             if log_store is not None and (turn_id or context):
@@ -3999,7 +4069,7 @@ class BoxACPAgent:
 
     async def _prompt_for_session(
         self, params: PromptRequest, session_id: str, state: SessionState, turn_id: str, context: dict[str, Any],
-        prepared_input: dict[str, Any],
+        prepared_input: PreparedUserInput,
     ) -> PromptResponse:
         self._config_for_session(state)
 
@@ -4014,11 +4084,13 @@ class BoxACPAgent:
             pending_suggestions.cancel()
         state.follow_up_suggestions_task = None
         state.wrap_up_requested = False
+        prepared = prepared_input
+        prepared_input = prepared.record
         policy_reply = prepared_input["policy"].get("local_reply")
-        prompt_images = _prompt_image_blocks(params.prompt) if policy_reply is None else []
+        prompt_images = prepared.images if policy_reply is None else []
         user_text = "\n".join(
             block.get("text", "") if isinstance(block, dict) else getattr(block, "text", "")
-            for block in params.prompt
+            for block in prepared_input["blocks"]
             if (block.get("type") if isinstance(block, dict) else getattr(block, "type", None)) == "text"
         )
         prompt_meta = dict(getattr(params, "field_meta", None) or {})
@@ -4571,10 +4643,8 @@ class BoxACPAgent:
         state.preloaded_skill_attributions.clear()
         self._sync_cache_fingerprint_context(state)
 
-        input_value = UserInput(tuple(params.prompt), context,
+        input_value = prepared.original_input or UserInput(tuple(params.prompt), context,
                                 _meta_string(prompt_meta, "turn_id", "turnId") or None)
-        if prepared_input is None:
-            prepared_input, _ = prepare_user_input(input_value, state.agent.workspace_dir, state.permission_engine)
         prepared_input["policy"] = {"ui_language": ui_language,
                                     "user_decision_response": user_decision_response,
                                     "turn_hints": not state.utility_session}
@@ -4586,9 +4656,7 @@ class BoxACPAgent:
         eligible = image_attachment_context.image_context_eligible if image_attachment_context else True
         # A proxy's private archive must never turn into main-model input merely
         # because this prompt also contains an inline user-uploaded image.
-        image_content = [*prompt_images, *(attachment_images or [])] if eligible else (
-            prompt_images or attachment_images
-        )
+        image_content = attachment_images
         image_kwargs = (
             {
                 "image_content": image_content,
@@ -4598,7 +4666,7 @@ class BoxACPAgent:
             if image_content else {}
         )
         await state.agent.aadd_user_message(
-            input_value, input_facts=prepared_input,
+            input_value, input_facts=prepared_input, _prepared_input=prepared,
             host_connector_status=host_connector_status, **image_kwargs,
         )
 
@@ -5133,7 +5201,7 @@ class BoxACPAgent:
         session_method = method in {"goal", "inject", "cancel_inject", "request_wrap_up",
                                     "memory_proposal_list", "memory_proposal_apply", "permissions/rules",
                                     "hooks/commands", "project/instructions/list", "project/instructions/read",
-                                    "project/instructions/write"} or mcp_app
+                                    "project/instructions/write", "mcp/config", "mcp/project"} or mcp_app
         if not session_method or not isinstance(handle, str):
             return await self._dispatch_ext_method(method, params)
         # Explicit rebinding revokes admission and settles MCP interaction receipts.
@@ -5161,6 +5229,47 @@ class BoxACPAgent:
             self._trim_idle_sessions()
 
     async def _dispatch_ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method in {"mcp/config", "mcp/project"}:
+            from box_agent.project_mcp import ProjectMCPError
+            from box_agent.session_control import (
+                SessionConfigurationBusyError, manage_session_mcp_config, manage_session_mcp_project,
+            )
+            from box_agent.settings_store import SettingsConflictError
+
+            self._require_accepting_requests()
+            handle = params.get("sessionId")
+            if not isinstance(handle, str) or not 1 <= len(handle) <= 4096:
+                raise RequestError(-32602, "sessionId is required")
+            state = self._sessions.get(handle)
+            if state is None:
+                raise RequestError(-32602, "UNKNOWN_SESSION_ID")
+            try:
+                action = params.get("action", "list" if method == "mcp/config" else "status")
+                if method == "mcp/config":
+                    if action not in {"list", "get", "add", "remove"}:
+                        raise ValueError("Invalid MCP configuration action")
+                    if action != "list" and (not isinstance(params.get("name"), str) or not params["name"]):
+                        raise ValueError("MCP server name is required")
+                    return await manage_session_mcp_config(state, action,
+                        scope=params.get("scope", "user"), name=params.get("name"), config=params.get("config"))
+                if action not in {"status", "reload", "approve", "revoke"}:
+                    raise ValueError("Invalid project MCP action")
+                if action in {"approve", "revoke"} and (
+                    not isinstance(params.get("name"), str) or not params["name"]
+                    or not isinstance(params.get("expectedFingerprint"), str)
+                    or re.fullmatch("[0-9a-f]{64}", params["expectedFingerprint"]) is None
+                ):
+                    raise ValueError("name and expectedFingerprint are required")
+                return await manage_session_mcp_project(state, action, name=params.get("name"),
+                                                        expected_fingerprint=params.get("expectedFingerprint"))
+            except SettingsConflictError as error:
+                raise RequestError(-32000, "CONFIGURATION_CONFLICT", {"code": "CONFIGURATION_CONFLICT"}) from error
+            except (SessionConfigurationBusyError, ProjectMCPError) as error:
+                raise RequestError(-32000, str(error), {"code": error.code}) from error
+            except (ValueError, TypeError) as error:
+                raise RequestError(-32602, str(error)) from error
+            except OSError as error:
+                raise RequestError(-32000, "MCP_CONFIGURATION_IO_FAILED", {"code": "MCP_CONFIGURATION_IO_FAILED"}) from error
         if method in {"permissions/rules", "hooks/commands", "project/instructions/list",
                       "project/instructions/read", "project/instructions/write"}:
             from box_agent.session_control import (
@@ -5332,11 +5441,12 @@ class BoxACPAgent:
                     original_request(value.user_text, value.context),
                     _meta_string(params.get("_meta") or {}, "ui_language", "uiLanguage").lower(),
                 ) if self._input_policy is not None and not state.utility_session else None)
-                from box_agent.injections import submit_user_input
-                return submit_user_input(value, agent=state.agent, queue=state.inject_queue,
+                from box_agent.injections import asubmit_user_input
+                return await asubmit_user_input(value, agent=state.agent, queue=state.inject_queue,
                                          active=state.turn_active, local_reply=local_reply)
-            except (ValueError, TypeError) as exc:
-                return {"error": str(exc), "injectionId": injection_id}
+            except (ValueError, TypeError, RuntimeError) as exc:
+                return {"error": str(exc), "injectionId": injection_id,
+                        **({"code": exc.code} if hasattr(exc, "code") else {})}
         if method == "cancel_inject":
             session_id = params.get("sessionId", "")
             injection_id = params.get("injectionId", "")
@@ -5424,6 +5534,9 @@ class BoxACPAgent:
             count = await update_mcp_network_state(
                 online, self._notify_mcp_status_changed, initial=params.get("initial") is True,
             )
+            runtimes = {state.project_mcp for state in self._sessions.values() if state.project_mcp is not None}
+            count += sum(await asyncio.gather(*(runtime.update_network_state(
+                online, initial=params.get("initial") is True) for runtime in runtimes)))
             return {"reconnected": count}
         if method == "mcp/status":
             from box_agent.tools.mcp_loader import (

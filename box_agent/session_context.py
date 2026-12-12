@@ -43,6 +43,7 @@ class SessionOptions:
     permission_mode: str | None = None
     extra_allowed_directories: tuple[str, ...] = field(default=(), kw_only=True)
     extra_mcp_sources: tuple[dict[str, dict], ...] = field(default=(), kw_only=True)
+    mcp_config: dict[str, Any] | None = field(default=None, kw_only=True)
     allowed_tool_rules: tuple[ToolRule, ...] = field(default=(), kw_only=True)
     disallowed_tool_rules: tuple[ToolRule, ...] = field(default=(), kw_only=True)
     effective_policy: Any = None

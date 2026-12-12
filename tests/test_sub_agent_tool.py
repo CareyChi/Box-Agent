@@ -285,6 +285,7 @@ def test_schema_exposes_flat_contract_with_safe_defaults():
     input_schema = schema["input_schema"]
     properties = input_schema["properties"]
     assert set(properties) == {
+        "agent_type",
         "title",
         "task",
         "skills",

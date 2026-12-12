@@ -136,6 +136,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| T03 | 会话MCP配置与普通资源 | 按 interfaces.md §15、data-model.md §3.4/§4 实现项目/显式来源所有权、指纹批准、离线与交互/ACP scope管理、环境展开及普通资源冻结输入；保留系统/connector、全局旧入口与Apps边界 | 两会话同名隔离、无凭据串用/共享generation修改、pending不启动、同ID快照、指纹撤销、用户MCP直接写入/原生mcp_config宿主控制与full兼容、resource-only；真实离线CLI与本地MCP/ACP进程、UTF-8/Windows路径、变量缺失与脱敏、资源限额/取消/失败原子性/重放、owned附件不可伪造和精确只读、child继承与旧管理回归 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T02 | 共享权限规则与持久批准 | 按 interfaces.md §12、ui.md §4.8/§5.3 实现带来源的 deny/ask/allow、共享执行与宿主快照发布；approve_rule 写本机规则及指纹批准，保持旧会话许可含义；项目 allow 待批准，直接控制路径写入按D33约束 | 全层合并、Bash 子命令、CLI/ACP/SDK/child、无头 ask 拒绝、单调用不重复 ask；保存失败/CAS冲突/取消；同ID重开不热读、配置变更指纹失效、host-only管理与控制路径别名/祖先检查；事件与契约同步 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T01 | 工作区编辑确认 | 运行设置 `confirm_workspace_edits` 时，`write_file`、`append_file`、`edit_file` 与 `staged_file_write` 的提交在写入工作区前返回权限请求，携带操作类型（创建或编辑）、路径与统一 diff（新建文件为全部新增行）；批准后按原路径写入，拒绝时不写入并返回拒绝结果；未设置时行为不变。实现：四个工具新增布尔属性 `confirm_workspace_edits`（默认 False），由 `set_permission_mode`（`agent_profiles.py`）与现有权限属性一起改写；为真时在写盘前返回 `permission_request`（`requested_scope: workspace_edit`，新增可选字段 `operation`、`diff`，同步 `PermissionRequestEvent` 与 `tools/engine/execution.py` 的转换），批准经工具的 `approve_permission_request` 放行本次提交，参照 `bash_tool.py` 的现有写法；统一 diff 由新模块生成。CLI 侧的“本会话允许全部编辑”选项与编辑确认界面归 U07 | 单测：设置与未设置两种情况下四个工具的行为、diff 内容、拒绝不写文件、选择会话允许后后续编辑不再请求 | ✔ 完成 |
 
@@ -147,6 +148,8 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
+| P01 | 自定义任务命令 | 按 interfaces.md §16 实现五字段命令目录与冻结CommandInvocation，保留原始参数，CLI/ACP/SDK共享解析、工具实际上限与模型局部选择；提供ACP标准可用命令数据，不做U/W界面 | 来源覆盖/坏项目不回退/保留名/Skill冲突、严格YAML与边界、字面参数、真实入口与目录推送、重放不重新展开、活动注入选项拒绝、手动模型锁、空能力/动态call_tool/Skill/child及最终参数上限、取消无父污染 | ✔ 完成（开发）；审查见 dev-plan1 |
+| P02 | 自定义子代理类型 | 按 interfaces.md §17 复用Registry与两策略，加入agent_type、声明字段快照、能力交集、局部模型/effort/profile、普通child独立压缩及handoff冻结；只改委派上下文，不改固定模板。必要纯策略移中立层，不新增循环 | 继承/覆盖/省略与空集合/越权、两策略参数实际生效与父/兄弟隔离、SessionBoundLLM关联、general压缩独立、batch压缩和显式permission拒绝、Skill完整输入、一次handoff及specifier/模型当前上限重验；架构、提示快照与跨平台 | ✔ 完成（开发）；审查见 dev-plan1 |
 
 ## 8. 记忆（E）
 

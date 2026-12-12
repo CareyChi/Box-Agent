@@ -56,6 +56,7 @@ class AgentSession:
     project_approvals: Any | None = field(default=None, kw_only=True)
     command_hooks: Any | None = field(default=None, kw_only=True)
     project_instructions: Any | None = field(default=None, kw_only=True)
+    project_mcp: Any | None = field(default=None, kw_only=True)
     project_service_snapshot: Any | None = field(default=None, kw_only=True, repr=False)
     memory_extractor: Any | None = None
     memory_manager: Any | None = field(default=None, kw_only=True)
@@ -93,6 +94,8 @@ class AgentSession:
     mcp_fallback_tools: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        initial_thinking = self.thinking_enabled
+        self.agent._default_thinking_provider = lambda: getattr(self, "_terminal_default_thinking", initial_thinking)
         self.agent._input_permission_engine = self.permission_engine
         self.agent._input_allowed_directories = ()
         self.agent._input_allow_full_access = bool(self.config and self.config.tools.allow_full_access)
@@ -132,6 +135,7 @@ class AgentSession:
         self.permission_rules = self.agent.permission_rules
         self.command_hooks = self.agent.command_hooks
         self.project_instructions = self.agent.project_instructions
+        self.project_mcp = self.agent.project_mcp
         self.project_approvals = self.permission_rules.approvals
         if not getattr(self, "_command_session_started", False):
             await self.command_hooks.require("SessionStart", {"reason": "startup"})
@@ -527,6 +531,11 @@ class AgentSession:
                         await runtime.aclose()
                 elif self.command_hooks is not None:
                     await self.command_hooks.close()
+                if self.plugin_session is None and self.project_mcp is not None:
+                    await self.project_mcp.close()
+                if store := getattr(self.agent, "input_resource_store", None):
+                    from .session_log import run_session_io
+                    await run_session_io(store.close)
                 self._closed = True
                 self.turn_active = False
 

@@ -24,6 +24,8 @@
 | `recovered-sessions/`、`history-import-jobs/` | 恢复出的会话、历史导入任务 |
 | `log/box-agent.log`、`log/sessions/` | 程序日志、会话日志 |
 | `memory/` | 记忆（§5） |
+| `commands/` | 用户自定义任务命令；定义与冻结调用见 interfaces.md §16 |
+| `agents/` | 用户主 Agent 与子代理类型定义，复用 AgentRegistry |
 | `skills/` | 用户级 Skill；`plugins/skills/`、`connectors/skills/` 为插件与连接器带来的 Skill |
 | `plugins/terminal-packages/` | 终端安装的插件包 |
 | `skill-tools/`、`runtimes/node/` | Skill 依赖的工具与运行时 |
@@ -31,7 +33,7 @@
 | `workspace/` | 未指定工作区时的默认工作区 |
 | `trash/` | 文件修改前的备份 |
 
-项目级数据在工作区的 `.box-agent/` 下：`settings.json`（项目设置）、`settings.local.json`（当前项目的本机设置）、`agents/`（项目主 Agent 定义）、`skills/`（项目 Skill）。本机设置不是可执行配置的信任凭证。
+项目级数据在工作区的 `.box-agent/` 下：`settings.json`（项目设置）、`settings.local.json`（当前项目的本机设置）、`agents/`（项目主 Agent 与子代理类型定义）、`commands/`（自定义任务命令）、`skills/`（项目 Skill）；工作区根 `.mcp.json` 为项目MCP配置。本机设置不是可执行配置的信任凭证。
 
 ## 2. 配置查找
 
@@ -82,6 +84,14 @@
 
 指令来源、导入边界、大小限制与修订写入见 [interfaces.md](interfaces.md) §14。AGENTS.md 与 CLAUDE.md 是项目工作指令来源，和 §5 的原生记忆文件分别管理；固定提示词模板与客户端身份不变。
 
+### 3.4 MCP 项目来源
+
+`.mcp.json` 沿用户 MCP 的 mcpServers 对象格式；`${VAR}` 保留原文，只在运行副本展开。scope 文件更新保留无关字段，项目批准沿 §3.2 的私有指纹记录。项目及显式 Session 来源只在会话目录生效，不写进全局 MCP 来源或借同名用户凭据。详细优先级、管理接口和普通资源界限见 interfaces.md §15。
+
+### 3.5 自定义命令与类型快照
+
+命令为用户/项目 commands 顶层 UTF-8 Markdown，五个前言字段及数量/大小限制见 interfaces.md §16；文件SHA-256为定义修订。Agent 类型继续使用现有 agents JSON/YAML/Markdown，不引入第二个格式；解析快照保留 extends 合并后的声明字段集合，用于区别省略和显式设置。类型能力、局部策略及一次性内存handoff见 §17。
+
 ## 4. 会话
 
 - 会话存放在 `sessions/<会话 ID 的 SHA-256>/session.jsonl`：首行为 `type: "session"` 的头记录，其后为按顺序追加的事件。Session Log（`box_agent/session_log.py`）是会话持久状态的唯一来源；终端的会话元数据随它保存，不另建消息数据库。
@@ -90,6 +100,11 @@
 - 上下文压缩先把工具结果的编辑写入 Session Log，再更新内存中的历史；被裁掉的用户原文归档保留，用户显式引用的资源在压缩后仍可取回。
 - 超限的工具结果转存在会话目录，消息中保留引用。
 - L05 的会话附加目录保存为 `cli/metadata` 事件中的 `extra_allowed_directories: string[]`，内容是规范化、去重后的绝对目录路径；旧会话缺失时按空集合读取。目录只属于当前 ID，同 ID 重开会重新检查存在性并合并本次显式 `--add-dir`；新会话、工作区切换与分叉的新 ID 不继承。失败不发布新权限，磁盘 I/O 故障沿 Session Log 原有不可继续状态处理。该字段不进入用户或项目设置，调用与错误契约见 [interfaces.md](interfaces.md) §10。
+
+- 自定义命令与MCP资源沿原输入事实做增量记录：原请求指纹与冻结展开、定义修订、引用来源、文本或附件哈希分别保存，旧schemaVersion=1输入仍可读。内部受管资源事实由宿主准备服务生成，不能从用户context接收授权标记。
+- MCP二进制附件存会话owned sidecar，按内容摘要命名，引用先持久化再接纳；恢复校验哈希且不重读远端；fork复制被引用的owned附件并归新Session，原输入指纹不变、不授予旧Session目录访问。没有SessionLog的直接Agent使用自有临时store并在close释放，不承诺跨进程恢复。单输入界限与精确只读授权见 interfaces.md §15.3。
+- 冻结命令的schemaVersion=1字段与MCP资源事实的各content形状分别见interfaces.md §16.3、§15.4，避免用变化定义或远端数据重解释旧输入。
+- 子代理handoff仍是同实例、最多32项的一次性内存状态，保存解析类型和实际capability/specifier/model纯值快照；不是可跨重启的会话恢复格式。
 
 ## 5. 记忆
 

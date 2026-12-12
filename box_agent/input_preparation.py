@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +15,99 @@ from urllib.request import url2pathname
 from .api.input import UserInput
 from .input_images import MAX_INPUT_IMAGES
 from .input_resources import normalize_file_inputs
+
+
+@dataclass
+class PreparedUserInput:
+    record: dict[str, Any]
+    images: list[dict[str, Any]]
+    invocation: Any = None
+    resources: Any = None
+    deduplicated: bool = False
+    original_input: UserInput | None = None
+
+    async def publish(self):
+        if self.resources is not None:
+            await self.resources.publish()
+
+    def accept(self):
+        if self.resources is not None:
+            self.resources.accept()
+
+    async def close(self):
+        if self.resources is not None:
+            await self.resources.discard()
+
+
+async def invocable_command_catalog(agent):
+    from .custom_commands import aload_command_catalog
+    from .llm.invocation_policy import bind_invocation_model
+
+    loader = agent.skill_runtime.loader
+    catalog = await aload_command_catalog(agent.workspace_dir,
+        skill_names=loader.list_skills() if loader is not None else ())
+    result = catalog.list()
+    allowed = []
+    for definition in catalog.definitions:
+        try:
+            bind_invocation_model(agent.llm, model=definition.model,
+                thinking_enabled=agent.thinking_enabled, default_thinking_enabled=agent.default_thinking_enabled,
+                tools=tuple(agent.tools.values()))
+        except ValueError as error:
+            result["diagnostics"].append({"name": definition.name,
+                "source": {"scope": definition.source, "path": definition.source_path},
+                "revision": definition.revision, "code": "COMMAND_MODEL_UNAVAILABLE", "message": str(error)})
+        else:
+            allowed.append(definition.to_dict())
+    result["commands"] = allowed
+    return catalog, result
+
+
+async def aprepare_user_input(value, agent, *, local_reply=None, active=False,
+                              command_invocation=None, explicit_skill_invocation=False) -> PreparedUserInput:
+    """Check raw identity before freezing command definitions and remote resources."""
+    from .custom_commands import aload_command_catalog
+    from .llm.invocation_policy import bind_invocation_model
+    from .mcp_input_resources import freeze_mcp_resources
+
+    value = UserInput.text(value) if isinstance(value, str) else value
+    if not isinstance(value, UserInput):
+        raise TypeError("input must be a string or UserInput")
+    existing = agent.accepted_input(value)
+    if existing is not None:
+        return PreparedUserInput(deepcopy(existing), [], deduplicated=True, original_input=value)
+    await agent._ensure_project_services()
+    invocation = None
+    effective = value
+    if local_reply is None and not explicit_skill_invocation:
+        loader = agent.skill_runtime.loader
+        skills = loader.list_skills() if loader is not None else ()
+        if command_invocation is not None:
+            from .custom_commands import CommandInvocation, CommandError
+            invocation = CommandInvocation.from_snapshot(command_invocation)
+            if invocation.original_fingerprint != value.fingerprint():
+                raise ValueError("Command invocation does not match the original input")
+            if active and invocation.requires_new_turn:
+                raise CommandError("COMMAND_REQUIRES_NEW_TURN", "This command requires a new turn")
+        else:
+            catalog = await aload_command_catalog(agent.workspace_dir, skill_names=skills)
+            invocation = catalog.resolve(value, active=active)
+        if invocation is not None:
+            bind_invocation_model(agent.llm, model=invocation.model, thinking_enabled=agent.thinking_enabled,
+                                  default_thinking_enabled=agent.default_thinking_enabled,
+                                  tools=tuple(agent.tools.values()))
+            effective = invocation.expanded_input
+    record, images = prepare_user_input(effective, agent.workspace_dir,
+        getattr(agent, "_input_permission_engine", None), local_reply=local_reply,
+        extra_allowed_directories=getattr(agent, "_input_allowed_directories", ()))
+    record["fingerprint"] = value.fingerprint()
+    if invocation is not None:
+        record["commandInvocation"] = invocation.snapshot()
+    prepared = PreparedUserInput(record, images, invocation, original_input=value)
+    if local_reply is None:
+        prepared.resources = await freeze_mcp_resources(record, images, runtime=agent.project_mcp,
+                                                        store=agent.input_resource_store)
+    return prepared
 
 
 def prepare_user_input(

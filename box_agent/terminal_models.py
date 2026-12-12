@@ -12,6 +12,7 @@ from typing import Any
 from .agent_session import AgentSession
 from .config import Config, HOSTED_GATEWAY_API_KEY_PLACEHOLDER, derive_context_token_limit
 from .llm import LLMClient, SessionBoundLLM
+from .llm.invocation_policy import effort_choices, native_effort_effect as _native_effect
 from .llm.model_profiles import (
     ModelProfileUnavailable,
     _profile_image_input,
@@ -142,51 +143,12 @@ def _thinking_capability(client: LLMClient) -> dict[str, Any] | None:
     return profile["raccoonThinkingModels"].get(client.model) if profile else None
 
 
-def _native_effect(client: LLMClient, effort: str, tools: list[Any]) -> dict[str, Any]:
-    bound = client.for_reasoning_effort(effort)._client
-    if client.provider == LLMProvider.ANTHROPIC:
-        params = bound._request_body_params(None, [], tools, thinking_enabled=effort != "fast")
-    else:
-        params = bound._request_body_params(
-            [], tools, max_tokens=client.max_output_tokens,
-            thinking_enabled=effort != "fast", stream=False,
-        )
-    return {key: params[key] for key in ("thinking", "reasoning_effort", "extra_body", "enable_thinking")
-            if key in params}
-
-
 def _effort_options(
     client: LLMClient, tools: list[Any], *, reasoning_effort: str | None = None,
     raccoon_thinking_level: str | None = None,
 ) -> list[dict[str, Any]]:
-    capability = _thinking_capability(client)
-    if is_raccoon_gateway(client._client) and (capability is None or capability.get("managed") is not False):
-        if capability is None:
-            return []
-        levels = ([{"value": "off", "label": "Off"}] if capability["can_disable"] else [])
-        levels += capability["display_levels"]
-        return [{
-            "id": item["value"], "label": item["label"],
-            "effective": {"raccoon_thinking_level": item["value"]},
-            "source": "raccoon_catalog",
-            "selected": raccoon_thinking_level == item["value"],
-        } for item in levels]
-    rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for effort in REASONING_EFFORTS:
-        try:
-            effect = _native_effect(client, effort, tools)
-        except ValueError:
-            continue
-        signature = json.dumps(effect, sort_keys=True)
-        if signature in seen:
-            continue
-        seen.add(signature)
-        rows.append({
-            "id": effort, "label": effort, "effective": effect,
-            "source": "native_provider_parameters", "selected": reasoning_effort == effort,
-        })
-    return rows if len(rows) > 1 else []
+    return effort_choices(client, tools, capability=_thinking_capability(client),
+                          reasoning_effort=reasoning_effort, raccoon_thinking_level=raccoon_thinking_level)
 
 
 def effort_options(session: AgentSession) -> list[dict[str, Any]]:

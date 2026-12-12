@@ -224,13 +224,13 @@
 ## 6. 斜杠命令与管理子命令
 
 - 斜杠命令全集见 `cli_commands.py` 的 `COMMANDS`，按用途分为：会话状态（`/help`、`/status`、`/info`、`/version`、`/stats`、`/history`、`/log`、`/doctor`、`/keybindings`）；模型与 Agent（§5.1–5.3）；上下文与会话（§5.4）；扩展（下表）；项目工作流（§6.2）；运行控制（`/stop`、`/steer`、`/queue`、`/retry`、`/exit`、`/quit`）；沙箱（`/sandbox`、`/sandbox_status`）；记忆与目标（`/memory review`、`/goal`）。
-- 管理子命令：`setup`、`config`、`doctor`、`log`、`goal`、`install-cua`、`init`、`agents`、`settings`、`sessions`、`plugins`、`skills`、`login`、`logout`、`auth`。离线子命令与对应斜杠命令语法一致。
+- 管理子命令：`setup`、`config`、`doctor`、`log`、`goal`、`install-cua`、`init`、`agents`、`settings`、`sessions`、`plugins`、`skills`、`mcp`、`login`、`logout`、`auth`。离线子命令与对应斜杠命令语法一致。
 
 ### 6.1 扩展
 
 | 命令 | 行为 |
 | --- | --- |
-| `/mcp status\|add NAME JSON\|remove\|enable\|disable\|reconnect NAME` | 保存用户级 MCP 配置，并经原生连接、发现与重连流程更新当前会话 |
+| `/mcp status\|list\|get NAME\|add NAME JSON\|remove NAME\|enable NAME\|disable NAME\|reconnect NAME`，`--scope user\|project` | scope默认user；项目配置为.mcp.json，enable批准当前指纹，disable撤销；连接仅作用于所属会话。离线mcp add/list/get/remove只保存/读取配置，不启动模型或服务器。JSON支持对象文本或@FILE |
 | `/computer-use status\|enable\|disable\|start\|probe`（别名 `/cua`） | `status` 区分 disabled、not_probed、ready、unavailable；其余做真实准备或探测 |
 | `/skills list\|show\|reload\|install DIR\|uninstall NAME\|use NAME [TASK]`，`--scope user\|project` | 读取原生 Skill 目录；安装校验后复制，遵守内置名保留；`/NAME TASK` 等同 `use` |
 | `/hooks list\|add MODULE.CLASS\|remove MODULE.CLASS\|reload` | 保留 Python Hook 管理：变更在当前运行结束后处理，保存失败时保留原会话；成功后关闭旧会话并同 ID 重开装配 |
@@ -256,6 +256,12 @@
 - `/terminal-setup`：调用终端能力诊断，返回检测到的终端、已有多行输入按键与是否需要宿主键绑定。当前后端不自动改写第三方终端配置，返回 `changed:false`；不能输出“已配置”。宿主键绑定界面与新增按键仍归 U22。
 - `/todos` 复用当前 `/tasks` 的 Todo 行为及参数。`/help`、Todo 与任务数据继续由宿主服务提供，U17 负责面板。
 - 命令分派、帮助、补全共用名称与别名目录。既有别名仍可显式调用；联想与帮助使用规范名称，别名映射不再靠说明文字猜测。Office 登录、Python 沙箱、ACP 相关原生命令保留。
+
+### 6.4 自定义命令与类型
+
+- `/name [原始参数]` 调用用户/项目 commands 中的有效任务命令，项目同名优先；内置名称及别名始终优先；与Skill同名的含糊 `/NAME` 明确报冲突，显式 `/skills use NAME` 仍可用。五个前言字段、字面参数展开、模型及工具局部上限见 interfaces.md §16。列表提供description/argumentHint/source/revision，新增选择器与面板留U任务。
+- 输入可使用 `@server:resource` 或 `@"server:resource uri"` 引入已批准MCP普通资源，先准备全部内容再接受输入；失败不发送半条任务。Windows文件路径保持原义。已接受输入重放使用冻结内容。
+- 子代理可按 agent_type 选择已有agents定义；字段适用范围与错误见 interfaces.md §17。它沿原sub_agent执行，不切换主Agent或父会话设置。
 
 ## 7. 无头模式
 

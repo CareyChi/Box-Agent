@@ -10,10 +10,24 @@ from ..user_paths import box_agent_home
 
 def host_control_paths() -> tuple[Path, ...]:
     home = Path(box_agent_home()).expanduser().absolute()
-    return (home / "settings.json", home / "config" / "cli-settings.json", home / "host-control")
+    paths = [home / "settings.json", home / "config" / "cli-settings.json", home / "host-control",
+             home / "config" / "mcp.json"]
+    for name in ("BOX_AGENT_MCP_CONFIG_PATH", "BOX_AGENT_USER_MCP_CONFIG_PATH",
+                 "BOX_AGENT_SYSTEM_MCP_CONFIG_PATH", "BOX_AGENT_CONNECTOR_MCP_CONFIG_PATH"):
+        if value := os.environ.get(name):
+            paths.append(Path(value).expanduser().absolute())
+    from .mcp_loader import get_mcp_config_path, get_mcp_config_paths
+    paths.extend(Path(value).expanduser().absolute() for value in get_mcp_config_paths().values()
+                 if value and not value.startswith("<runtime:"))
+    if value := get_mcp_config_path():
+        paths.append(Path(value).expanduser().absolute())
+    return tuple(dict.fromkeys(paths))
 
 
 def control_write_error(path: str | Path, *, ancestors: bool = False) -> str | None:
+    from ..mcp_input_resources import input_resource_access
+    if input_resource_access(path, "write") is False:
+        return "MCP_RESOURCE_READ_ONLY: attached resources are immutable; write a copy in the workspace"
     target = Path(path).expanduser().absolute()
     candidates = (target, target.resolve())
     for protected in host_control_paths():

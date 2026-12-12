@@ -100,7 +100,7 @@
 
 ## 7. MCP 配置
 
-- 用户级配置 `<home>/config/mcp.json`，格式见 `box_agent/config/mcp-example.json`；项目级与插件带来的配置按来源合并，终端的 `/mcp` 管理只写用户级文件（[ui.md](ui.md) §6）。
+- 用户级配置 `<home>/config/mcp.json`，项目为工作区 `.mcp.json`，格式见 `box_agent/config/mcp-example.json`；来源覆盖、会话所有权、scope管理与资源输入见 §15。系统和connector来源受保护，项目来源不改全局目录。
 - MCP 凭据经 ACP 的 `mcp/credential/*` 或终端命令设置，不写入日志与输出。
 - 工具加载分首次即时加载与按需延迟加载；切换主 Agent 时按其工具限制重新计算可用 MCP 工具。
 
@@ -225,6 +225,8 @@
 | `workspace/get` | `path:string` | `{workspace:WorkspaceProfile/null,configPath}`，无路径/读取失败返回 `error`。 | `box_agent/acp/__init__.py:5310` |
 | `workspace/set` | `path:string`、`taskType`（或 `task_type`）：`general/code` | `{workspace:WorkspaceProfile,configPath}`；路径会被规范化，错误返回 `error`。 | `box_agent/acp/__init__.py:5323`；`box_agent/workspace_registry.py:41` |
 | `mcp/network_state` | `online:bool`、`initial?:bool` | `{reconnected:int}`；非布尔 online 为 `-32602`。 | `box_agent/acp/__init__.py:5337` |
+| `mcp/config` | `sessionId,action,scope?,name?,config?`，按action校验 | scope管理与脱敏保存事实，完整字段见§15.4。 | `box_agent/acp/__init__.py:5232` |
+| `mcp/project` | `sessionId,action,name?,expectedFingerprint?` | 项目来源状态、reload、批准/撤销，完整字段及错误见§15.4。 | `box_agent/acp/__init__.py:5232`、`:5266` |
 | `mcp/status` | 无必填参数 | `{servers:ServerStatus[],loading:bool,configPath:string/null,configPaths:{来源:路径},browser?:object}`，服务器字段见下文。 | `box_agent/acp/__init__.py:5347` |
 | `mcp/credential/set` | `credentialRef:string`、`headers:dict[string,string]`、`target?:{owner:"user",name}` | `{success:true,affectedServers:string[],target?:{owner:"user",name}}`，失败 `{success:false,error}`。秘密只写入运行时凭据存储，不作为返回值。 | `box_agent/acp/__init__.py:5368`；`box_agent/tools/mcp_loader.py:2945` |
 | `mcp/credential/clear` | `credentialRef:非空字符串`、`target?` | `{success:true,affectedServers:string[]}` 或 `{success:false,error}`。 | `box_agent/acp/__init__.py:5387` |
@@ -293,6 +295,7 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 | `_session/skillhub_install` | `{sessionId,skillId,slug,displayName,publisherDisplayName,version}`；响应消费 `status:"installed"/"already_installed"`、`skill?:{name?,slug?}`；其他状态按失败/不可用处理，可带 `error`。安装后刷新本地目录，宿主声明 installed 不代替 Skill 可见性验证。 | `box_agent/acp/__init__.py:7264`；`box_agent/tools/skillhub_install_tool.py:192` |
 | `_session/runtime_environment` | `{sessionId,capability:"python"/"node"/"git"/"browser"/"chromium",action:"status"/"ensure"}`；工具的 load 先发 status 再本地探测。宿主返回对象含 `status` 及可选 `env,error`、运行时进度/诊断字段；env 按白名单用于运行环境，不进入模型结果。status 读取超时 30 秒，ensure 600 秒。 | `box_agent/acp/__init__.py:2898`；`box_agent/tools/runtime_environment_tool.py:138`、`:192` |
 | `_session/host_operation_cancel`（通知） | 可取消的上述反向操作先带 `operationId`，取消时通知 `{sessionId,operationId}`；只取消该操作，不取消共享宿主服务。 | `box_agent/acp/__init__.py:7216` |
+| `session/update` 的 `available_commands_update` | 自定义任务命令发布；`availableCommands[]` 与诊断字段见§16.3。初始化和prompt前更新，目录未变不重复发送。 | `box_agent/acp/__init__.py:3649` |
 | `_mcp/status_changed`（通知） | `{}`，宿主随后调用 `_mcp/status` 取得完整状态。 | `box_agent/acp/__init__.py:1878` |
 | `_history/import_progress`（通知） | `{token,attemptId,stage,completed}`；进程退出通知为 `{token,attemptId,exited:true}`，不把进度推送当作导入成功响应。 | `box_agent/session_import_jobs.py:140`、`:180`、`:236` |
 
@@ -329,17 +332,17 @@ MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,conn
 
 | 类型 | 字段与约束 | 源码位置 |
 | --- | --- | --- |
-| `RunRequest` | `run_id:非空字符串,session_id:非空字符串,user_message?:非空字符串,metadata:Mapping={}`,`user_input?:UserInput`；message 与 input 互斥，两者都不提供允许继续已有历史。metadata 复制为只读映射；`to_dict()` 在无 input 时省略该字段；`user_text` 返回文本投影。 | `box_agent/api/run.py:85` |
+| `RunRequest` | `run_id:非空字符串,session_id:非空字符串,user_message?:非空字符串,metadata:Mapping={}`,`user_input?:UserInput,command_invocation?:dict/null=None`；message 与 input 互斥，两者都不提供允许继续已有历史。metadata 复制为只读映射；命令快照按§16验证并与原输入匹配；`to_dict()` 省略为空的 input 与 command_invocation，保持旧形状；`user_text` 返回原文本投影。宿主内部 `metadata.explicit_skill_invocation=true` 仅用于显式Skill入口。 | `box_agent/api/run.py:85`、`:105`、`:121` |
 | `UserInput` | `blocks:tuple[dict,...],context:dict={},input_id:string/null=None`；块类型与上下文见 §8.1/§8.2。`text(text,*,input_id=None)` 构造文本输入；`fingerprint()` 对 blocks/context 求指纹，不含 input_id；`to_dict()` 输出三字段。 | `box_agent/api/input.py:13` |
-| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None)` 至少提供 approved/option_id 之一；`option_id="approve_rule"` 是保存精确规则的新增选择，payload仍为`{option_id}`，请求ID及支持位须匹配（§12）；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `box_agent/api/run.py:12`、`:119` |
-| `EventEnvelope` | `run_id,event_id` 为非空字符串，`sequence:正整数,payload:Any`；`to_dict()` 加 `event_type`（实际事件类名）。 | `box_agent/api/run.py:198` |
-| `RunResult` | `run_id,status,stop_reason,final_content,usage:Mapping[str,int]={},artifacts:tuple[Mapping,...]=(),error:Mapping/null=None,execution_result:Mapping/null=None,termination_kind`；后者由 stop_reason 派生，不由调用方传入；execution_result 为最后一次任务结果工具的原始结果。 | `box_agent/api/run.py:221` |
+| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None)` 至少提供 approved/option_id 之一；`option_id="approve_rule"` 是保存精确规则的新增选择，payload仍为`{option_id}`，请求ID及支持位须匹配（§12）；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `box_agent/api/run.py:12`、`:131` |
+| `EventEnvelope` | `run_id,event_id` 为非空字符串，`sequence:正整数,payload:Any`；`to_dict()` 加 `event_type`（实际事件类名）。 | `box_agent/api/run.py:210` |
+| `RunResult` | `run_id,status,stop_reason,final_content,usage:Mapping[str,int]={},artifacts:tuple[Mapping,...]=(),error:Mapping/null=None,execution_result:Mapping/null=None,termination_kind`；后者由 stop_reason 派生，不由调用方传入；execution_result 为最后一次任务结果工具的原始结果。 | `box_agent/api/run.py:233` |
 | `RunStatus`、`TerminationKind` | status 为 `completed/cancelled/failed/waiting_for_user`；termination 为 `normal/budget_exhausted/interrupted/cancelled/waiting_for_user/failed/unknown`。`end_turn`→normal，`max_steps/max_tokens`→budget_exhausted，其余原生停止原因对应同名/failed，未知→unknown。 | `box_agent/api/run.py:22`、`:31`、`:43` |
 | `RunDeliveryOptions` | `max_events=1024,max_bytes=4194304,congestion_timeout_seconds=30.0`；须为正且有限，布尔值不作为数字接收。 | `box_agent/api/delivery.py:7` |
 | `AgentRunOptions` 模型/宿主 | 必填 `llm`；可选 `summary_llm,is_cancelled,logger,permission_negotiator,hooks,memory_manager,memory_extractor`（默认 None）；`memory_turn_id,session_id,turn_id,title` 默认空字符串；`inject_queue` 默认 None。 | `box_agent/agent.py:90` |
 | `AgentRunOptions` 执行 | `force_plan_start=False,require_plan_approval=False,plan_approval=None,plan_start_text=None,pause_after_plan_write=False,max_tool_calls=None,max_delegated_tool_calls=None,web_search_total_limit=None,no_progress_limit=None,artifact_detection_enabled=True,artifact_root_dir=None`；最后一项弃用且忽略。 | `box_agent/agent.py:111` |
 | `AgentRunOptions` 集成 | `cache_fingerprint_context=None,cache_fingerprint_sink=None,current_turn_text=None,kernel_services=None,run_control=None,plugins=(),initial_context_transition=None,completion_checks_enabled=True,user_stop_requested=None,compact_engine=None`。 | `box_agent/agent.py:123` |
-| `SessionOptions` | `workspace_dir,token_limit,utility=False,resume_session_log=False,profile="python",memory_tenant_id,memory_user_id,sandbox_mode=False,non_interactive=True,auto_resolve_decisions=False,session_mode,allow_full_access,permission_mode,extra_allowed_directories=(),extra_mcp_sources=(),allowed_tool_rules=(),disallowed_tool_rules=(),effective_policy,workspace_layout,process_owner_id,shell_python_path,follow_up_suggestions_enabled=False,state={}`；未列默认值的项默认 None。 | `box_agent/session_context.py:23` |
+| `SessionOptions` | `workspace_dir,token_limit,utility=False,resume_session_log=False,profile="python",memory_tenant_id,memory_user_id,sandbox_mode=False,non_interactive=True,auto_resolve_decisions=False,session_mode,allow_full_access,permission_mode,extra_allowed_directories=(),extra_mcp_sources=(),mcp_config:dict/null=None,allowed_tool_rules=(),disallowed_tool_rules=(),effective_policy,workspace_layout,process_owner_id,shell_python_path,follow_up_suggestions_enabled=False,state={}`；未列默认值的项默认 None。 | `box_agent/session_context.py:23`、`:46` |
 | `HostBindings` | `llm_client,summary_llm,tools,base_tools,system_prompt,skill_loader,memory_manager,hooks,session_log,mcp_task,skill_task,mcp_start_gate,output,base_tools_factory,workspace_tools_factory,capability_state_provider,skill_access_filter,skill_catalog_filter,prompt_suffix,diagnostics,agent_identity` 默认 None；`extra_tools=[]`。宿主借入能力与会话创建资源分开持有。 | `box_agent/session_context.py:57` |
 | `FunctionCall`、`ToolCall`、`LLMProvider` | `FunctionCall:{name:string,arguments:dict}`；`ToolCall:{id:string,type:string,function:FunctionCall}`；provider 枚举 `anthropic/openai`。 | `box_agent/schema/schema.py:10`、`:56`、`:63` |
 | `Message` | 必填 `role,content`；可选 `runtime_kind,thinking,tool_calls,tool_call_id,name,usage,tool_result_budget_exempt,image_followup,user_browser_tab,host_connector_status,input_facts,removed_image_ids,earlier_user_messages,compaction_node,summary_body,summary_visible_from,summary_latest_full,fallback_user_count,omitted_ranges,skill_compaction_ranges`；`request_only_input_tokens=0`。`source="user"`、`trace_redact_content=False` 为内存属性但从普通 JSON 序列化排除；其余重建字段不等于全部会送往模型。 | `box_agent/schema/schema.py:131` |
@@ -506,3 +509,140 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 单文件超过 64 KiB 时保留稳定来源 ID 与 `PROJECT_INSTRUCTION_SIZE_LIMIT` 诊断，`editable=false`，未取得完整摘要则 `revision=null`。这不代表文件缺失，不能用 null 修订绕过只读状态。read 明确报告大小和上限，不返回伪造的完整正文；可编辑其导入父文件解除阻断，超大根文件由外部文件编辑手段缩减。其他可有界完整读取的错误来源仍保留摘要与宿主修复能力，不为计算超大源摘要或回滚无限读取原文。
 
 `/memory review` 与原生 MEMORY.md 后端语义保留；项目指令编辑不绕过 MemoryManager、远端或桌面记忆接口。全部有效指令来源进入资源 pin 集合，后续 T04 不卸载它们。
+
+## 15. 会话 MCP、配置管理与资源输入
+
+### 15.1 来源、批准与连接所有权
+
+用户 MCP 仍为 `<home>/config/mcp.json`，项目为工作区根 `.mcp.json`，均使用 `{mcpServers:{名称:配置}}`。普通用户来源低于本会话项目来源，显式 `SessionOptions.mcp_config` / `--mcp-config` 最高；系统与 connector 的名称受保护，项目和显式来源不能冒名覆盖。旧全局管理入口保留其用户/宿主管理语义，不把项目服务器加入全局来源。实际公开的服务器名和工具名保持不变。
+
+共享 `ProjectMCPRuntime` 持有项目及显式会话来源，向当前会话和子代理提供只读复合目录。工具调用、延迟发现、重连、网络恢复、资源读取与关闭都按连接所有者查找。已有MCP Apps绑定与服务器身份消费方也必须匹配所属实例，不得经同名global来源替代；普通资源协议仍与Apps分开。不得通过替换全局同名定义或修改共享 Tool 的 generation 实现覆盖；关闭会话仅关闭它拥有的连接。项目同名配置不能借用用户层凭据、credentialRef 或已连接实例。
+
+初次装配时，若项目或显式来源无法解析/验证且没有既有有效快照，本Session的MCP目录与绑定进入 `MCP_CONFIGURATION_INVALID` 状态。不能把错误来源当空配置后回退同名全局服务器；实际工具调用、普通资源及Apps消费均应拒绝此Session的MCP使用，宿主诊断/修复入口及非MCP功能保留，其他Session不受影响。显式reload成功后恢复；已有有效快照的reload失败则保留原快照与归属，并报告错误，不发布部分更新。缺少可选项目文件仍是合法空来源。
+
+用户/宿主管理MCP配置属于宿主控制输入，其已解析路径加入 §12 的直接控制路径保护。默认、acceptEdits、plan 下，模型文件写入或原生 `mcp_config` 的 add/update/remove/enable/disable 等持久变更返回 `HOST_CONTROL_PROTECTED`，引导宿主使用 `/mcp`、离线命令或ACP管理入口；list、inspect_browser及已有会话set_browser_mode行为保持。原生工具绑定当前会话自己的权限/模式，不改共享基实例；无明确full授权不启用持久写入。显式full保留原有广泛写能力；项目approve仍只能由宿主调用。此检查沿D33已声明的直接操作边界，不宣称任意同UID程序的OS隔离。
+
+项目 discovery 只解析并报告 pending，不启动命令或连接远端。宿主 approve/enable 用 §12 的私有批准服务批准当前配置指纹，配置变化必须重新批准；显式 CLI 来源代表本次宿主选择，不写回磁盘。已有会话持有来源快照，同 ID 内部重开继承，不因普通模型轮次或另一组件的 reload 扩大来源。撤销/关闭不允许新调用继续使用已隐藏的来源；在途调用按原所有者完成或取消，不能移交到同名的新实例。
+
+`${VAR}` 只在建立运行副本时展开，支持配置字符串中的替换；磁盘和管理结果保留占位，缺失变量仅报告变量名。连接错误与诊断不得带出展开后的环境、headers 或凭据。连接参数、原生认证与已有 timeout 语义保留；普通资源专用服务器按 `resources` capability 接入，不强制调用它没有声明的 `list_tools`。
+
+### 15.2 宿主管理
+
+离线命令为 `box-agent mcp add NAME JSON [--scope user|project]`、`list`、`get NAME`、`remove NAME`。JSON 为单个服务器对象文本；`@FILE` 为显式 UTF-8 JSON 文件输入，禁止将普通字符串路径悄悄当 JSON。scope 默认 user，project 使用当前明确工作区。离线管理不需要模型凭据，不启动模型或 MCP 服务器。写入使用同一路径的锁与原子替换，保留其他服务器及无关顶层扩展字段；服务器已知字段仍按原生验证规则检查。
+
+交互 `/mcp` 保留 status/add/remove/enable/disable/reconnect，增加 list/get 与 `--scope user|project`。用户 scope 保留原行为；项目 enable 批准当前指纹并接入当前会话，disable 撤销当前批准，reconnect 只操作所属连接。只读操作可在运行时进行，变更需会话空闲；保存、批准、连接分别报告，不把配置落盘当作连接成功。
+
+新增 ACP 扩展（线上方法名前置 `_`）：
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `mcp/config` | `sessionId`、`action:list\|get\|add\|remove`、`scope:user\|project`（默认 user）；get/add/remove 加 `name`，add 加 `config` 对象 | `success`、`scope`、服务器列表或单个脱敏 `config`；修改返回配置保存事实，必要时附连接状态 |
+| `mcp/project` | `sessionId`、`action:status\|reload\|approve\|revoke`；approve/revoke 加 `name`、`expectedFingerprint` | `generation`、`servers`（name、sourcePath、fingerprint、approved、state、toolCount）、`diagnostics` |
+
+CLI 与 ACP 共用配置/会话服务，不注册为模型工具。list/get/status 不读取并导出凭据存储，保留 `${VAR}` 占位并遮盖字面敏感值。过期指纹为 `-32000/CONFIGURATION_CONFLICT`，忙会话为 `-32000/SESSION_BUSY`，参数非法为 `-32602`；连接、IO、取消按原 MCP/ACP 运行错误处理，保留可用机器码及脱敏诊断。既有无 sessionId 的全局扩展不改义。
+
+### 15.3 `@server:resource` 输入
+
+普通用户文本支持边界处的 `@server:resource`；含空格时使用 `@"server:resource uri"`。服务器名精确对应当前会话可见来源。Windows `@C:/...`、`@C:\...` 继续作为文件路径；邮箱或词中间的 `@` 不触发。现代/legacy/无头/stream-json CLI、ACP、SDK 使用同一异步输入准备服务。
+
+读取使用普通 MCP resources API，不调用 Apps 资源专用入口绕过绑定验证。拒绝 `ui://` 以及协议元数据标明的 App-only 资源。没有资源 capability、未知服务器、未批准来源、缺失资源及非法返回均明确报错，不发起替代网络读取。连接器来源继续受宿主当前选择范围限制，普通资源引用不能绕过该选择；来源存在但当前不允许读取时返回 `MCP_RESOURCE_NOT_ALLOWED`。
+
+一次输入最多 16 个资源引用（按出现次数）；同一 server/URI 去重读取。每项文本 UTF-8 最多 1 MiB，整次最终投影中的资源文本按出现次数累计最多 4 MiB，不能因读取去重而重复展开突破上限。每项解码 blob 最多 8 MiB，整次去重读取的各资源返回内容累计最多 16 MiB；不同URI返回同一哈希也计入载荷总量，磁盘哈希去重不抵扣读取限额。重复引用同URI不重复计读取字节；图像的实际投影次数仍计入既有图片数量及请求预算。先检查编码长度再解码。每次资源请求最多 30 秒，整次资源准备最多 60 秒；取消停止本次读取并清理未接纳的临时资源，不关闭别的会话连接。一个引用的多条内容也纳入上述总量。超限报错，不截断正文或悄悄丢弃内容。
+
+文本冻结为实际返回正文；合法图像复用已有图片格式、尺寸及总数量验证。其他 blob 保存为会话拥有、按内容摘要命名的不可变附件，返回可恢复的附件引用及 MIME/大小/摘要，URI 或返回名称不能决定本机路径。文件只读能力只覆盖本输入实际保存的哈希文件，不能为附件开放整个会话目录；用户提供的 `UserInput.context` 不能自行构造宿主已批准的资源事实。这里限制的是本次资源输入新增的授权；既有工作区、明确附加目录和显式full路径权限继续按原策略生效。不能因为另一个Session拥有某附件，就撤销调用方原本已具备的文件读取权限，也不新增跨Session的全局资源根deny表。不同owner的资源store、冻结事实与新grant互不串用，不将这些逻辑归属宣称为独立文件系统沙箱。持久 Session 使用会话 sidecar，恢复时检查内容摘要；现有会话fork须复制实际引用的owned附件并绑定新会话归属，保留原输入指纹和内容，不依赖旧会话目录持续存在，也不继承其额外目录授权；没有 SessionLog 的直接 SDK Agent 使用本 Agent 拥有的临时资源目录，关闭时释放，不宣称可跨进程恢复。
+
+共享顺序为：检查原始请求身份和已接受重放 → 新请求解析/冻结命令 → 解析有效输入中的资源 → UserPromptSubmit → 接纳与持久化。已经接受的重放在前两步之间结束，不能先重读变化的定义或网络。同步低层输入 API 遇到需要这些异步准备的输入应明确要求使用异步入口，不能悄悄跳过。
+
+全部资源成功且拥有者仍有效后才接纳输入。输入事实分别保留原请求指纹、引用来源与冻结内容/附件摘要；已接纳同 ID 的同指纹重放不再次访问服务器，也不因远端变动重写历史。同 ID 不同指纹仍报冲突。接纳前失败可重试，但不能拼接两次读取的部分结果。资源投影和普通附件授权相互独立；内容仍是用户引入的外部数据，不成为系统指令或权限批准。
+
+
+### 15.4 字段与实现定位
+
+| 入口或数据 | 字段与消费规则 | 源码位置 |
+| --- | --- | --- |
+| 显式Session配置 | `SessionOptions.mcp_config` 为可空完整 `{"mcpServers":{...}}` 对象，关键字参数；原extra_mcp_sources保持兼容 | `box_agent/session_context.py:46`、`box_agent/session_assembly.py:559` |
+| 配置list/get | list返回`success,scope,path,servers[{name,config}]`；get为`success,scope,path,name,config`；config已脱敏 | `box_agent/mcp_configuration.py:48` |
+| 配置add/remove | `success,scope,path,action,name,saved:true,connected:false`；保存不等于连接 | `box_agent/mcp_configuration.py:48`、`:88` |
+| 项目状态 | `generation,servers[{name,sourcePath,fingerprint,approved,state,toolCount}],diagnostics`；state为`closed/disabled/pending/failed/connected/configured` | `box_agent/project_mcp.py:238` |
+| 资源输入事实 | `mcpResources:[{server,uri,contents}]`；原输入fingerprint保持。text内容为`type,text,mimeType,size,sha256`；image为`type,mimeType,sha256,imageIndex`；blob为`type,contentRef,sha256,size,mimeType` | `box_agent/mcp_input_resources.py:260`、`:347` |
+| blob内容引用 | `contentRef="resources/<sha256>"`；投影文件URI绑定当前owner，fork复制正文并重新绑定URI；无日志SDK仅临时store | `box_agent/mcp_input_resources.py:78`、`:217`、`:225`；`box_agent/session_control.py:419` |
+| 来源及真实调用门 | 初始配置错误、失效来源和owner在目录与实际执行前检查；逐iterator pull绑定，不改借入工具 | `box_agent/project_mcp.py:40`、`:262`、`:272`；`box_agent/tools/engine/execution.py:147` |
+| 资源与Apps | 普通资源沿当前可见连接；Apps保留原completed_call的EOF后验绑定 | `box_agent/project_mcp.py:503`、`box_agent/tools/mcp_loader.py:4084` |
+| CLI及共享管理 | 离线JSON/显式@FILE、交互scope与会话管理共用服务 | `box_agent/mcp_configuration.py:41`、`box_agent/cli.py:3974`、`box_agent/terminal_mcp.py:172`、`box_agent/session_control.py:90` |
+
+ACP管理错误保持`data.code`：`CONFIGURATION_CONFLICT`、`SESSION_BUSY`、`MCP_CONFIGURATION_IO_FAILED`及其他ProjectMCPError为`-32000`，参数和类型错误为`-32602`（`box_agent/acp/__init__.py:5266`、`:5272`）。资源/命令输入准备中，带code的ValueError为`-32602`，带code的RuntimeError为`-32000`（`:3665`）。
+
+MCP机器码包括`MCP_CONFIGURATION_INVALID`、`MCP_CONFIGURATION_IO_FAILED`、`MCP_OWNER_CLOSED`、`MCP_APPROVAL_REQUIRED`、`MCP_SERVER_UNAVAILABLE`、`MCP_BINDING_EXPIRED`、`MCP_SOURCE_CHANGED`、`MCP_SESSION_REINITIALIZED`、`MCP_CONNECTION_FAILED`、`MCP_RESOURCES_UNSUPPORTED`、`MCP_RESOURCE_NOT_ALLOWED`、`MCP_RESOURCE_INVALID`、`MCP_RESOURCE_LIMIT`、`MCP_RESOURCE_READ_FAILED`、`MCP_RESOURCE_UNAVAILABLE`。诊断只描述当前事实，不导出展开后的凭据。
+
+## 16. 自定义任务命令
+
+### 16.1 定义与发现
+
+读取 `<home>/commands/*.md` 与工作区 `.box-agent/commands/*.md` 顶层 UTF-8 文件，每来源最多 256 文件，每文件最多 64 KiB。名称沿 Skill 语法 `[a-zA-Z0-9][a-zA-Z0-9._-]*`，目录键使用 casefold；项目同名覆盖用户，同来源规范化重名报错。所有内置命令规范名和别名始终优先，冲突自定义定义只列诊断，不能劫持或阻断内置入口。与当前可显式调用 Skill 同名时，该自定义定义不可用，含糊的 `/NAME` 返回 `COMMAND_NAME_CONFLICT`；显式 `/skills use NAME` 保留原Skill语义，用户也可重命名自定义定义。不能静默运行另一种同名任务。发现只读文件，不执行其中代码。只有输入开头完整的 `/name` token 触发，正文中普通斜杠不触发。无效项目同名定义阻断该名称并报告诊断，不静默回退用户定义；其余有效命令仍可用。
+
+YAML 前言仅支持：
+
+| 字段 | 规则 |
+| --- | --- |
+| `name` | 可省略；提供时为字符串，规范化后必须等于文件名 |
+| `description` | 字符串；省略为空 |
+| `argument-hint` | 字符串；省略为空，仅供宿主提示 |
+| `allowed-tools` | 字符串数组或单字符串；复用 Tool(specifier) 规则及括号外逗号/空白分隔。省略继承，显式 `[]` 或空字符串表示无工具；数组中的空项、null、非字符串非法 |
+| `model` | 非空字符串，按当前/宿主授权自动路由候选验证；省略继承 |
+
+重复 YAML 键、未知字段、错误类型、非法/空名称、过大文件与名称冲突均提供明确诊断。列表提供 name、description、argumentHint、source、revision、diagnostics；ACP 标准 `available_commands_update` 只发布可实际调用的自定义任务命令，不把 `/copy` 等本地管理入口宣称为 ACP 能力。本轮仅提供这些数据，不新增 U/W 面板。
+
+### 16.2 展开与执行
+
+结构化 UserInput 只在首个 block 为 text 时识别其开头（可有前导空白）的 `/name`；参数尾部仅来自该 block。只替换这一 text block，其余 text/image/resource_link 按原顺序与内容保留，不把多段文字合并后挪动附件。整份原 UserInput 的指纹保持不变。
+
+命令解析保留原始参数尾部的引号、空格、Unicode 与换行。 命令名后的第一个空白字符是语法分隔符并被消费，其余尾部逐字保留；CRLF作为一个换行分隔符整体消费。例如 `/demo  A  ` 的参数为 ` A  `，`/demo\nA\n` 的参数为 `A\n`，CRLF输入同样保留后续原始行尾。正文中的每个字面 `$ARGUMENTS` 一次替换为该尾部，不递归、不执行 Shell/反引号/环境替换；没有占位且尾部非空时，以 `\n\nArguments:\n` 附加原文。不要使用会 strip 尾部的通用命令分词结果作为参数事实。 单个展开后的命令正文最多1 MiB UTF-8，须在替换分配前按占位次数和参数字节数校验；超限返回 `COMMAND_EXPANSION_TOO_LARGE`，不截断或构造巨型中间字符串。
+
+共享解析产出结构化 `CommandInvocation`（原输入、展开正文、定义修订、局部模型选择、工具上限），沿原 RunRequest 与唯一执行循环传递，不用隐藏文本标记防止重复展开。 `RunRequest` 增可选 `command_invocation:dict|null`，内容为经验证的CommandInvocation.snapshot纯JSON值；缺省为空时保持旧序列化形状。CLI的CommandOutcome持有相同结构，不再次读取命令文件。显式 `/skills use` 由宿主设置 `RunRequest.metadata.explicit_skill_invocation=true` 来绕开含糊自定义命令解析，仍走原Skill范围和调用上限；不从UserInput.context或未声明ACP元数据照搬此内部选项。原输入身份与已接受重放规则不变，已接受执行意图随输入事实冻结。CLI 两条交互路径、无头/流式输入、ACP 与 SDK 共用。命令识别和冻结在输入接受、历史编辑与模型提交之前完成；指纹仍代表用户原请求，保存的展开事实用于已接受重放，不因定义文件后来变化重新展开。
+
+`allowed-tools` 是调用局部能力上限，与实际父能力取交集，不生成 allow 规则或权限应答。可见 schema（含已缓存 PreparedTools）、真实 invoke、动态 call_tool、Skill 间接使用及子代理均受同一上限；specifier 在真实参数上复核，不能仅隐藏名称。deny/ask、目录授权、plan 和其他更窄上限继续有效。显式无工具不得因空值被当作“未指定”而恢复工具。 V2运行时自有的tool_search/call_tool属于访问入口：父会话原本提供这些入口且交集仍有可用目标时，可保留它们以访问合法目标；搜索结果及call_tool解析后的真实目标、最终参数仍逐项受同一上限。显式无工具或交集为空时不提供这些入口；原deny/ask规则继续有效。这不是对任意同名插件工具的豁免，也不增加目标权限。 `sub_agent_checkpoint`不享受访问入口豁免；使用work_items的子代理若受调用上限限制，须允许该实际工具，否则在启动子模型前返回明确能力不兼容，不能运行一个缺少必需checkpoint工具的流程。没有调用上限的既有委派行为保持。
+
+model 只允许当前绑定或宿主已授权自动路由池；手动锁定时不能借命令换到别的模型。创建调用局部 client/options，保留会话关联信息，不改父默认模型、设置或配置文件。拒绝不支持选择，不能解析字段后静默不用。准备失败、取消及并行子任务不得污染父会话的模型和能力状态。UserPromptSubmit 接收展开后的有效用户文本，并附命令 name/revision 与原始请求身份；不再次展开已冻结结果。
+
+当前运行中的 supplement/steer 注入不创建新的 Run；含显式 model 或 allowed-tools 的命令须返回 `COMMAND_REQUIRES_NEW_TURN`，不能忽略字段或修改活动运行。宿主可在下一独立回合提交；只展开正文且无局部选项的命令仍可作为普通补充输入。
+
+
+### 16.3 冻结事实与ACP发布字段
+
+`CommandInvocation.snapshot()`（`box_agent/custom_commands.py:110`）保存以下纯JSON字段：`schemaVersion:1,name,source:{scope,path},revision,originalFingerprint,originalInput,expandedInput,model,allowedTools`。两份Input均为`{blocks,context,input_id}`；model为字符串或null，allowedTools为字符串数组或null，空数组与null的能力语义按§16.1。反序列化校验字段集合、版本和原输入指纹，不能把新的快照当作已经接受的输入记录。
+
+CLI `CommandOutcome.command_invocation`与宿主`explicit_skill_invocation`位于`box_agent/cli_commands.py:52`、`:59`；显式Skill入口在`:1032`。共享原身份判断为`box_agent/agent_service.py:124`，可调用目录与准备服务为`box_agent/input_preparation.py:42`、`:66`，异步补充输入为`box_agent/injections.py:181`。
+
+标准`session/update`的update对象含`sessionUpdate:"available_commands_update",availableCommands:[{name,description,input?:{hint},_meta:{source,revision}}],_meta:{diagnostics}`（`box_agent/acp/__init__.py:3649`）。列表先应用名称冲突和当前模型授权，不发布无法实际调用的定义；初始化及prompt前更新，同一目录不重复通知。
+
+## 17. 自定义子代理类型
+
+`sub_agent` 增加可选 `agent_type`，复用现有 AgentRegistry 的用户/项目 agents 定义、JSON/YAML/Markdown、extends、同名覆盖和内置名保留。不得创建另一条执行循环或调用修改父 Session 的 apply_agent_profile。类型 instructions 进入已有显式委派用户上下文，只扩展定义来源，不改三份内置模板和固定能力提示。
+
+类型快照保留 extends 链合并后的 declared_fields，区分省略、显式 null 与实际设置，不把 AgentProfile 的默认值误当类型声明。原 AgentProfile 允许的 null 继续表示不覆盖父值，不构成有效压缩或权限模式设置；非法类型仍按 Registry 报错。tools/skills 在调用省略时使用类型明确声明的集合，否则沿用原默认；之后能力取“有效请求 ∩ 类型声明 ∩ 父当前可继承实际能力 ∩ 原 CapabilityResolver”。tools/skills 显式空集合保持为空；明确越权请求使用原结构化能力错误，不能静默扩大。mcp_servers 只收窄已授权可见来源，不触发加载未授权服务器。继承原 write_scope、禁止递归、工具与模型预算、取消、资源及并行限制，并继承 §16 的调用上限。 类型skills列表声明可显式选择的根Skill，沿原CapabilityResolver展开其required_skills闭包；依赖仍必须处于父Skill范围、blocked及调用上限内。显式请求其他根名称报错，空列表不加载依赖。descriptor记录实际完整闭包，handoff同时保留根选择与实际上限，恢复不能因依赖声明变化扩大冻结能力。
+
+| 类型字段 | 子代理行为 |
+| --- | --- |
+| `model` | 当前绑定或宿主授权自动池；保持父手动锁，使用局部 client，两个策略均生效 |
+| `effort` | 按实际模型能力验证，局部克隆保留 SessionBoundLLM 的 session/turn/client-info；省略继承，显式 default 清互斥字段并恢复真正 provider 默认 thinking |
+| `execution_profile` | 两策略均应用于独立消息与 Skill 副本；fast 减少可选/自动正文预载并限制可选研究 Skill，standard/deep 不能解除父限制 |
+| `auto_compact`、`compact_threshold` | 仅 general_loop，使用每 child 独立的压缩引擎与阈值状态；关闭压缩后预算不足明确停止。batch_files 明确提供非 null 压缩设置时报不兼容，保持一次 generate 与完整原文件预算，不暗中摘要 |
+| `permission_mode` | 明确提供非 null 值时本期报不支持独立子模式；省略或原格式允许的 null 继承父真实权限。child 不是独立 AgentSession，不能仅改字符串声称已获得完整 default/plan/full 生命周期 |
+
+fast 有 reader 时可使用 Skill 引用；batch 或没有 reader 时，明确选定的 Skill 仍提供完整正文并按原模型预算检查，不额外编造正文上限、截断内容或仅因 fast 拒绝整条策略。可选 Skill 选择复用原显式选择规则，但任何父能力上限始终有效。类型的工具声明不会自动改变 write_scope、目录授权或写操作审批。
+
+模型/effort/执行策略的纯逻辑放中立层，或由外层注入工厂，不让 tools 反向依赖终端控制层。既有 general_loop 与 batch_files 两条策略均使用实际局部模型预算；兄弟 child 与父状态互不覆盖。
+
+`resume_from` 保留同一 SubAgentTool 实例的一次性 handoff，最多 32 项、跨进程重启不可用。descriptor/handoff 保存解析后的完整类型与修订、实际能力、含 specifier 的调用上限和模型纯值快照，不保存活 client 或父 Session。恢复不重新解释已变化的同名定义，但须重新核对父当前能力及模型权限；不能同时提供新的 agent_type，不能通过旧快照恢复已撤销能力。
+
+### 17.1 类型与局部策略定位
+
+| 行为 | 源码位置 |
+| --- | --- |
+| Registry解析与声明字段快照 | `box_agent/agent_profiles.py:178`、`box_agent/agent_types.py:10`、`:44` |
+| 类型/父策略provider与agent_type工具schema | `box_agent/tools/sub_agent_tool.py:282`、`:285`、`:535` |
+| 执行参数与冻结类型恢复 | `box_agent/tools/sub_agent_tool.py:1652`、`:1746` |
+| 局部模型绑定及纯值快照 | `box_agent/llm/invocation_policy.py:70`、`:120` |
+| 调用能力交集、真实参数与快照 | `box_agent/invocation_capabilities.py:22`、`:48`、`:61` |
+
+模型纯值快照为`model,provider,context_window,max_output_tokens,effort,thinking_enabled,default_thinking_enabled`，不保存live client。work_items所需checkpoint能力不兼容时为`CAPABILITY_CONSTRAINT_CONFLICT`，在子模型启动前拒绝；原无调用上限的委派行为保持。

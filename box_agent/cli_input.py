@@ -120,8 +120,11 @@ def file_reference(path: str | Path, workspace: Path, *, extra_allowed_directori
 def prepare_input(text: str, workspace: Path, attachments: Iterable[str | Path] = (),
                   *, extra_allowed_directories=()) -> str | UserInput:
     """Use the native resource-link path; the session validates permissions and versions."""
+    from .mcp_input_resources import resource_references
+    mcp_ranges = [match.span() for match, _, _ in resource_references(text)]
     paths = [next(value for value in match.groups() if value is not None)
-             for match in _FILE_REF.finditer(text)]
+             for match in _FILE_REF.finditer(text)
+             if not any(start <= match.start() < end for start, end in mcp_ranges)]
     paths.extend(attachments)
     if not paths:
         return text

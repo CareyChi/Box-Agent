@@ -546,6 +546,7 @@ class Agent:
             active_skills_provider=lambda: self.skill_runtime.current_active_names,
         )
         self.mcp_tool_exposure: MCPToolExposureManager | None = None
+        self._allowed_connector_ids_provider = allowed_connector_ids_provider
         if enable_builtin_tools:
             # Eager MCP remains eager. Its local discovery uses an isolated empty
             # catalog so a process-global deferred server cannot leak into this mode.
@@ -602,6 +603,7 @@ class Agent:
         self.tool_run_context_generation = 0
         self._memory_extractor = None  # set by CLI/ACP when memory extraction is enabled
         self.thinking_enabled = thinking_enabled
+        self._default_thinking_enabled = thinking_enabled
         self.memory_promotion_enabled = memory_promotion_enabled
         self.memory_promotion_hit_threshold = memory_promotion_hit_threshold
         self.memory_promotion_cooldown_days = memory_promotion_cooldown_days
@@ -1020,10 +1022,13 @@ class Agent:
         return replace(options, hooks=bind(options.hooks)) if options is not None else None
 
     async def _ensure_project_services(self) -> None:
+        from .session_log import run_session_io
         from .permission_rules import PermissionRulesRuntime
         from .project_approvals import ProjectApprovalStore
         from .command_hooks import CommandHookRuntime
         from .project_instructions import ProjectInstructionRuntime
+        from .project_mcp import ProjectMCPRuntime
+        from .mcp_input_resources import SessionResourceStore
 
         if getattr(self, "permission_rules", None) is None:
             approvals = await ProjectApprovalStore.open(self.workspace_dir)
@@ -1043,6 +1048,70 @@ class Agent:
                 self.workspace_dir, extra_allowed_directories=getattr(self, "_input_allowed_directories", ()),
             )
             await self.project_instructions.refresh()
+        if getattr(self, "project_mcp", None) is None:
+            self.project_mcp = await ProjectMCPRuntime.load(
+                self.workspace_dir, self.session_id, approvals=self.permission_rules.approvals,
+            )
+            self._bind_project_mcp()
+        if getattr(self, "input_resource_store", None) is None:
+            engine = getattr(self, "_input_permission_engine", None)
+            grants = getattr(engine, "_grant_store", None)
+            self.input_resource_store = SessionResourceStore(self.session_log, grant_store=grants)
+            await run_session_io(self.input_resource_store.restore, self.messages)
+        if not getattr(self, "_agent_type_provider_bound", False):
+            from .agent_profiles import AgentRegistry
+            from .agent_types import ChildParentPolicy
+            child = self.tools.get("sub_agent")
+            if setter := getattr(child, "set_agent_type_provider", None):
+                setter(AgentRegistry(self.workspace_dir).resolve_type)
+            if setter := getattr(child, "set_parent_policy_provider", None):
+                setter(lambda: ChildParentPolicy(thinking_enabled=self.thinking_enabled,
+                    default_thinking_enabled=self.default_thinking_enabled))
+            self._agent_type_provider_bound = True
+
+    @property
+    def default_thinking_enabled(self) -> bool:
+        provider = getattr(self, "_default_thinking_provider", None)
+        return provider() if provider is not None else self._default_thinking_enabled
+
+    def accepted_input(self, value):
+        if not value.input_id:
+            return None
+        for message in self.messages:
+            record = message.input_facts
+            if record is not None and record.get("id") == value.input_id:
+                if record.get("fingerprint") != value.fingerprint():
+                    raise ValueError("TURN_IDEMPOTENCY_CONFLICT")
+                return record
+        return None
+
+    async def aclose(self):
+        from .session_log import run_session_io
+        if self.active_tool_run_context is not None:
+            raise RuntimeError("Close the active Agent run before closing its resources")
+        if runtime := getattr(self, "project_mcp", None):
+            await runtime.close()
+        if hooks := getattr(self, "command_hooks", None):
+            await hooks.close()
+        if store := getattr(self, "input_resource_store", None):
+            await run_session_io(store.close)
+
+    def _bind_project_mcp(self) -> None:
+        runtime = self.project_mcp
+        runtime.on_tools_changed = self._bind_project_mcp
+        runtime.allowed_connector_ids_provider = self._allowed_connector_ids_provider
+        exposure = self.mcp_tool_exposure
+        if exposure is not None:
+            if not exposure._deferred_mcp and not runtime._eager_base_bound:
+                runtime.bind_existing_tools(self.tools.values())
+            exposure._catalog = runtime.catalog
+            exposure._stable_direct = None
+            search = self.tools.get("tool_search")
+            if search is not None:
+                search._catalog = runtime.catalog
+            if not exposure._deferred_mcp:
+                from .tools.setup import sync_mcp_tools
+                sync_mcp_tools(self.tools, [entry.tool for entry in runtime.catalog.snapshot()], {})
 
     async def _prepare_project_input(self, record, *, submit_hook=True) -> None:
         await self._ensure_project_services()
@@ -1057,35 +1126,59 @@ class Agent:
         await self.project_instructions.snapshot_for_request()
         if submit_hook:
             text = "\n".join(block["text"] for block in record["blocks"] if block["type"] == "text")
-            await self.command_hooks.require("UserPromptSubmit", {"text": text, "inputId": record["id"]})
+            command = record.get("commandInvocation")
+            payload = {"text": text, "inputId": record["id"], "inputFingerprint": record["fingerprint"]}
+            if command is not None:
+                payload["command"] = {"name": command["name"], "revision": command["revision"]}
+            await self.command_hooks.require("UserPromptSubmit", payload)
 
     async def aadd_user_message(self, content, *, image_content: list[dict[str, Any]] | None = None,
                                 image_source: str = "user_upload", image_context_eligible: bool = True,
                                 host_connector_status: str | None = None,
                                 input_facts: dict[str, Any] | None = None,
-                                _submit_hook: bool = True) -> None:
+                                _submit_hook: bool = True, _prepared_input=None,
+                                _command_invocation=None, _explicit_skill_invocation=False) -> None:
         from .api.input import UserInput
-        from .input_preparation import prepare_user_input
+        from .input_preparation import aprepare_user_input
         value = UserInput.text(content) if isinstance(content, str) else content
-        if input_facts is None:
-            input_facts, images = prepare_user_input(value, self.workspace_dir,
-                getattr(self, "_input_permission_engine", None),
-                extra_allowed_directories=getattr(self, "_input_allowed_directories", ()))
-            image_content = [*images, *(image_content or [])]
-        await self._prepare_project_input(input_facts, submit_hook=_submit_hook)
-        image_content, eligible = await self._prepare_input_attachments(input_facts, image_content or [])
-        image_context_eligible = image_context_eligible and eligible
-        validation = await self.skill_runtime.avalidate_references(self.skill_runtime.selected_names)
-        token = _prepared_project_input.set(self)
+        if self.accepted_input(value) is not None:
+            return
+        prepared = _prepared_input or await aprepare_user_input(value, self,
+            command_invocation=_command_invocation, explicit_skill_invocation=_explicit_skill_invocation,
+            local_reply=(input_facts or {}).get("policy", {}).get("local_reply"))
+        if prepared.deduplicated:
+            return
+        if prepared.resources is not None and prepared.resources.store is not self.input_resource_store:
+            from .mcp_input_resources import rebind_resource_links
+            prepared.resources.store = self.input_resource_store
+            rebind_resource_links(prepared.record, self.input_resource_store)
+        if input_facts is not None:
+            prepared.record["policy"].update(input_facts.get("policy", {}))
+            for key in ("image_result", "image_tool", "kind"):
+                if key in input_facts:
+                    prepared.record[key] = input_facts[key]
+        input_facts = prepared.record
+        image_content = [*prepared.images, *(image_content or [])]
         try:
-            with self.skill_runtime.reference_scope(validation):
-                await run_session_write(
-                    self.session_log, self.add_user_message, content, image_content=image_content,
-                    image_source=image_source, image_context_eligible=image_context_eligible,
-                    host_connector_status=host_connector_status, input_facts=input_facts,
-                )
+            await self._prepare_project_input(input_facts, submit_hook=_submit_hook)
+            image_content, eligible = await self._prepare_input_attachments(input_facts, image_content or [])
+            image_context_eligible = image_context_eligible and eligible
+            validation = await self.skill_runtime.avalidate_references(self.skill_runtime.selected_names)
+            await prepared.publish()
+            token = _prepared_project_input.set(self)
+            try:
+                with self.skill_runtime.reference_scope(validation):
+                    await run_session_write(
+                        self.session_log, self.add_user_message, content, image_content=image_content,
+                        image_source=image_source, image_context_eligible=image_context_eligible,
+                        host_connector_status=host_connector_status, input_facts=input_facts,
+                    )
+            finally:
+                _prepared_project_input.reset(token)
         finally:
-            _prepared_project_input.reset(token)
+            if any((message.input_facts or {}).get("id") == input_facts["id"] for message in self.messages):
+                prepared.accept()
+            await prepared.close()
 
     async def _prepare_input_attachments(self, record, images):
         from .input_preparation import resource_image_paths
@@ -1129,6 +1222,14 @@ class Agent:
                          input_facts: dict[str, Any] | None = None) -> None:
         """Add a user message and materialize selected Skills beside it."""
         if _prepared_project_input.get() is not self:
+            from .api.input import UserInput
+            from .custom_commands import load_command_catalog
+            from .mcp_input_resources import has_mcp_resources
+            value = UserInput.text(content) if isinstance(content, str) else content
+            if self.accepted_input(value) is not None:
+                return
+            if has_mcp_resources(value) or load_command_catalog(self.workspace_dir).resolve(value) is not None:
+                raise ValueError("Commands and MCP resources require aadd_user_input")
             hooks = getattr(self, "command_hooks", None)
             if hooks is not None:
                 needs_async = any(entry.event == "UserPromptSubmit" and entry.approved
@@ -1386,6 +1487,10 @@ class Agent:
         from .injections import submit_user_input
         return submit_user_input(content, agent=self, queue=self.inject_queue)
 
+    async def ainject(self, content):
+        from .injections import asubmit_user_input
+        return await asubmit_user_input(content, agent=self, queue=self.inject_queue)
+
     def set_permission_negotiator(self, negotiator: Any | None) -> None:
         """Configure the session-level permission negotiation adapter."""
         self._permission_negotiator = negotiator
@@ -1480,6 +1585,25 @@ class Agent:
         self.skill_runtime.begin_turn()
         await self._ensure_project_services()
         effective_options = self._bind_project_hook_options(options or self.default_run_options())
+        from .custom_commands import CommandInvocation
+        from .invocation_capabilities import InvocationCapabilities, InvocationCapabilityEvents
+        from .llm.invocation_policy import bind_invocation_model, InvocationModelEvents
+        command = next(((message.input_facts or {}).get("commandInvocation")
+                        for message in reversed(self.messages)
+                        if message.role == "user" and message.source != "runtime"
+                        and (message.input_facts or {}).get("kind") != "user_supplement"), None)
+        invocation = CommandInvocation.from_snapshot(command) if command is not None else None
+        ceiling = InvocationCapabilities.from_rules(self.workspace_dir, invocation.allowed_tools if invocation else None)
+        invocation_model = None
+        run_thinking_enabled = self.thinking_enabled
+        if invocation is not None:
+            invocation_model = bind_invocation_model(effective_options.llm, model=invocation.model,
+                thinking_enabled=self.thinking_enabled, default_thinking_enabled=self.default_thinking_enabled,
+                tools=tuple(self.tools.values()))
+            effective_options = replace(effective_options, llm=invocation_model.llm,
+                kernel_services=(replace(effective_options.kernel_services, llm=invocation_model.llm)
+                                 if effective_options.kernel_services is not None else None))
+            run_thinking_enabled = invocation_model.thinking_enabled
 
         if cancel_event is not None:
             self.cancel_event = cancel_event
@@ -1584,7 +1708,7 @@ class Agent:
             memory_promotion_hit_threshold=self.memory_promotion_hit_threshold,
             memory_promotion_cooldown_days=self.memory_promotion_cooldown_days,
             inject_queue=effective_options.inject_queue,
-            thinking_enabled=self.thinking_enabled,
+            thinking_enabled=run_thinking_enabled,
             session_id=effective_options.session_id,
             turn_id=effective_options.turn_id,
             title=effective_options.title,
@@ -1608,7 +1732,7 @@ class Agent:
             context_engine=DefaultContextEngine(system_prompt_projector=self._project_system_prompt,
                                                 image_context=self.image_context,
                                                 llm=effective_options.llm,
-                                                thinking_enabled=self.thinking_enabled,
+                                                thinking_enabled=run_thinking_enabled,
                                                 initial_context_transition=transition,
                                                 token_calibration=self._context_token_calibration,
                                                 compaction_state=self._context_compaction_state,
@@ -1706,6 +1830,13 @@ class Agent:
                 )
         events = PermissionRuleEvents(run_agent_loop(**run_arguments), self.permission_rules,
                                       instructions=getattr(self, "project_instructions", None))
+        events = InvocationCapabilityEvents(events, ceiling)
+        from .mcp_input_resources import InputResourceEvents
+        events = InputResourceEvents(events, self.input_resource_store)
+        from .project_mcp import ProjectMCPEvents
+        events = ProjectMCPEvents(events, self.project_mcp)
+        if invocation_model is not None:
+            events = InvocationModelEvents(events, invocation_model)
         try:
             if session_turn is not None:
                 def start_turn():

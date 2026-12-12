@@ -219,7 +219,7 @@ async def test_update_removes_browser_arg_and_preserves_managed_config(
         lambda: config_path,
     )
 
-    result = await McpConfigTool().execute(
+    result = await McpConfigTool(allow_full_access=True).execute(
         action="update",
         name="playwright",
         config={"args_remove": ["--headless"]},
@@ -261,7 +261,7 @@ async def test_update_adds_browser_arg_idempotently(
         "box_agent.tools.mcp_config_tool._resolve_write_target",
         lambda: config_path,
     )
-    tool = McpConfigTool()
+    tool = McpConfigTool(allow_full_access=True)
 
     first = await tool.execute(
         action="update",
@@ -294,7 +294,7 @@ async def test_update_rejects_missing_server(
         lambda: config_path,
     )
 
-    result = await McpConfigTool().execute(
+    result = await McpConfigTool(allow_full_access=True).execute(
         action="update",
         name="playwright",
         config={"args_remove": ["--headless"]},
@@ -329,7 +329,7 @@ async def test_update_changes_fields_and_removes_fields(
         lambda: config_path,
     )
 
-    result = await McpConfigTool().execute(
+    result = await McpConfigTool(allow_full_access=True).execute(
         action="update",
         name="remote",
         config={
@@ -359,7 +359,7 @@ async def test_add_preserves_explicit_always_load_and_reports_pending_runtime(
         lambda: config_path,
     )
 
-    result = await McpConfigTool().execute(
+    result = await McpConfigTool(allow_full_access=True).execute(
         action="add",
         name="core",
         config={"command": "node", "args": ["server.js"], "alwaysLoad": True},

@@ -24,6 +24,7 @@ def _controller(tmp_path):
     controller.last_prompt = None
     controller.renderer = SimpleNamespace(usage={}, verbose=False)
     controller.session = SimpleNamespace(agent=SimpleNamespace(session_log=object()),
+                                         skill_loader=None,
                                          config=SimpleNamespace(llm=SimpleNamespace(model="first")))
     writes = []
     controller.sessions = SimpleNamespace(record_metadata=lambda log, values: writes.append(values))

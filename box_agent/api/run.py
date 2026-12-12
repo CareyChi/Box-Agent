@@ -90,6 +90,7 @@ class RunRequest:
     user_message: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     user_input: UserInput | None = None
+    command_invocation: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         _required_text(self.run_id, "run_id")
@@ -101,6 +102,15 @@ class RunRequest:
                 raise ValueError("provide exactly one of user_message and user_input")
         if not isinstance(self.metadata, Mapping):
             raise ValueError("metadata must be a mapping")
+        if self.command_invocation is not None:
+            from ..custom_commands import CommandInvocation
+            if not isinstance(self.command_invocation, dict):
+                raise ValueError("command_invocation must be an object or null")
+            snapshot = CommandInvocation.from_snapshot(self.command_invocation).snapshot()
+            raw = self.user_input or (UserInput.text(self.user_message) if self.user_message is not None else None)
+            if raw is not None and snapshot["originalFingerprint"] != raw.fingerprint():
+                raise ValueError("Command invocation does not match the original run input")
+            object.__setattr__(self, "command_invocation", snapshot)
         object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
 
     def to_dict(self) -> dict[str, Any]:
@@ -108,6 +118,8 @@ class RunRequest:
         result = _json_value(self)
         if self.user_input is None:
             result.pop("user_input")
+        if self.command_invocation is None:
+            result.pop("command_invocation")
         return result
 
     @property

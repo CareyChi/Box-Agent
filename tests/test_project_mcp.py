@@ -1,0 +1,431 @@
+"""Session-owned MCP routing, publication and resource authorization."""
+
+import asyncio
+from collections import OrderedDict
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from mcp import types
+
+from box_agent.agent import Agent
+from box_agent.api import UserInput
+from box_agent.invocation_capabilities import InvocationCapabilities, bind_invocation_capabilities
+from box_agent.project_approvals import ProjectApprovalStore
+from box_agent.project_mcp import ProjectMCPError, ProjectMCPRuntime
+from box_agent.project_mcp import ProjectMCPEvents, bind_project_mcp, current_project_mcp
+from box_agent.settings_store import SettingsConflictError
+from box_agent.tools import mcp_loader
+from box_agent.tools.mcp_apps import McpAppError
+from box_agent.tools.mcp_loader import MCPServerConnection, MCPTool
+from box_agent.tools.mcp_tool_catalog import MCPToolCatalog
+from box_agent.tools.mcp_tool_search import MCPToolExposureManager, ToolSearchTool
+from box_agent.tools.tool_call_tool import CallTool
+from box_agent.tools.engine.preparation import prepare_tools
+from box_agent.tools.engine.execution import invoke_tool_once
+from box_agent.schema import FunctionCall, StreamEvent, ToolCall
+from tests.test_command_entrypoints import Model
+
+
+class ResourceSession:
+    def __init__(self, label):
+        self.label, self.calls = label, []
+        self.visibility = ["model", "app"]
+        self.entered = self.release = None
+
+    async def call_tool(self, name, arguments, **kwargs):
+        self.calls.append((name, arguments))
+        if self.entered is not None:
+            self.entered.set()
+            await self.release.wait()
+        return types.CallToolResult(content=[types.TextContent(type="text", text=self.label)], isError=False)
+
+    async def list_resources(self, **kwargs):
+        return types.ListResourcesResult(resources=[types.Resource(uri="fixture://body", name="body",
+            _meta={"ui": {"visibility": self.visibility}})])
+
+    async def list_resource_templates(self, **kwargs):
+        return types.ListResourceTemplatesResult(resourceTemplates=[])
+
+    async def read_resource(self, uri):
+        self.calls.append(("read", str(uri)))
+        return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, mimeType="text/plain", text=self.label)])
+
+
+class Connection(MCPServerConnection):
+    instances = []
+
+    def __init__(self, name, config):
+        super().__init__(name, command=config.get("command"), args=config.get("args"), env=config.get("env"),
+                         url=config.get("url"), connection_type="streamable_http" if "url" in config else "stdio")
+        self.label = config.get("env", {}).get("LABEL", config.get("args", [name])[0])
+        self.apps_enabled = True
+        self.disconnects = 0
+        type(self).instances.append(self)
+
+    async def connect(self):
+        self.session = ResourceSession(self.label)
+        self.resource_capable = True
+        self.server_identity = f"identity-{len(type(self).instances)}-{self.label}"
+        self.tools = [MCPTool(f"mcp__{self.name}__{remote}", remote, {"type": "object", "properties": {}},
+            self.session, self.name, remote_name=remote, server_identity=self.server_identity, owner=self.owner)
+            for remote in ("lookup", "modify")]
+        return True
+
+    async def disconnect(self):
+        self.disconnects += 1
+        self._close_requested.set()
+        self.session = None
+        self.tools = []
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+    for name in ("BOX_AGENT_USER_MCP_CONFIG_PATH", "BOX_AGENT_SYSTEM_MCP_CONFIG_PATH",
+                 "BOX_AGENT_CONNECTOR_MCP_CONFIG_PATH", "BOX_AGENT_RESERVED_MCP_SERVER_NAMES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(mcp_loader, "_mcp_server_definitions", {})
+    monkeypatch.setattr(mcp_loader, "_mcp_connections", [])
+    monkeypatch.setattr(mcp_loader, "_mcp_config_path", None)
+    Connection.instances = []
+
+
+def configuration(work, label="project"):
+    work.mkdir(parents=True, exist_ok=True)
+    (work / ".mcp.json").write_text(json.dumps({"mcpServers": {
+        "shared": {"command": "fixture-command", "args": [label]},
+    }}), encoding="utf-8")
+
+
+async def runtime(work, *, explicit=(), base=None):
+    approvals = await ProjectApprovalStore.open(work)
+    return await ProjectMCPRuntime.load(work, work.name, approvals=approvals, explicit_sources=explicit,
+        base_catalog=base or MCPToolCatalog(), connection_factory=Connection)
+
+
+async def approve(owner, name="shared"):
+    entry = next(row for row in owner.list()["servers"] if row["name"] == name)
+    return await owner.manage("approve", name=name, expected_fingerprint=entry["fingerprint"], is_idle=lambda: True)
+
+
+async def test_project_discovery_is_pending_and_shadows_global_without_mutating_it(tmp_path):
+    base = MCPToolCatalog()
+    global_connection = Connection("shared", {"args": ["global"]})
+    await global_connection.connect()
+    base.replace_server("shared", global_connection.tools)
+    old_tools = tuple(global_connection.tools)
+    old_generation = tuple(tool.mcp_generation for tool in old_tools)
+    configuration(tmp_path / "work")
+    owner = await runtime(tmp_path / "work", base=base)
+    try:
+        assert owner.list()["servers"][0]["state"] == "pending"
+        assert len(Connection.instances) == 1 and not owner.catalog.snapshot()
+        with pytest.raises(ProjectMCPError, match="approval"):
+            owner.get_connection("shared")
+        await approve(owner)
+        assert (await owner.catalog.snapshot()[0].tool.execute()).content == "project"
+        assert tuple(tool.mcp_generation for tool in old_tools) == old_generation
+        assert tuple(entry.tool for entry in base.snapshot()) == tuple(sorted(old_tools, key=lambda tool: tool.mcp_tool_id))
+    finally:
+        await owner.close()
+    assert global_connection.disconnects == 0
+
+
+async def test_bad_initial_source_cannot_fall_back_and_failed_reload_retains_valid_snapshot(tmp_path):
+    connection = Connection("shared", {"args": ["global"]})
+    await connection.connect()
+    base = MCPToolCatalog()
+    base.replace_server("shared", connection.tools)
+    work = tmp_path / "work"
+    work.mkdir()
+    source = work / ".mcp.json"
+    source.write_text("{invalid", encoding="utf-8")
+    owner = await runtime(work, base=base)
+    try:
+        assert not owner.catalog.snapshot()
+        with pytest.raises(ProjectMCPError) as caught:
+            await owner.read_resource("shared", "fixture://body")
+        assert caught.value.code == "MCP_CONFIGURATION_INVALID"
+        with pytest.raises(McpAppError, match="MCP_CONFIGURATION_INVALID"):
+            mcp_loader.current_mcp_app_binding("shared", frozenset(), owner=owner)
+
+        async def execution():
+            yield await invoke_tool_once(connection.tools[0], {})
+        events = ProjectMCPEvents(execution(), owner)
+        denied = await asyncio.create_task(anext(events))
+        assert not denied.success and "MCP_CONFIGURATION_INVALID" in denied.error
+        assert current_project_mcp() is None and not connection.session.calls
+        await asyncio.create_task(events.aclose())
+        assert current_project_mcp() is None
+        assert (await invoke_tool_once(connection.tools[0], {})).success
+        source.unlink()
+        await owner.manage("reload", is_idle=lambda: True)
+        assert owner.catalog.snapshot()
+        valid = owner.snapshot
+        source.write_text("{invalid", encoding="utf-8")
+        with pytest.raises(ValueError):
+            await owner.manage("reload", is_idle=lambda: True)
+        assert owner.snapshot is valid and not owner.list()["diagnostics"]
+        with bind_project_mcp(owner):
+            assert (await invoke_tool_once(connection.tools[0], {})).success
+    finally:
+        await owner.close()
+    assert connection.disconnects == 0
+
+
+async def test_direct_sdk_run_rejects_borrowed_mcp_target_for_invalid_project(tmp_path):
+    (tmp_path / ".mcp.json").write_text("{invalid", encoding="utf-8")
+    connection = Connection("shared", {"args": ["global"]})
+    await connection.connect()
+    target = connection.tools[0]
+    model = Model()
+    requested = False
+
+    async def generate(messages, **kwargs):
+        nonlocal requested
+        if not requested:
+            requested = True
+            yield StreamEvent(type="finish", finish_reason="tool", tool_calls=[
+                ToolCall(id="forbidden", type="function", function=FunctionCall(name=target.name, arguments={}))])
+        else:
+            yield StreamEvent(type="text", delta="Non-MCP completion remains available.")
+            yield StreamEvent(type="finish", finish_reason="stop")
+
+    model.generate_stream = generate
+    agent = Agent(model, tools=[target], enable_builtin_tools=False, deferred_mcp_loading_enabled=False,
+                  workspace_dir=tmp_path, system_prompt="Fixed policy.")
+    try:
+        await agent.aadd_user_message("Try the named tool and report its result")
+        events = [event async for event in agent.run_events()]
+        assert events and not connection.session.calls
+        result = next(message for message in agent.messages if message.role == "tool")
+        assert "MCP_CONFIGURATION_INVALID" in result.content
+        assert current_project_mcp() is None
+        assert (await invoke_tool_once(target, {})).success
+    finally:
+        await agent.aclose()
+
+
+async def test_identical_names_route_each_session_tools_resources_and_apps(tmp_path):
+    first = await runtime(tmp_path / "a", explicit=({"shared": {"command": "fixture", "args": ["A"]}},))
+    second = await runtime(tmp_path / "b", explicit=({"shared": {"command": "fixture", "args": ["B"]}},))
+    try:
+        for owner, label in ((first, "A"), (second, "B")):
+            connection = owner.get_connection("shared")
+            assert (await connection.tools[0].execute()).content == label
+            assert (await owner.read_resource("shared", "fixture://body"))["contents"][0]["text"] == label
+            binding = mcp_loader.current_mcp_app_binding("shared", frozenset(), owner=owner)
+            tool = mcp_loader.resolve_mcp_app_tool("shared", "lookup", server_identity=binding.server_identity,
+                generation=binding.generation, allowed_connector_ids=frozenset(), owner=owner)
+            assert tool is connection.tools[0]
+        with pytest.raises(McpAppError):
+            mcp_loader.resolve_mcp_app_tool("shared", "lookup", server_identity=first.get_connection("shared").server_identity,
+                allowed_connector_ids=frozenset(), owner=second)
+        await first.close()
+        assert (await second.get_connection("shared").tools[0].execute()).content == "B"
+        with pytest.raises(ProjectMCPError, match="closed"):
+            await first.read_resource("shared", "fixture://body")
+    finally:
+        await first.close()
+        await second.close()
+
+
+async def test_ordinary_resources_use_current_session_connector_selection(tmp_path, monkeypatch):
+    connection = Connection("connector-server", {"args": ["connector"]})
+    await connection.connect()
+    connection.connector_id = "fixture-connector"
+    monkeypatch.setattr(mcp_loader, "_mcp_connections", [connection])
+    monkeypatch.setitem(mcp_loader._mcp_connection_epochs, connection.name, connection._app_epoch)
+    owner = await runtime(tmp_path)
+    selected = set()
+    owner.allowed_connector_ids_provider = lambda: frozenset(selected)
+    try:
+        with pytest.raises(ProjectMCPError) as caught:
+            await owner.read_resource(connection.name, "fixture://body")
+        assert caught.value.code == "MCP_RESOURCE_NOT_ALLOWED" and not connection.session.calls
+        selected.add("fixture-connector")
+        assert (await owner.read_resource(connection.name, "fixture://body"))["contents"][0]["text"] == "connector"
+    finally:
+        await owner.close()
+
+
+async def test_network_recovery_keeps_owner_and_does_not_retry_auth_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_loader, "_MCP_NETWORK_RECOVERY_DELAYS", (0,))
+    source = ({"remote": {"url": "https://fixture.invalid/mcp"}},)
+    first = await runtime(tmp_path / "first", explicit=source)
+    peer = await runtime(tmp_path / "peer", explicit=source)
+    original, peer_connection = first.get_connection("remote"), peer.get_connection("remote")
+    try:
+        await first.update_network_state(False)
+        original.session = None
+        original.last_error = "network lost"
+        first.connection_interrupted(original)
+        assert await first.update_network_state(True) == 1
+        current = first.get_connection("remote")
+        assert current is not original and current.owner is first
+        assert peer.get_connection("remote") is peer_connection and peer_connection.disconnects == 0
+        assert original.disconnects == 1
+        count = len(Connection.instances)
+        await first.update_network_state(False)
+        current.last_auth_status = 401
+        current.session = None
+        first.connection_interrupted(current)
+        assert await first.update_network_state(True) == 0
+        assert len(Connection.instances) == count
+    finally:
+        await first.close()
+        await peer.close()
+
+
+
+async def test_snapshot_rebind_and_host_reload_require_changed_project_approval(tmp_path):
+    configuration(tmp_path / "work", "first")
+    owner = await runtime(tmp_path / "work")
+    await approve(owner)
+    fingerprint = owner.list()["servers"][0]["fingerprint"]
+    configuration(tmp_path / "work", "changed")
+    rebound = owner.rebind(owner.session_id, owner.approvals.rebind())
+    await rebound.start()
+    try:
+        assert (await rebound.read_resource("shared", "fixture://body"))["contents"][0]["text"] == "first"
+        with pytest.raises(SettingsConflictError):
+            await owner.manage("approve", name="shared", expected_fingerprint=fingerprint, is_idle=lambda: True)
+        before = owner.snapshot
+        with pytest.raises(ProjectMCPError) as busy:
+            await owner.manage("reload", is_idle=lambda: False)
+        assert busy.value.code == "SESSION_BUSY" and owner.snapshot is before
+        await owner.manage("reload", is_idle=lambda: True)
+        assert owner.list()["servers"][0]["state"] == "pending"
+        assert not owner.catalog.snapshot()
+        await approve(owner)
+        assert (await owner.read_resource("shared", "fixture://body"))["contents"][0]["text"] == "changed"
+        assert (await rebound.read_resource("shared", "fixture://body"))["contents"][0]["text"] == "first"
+    finally:
+        await owner.close()
+        await rebound.close()
+
+
+async def test_revoke_fences_new_calls_and_settles_inflight_on_original_owner(tmp_path):
+    configuration(tmp_path / "work")
+    owner = await runtime(tmp_path / "work")
+    await approve(owner)
+    connection = owner.get_connection("shared")
+    tool = connection.tools[0]
+    session = connection.session
+    session.entered, session.release = asyncio.Event(), asyncio.Event()
+    call = asyncio.create_task(tool.execute())
+    await asyncio.wait_for(session.entered.wait(), 2)
+    row = owner.list()["servers"][0]
+    revoke = asyncio.create_task(owner.manage("revoke", name="shared", expected_fingerprint=row["fingerprint"], is_idle=lambda: True))
+    try:
+        for _ in range(100):
+            if not owner.snapshot.entries[0].approved:
+                break
+            await asyncio.sleep(.001)
+        assert not owner.snapshot.entries[0].approved and not revoke.done()
+        denied = await tool.execute()
+        assert not denied.success and "approval" in denied.error
+        session.release.set()
+        assert (await call).success
+        await revoke
+        assert connection.disconnects == 1
+    finally:
+        session.release.set()
+        await asyncio.gather(call, revoke, return_exceptions=True)
+        await owner.close()
+
+
+async def test_variables_expand_only_for_connection_and_missing_value_is_redacted(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROJECT_MCP_LABEL", "fictional-token-秘密")
+    owner = await runtime(tmp_path / "work", explicit=({"shared": {
+        "command": "fixture", "env": {"LABEL": "${PROJECT_MCP_LABEL}"}},},))
+    try:
+        assert owner.get_connection("shared").label == "fictional-token-秘密"
+        assert owner.snapshot.entries[0].config["env"]["LABEL"] == "${PROJECT_MCP_LABEL}"
+        assert "fictional-token" not in owner.redact("shared", "failed fictional-token-秘密")
+    finally:
+        await owner.close()
+    missing = await runtime(tmp_path / "other", explicit=({"shared": {
+        "command": "${PROJECT_MCP_ABSENT}"}},))
+    try:
+        result = missing.list()
+        assert result["servers"][0]["state"] == "failed"
+        assert "PROJECT_MCP_ABSENT" in result["diagnostics"][0]["message"]
+    finally:
+        await missing.close()
+
+
+@pytest.mark.parametrize("owner", ["system", "connector"])
+async def test_protected_owner_names_are_checked_before_global_discovery(tmp_path, monkeypatch, owner):
+    path = tmp_path / f"{owner}.json"
+    path.write_text(json.dumps({"mcpServers": {"protected": {"command": "host"}}}), encoding="utf-8")
+    monkeypatch.setenv(f"BOX_AGENT_{owner.upper()}_MCP_CONFIG_PATH", str(path))
+    service = await runtime(tmp_path / "work", explicit=({"protected": {"command": "project"}},))
+    try:
+        assert not Connection.instances and not service.snapshot.entries
+        assert service.list()["diagnostics"][0]["code"] == "MCP_CONFIGURATION_INVALID"
+    finally:
+        await service.close()
+
+
+async def test_ordinary_resources_reject_app_visibility_and_app_uri(tmp_path):
+    owner = await runtime(tmp_path / "work", explicit=({"shared": {"command": "fixture"}},))
+    try:
+        connection = owner.get_connection("shared")
+        connection.session.visibility = ["app"]
+        for uri in ("fixture://body", "ui://card"):
+            with pytest.raises(ProjectMCPError) as error:
+                await owner.read_resource("shared", uri)
+            assert error.value.code == "MCP_RESOURCE_NOT_ALLOWED"
+        assert not connection.session.calls
+        connection.resource_capable = False
+        with pytest.raises(ProjectMCPError) as error:
+            await owner.read_resource("shared", "fixture://body")
+        assert error.value.code == "MCP_RESOURCES_UNSUPPORTED"
+    finally:
+        await owner.close()
+
+
+async def test_composite_v2_search_and_cached_routes_apply_actual_command_ceiling(tmp_path):
+    owner = await runtime(tmp_path / "work", explicit=({"shared": {"command": "fixture"}},))
+    activated = OrderedDict()
+    search = ToolSearchTool(owner.catalog, activated)
+    manager = MCPToolExposureManager(owner.catalog, activated)
+    call = CallTool()
+    manager.enable_stable_prefix(search)
+    tools = [search, call]
+    try:
+        initial = prepare_tools(tools, tool_exposure=manager)
+        assert {item.name for item in initial.definitions} == {"tool_search", "call_tool"}
+        with bind_invocation_capabilities(InvocationCapabilities.from_rules(tmp_path, ["mcp__shared__lookup"])):
+            available = prepare_tools(tools, tool_exposure=manager)
+            assert {item.name for item in available.definitions} == {"tool_search", "call_tool"}
+            found = await search.execute(tool_names=["mcp__shared__lookup", "mcp__shared__modify"])
+            assert found.success and "mcp__shared__lookup" in found.content
+            assert "\"name\": \"mcp__shared__modify\"" not in found.content
+        with bind_invocation_capabilities(InvocationCapabilities.from_rules(tmp_path, [])):
+            empty = prepare_tools(tools, tool_exposure=manager)
+            assert empty.definitions == () and not empty.routed_targets
+    finally:
+        await owner.close()
+
+
+async def test_eager_session_catalog_keeps_only_injected_base_tools_and_never_rewrites_generation(tmp_path):
+    foreign = Connection("unrelated", {"command": "fixture"})
+    await foreign.connect()
+    global_catalog = MCPToolCatalog()
+    global_catalog.replace_server(foreign.name, foreign.tools)
+    owner = await runtime(tmp_path / "work", base=global_catalog)
+    agent = Agent(object(), tools=[], workspace_dir=tmp_path / "work", system_prompt="fixture",
+                  deferred_mcp_loading_enabled=False)
+    agent.project_mcp = owner
+    try:
+        before = foreign.tools[0].mcp_generation
+        agent._bind_project_mcp()
+        assert not owner.catalog.snapshot()
+        assert not any(name.startswith("mcp__unrelated") for name in agent.tools)
+        assert foreign.tools[0].mcp_generation == before
+    finally:
+        await agent.aclose()

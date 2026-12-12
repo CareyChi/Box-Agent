@@ -11,16 +11,21 @@ from box_agent.agent import Agent, AgentRunOptions
 from box_agent.agent_session import AgentSession
 from box_agent.api import ControlCommand, RunRequest
 from box_agent.events import ContentEvent, DoneEvent, StopReason, TokenUsageEvent
+from box_agent.input_preparation import prepare_user_input
+from box_agent.schema import Message
 
 
 class _FakeAgent:
+    accepted_input = Agent.accepted_input
+
     def __init__(self) -> None:
-        self.messages: list[str] = []
+        self.messages: list[Message] = []
         self.workspace_dir = "."
         self.session_log = None
 
-    def add_user_message(self, content, **kwargs) -> None:
-        self.messages.append(content.user_text if hasattr(content, "user_text") else content)
+    def add_user_message(self, content, *, input_facts=None) -> None:
+        text = content if isinstance(content, str) else content.user_text
+        self.messages.append(Message(role="user", content=text, input_facts=input_facts))
 
 
 class _FakeSession:
@@ -31,13 +36,18 @@ class _FakeSession:
         self.started = asyncio.Event()
         self.options = None
 
-    async def add_user_input(self, value, *, input_facts, image_content, _submit_hook):
-        assert not image_content
-        self.agent.add_user_message(value, input_facts=input_facts)
+    async def add_user_input(self, value, *, input_facts, _command_invocation,
+                             _explicit_skill_invocation, _submit_hook):
+        assert _command_invocation is None
+        assert not _explicit_skill_invocation
+        record, images = prepare_user_input(value, self.agent.workspace_dir)
+        assert not images
+        record["policy"].update(input_facts["policy"])
+        self.agent.add_user_message(value, input_facts=record)
 
-    def build_run_options(self, **overrides: object) -> dict[str, object]:
-        self.options = overrides
-        return overrides
+    def build_run_options(self, **overrides: object) -> AgentRunOptions:
+        self.options = AgentRunOptions(llm=None, **overrides)
+        return self.options
 
     async def run_events(self, *, options=None):
         self.started.set()
@@ -54,20 +64,38 @@ class _FakeSession:
 
 
 @pytest.mark.asyncio
-async def test_shared_run_commands_use_the_same_injection_deduplication():
+async def test_shared_run_commands_use_the_same_injection_deduplication(tmp_path):
     from box_agent.injections import InjectionManager
 
-    session = _FakeSession()
+    release = asyncio.Event()
+
+    class InjectionSession(_FakeSession):
+        async def run_events(self, *, options=None):
+            await release.wait()
+            async for event in super().run_events(options=options):
+                yield event
+
+    session = InjectionSession()
+    session.agent = Agent(llm_client=None, system_prompt="injection lifecycle fixture",
+                          tools=[], workspace_dir=str(tmp_path), enable_builtin_tools=False)
     session.inject_queue = InjectionManager()
-    handle = await AgentService().start(
-        RunRequest(run_id="run-1", session_id="session-1", user_message="work"),
-        session=session,
-    )
-    command = ControlCommand.inject_message("extra", injection_id="same-id")
-    await handle.send(command)
-    await handle.send(command)
-    assert session.inject_queue.qsize() == 1
-    await handle.result()
+    try:
+        handle = await AgentService().start(
+            RunRequest(run_id="run-1", session_id="session-1", user_message="work"),
+            session=session,
+        )
+        try:
+            command = ControlCommand.inject_message("extra", injection_id="same-id")
+            await handle.send(command)
+            await handle.send(command)
+            assert session.inject_queue.qsize() == 1
+            release.set()
+            await handle.result()
+        finally:
+            release.set()
+            await handle.aclose()
+    finally:
+        await session.agent.aclose()
 
 
 @pytest.mark.asyncio
@@ -88,10 +116,10 @@ async def test_agent_service_start_exposes_events_commands_and_result() -> None:
     events = [event async for event in handle.events()]
     result = await handle.result()
 
-    assert session.agent.messages == ["Do the work"]
-    assert session.options["session_id"] == "session-1"
-    assert session.options["turn_id"] == "run-1"
-    assert session.options["current_turn_text"] == "Do the work"
+    assert [message.content for message in session.agent.messages] == ["Do the work"]
+    assert session.options.session_id == "session-1"
+    assert session.options.turn_id == "run-1"
+    assert session.options.current_turn_text == "Do the work"
     assert session.cancelled is True
     assert await session.inject_queue.get() == {
         "id": "injection-1",
@@ -167,7 +195,7 @@ async def test_run_can_continue_existing_history_without_adding_a_message() -> N
     )
     await handle.result()
 
-    assert session.agent.messages == ["Already staged by the host"]
+    assert [message.content for message in session.agent.messages] == ["Already staged by the host"]
     assert session._run_handle is handle
 
 

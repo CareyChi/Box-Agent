@@ -56,6 +56,8 @@ class CommandOutcome:
     config_file: Path | None = None
     workspace: Path | None = None
     exit: bool = False
+    command_invocation: dict[str, Any] | None = None
+    explicit_skill_invocation: bool = False
 
 
 @dataclass(frozen=True)
@@ -533,6 +535,21 @@ class CommandController:
     async def dispatch(self, text: str) -> CommandOutcome:
         command, tail = split_command(text)
         if command not in COMMANDS:
+            from .custom_commands import aload_command_catalog
+            from .cli_input import prepare_input
+            loader = self.session.skill_loader
+            catalog = await aload_command_catalog(self.workspace,
+                skill_names=loader.list_skills() if loader is not None else ())
+            value = prepare_input(text, self.workspace, self.attachments,
+                extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
+            invocation = catalog.resolve(value)
+            if invocation is not None:
+                from .llm.invocation_policy import bind_invocation_model
+                bind_invocation_model(self.session.agent.llm, model=invocation.model,
+                    thinking_enabled=self.session.agent.thinking_enabled,
+                    default_thinking_enabled=self.session.agent.default_thinking_enabled,
+                    tools=tuple(self.session.agent.tools.values()))
+                return CommandOutcome(prompt=text, command_invocation=invocation.snapshot())
             return CommandOutcome(handled=False)
         if command == "/init":
             if tail:
@@ -748,16 +765,22 @@ class CommandController:
             return await self._session(command, args)
         elif command == "/mcp":
             from box_agent.terminal_mcp import manage_mcp
-            action = args[0] if args else "status"
-            name = args[1] if len(args) > 1 else ""
+            from box_agent.mcp_configuration import parse_mcp_server_json
+            scope = "user"
+            raw = tail
+            scope_match = re.search(r"(?:^|\s)--scope\s+(user|project)\s*$", raw)
+            if scope_match is not None:
+                scope, raw = scope_match[1], raw[:scope_match.start()].rstrip()
+            parts = raw.split(maxsplit=2)
+            action = parts[0] if parts else "status"
+            name = parts[1] if len(parts) > 1 else ""
             server_config = None
             if action == "add":
-                parts = tail.split(maxsplit=2)
                 if len(parts) != 3:
-                    raise ValueError('Usage: /mcp add NAME {"command":"...","args":[]}')
-                server_config = json.loads(parts[2])
+                    raise ValueError('Usage: /mcp add NAME JSON [--scope user|project]')
+                server_config = parse_mcp_server_json(parts[2], workspace=self.session.agent.workspace_dir)
             print_value(await manage_mcp(self.session.config, action, name=name,
-                                        server_config=server_config, session=self.session))
+                                        server_config=server_config, session=self.session, scope=scope))
         elif command in {"/computer-use", "/cua"}:
             from box_agent.terminal_mcp import computer_use
             print_value(await computer_use(self.session.config, args[0] if args else "status", session=self.session, config_path=self.config_path))
@@ -1006,7 +1029,7 @@ class CommandController:
         if action == "use" and len(args) >= 2:
             if loader is None or loader.get_skill(args[1]) is None:
                 raise ValueError(f"Unavailable skill: {args[1]}")
-            return CommandOutcome(prompt="/" + " ".join(args[1:]))
+            return CommandOutcome(prompt="/" + " ".join(args[1:]), explicit_skill_invocation=True)
         result = await manage_extension(self.workspace, "skills", args, session=self.session)
         print_value(result)
         if action in {"install", "uninstall", "reload"}:

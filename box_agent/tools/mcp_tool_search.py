@@ -248,6 +248,9 @@ class ToolSearchTool(Tool):
         self._seen_server_instructions: set[tuple[str, str]] = set()
 
     def _entry_is_allowed(self, entry) -> bool:
+        from ..invocation_capabilities import current_invocation_capabilities
+        if not current_invocation_capabilities().allows_tool(entry.tool):
+            return False
         if not mcp_tool_allows(entry.tool, "model"):
             return False
         if not _permission_rule_allows(entry.tool):
@@ -585,6 +588,7 @@ class ToolSearchTool(Tool):
                 error="Tool search input is empty.",
             )
 
+        from ..invocation_capabilities import current_invocation_capabilities
         local_tools = {
             tool.name: tool
             for tool in (
@@ -592,6 +596,7 @@ class ToolSearchTool(Tool):
             )
             if getattr(tool, "mcp_tool_id", None) is None and tool.name != TOOL_SEARCH_NAME
             and _permission_rule_allows(tool)
+            and current_invocation_capabilities().allows_tool(tool)
             and (self.model_tool_filter is None or self.model_tool_filter(tool))
             and (self._stable_manager is None or self._stable_manager.is_discoverable(tool))
         }
@@ -954,7 +959,16 @@ class MCPToolExposureManager:
 
     def is_model_tool_allowed(self, tool: Tool) -> bool:
         """Model-facing policy, separate from internal backend/connector authority."""
-        return mcp_tool_allows(tool, "model") and _permission_rule_allows(tool) and (
+        from ..invocation_capabilities import current_invocation_capabilities, is_invocation_transport
+        ceiling = current_invocation_capabilities()
+        permitted = ceiling.allows_tool(tool)
+        if not permitted and is_invocation_transport(tool):
+            candidates = [*self._live_candidates().values(), *(entry.tool for entry in self._catalog.snapshot())]
+            candidates = [item for item in candidates if mcp_tool_allows(item, "model") and _permission_rule_allows(item)
+                          and self._connector_is_allowed(getattr(item, "mcp_connector_id", None))
+                          and (self.model_tool_filter is None or self.model_tool_filter(item))]
+            permitted = ceiling.allows_transport(tool, candidates)
+        return permitted and mcp_tool_allows(tool, "model") and _permission_rule_allows(tool) and (
             self.model_tool_filter is None or self.model_tool_filter(tool)
         )
 

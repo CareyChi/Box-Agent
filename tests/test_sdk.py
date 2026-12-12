@@ -6,29 +6,36 @@ from dataclasses import dataclass
 import pytest
 
 from box_agent.api import ControlCommand, RunRequest
+from box_agent.agent import Agent
 from box_agent.events import ContentEvent, DoneEvent, StopReason
+from box_agent.input_context import project_user_message
+from box_agent.input_preparation import prepare_user_input
 from box_agent.run_control import PermissionBroker
+from box_agent.schema import Message
 from box_agent.sdk import AgentClient
 from box_agent.tools.permissions import GrantStore
 
 
 class _Agent:
+    accepted_input = Agent.accepted_input
+
     def __init__(self) -> None:
-        self.messages: list[str] = []
+        self.messages: list[Message] = []
         self.workspace_dir = "."
         self.session_log = None
 
     def add_user_message(self, content, *, input_facts=None) -> None:
-        from box_agent.schema import Message
-        from box_agent.input_context import project_user_message
         message = Message(role="user", content=content.user_text, input_facts=input_facts)
-        self.messages.append(project_user_message(message).content)
+        self.messages.append(project_user_message(message))
 
 
 @dataclass
 class _Options:
     run_control: object | None = None
     permission_negotiator: object | None = None
+    session_id: str = ""
+    turn_id: str = ""
+    current_turn_text: str | None = None
 
 
 class _Session:
@@ -38,12 +45,17 @@ class _Session:
         self.cancelled = False
         self.grant_store = GrantStore()
 
-    async def add_user_input(self, value, *, input_facts, image_content, _submit_hook):
-        assert not image_content
-        self.agent.add_user_message(value, input_facts=input_facts)
+    async def add_user_input(self, value, *, input_facts, _command_invocation,
+                             _explicit_skill_invocation, _submit_hook):
+        assert _command_invocation is None
+        assert not _explicit_skill_invocation
+        record, images = prepare_user_input(value, self.agent.workspace_dir)
+        assert not images
+        record["policy"].update(input_facts["policy"])
+        self.agent.add_user_message(value, input_facts=record)
 
     def build_run_options(self, **overrides: object) -> _Options:
-        return _Options()
+        return _Options(**overrides)
 
     async def run_events(self, *, options=None):
         if options.run_control is not None:
@@ -64,7 +76,7 @@ async def test_sdk_client_starts_and_completes_a_run() -> None:
         RunRequest("sdk-run", "sdk-session", "Explain this"),
     )
 
-    assert session.agent.messages == ["Explain this"]
+    assert [message.content for message in session.agent.messages] == ["Explain this"]
     assert result.run_id == "sdk-run"
     assert result.status == "completed"
     assert result.final_content == "answer"
@@ -286,7 +298,7 @@ async def test_sdk_adds_language_hint_without_changing_request_or_routing(utilit
     request = RunRequest('hint-run', 'hint-session', text)
     await AgentClient(session).run(request)
     assert request.user_message == session.routing_text == text
-    assert ('[Deliverable language: English.' in session.agent.messages[0]) is (not utility)
+    assert ('[Deliverable language: English.' in session.agent.messages[0].content) is (not utility)
 
 
 @pytest.mark.asyncio
@@ -296,7 +308,7 @@ async def test_sdk_synthetic_continuation_preserves_message_without_language_hin
     await AgentClient(session).run(RunRequest(
         'continuation-run', 'hint-session', text, metadata={'synthetic_continuation': True},
     ))
-    assert session.agent.messages == [text]
+    assert [message.content for message in session.agent.messages] == [text]
 
 
 @pytest.mark.asyncio
@@ -310,5 +322,5 @@ async def test_sdk_credential_notice_respects_utility_and_continuation_opt_out(u
         'credential-run', 'session', text,
         metadata={'synthetic_continuation': synthetic_continuation},
     ))
-    assert ('[敏感信息' in session.agent.messages[0]) is (not utility and not synthetic_continuation)
-    assert session.agent.messages[0].startswith(text)
+    assert ('[敏感信息' in session.agent.messages[0].content) is (not utility and not synthetic_continuation)
+    assert session.agent.messages[0].content.startswith(text)

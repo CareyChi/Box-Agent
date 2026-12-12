@@ -159,6 +159,16 @@ _INVALID_MODEL_TOOL_NAME_CHARACTER = re.compile(r"[^a-zA-Z0-9_-]")
 
 
 _quiet_mcp: ContextVar[bool] = ContextVar("quiet_mcp", default=False)
+_mcp_diagnostic_filter: ContextVar[Any] = ContextVar("mcp_diagnostic_filter", default=None)
+
+
+@contextmanager
+def filter_mcp_diagnostics(callback):
+    token = _mcp_diagnostic_filter.set(callback)
+    try:
+        yield
+    finally:
+        _mcp_diagnostic_filter.reset(token)
 
 
 @contextmanager
@@ -177,6 +187,8 @@ def _info(msg: str) -> None:
 
 def _warn(msg: str) -> None:
     """Write diagnostic message to stderr (never stdout)."""
+    if callback := _mcp_diagnostic_filter.get():
+        msg = callback(msg)
     sys.stderr.write(msg + "\n")
 
 
@@ -990,6 +1002,7 @@ class MCPTool(Tool):
         server_instructions: str = "",
         descriptor: dict[str, Any] | None = None,
         server_identity: str = "",
+        owner: Any = None,
     ):
         """
         ``session`` is the fixed ClientSession shared by every caller (classic
@@ -1017,6 +1030,7 @@ class MCPTool(Tool):
         self._connector_name = connector_name
         self._concurrency_limiter = concurrency_limiter
         self._mcp_generation = 0
+        self._mcp_owner = owner
         self._legacy_names = legacy_names
         self.mcp_server_instructions = server_instructions
         self._mcp_descriptor = dict(descriptor or {
@@ -1362,7 +1376,9 @@ class MCPTool(Tool):
                         call_arguments["max_output_tokens"] = (
                             model_context.max_output_tokens
                         )
-                if self._session_lease is not None:
+                if self._mcp_owner is not None:
+                    result = await self._mcp_owner.call_tool(self, call_arguments, call_options)
+                elif self._session_lease is not None:
                     async with self._session_lease() as leased_session:
                         if (
                             self._server_name == PLAYWRIGHT_SERVER_NAME
@@ -1571,12 +1587,14 @@ class MCPTool(Tool):
             release_browser_runtime_after_call = browser_runtime_acquired
             if (awaiting_session_reply is not None
                     and (isinstance(e, ReplyBodyLost)
-                         or _report_terminal_session_error(self._server_name, awaiting_session_reply, e))
+                         or _report_terminal_session_error(self._server_name, awaiting_session_reply, e, owner=self._mcp_owner))
                     and is_mcp_app_interaction()):
                 refused = isinstance(e, (RequestNotSent, SessionRejected))
                 code = "APP_SERVER_UNAVAILABLE" if refused else "MCP_APP_OUTCOME_UNKNOWN"
                 raise McpAppError(code) from e
             error = public_browser_tool_text(self._server_name, str(e))
+            if self._mcp_owner is not None:
+                error = self._mcp_owner.redact(self._server_name, error)
             return ToolResult(
                 success=False,
                 content="",
@@ -1654,6 +1672,11 @@ class MCPTool(Tool):
             ) from error
 
     def _current_search_session(self) -> ClientSession:
+        if self._mcp_owner is not None:
+            connection = self._mcp_owner.get_connection(self._server_name)
+            if not any(tool.mcp_tool_id == self.mcp_tool_id for tool in connection.tools):
+                raise RuntimeError("MCP search binding is unavailable")
+            return connection.session
         # Agent registries may still hold a tool from before a hot reconnect.
         for tool in get_mcp_tools_for_server(self._server_name):
             if tool.mcp_tool_id == self.mcp_tool_id and tool._session is not None:
@@ -1868,6 +1891,9 @@ class MCPServerConnection:
         connector_name: str | None = None,
     ):
         self.name = name
+        self.owner = None
+        self.resource_capable = False
+        self._diagnostic_config = {}
         self.apps_enabled = (
             mcp_apps_host_enabled() and connection_type != "stdio_http"
             and (auth is None or isinstance(auth, DynamicBearerAuth))
@@ -1959,6 +1985,9 @@ class MCPServerConnection:
                 self._interrupted_source = definition.fingerprint
 
     def _publish_interruption(self, auth_status: int | None = None) -> None:
+        if self.owner is not None:
+            self.owner.connection_interrupted(self)
+            return
         if self not in _mcp_connections or self._app_epoch is not _mcp_connection_epochs.get(self.name):
             return
         if self._interrupted_source is not None and self.is_remote_http:
@@ -2036,6 +2065,11 @@ class MCPServerConnection:
                 raise
 
     async def _run_connection(self, ready: asyncio.Future[bool]) -> None:
+        from .mcp_config_format import redact_mcp_diagnostic
+        with filter_mcp_diagnostics(lambda message: redact_mcp_diagnostic(message, self._diagnostic_config)):
+            await self._run_connection_owned(ready)
+
+    async def _run_connection_owned(self, ready: asyncio.Future[bool]) -> None:
         try:
             if await self._connect_in_owner():
                 ready.set_result(True)
@@ -2186,6 +2220,8 @@ class MCPServerConnection:
                 # Initialize the session
                 stage = "initialize-session"
                 initialized = await session.initialize()
+                capabilities = getattr(initialized, "capabilities", None)
+                self.resource_capable = bool(capabilities is not None and getattr(capabilities, "resources", None) is not None)
                 instructions = getattr(initialized, "instructions", None)
                 server_instructions = instructions.strip() if isinstance(instructions, str) else ""
                 if len(server_instructions) > _MCP_SERVER_INSTRUCTIONS_MAX_CHARS:
@@ -2199,7 +2235,8 @@ class MCPServerConnection:
 
                 # List available tools
                 stage = "list-tools"
-                tools_list = await session.list_tools()
+                tools_list = (await session.list_tools() if capabilities is None or getattr(capabilities, "tools", None) is not None
+                              else types.ListToolsResult(tools=[]))
                 _info(
                     f"[mcp] connect:tools-listed server={self.name!r} "
                     f"elapsed_ms={elapsed_ms()} tool_count={len(tools_list.tools)}"
@@ -2261,6 +2298,7 @@ class MCPServerConnection:
                                     "_meta": getattr(tool, "meta", None),
                                 }),
                     server_identity=self.server_identity,
+                    owner=self.owner,
                 )
                 self.tools.append(mcp_tool)
 
@@ -2335,7 +2373,7 @@ class MCPServerConnection:
             _warn_unexpected_cleanup_error(cleanup_error)
             import traceback
 
-            traceback.print_exc()
+            _warn(traceback.format_exc())
             return False
 
     # Windows system variables that non-trivial CLIs (ssh.exe, git.exe, etc.)
@@ -3096,8 +3134,24 @@ def _defer_user_mcp_startup(definition: ResolvedMcpServer) -> bool:
 
 
 def _build_connection(definition: ResolvedMcpServer) -> "MCPServerConnection":
-    server_config = _materialize_server_config(definition)
-    conn_type = _effective_connection_type(definition.name, server_config)
+    from .mcp_config_format import expand_mcp_config
+    raw = _materialize_server_config(definition)
+    connection = _connection_from_config(definition.name, expand_mcp_config(raw), native_auth=True,
+                                         connector_id=definition.connector_id, connector_name=definition.connector_name)
+    connection._diagnostic_config = raw
+    return connection
+
+
+def build_session_mcp_connection(name: str, config: dict) -> "MCPServerConnection":
+    """Build an owned source without consulting another source's credential store."""
+    connection = _connection_from_config(name, config, native_auth=False)
+    connection._diagnostic_config = config
+    return connection
+
+
+def _connection_from_config(name: str, server_config: dict, *, native_auth: bool,
+                            connector_id=None, connector_name=None) -> "MCPServerConnection":
+    conn_type = _effective_connection_type(name, server_config)
     url = server_config.get("url")
     configured_headers = server_config.get("headers", {})
     auth = _dynamic_bearer_auth_for_url(
@@ -3105,10 +3159,10 @@ def _build_connection(definition: ResolvedMcpServer) -> "MCPServerConnection":
         headers=configured_headers,
         auth_file=_mcp_auth_file,
         auth_token=_mcp_auth_token,
-    )
+    ) if native_auth else None
     connection_headers = (
         configured_headers
-        if auth is not None
+        if auth is not None or not native_auth
         else request_auth_headers(
             auth_file=_mcp_auth_file,
             explicit_token=_mcp_auth_token,
@@ -3117,7 +3171,7 @@ def _build_connection(definition: ResolvedMcpServer) -> "MCPServerConnection":
         )
     )
     return MCPServerConnection(
-        name=definition.name,
+        name=name,
         connection_type=conn_type,
         command=server_config.get("command"),
         args=server_config.get("args", []),
@@ -3129,8 +3183,8 @@ def _build_connection(definition: ResolvedMcpServer) -> "MCPServerConnection":
         execute_timeout=server_config.get("execute_timeout"),
         sse_read_timeout=server_config.get("sse_read_timeout"),
         always_load=bool(server_config.get("alwaysLoad", False)),
-        connector_id=definition.connector_id,
-        connector_name=definition.connector_name,
+        connector_id=connector_id,
+        connector_name=connector_name,
     )
 
 
@@ -3466,7 +3520,7 @@ async def load_mcp_tools_async(
         _warn(f"Error loading MCP config: {e}")
         import traceback
 
-        traceback.print_exc()
+        _warn(traceback.format_exc())
         return []
 
     finally:
@@ -4029,16 +4083,25 @@ async def _reconnect_mcp_server_locked(name: str) -> dict:
 
 def _resolve_mcp_app_connection(
     server_name: str, *, server_identity: str | None, allowed_connector_ids: frozenset[str] | Callable[[], frozenset[str]],
-    completed_call: bool = False,
+    completed_call: bool = False, owner: Any = None,
 ) -> MCPServerConnection:
-    connection = next((item for item in _mcp_connections if item.name == server_name), None)
+    if owner is not None:
+        try:
+            connection = owner.get_connection(server_name, completed_call=completed_call)
+        except RuntimeError as error:
+            if getattr(error, "code", None) == "MCP_CONFIGURATION_INVALID":
+                raise McpAppError("MCP_CONFIGURATION_INVALID") from error
+            raise McpAppError("APP_SERVER_UNAVAILABLE") from error
+    else:
+        connection = next((item for item in _mcp_connections if item.name == server_name), None)
     if connection is None or not connection.apps_enabled:
         raise McpAppError("APP_SERVER_UNAVAILABLE")
     if not completed_call and (connection.session is None or connection._close_requested.is_set()):
         raise McpAppError("APP_SERVER_UNAVAILABLE")
     if (not connection.server_identity
             or (server_identity is not None and connection.server_identity != server_identity)
-            or connection._app_epoch is not _mcp_connection_epochs.get(server_name)
+            or (not owner.is_connection_current(connection) if owner is not None
+                else connection._app_epoch is not _mcp_connection_epochs.get(server_name))
             or (isinstance(connection.auth, DynamicBearerAuth) and connection.auth.app_scope_changed())):
         raise McpAppError("APP_SERVER_CHANGED")
     allowed = allowed_connector_ids() if callable(allowed_connector_ids) else allowed_connector_ids
@@ -4055,18 +4118,30 @@ class McpAppBinding:
 
 def current_mcp_app_binding(
     server_name: str, allowed_connector_ids: Callable[[], frozenset[str]], *, completed_call: bool = False,
+    owner: Any = None,
 ) -> McpAppBinding:
     connection = _resolve_mcp_app_connection(
-        server_name, server_identity=None, allowed_connector_ids=allowed_connector_ids, completed_call=completed_call,
+        server_name, server_identity=None, allowed_connector_ids=allowed_connector_ids, completed_call=completed_call, owner=owner,
     )
     return McpAppBinding(connection.server_identity, connection.app_generation)
 
 
 async def prepare_mcp_app_connection(
     server_name: str, selected_connectors: Callable[[], frozenset[str]], on_reconnect: Callable[[], None] | None,
-    *, retry_connection: bool = False,
+    *, retry_connection: bool = False, owner: Any = None,
 ) -> bool:
     """Return whether this open used or joined a replacement connection."""
+    if owner is not None and server_name in owner.shadowed_names:
+        try:
+            owner.get_connection(server_name)
+            return False
+        except RuntimeError:
+            if not retry_connection:
+                raise McpAppError("APP_SERVER_UNAVAILABLE") from None
+            result = await owner.reconnect(server_name)
+            if not result.get("success"):
+                raise McpAppError("APP_SERVER_UNAVAILABLE")
+            return True
     observed_status = _mcp_status.get(server_name) if retry_connection else None
     initial_connection = next((item for item in _mcp_connections if item.name == server_name), None)
     observed_epoch = _mcp_connection_epochs.get(server_name)
@@ -4146,12 +4221,13 @@ def resolve_mcp_app_tool(
     server_identity: str,
     allowed_connector_ids: frozenset[str] | Callable[[], frozenset[str]],
     generation: int | None = None,
-    actor: str = "app",
+    actor: str = "app", owner: Any = None,
 ) -> MCPTool:
     """Resolve one trusted server binding; names never route across services."""
     connection = _resolve_mcp_app_connection(
         server_name, server_identity=server_identity,
         allowed_connector_ids=allowed_connector_ids,
+        owner=owner,
     )
     matches = [tool for tool in connection.tools if tool.remote_name == remote_name]
     if len(matches) != 1:
@@ -4170,10 +4246,10 @@ def _is_terminated_session(error: McpError) -> bool:
     return error.error.code in (32600, -32000) and error.error.message == "Session terminated"
 
 
-def _report_terminal_session_error(name: str, session: ClientSession | None, error: Exception) -> bool:
+def _report_terminal_session_error(name: str, session: ClientSession | None, error: Exception, *, owner=None) -> bool:
     if not isinstance(error, (SessionRejected, ClosedResourceError, BrokenResourceError, EndOfStream)):
         return False
-    for connection in _mcp_connections:
+    for connection in (owner.connections.values() if owner is not None and name in owner.shadowed_names else _mcp_connections):
         if session is not None and connection.name == name and connection.session is session:
             connection._invalidate_session("MCP session closed")
             break
@@ -4209,12 +4285,13 @@ async def read_mcp_app_resource(
     allowed_connector_ids: frozenset[str] | Callable[[], frozenset[str]],
     require_ui: bool = True,
     saved_ui_uri: str | None = None,
-    ui_tool_name: str | None = None,
+    ui_tool_name: str | None = None, owner: Any = None,
 ) -> dict[str, Any]:
     """Read the session's saved entry or a page currently advertised by its tool."""
     connection = _resolve_mcp_app_connection(
         server_name, server_identity=server_identity,
         allowed_connector_ids=allowed_connector_ids,
+        owner=owner,
     )
 
     def check_resource() -> None:
@@ -4235,7 +4312,7 @@ async def read_mcp_app_resource(
         except Exception as exc:
             if _mcp_auth_status(exc) is not None:
                 raise McpAppError("APP_AUTH_REQUIRED") from exc
-            if _report_terminal_session_error(server_name, session, exc):
+            if _report_terminal_session_error(server_name, session, exc, owner=owner):
                 raise McpAppError("APP_SERVER_UNAVAILABLE") from exc
             if isinstance(exc, McpError) and is_mcp_app_resource_not_found(exc.error, resource_uri):
                 raise McpAppError("APP_RESOURCE_NOT_FOUND") from exc
@@ -4277,11 +4354,12 @@ async def read_mcp_app_resource(
                 except (McpError, AttributeError, ClosedResourceError, BrokenResourceError, EndOfStream) as exc:
                     # UI-only resources need not be listed. Missing policy remains
                     # restrictive in the host; this never loosens a declared CSP.
-                    if _report_terminal_session_error(server_name, session, exc):
+                    if _report_terminal_session_error(server_name, session, exc, owner=owner):
                         raise McpAppError("APP_SERVER_UNAVAILABLE") from exc
         current = _resolve_mcp_app_connection(
             server_name, server_identity=server_identity,
             allowed_connector_ids=allowed_connector_ids,
+            owner=owner,
         )
         if current is not connection:
             raise McpAppError("APP_BINDING_EXPIRED")
@@ -4302,7 +4380,7 @@ async def call_mcp_app_tool(
     allowed_connector_ids: frozenset[str] | Callable[[], frozenset[str]],
     invocation_context: ToolInvocationContext | None = None,
     is_cancelled: Callable[[], bool] | None = None,
-    actor: str = "app",
+    actor: str = "app", owner: Any = None,
 ) -> dict[str, Any]:
     """Dispatch once through the shared invocation guards, without an LLM turn."""
     from .base import bind_tool_cancellation
@@ -4312,6 +4390,7 @@ async def call_mcp_app_tool(
         return resolve_mcp_app_tool(
             server_name, remote_name, server_identity=server_identity,
             generation=generation, allowed_connector_ids=allowed_connector_ids, actor=actor,
+            owner=owner,
         )
 
     tool = resolve()

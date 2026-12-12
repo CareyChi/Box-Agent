@@ -104,3 +104,5 @@ PPT 组的最小复现证据：
 仅windows-baseline启用独立pytest诊断插件与faulthandler_timeout=120，PYTHONPATH保留仓库根使实际uv入口及ACP前缀均可加载。worker报告实际setup/call/teardown；controller保留最多8个活跃项，单node最多300字符，无worker信息时明确unknown；sessionfinish/unconfigure/pytest-return仍有诊断，不改变测试判定。
 
 精确命令 `uv run pytest tests/test_windows_baseline_diagnostics.py tests/test_preflight.py -q --tb=short`：30通过（6.12秒）。两个真实xdist临时进程分别阻塞call及teardown；在释放文件尚不存在、子进程仍存活时，父stdout PIPE已读到worker实际阶段心跳及wait_for_release线程栈。释放后原故意失败仍为exit1/1failed，pytest-return可见；覆盖ACP的PYTHONPATH前缀、超长node、活跃数量上限及缺worker_id崩溃报告。这里只证明定位能力，第三次Windows全量结果待采集。
+
+诊断已独立推送 `c37e6843f2b58b579cd191669329a25fcdeed697`，运行 [49032622175](https://github.com/CareyChi/Box-Agent/actions/runs/49032622175)、job `150819970582` 已启动；全部日常作业按基线模式跳过，后续普通开发CI使用独立并发组。此记录不预判采集结果。
