@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""确定合并后的 CI 中需要运行的专项任务。"""
+
+import re
+import subprocess
+import sys
+
+SCOPES = {'terminal': ['box_agent/**', 'tests/test_cli*.py', 'tests/test_terminal_*.py', 'tests/test_agent_profiles_cli.py', 'tests/test_context_control.py', 'tests/test_session_control.py', 'tests/test_runtime_integration.py', 'tests/test_agent_run_options.py', 'tests/test_kernel_compatibility.py', 'tests/test_user_paths.py', 'pyproject.toml', 'uv.lock', 'general_review/ci/**', '.gitattributes'], 'windows_acp': ['box_agent/acp/__init__.py', 'box_agent/tools/bash_tool.py', 'box_agent/tools/jupyter_tool.py', 'tests/desktop_runtime_fixture.py', 'tests/test_acp_stdio.py', 'tests/test_bash_tool.py', 'tests/test_desktop_runtime_fixture.py', 'tests/test_jupyter_runtime_python.py'], 'code_search': ['box_agent/tools/ripgrep_tool.py', 'tests/test_ripgrep_tool.py', 'box_agent/session_assembly.py', 'box_agent/tools/bash_tool.py', 'box_agent/config/code_prompt.md', 'tests/test_session_adapter_assembly.py', 'tests/test_bash_tool.py'], 'ppt_platform': ['box_agent/skills/presentation-suite/**', 'box_agent/skills/presentation-design/skills/sn-ppt-design-tools/**', 'scripts/presentation_suite_overlays/**', 'scripts/sync_presentation_suite.py', 'tests/test_presentation_*.py', 'tests/test_ppt_design_tools.py'], 'ppt_design': ['box_agent/skills/presentation-design/**', 'scripts/build_runtime.py', 'scripts/build_win_runtime.py', 'scripts/verify_ppt_design_runtime.py', 'tests/test_build_win_runtime.py', 'tests/test_runtime_resource_layout.py']}
+
+
+def matches(pattern: str, path: str) -> bool:
+    expression = ""
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "*":
+            if index + 1 < len(pattern) and pattern[index + 1] == "*":
+                expression += ".*"
+                index += 1
+            else:
+                expression += "[^/]*"
+        elif char == "?":
+            expression += "[^/]"
+        else:
+            expression += re.escape(char)
+        index += 1
+    return re.fullmatch(expression, path) is not None
+
+
+def main() -> None:
+    event, before, head, pr_base = sys.argv[1:]
+    all_scopes = event == "workflow_dispatch" or not before or before == "0" * 40
+    paths = []
+    if not all_scopes:
+        base = pr_base if event == "pull_request" else before
+        paths = subprocess.check_output(
+            ["git", "diff", "--name-only", base, head], text=True, encoding="utf-8"
+        ).splitlines()
+        all_scopes = any(
+            path == ".github/workflows/ci.yml" or path.startswith("general_review/ci/")
+            for path in paths
+        )
+    for scope, patterns in SCOPES.items():
+        enabled = all_scopes or any(matches(pattern, path) for pattern in patterns for path in paths)
+        print(f"{scope}={str(enabled).lower()}")
+
+
+if __name__ == "__main__":
+    main()

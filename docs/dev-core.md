@@ -171,12 +171,14 @@
 
 | 工作流 | 触发 | 内容 |
 | --- | --- | --- |
-| `tests.yml` | 推送 `main` 与拉取请求 | Ubuntu，Python 3.10、3.11、3.12；`bash general_review/ci/test.sh`（主测试集并行运行，另跑 ACP 离线评测） |
-| `terminal-experience.yml` | 推送与拉取请求，按路径过滤 | Ubuntu、Windows、macOS 上的 Python 3.12 与 Ubuntu 上的 3.10；安装 ripgrep；Linux 3.12 另跑 `uv build`；另有作业运行 `bash general_review/ci/preflight.sh`（锁定依赖安装、编译检查、测试集、构建分发包） |
-| `code-search-platform.yml`、`ppt-platform.yml` | 拉取请求，按路径过滤 | 三平台的代码搜索与演示文稿能力 |
-| `ppt-design-windows.yml`、`windows-acp.yml` | 拉取请求，按路径过滤 | Windows 上的演示文稿设计与 ACP |
+| `ci.yml` | 推送 `main`、拉取请求与手动；只改 `docs/**`、`obsolete/**` 或 Markdown 文件时不触发；同一分支的旧运行被取消 | 一次推送只出现一条运行，所有作业在其中并发。`changes` 作业按改动路径（`general_review/ci/changed_scopes.py`）决定专项作业是否运行；手动触发，或改动 `ci.yml`、`general_review/ci/` 时全部运行，其余作业显示为跳过 |
+| `ci.yml` 的 `test` 作业 | 每次运行 | Ubuntu，Python 3.10、3.12；`bash general_review/ci/test.sh --skip-pty`（主测试集并行运行，不含 POSIX 伪终端用例，另跑 ACP 离线评测） |
+| `ci.yml` 的 `terminal`、`native-suite`（显示名 `teamwork/local-ci`） | 改动 `box_agent/**` 等终端相关路径 | `terminal`：Ubuntu、Windows、macOS 上的 Python 3.12；安装 ripgrep；运行终端与伪终端测试（POSIX 伪终端用例只在这里运行）；Linux 另跑 `uv build`。`native-suite`：`bash general_review/ci/preflight.sh --skip-tests`（锁定依赖安装、编译检查、构建分发包，不重复运行测试集） |
+| `ci.yml` 的 `code-search`、`ppt-render` | 改动对应路径 | 三平台的代码搜索与演示文稿能力 |
+| `ci.yml` 的 `ppt-design-windows`、`windows-acp` | 改动对应路径 | Windows 上的演示文稿设计与 ACP 控制台中断 |
 | `upstream-monitor.yml` | 定时（每小时）与手动 | 比对上游提交，有更新时开 “Upstream update” issue（§11） |
 
+- 推送触发的工作流只有 `ci.yml`；新增检查作为 `ci.yml` 的作业加入，不另建推送触发的工作流。
 - 全量测试与门禁由 CI 覆盖；本机按 AGENTS.md「验证与沟通」做最小验证。
 - 不在 CI 中调用真实模型或付费服务。
 
@@ -190,6 +192,7 @@
 | C04 | 删除代码图谱 | 删除 `.understand-anything/` 及其他文件中对它的引用（[decisions.md](decisions.md) D09） | 全仓检索无残留引用 | ✔ 完成 |
 | C05 | 其余过时引用 | `config-example.yaml` 注释、`general_review/` 的说明与评审提示词、PR 模板、`.dockerignore` 中指向已归档文档或代码图谱的引用改为现行文档或删除 | 全仓检索（排除 `obsolete/`）无残留；`lenses.json` 仍为合法 JSON | ✔ 完成 |
 | C06 | 配置脚本的安装提示 | `scripts/setup-config.sh` 与 `scripts/setup-config.ps1` 输出的安装步骤由 `pipx install git+https://github.com/Raccoon-Office/Box-Agent.git` 改为 README「安装与运行」中的 `uv tool install` 命令（原样）；配置模板下载地址由上游仓库改为本仓库 `main` | 两个脚本中不再出现 `pipx` 与 `Raccoon-Office`；`bash -n scripts/setup-config.sh` 通过 | ✔ 完成 |
+| C07 | 合并推送工作流 | 把 C01、C03 涉及的六个推送触发工作流合并为 `ci.yml`（作业与触发见 §10.2）；`test.sh` 增加 `--skip-pty`，`preflight.sh` 增加 `--skip-tests`；新增 `general_review/ci/changed_scopes.py`（[decisions.md](decisions.md) D24） | 推送一次只出现一条 `ci` 运行；只改文档的提交不触发；`main` 上 `ci` 运行全部通过 | 进行中 |
 
 ## 11. 上游移植（Y）
 

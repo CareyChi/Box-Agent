@@ -1,0 +1,316 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'obsolete/**', '**/*.md']
+  pull_request:
+    paths-ignore: ['docs/**', 'obsolete/**', '**/*.md']
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      terminal: ${{ steps.scopes.outputs.terminal }}
+      windows_acp: ${{ steps.scopes.outputs.windows_acp }}
+      code_search: ${{ steps.scopes.outputs.code_search }}
+      ppt_platform: ${{ steps.scopes.outputs.ppt_platform }}
+      ppt_design: ${{ steps.scopes.outputs.ppt_design }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: scopes
+        run: python3 general_review/ci/changed_scopes.py "${{ github.event_name }}" "${{ github.event.before }}" "${{ github.sha }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Install ripgrep
+        # Code-search tool tests exercise the real rg binary instead of skipping.
+        run: bash general_review/ci/install-ripgrep.sh
+
+      - name: Run pytest
+        env:
+          BOX_AGENT_TEST_REQUIRE_RG: "1"
+        # Integration tests that need box_agent/config/config.yaml or mcp.json
+        # auto-skip in CI; deselect the network-flaky timeout test.
+        # tests/ includes offline context-cache contracts and a local stdio MCP
+        # fixture. Real cache measurements are explicit manual ACP runs only.
+        run: bash general_review/ci/test.sh --skip-pty
+  terminal:
+    needs: changes
+    if: needs.changes.outputs.terminal == 'true'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.12']
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      PYTEST_ADDOPTS: -ra
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Install Python
+        run: uv python install "${{ matrix.python }}"
+      - name: Install locked development dependencies
+        run: uv sync --python "${{ matrix.python }}" --extra dev --frozen
+      - name: Install ripgrep (Linux)
+        if: runner.os == 'Linux'
+        run: bash general_review/ci/install-ripgrep.sh
+      - name: Install ripgrep (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ripgrep
+      - name: Install ripgrep (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ripgrep -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:ChocolateyInstall\bin" >> $env:GITHUB_PATH
+      - name: Verify ripgrep
+        run: rg --version
+      - name: Verify terminal and native compatibility
+        run: >-
+          uv run --frozen pytest -q --tb=short
+          tests/test_cli*.py tests/test_terminal_*.py
+          tests/test_agent_profiles_cli.py tests/test_context_control.py
+          tests/test_session_control.py tests/test_runtime_integration.py tests/test_auth*.py
+          tests/test_reasoning_effort.py tests/test_model_profiles.py
+          tests/test_session_log.py tests/test_agent_session.py
+          tests/test_agent_run_options.py tests/test_kernel_compatibility.py tests/test_user_paths.py
+          tests/test_system_prompt_contract.py tests/test_stable_request_prefix.py
+      - name: Build distributable
+        if: runner.os == 'Linux' && matrix.python == '3.12'
+        run: uv build
+
+  native-suite:
+    needs: changes
+    if: needs.changes.outputs.terminal == 'true'
+    name: teamwork/local-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      PYTEST_ADDOPTS: -ra
+      BOX_AGENT_TEST_REQUIRE_RG: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Install locked full test environment
+        run: uv sync --python 3.12 --all-extras --frozen
+      - name: Install code-search executable
+        run: bash general_review/ci/install-ripgrep.sh
+      - name: Verify ripgrep
+        run: rg --version
+      - name: Run locked dependency, compile, native, ACP, and build preflight
+        run: bash general_review/ci/preflight.sh --skip-tests
+  windows-acp:
+    name: console-and-pipes
+    needs: changes
+    if: needs.changes.outputs.windows_acp == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra dev --python 3.12
+      - name: Verify console interrupts, tool failure and host shutdown
+        run: >-
+          uv run --no-sync pytest -q --tb=short
+          tests/test_desktop_runtime_fixture.py::test_console_interrupt_and_tool_exit_preserve_peer_session_and_host_shutdown
+          tests/test_acp_stdio.py::test_only_pipe_hosted_windows_acp_ignores_console_interrupts
+          tests/test_acp_stdio.py::test_windows_pipe_hosted_acp_in_worker_uses_only_native_console_handler
+          tests/test_acp_stdio.py::test_windows_console_ctrl_handler_swallows_only_ctrl_c_and_break
+          tests/test_bash_tool.py::test_windows_spawn_logs_filter_command_before_the_preview_cut
+          tests/test_jupyter_runtime_python.py::test_windows_kernel_launch_isolates_console_and_keeps_parent_lifetime
+          tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt
+  code-search:
+    name: ripgrep
+    needs: changes
+    if: needs.changes.outputs.code_search == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      BOX_AGENT_TEST_REQUIRE_RG: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Install ripgrep (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
+      - name: Install ripgrep (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ripgrep
+
+      - name: Install ripgrep (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ripgrep -y --no-progress
+
+      - name: Show ripgrep version
+        run: rg --version
+
+      - name: Test code search tools on native operating system
+        run: >-
+          uv run pytest tests/test_ripgrep_tool.py
+          tests/test_bash_tool.py::test_description_prefers_dedicated_search_tools_over_shell_search
+          tests/test_session_adapter_assembly.py::test_shared_assembly_keeps_legacy_workspace_tools_factories_working
+          -q --tb=short
+  ppt-render:
+    name: render
+    needs: changes
+    if: needs.changes.outputs.ppt_platform == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PPT_RENDER_BROWSER_TESTS: '1'
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install focused test dependencies and Chromium
+        run: |
+          python -m pip install pytest psutil playwright pillow pyyaml
+          python -m playwright install --with-deps chromium
+      - name: Test shipped Skill on native operating system
+        run: >-
+          python -m pytest -q --tb=short
+          tests/test_presentation_platform.py
+          tests/test_presentation_windows_runtime.py
+          tests/test_presentation_platform_browser.py
+          tests/test_ppt_design_tools.py
+  ppt-design-windows:
+    name: export
+    needs: changes
+    if: needs.changes.outputs.ppt_design == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and install a clean runtime
+        run: >-
+          python scripts/build_win_runtime.py --version ci-clean --no-tar
+          --output "$env:RUNNER_TEMP/ppt-build" --install-to "$env:RUNNER_TEMP/ppt-installed"
+      - name: Prepare the interpreter that runs installed Skills
+        shell: pwsh
+        run: |
+          $env:PIP_CONSTRAINT = "$env:RUNNER_TEMP/ppt-runtime-constraints.txt"
+          # The Windows desktop dependency bundle ships this PyMuPDF wheel.
+          'pymupdf==1.26.7' | Set-Content -Encoding ascii $env:PIP_CONSTRAINT
+          python -c "from pathlib import Path; import sys; from scripts.build_runtime import _install_portable_python_win; _install_portable_python_win(Path(sys.argv[1]))" "$env:RUNNER_TEMP/ppt-host"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "BOX_AGENT_PYTHON=$env:RUNNER_TEMP/ppt-host/runtime/python/python.exe" >> $env:GITHUB_ENV
+      - name: Set up the Windows client's upstream preview tool versions
+        shell: pwsh
+        run: |
+          for ($attempt = 1; $attempt -le 2; $attempt++) {
+            choco install libreoffice-fresh --version=26.8.1 -y --no-progress 2>&1 | Tee-Object -Variable installLog
+            if ($LASTEXITCODE -in @(0, 3010)) { break }
+            if ($attempt -eq 2 -or -not ($installLog -match '\b504\b.*Gateway Timeout')) { exit $LASTEXITCODE }
+            Write-Warning 'Chocolatey returned HTTP 504. Retrying LibreOffice in 10 seconds.'
+            Start-Sleep -Seconds 10
+          }
+          choco install poppler --version=26.9.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $office = Get-Item "$env:ProgramFiles/LibreOffice/program/soffice.com"
+          $raster = Get-Command pdftoppm.exe -CommandType Application -ErrorAction Stop
+          "BOX_AGENT_SOFFICE=$($office.FullName)" >> $env:GITHUB_ENV
+          "BOX_AGENT_PDFTOPPM=$($raster.Source)" >> $env:GITHUB_ENV
+      - name: Build the image project and render its final pages from the clean install
+        run: >-
+          python scripts/verify_ppt_design_runtime.py "$env:RUNNER_TEMP/ppt-installed" ci-clean
+          --evidence-dir "$env:RUNNER_TEMP/ppt-evidence/clean"
+      - name: Update the same installation
+        run: >-
+          python scripts/build_win_runtime.py --version ci-update --exe-only --no-tar
+          --output "$env:RUNNER_TEMP/ppt-build" --install-to "$env:RUNNER_TEMP/ppt-installed"
+      - name: Build the image project and render its final pages from the updated install
+        run: >-
+          python scripts/verify_ppt_design_runtime.py "$env:RUNNER_TEMP/ppt-installed" ci-update
+          --evidence-dir "$env:RUNNER_TEMP/ppt-evidence/updated"
+      - name: Keep the verified PowerPoints and page previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-ppt-design-previews
+          path: ${{ runner.temp }}/ppt-evidence/
+          if-no-files-found: error
+          retention-days: 14

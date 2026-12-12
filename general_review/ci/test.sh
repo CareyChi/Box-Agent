@@ -12,6 +12,16 @@ run_acp_tests() {
 
 # The default CI suite includes these offline contracts. This switch is the
 # focused local/CI gate; it never invokes the real-model ACP benchmark.
+skip_pty_args=()
+if [[ "${1:-}" == "--skip-pty" ]]; then
+  skip_pty_args=(
+    --ignore=tests/test_cli_experience_process.py
+    --ignore=tests/test_cli_reopen_state.py
+    --ignore=tests/test_terminal_extensions_process.py
+    --ignore=tests/test_terminal_startup_mcp.py
+  )
+fi
+
 if [[ "${1:-}" == "--context-cache-only" ]]; then
   uv run pytest -q --tb=short \
     tests/test_context_cache_eval.py \
@@ -27,7 +37,8 @@ fi
 
 uv run pytest tests/ -q --tb=short \
   -n auto --maxprocesses=4 --dist=loadfile --durations=20 \
-  --deselect tests/test_mcp.py::test_connection_timeout_on_unreachable_server
+  --deselect tests/test_mcp.py::test_connection_timeout_on_unreachable_server \
+  "${skip_pty_args[@]}"
 
 # Exercise multi-turn capture with the local fake ACP server, without model calls.
 run_acp_tests

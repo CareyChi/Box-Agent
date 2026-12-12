@@ -16,7 +16,7 @@
 
 | 项 | 选型 |
 | --- | --- |
-| 语言与版本 | Python 3.10–3.14（`requires-python = ">=3.10,<3.15"`），CI 覆盖 3.10–3.12 |
+| 语言与版本 | Python 3.10–3.14（`requires-python = ">=3.10,<3.15"`），CI 覆盖 3.10 与 3.12 |
 | 包与环境 | uv；依赖锁定在 `uv.lock`；构建后端见 `pyproject.toml` |
 | 模型接入 | `anthropic`、`openai`（锁定版本）、`httpx`，自有 `llm/` 封装 |
 | 协议 | `agent-client-protocol`（锁定版本）、`mcp`（锁定版本） |
