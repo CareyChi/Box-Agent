@@ -192,7 +192,7 @@
 | C04 | 删除代码图谱 | 删除 `.understand-anything/` 及其他文件中对它的引用（[decisions.md](decisions.md) D09） | 全仓检索无残留引用 | ✔ 完成 |
 | C05 | 其余过时引用 | `config-example.yaml` 注释、`general_review/` 的说明与评审提示词、PR 模板、`.dockerignore` 中指向已归档文档或代码图谱的引用改为现行文档或删除 | 全仓检索（排除 `obsolete/`）无残留；`lenses.json` 仍为合法 JSON | ✔ 完成 |
 | C06 | 配置脚本的安装提示 | `scripts/setup-config.sh` 与 `scripts/setup-config.ps1` 输出的安装步骤由 `pipx install git+https://github.com/Raccoon-Office/Box-Agent.git` 改为 README「安装与运行」中的 `uv tool install` 命令（原样）；配置模板下载地址由上游仓库改为本仓库 `main` | 两个脚本中不再出现 `pipx` 与 `Raccoon-Office`；`bash -n scripts/setup-config.sh` 通过 | ✔ 完成 |
-| C07 | 合并推送工作流 | 把 C01、C03 涉及的六个推送触发工作流合并为 `ci.yml`（作业与触发见 §10.2）；`test.sh` 增加 `--skip-pty`，`preflight.sh` 增加 `--skip-tests`；新增 `general_review/ci/changed_scopes.py`（[decisions.md](decisions.md) D24） | 推送一次只出现一条 `ci` 运行；只改文档的提交不触发；`main` 上 `ci` 运行全部通过 | 进行中 |
+| C07 | 合并推送工作流 | 把 C01、C03 涉及的六个推送触发工作流合并为 `ci.yml`（作业与触发见 §10.2）；`test.sh` 增加 `--skip-pty`，`preflight.sh` 增加 `--skip-tests`；新增 `general_review/ci/changed_scopes.py`（[decisions.md](decisions.md) D24） | 推送一次只出现一条 `ci` 运行；只改文档的提交不触发；`main` 上 `ci` 运行全部通过 | ✔ 完成 |
 
 ## 11. 上游移植（Y）
 
