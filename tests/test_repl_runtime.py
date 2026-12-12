@@ -1,5 +1,6 @@
 """Real Node worker tests with recording backends; no GUI or Driver required."""
 import asyncio
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -109,8 +110,8 @@ def host_tabs(urls, *, active=0, page_ids=None):
     }}}
 
 
-@pytest.fixture
-async def runtime_no_platform_gate(tmp_path):
+@contextlib.asynccontextmanager
+async def _repl_runtime(tmp_path):
     node = os.environ.get("BOX_AGENT_TEST_REPL_NODE") or shutil.which("node")
     if not node:
         pytest.skip("Node is required for real-worker tests")
@@ -123,10 +124,17 @@ async def runtime_no_platform_gate(tmp_path):
 
 
 @pytest.fixture
-async def runtime(request):
+async def runtime_no_platform_gate(tmp_path):
+    async with _repl_runtime(tmp_path) as value:
+        yield value
+
+
+@pytest.fixture
+async def runtime(tmp_path):
     if os.name != "posix":
         pytest.skip("mac_cua worker requires pass_fds and select on pipes")
-    return request.getfixturevalue("runtime_no_platform_gate")
+    async with _repl_runtime(tmp_path) as value:
+        yield value
 
 
 async def js(runtime, code, mode="managed", timeout_ms=3000, context=None):

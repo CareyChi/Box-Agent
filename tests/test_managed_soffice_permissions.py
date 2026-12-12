@@ -162,6 +162,7 @@ def test_soffice_implicit_output_directory_is_a_write(managed_soffice, arguments
     paths = extract_relative_shell_paths(
         f'mode=--convert-to; "$BOX_AGENT_SOFFICE" {arguments}', f.workspace,
         environment={"BOX_AGENT_SOFFICE": str(f.executable)},
+        posix=True,
     )
     assert paths[str(f.workspace)] is True
 
@@ -172,6 +173,7 @@ def test_soffice_read_only_modes_do_not_require_cwd_write(managed_soffice, argum
     paths = extract_relative_shell_paths(
         f'cd {shlex.quote(str(f.render))} && "$BOX_AGENT_SOFFICE" {arguments}', f.workspace,
         environment={"BOX_AGENT_SOFFICE": str(f.executable)},
+        posix=True,
     )
     assert paths[str(f.render)] is False
 
@@ -511,7 +513,7 @@ async def test_local_file_urls_with_workspace_profile_still_run(managed_soffice)
     profile = (f.workspace / "profile space").as_uri().replace("file:///", "file://localhost/")
     command = (f'"$BOX_AGENT_SOFFICE" {shlex.quote("-env:UserInstallation=" + profile)} '
                f'--outdir . {shlex.quote((f.workspace / "legacy-deck.ppt").as_uri())}')
-    paths = extract_relative_shell_paths(command, f.workspace, environment=dict(os.environ))
+    paths = extract_relative_shell_paths(command, f.workspace, environment=dict(os.environ), posix=True)
     assert paths[str(f.workspace / "profile space")] is True
     assert paths[str(f.workspace / "legacy-deck.ppt")] is False
     result = await f.tool.execute(command=command)

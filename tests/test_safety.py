@@ -745,6 +745,15 @@ class TestDetectScopeEscape:
             posix=True,
         ) is not None
 
+    @pytest.mark.parametrize("substitution", ["$(cat /etc/passwd)", "`cat /etc/passwd`"])
+    def test_quoted_command_substitution_cannot_hide_outside_path(self, tmp_path, substitution):
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        # 去掉 Windows 盘符，让命令走 POSIX 绝对路径扫描。
+        root = workspace.as_posix().removeprefix(workspace.drive)
+        cmd = f'cat /dev/null "{root}/{substitution}"'
+        assert detect_scope_escape(cmd, str(workspace), posix=True) is not None
+
     def test_concurrent_repeated_scope_checks_keep_workspace_boundaries(self, tmp_path):
         workspace = tmp_path / "workspace"
         outside = tmp_path / "outside"

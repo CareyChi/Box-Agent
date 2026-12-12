@@ -134,10 +134,8 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
     with (tmp_path / "pty.txt").open("w") as transcript:
         child.logfile_read = transcript
         try:
-            child.expect(r"╰─ (cli-[0-9a-f]+)")
-            session_id = child.match.group(1)
-            child.expect(r"Ctrl\+J newline")
-            child.expect_exact("❯")
+            child.expect("Welcome to Box Agent!")
+            child.expect_exact("bypass permissions on")
             child.send("before-switch\r")
             outcome = child.expect(["MODEL_OBSERVED:verified:before-switch", "CAPABILITY_ABSENT:before-switch"])
             assert outcome == int(restricted)
@@ -145,14 +143,16 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
                 assert not case["mcp_calls"].exists()
             child.send("/mcp status\r")
             child.expect_exact('"state": "connected"')
-            child.expect_exact("❯")
+            child.expect_exact("bypass permissions on")
             child.send("/agent codex\r")
             child.expect("Agent: codex")
-            child.expect_exact("❯")
+            child.expect_exact("bypass permissions on")
             for phase in ("after-switch", "following-turn"):
                 child.send(phase + "\r")
                 assert child.expect(["MODEL_OBSERVED:verified:" + phase, "CAPABILITY_ABSENT:" + phase]) == 0
             child.send("/exit\r")
+            child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+            session_id = child.match.group(1)
             child.expect(pexpect.EOF)
             child.close()
             assert child.exitstatus == 0

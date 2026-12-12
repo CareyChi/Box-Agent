@@ -6,7 +6,6 @@ and user confirmation for destructive operations.
 
 import glob
 import os
-import platform
 import re
 import shlex
 import shutil
@@ -593,7 +592,7 @@ def _literal_executable_inspection_command(
     and an immediately adjacent quoted invocation joined by ``&&``.  General
     shell control flow and variable expansion cannot be resolved by this parser.
     """
-    if platform.system() == "Windows" or inspection.substitutions or inspection.ambiguous_regions:
+    if inspection.substitutions or inspection.ambiguous_regions:
         return None
     match = _LITERAL_EXECUTABLE_PREFIX_RE.match(command)
     if match is None:
@@ -631,8 +630,6 @@ def _literal_home_executable_path(
     invocation: ShellInvocation, *, inherited_home: str, allow_unquoted: bool,
 ) -> bool:
     """Recognize a HOME directory prefix followed by a fixed executable path."""
-    if platform.system() == "Windows":
-        return False
     if invocation.dynamic_executable_sources not in {("$HOME",), ("${HOME}",)}:
         return False
     if _HOME_EXECUTABLE_PATH_RE.fullmatch(invocation.executable) is None:
@@ -683,9 +680,9 @@ def detect_dangerous_command(
     home = (os.environ if environment is None else environment).get("HOME")
     home_environment = {"HOME": home} if isinstance(home, str) else {}
     inspection = inspect_shell_command(command, environment=home_environment, posix=posix)
-    if inspection_command := _literal_executable_inspection_command(
+    if posix and (inspection_command := _literal_executable_inspection_command(
         command, inspection, trusted_references
-    ):
+    )):
         inspection = inspect_shell_command(inspection_command, environment=home_environment, posix=posix)
     mutated_variables, unknown_environment_mutation = _shell_environment_mutations(
         inspection
@@ -699,7 +696,8 @@ def detect_dangerous_command(
             and reference_variable not in mutated_variables
         )
         literal_home_path = (
-            "HOME" not in mutated_variables
+            posix
+            and "HOME" not in mutated_variables
             and not unknown_environment_mutation
             and _literal_home_executable_path(
                 invocation,
@@ -1063,7 +1061,10 @@ def _extract_path_token(
 
 # Regex to extract literal absolute paths from a command string.
 # Excludes URL schemes (://path) and protocol-relative (//host) patterns.
-_ABS_PATH_SCAN_RE = re.compile(r'(?<![:/])(/(?!/)(?:\\ |[^\s;|&"\'])+)')
+_ABS_PATH_SCAN_RE = re.compile(
+    r'''(?:"(/(?!/)[^"$`\r\n]*)"|'(/(?!/)[^'\r\n]*)')'''
+    r'''|(?<![:/])(/(?!/)(?:\\ |[^\s;|&"'])+)'''
+)
 
 # Windows drive-letter absolute path scanner. Must be at a token boundary
 # (start-of-string or shell separator) with a single letter drive so URL
@@ -1143,7 +1144,7 @@ def _command_has_unsafe_paths(
     # 盘符路径已经检查过，避免将混合分隔符后的片段当作 POSIX 根路径。
     cleaned = _WIN_ABS_PATH_SCAN_RE.sub(" ", cleaned)
     for m in _ABS_PATH_SCAN_RE.finditer(cleaned):
-        p = m.group(1).replace("\\ ", " ").rstrip(";")
+        p = m.group(1) or m.group(2) or m.group(3).replace("\\ ", " ")
         if not _path_is_safe(p, workspace_dir):
             return True
     return False

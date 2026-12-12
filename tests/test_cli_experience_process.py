@@ -1066,6 +1066,8 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
             "name": "write_file", "arguments": {"path": "cwd-marker.txt", "content": "new workspace tool binding"},
         }
         child.send("new-workspace-only-marker\r")
+        child.expect("Do you want to proceed?")
+        child.send("\r")
         child.expect("Hello from fixture")
         assert (destination / "cwd-marker.txt").read_text() == "new workspace tool binding"
         assert not (terminal_process["workspace"] / "cwd-marker.txt").exists()
@@ -1114,6 +1116,8 @@ def test_real_pty_draft_workflows_execute_file_tool(terminal_process, command):
         child.expect("Welcome to Box Agent!")
         child.expect_exact("? for shortcuts")
         child.send(command + " describe the parser change\r")
+        child.expect("Do you want to proceed?")
+        child.send("\r")
         child.expect("Hello from fixture")
         assert draft.read_text() == "# Draft title\n\nVerified fixture evidence.\n"
         submitted = json.dumps(terminal_process["requests"][0]["messages"])

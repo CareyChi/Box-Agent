@@ -49,14 +49,12 @@ raise SystemExit(main())
     child = pexpect.spawn(sys.executable, [str(entry), *case["base"][3:], "--agent", "original"],
                           cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
-        child.expect(r"Ctrl\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("Task before the rejected plugin change\r")
         child.expect("Hello from fixture")
         child.expect_exact("❯")
-        history = case["home"] / "sessions" / hashlib.sha256(session_id.encode()).hexdigest() / "session.jsonl"
+        history, = (case["home"] / "sessions").glob("*/session.jsonl")
         before_history = finished_history(history, 1)
         before_requests = len(case["requests"])
         marker.touch()
@@ -83,9 +81,8 @@ raise SystemExit(main())
 
         marker.unlink()
         child.send("/plugins disable example.echo\r")
-        child.expect("╰─ " + session_id)
-        child.expect(r"Ctrl\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         assert disposer.read_text().splitlines() == ["1.0.0"]
         assert not json.loads(registry.read_text())["plugins"][0]["enabled"]
         case["behavior"]["tool"] = None
@@ -95,6 +92,9 @@ raise SystemExit(main())
         offered = {tool["function"]["name"] for tool in case["requests"][-1].get("tools", [])}
         assert "extension_echo" not in offered
         child.send("/exit\r")
+        child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        assert history.parent.name == hashlib.sha256(session_id.encode()).hexdigest()
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
@@ -147,14 +147,12 @@ raise SystemExit(main())
     child = pexpect.spawn(sys.executable, arguments,
                           cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 160))
     try:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
-        child.expect(r"Ctrl\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         child.send("Task before the committed plugin cleanup failure\r")
         child.expect("Hello from fixture")
         child.expect_exact("❯")
-        history = case["home"] / "sessions" / hashlib.sha256(session_id.encode()).hexdigest() / "session.jsonl"
+        history, = (case["home"] / "sessions").glob("*/session.jsonl")
         history_before = finished_history(history, 1)
         before_requests = len(case["requests"])
         marker.touch()
@@ -164,9 +162,8 @@ raise SystemExit(main())
         if failure == "disposer":
             child.expect('"stage": "session_close"')
         child.expect(diagnostic)
-        child.expect("╰─ " + session_id)
-        child.expect(r"Ctrl\+J newline")
-        child.expect_exact("❯")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
         saved_plugins = json.loads(registry.read_text())["plugins"]
         assert [row["version"] for row in saved_plugins] == (["2.0.0"] if action == "update" else [])
         assert old_path.is_dir() is (failure == "directory")
@@ -193,6 +190,9 @@ raise SystemExit(main())
                        for request in case["requests"][before_requests:])
         assert disposer.read_text().splitlines() == ["1.0.0"]
         child.send("/exit\r")
+        child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
+        session_id = child.match.group(1)
+        assert history.parent.name == hashlib.sha256(session_id.encode()).hexdigest()
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0

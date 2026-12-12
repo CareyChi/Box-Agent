@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import threading
 from contextlib import contextmanager
@@ -35,8 +36,14 @@ def terminal(case, evidence, *arguments):
 
 
 def prompt(child):
-    child.expect(r"Ctrl\+J newline")
-    child.expect_exact("❯")
+    child.expect("Welcome to Box Agent!")
+    child.expect_exact("? for shortcuts")
+
+
+def latest_session_id(case):
+    session_id = SessionService(case["home"] / "sessions").latest()
+    assert session_id and re.fullmatch(r"cli-[0-9a-f]+", session_id)
+    return session_id
 
 
 def exit_terminal(child):
@@ -134,9 +141,9 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
     case["behavior"]["tool_gate"] = gate
     try:
         with terminal(case, tmp_path, "--agent", "original", "--permission-mode", "full") as child:
-            child.expect(r"╰─ (cli-[0-9a-f]+)")
-            session_id = child.match.group(1)
-            prompt(child)
+            child.expect("Welcome to Box Agent!")
+            child.expect_exact("bypass permissions on")
+            session_id = latest_session_id(case)
             child.send(first + "\r")
             child.expect("Preparing tool request")
             command = "/hooks " + action + (" queue_hook.QueueHook" if action in {"add", "remove"} else "")
@@ -157,15 +164,15 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
             case["behavior"].pop("tool_gate")
             gate.set()
             child.expect("Saved [0-9]+ configured lifecycle hooks")
-            child.expect("╰─ " + session_id)
-            child.expect(r"Ctrl\+J newline")
+            child.expect("Welcome to Box Agent!")
+            assert latest_session_id(case) == session_id
             child.expect("Hello from fixture")
             child.expect("Hello from fixture")
             child.send(" submitted\r")
             child.expect("Hello from fixture")
             child.send("/queue\r")
             child.expect_exact("[]")
-            child.expect_exact("❯")
+            child.expect_exact("bypass permissions on")
             case["behavior"]["tool"] = {"name": "extension_echo", "id": action + "-after",
                                         "arguments": {"text": action + "-after"}}
             child.send("Native plugin check after " + action + "\r")
@@ -202,32 +209,31 @@ def test_real_reopen_retains_attachments_retry_and_policy_with_native_validation
     attachment = case["workspace"] / "pending-reference.txt"
     attachment.write_text("Pending file evidence")
     with terminal(case, tmp_path, "--agent", "reopen-policy", "--token-budget", "20000") as child:
-        child.expect(r"╰─ (cli-[0-9a-f]+)")
-        session_id = child.match.group(1)
         prompt(child)
+        session_id = latest_session_id(case)
         child.send("Before reopen history\r")
         child.expect("Hello from fixture")
         child.send("/attach " + attachment.name + "\r")
         child.expect_exact('"' + attachment.name + '"')
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         child.send("/hooks reload\r")
-        child.expect("╰─ " + session_id)
         prompt(child)
+        assert latest_session_id(case) == session_id
         child.send("/files\r")
         child.expect_exact('"' + attachment.name + '"')
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         child.send("Use pending evidence after reopen\r")
         child.expect("Hello from fixture")
         child.send("/files\r")
         child.expect_exact('"attachments": []')
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         child.send("/hooks reload\r")
-        child.expect("╰─ " + session_id)
         prompt(child)
+        assert latest_session_id(case) == session_id
         attachment.unlink()
         child.send("/retry\r")
         child.expect("Error: .*pending-reference.txt")
-        child.expect_exact("❯")
+        child.expect_exact("? for shortcuts")
         assert len(case["requests"]) == 2
         attachment.write_text("File evidence revalidated before retry")
         child.send("/retry\r")
@@ -269,9 +275,8 @@ def test_real_explicit_target_change_clears_old_pending_input_with_notice(termin
     case["config"].write_text(yaml.safe_dump(config))
     try:
         with terminal(case, tmp_path, "--agent", "original") as child:
-            child.expect(r"╰─ (cli-[0-9a-f]+)")
-            old_id = child.match.group(1)
             prompt(child)
+            old_id = latest_session_id(case)
             child.send("First task in the original workspace\r")
             child.expect("Preparing tool request")
             commands = ["/attach " + attachment.name,
@@ -284,21 +289,21 @@ def test_real_explicit_target_change_clears_old_pending_input_with_notice(termin
             child.expect_exact("Old unsubmitted draft")
             case["behavior"].pop("tool_gate")
             gate.set()
-            child.expect(r"╰─ (cli-[0-9a-f]+)")
-            new_id = child.match.group(1)
+            child.expect("Welcome to Box Agent!")
+            new_id = latest_session_id(case)
             assert new_id != old_id
             child.expect("cleared 1 queued messages, 1 pending attachments, and draft/retry state")
-            child.expect_exact("❯")
+            child.expect_exact("? for shortcuts")
             assert len(case["requests"]) == 2
             child.send("/files\r")
             child.expect_exact('"attachments": []')
-            child.expect_exact("❯")
+            child.expect_exact("? for shortcuts")
             child.send("/queue\r")
             child.expect_exact("[]")
-            child.expect_exact("❯")
+            child.expect_exact("? for shortcuts")
             child.send("/retry\r")
             child.expect("No previous user request")
-            child.expect_exact("❯")
+            child.expect_exact("? for shortcuts")
             case["behavior"]["tool_path"] = None
             child.send("Fresh task in the selected target\r")
             child.expect("Hello from fixture")

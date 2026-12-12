@@ -1061,6 +1061,8 @@ async def _run_agent_loop_impl(
     repetitive_recovery = RepetitiveStreamRecovery()
 
     plan_write_succeeded = False
+    organic_plan_approval_gate_enabled = False
+    latest_user_is_short_non_task = False
     # Suspected-truncation continuation (opt-in via
     # ``truncation_continuation_enabled``). Bounds how many times the loop
     # may re-prompt the model to finish a reply that ended mid-sentence
