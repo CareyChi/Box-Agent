@@ -204,7 +204,7 @@
 
 - `/model`（别名 `/providers`）列出配置与模型档案中的模型；`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
 - `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
-- 权限模式：`default` 沿用工作区权限与审批，交互终端中工作区内的文件创建与编辑也先经权限对话确认（§4.8，附 diff）；`acceptEdits` 自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；无头模式与 ACP 中 `acceptEdits` 与 `default` 相同，工作区内编辑不需确认；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
+- 权限模式：`default` 沿用工作区权限与审批，交互终端中文件工具（`write_file`、`append_file`、`edit_file`、`staged_file_write`）对工作区内文件的创建与编辑也先经权限对话确认（§4.8，附 diff）；shell 命令的写入不属于编辑确认，按命令权限判定（危险命令与工作区外路径需审批）；`acceptEdits` 自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；无头模式与 ACP 中 `acceptEdits` 与 `default` 相同，工作区内编辑不需确认；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
 - `/plan` 读取计划，`/plan on|off` 控制计划批准，`/approve` 以原生请求与计划 ID 继续，`/deny` 拒绝。无头计划批准分两次调用：首次返回退出码 2 与 `pending_plan_approval`，第二次 `--resume SESSION_ID --approve-plan`；没有待批准计划时不伪造批准。
 - `--execution-profile fast|standard|deep` 与 effort 无关：`fast` 限制可选研究 Skill，`standard` 恢复，`deep` 增加深入调查与验证的工作策略；`/fast` 在 `fast` 与 `standard` 间切换。
 
