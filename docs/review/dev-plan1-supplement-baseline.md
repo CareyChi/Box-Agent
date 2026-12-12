@@ -1,0 +1,78 @@
+# 补充批次：测试基线与参考登记证据
+
+本文件记录 X03、X10 的执行证据，不是阶段审查。日期：2026-12-13。
+
+## 1. 基线与环境
+
+- 仓库基线：`955c9bf184ee51a080709ff2cc69dbfa99c69dcb`（`main`）。
+- 执行平台：Linux x86_64，Python 3.12.16。
+- 依赖：`uv sync --extra dev --frozen`，按现有锁文件成功安装 90 个包；未修改锁文件、版本号或系统依赖。
+- 测试入口：`bash general_review/ci/test.sh`；主套件使用原脚本的四个 xdist worker，随后运行 ACP 离线评测。该入口没有真实模型请求。
+- 主套件结果：退出码 1；`44 failed, 16304 passed, 505 skipped, 47 warnings in 675.43s (0:11:15)`。本轮运行包含原脚本的 PTY 用例，没有使用 `--skip-pty`。
+- 原脚本因主套件失败在 `set -e` 处停止。随后独立执行原脚本的 ACP 离线段：`PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}" uv run pytest test_workspace/acp_eval/tests -q --tb=short -n auto --maxprocesses=2 --dist=load --durations=20`；退出码 0，`247 passed, 1 skipped in 15.80s`。
+- 完成状态：Linux 基线采集完成，不能把本次主套件标为通过。没有修改产品、测试断言或跳过条件。
+
+X03 的原验收要求是 Windows x64 全量基线。本次 Linux 测试与已有 Windows CI 证据分别记录，不能替代该项本机验收。
+
+### 1.1 44 项失败分类
+
+| 分组 | 用例数 | 可重现证据与判定 | 处理 |
+| --- | --- | --- | --- |
+| 真实 Jupyter/ZeroMQ 内核 | 12 | `Kernel died before replying to kernel_info`；stderr 同时有 `Unexpected error discovering local network interfaces: [Errno 1] Operation not permitted` 与 `Operation not permitted (src/ip_resolver.cpp:542)`。独立的 `socket.socket(AF_NETLINK, SOCK_DGRAM)` 最小程序也返回 `PermissionError(1, 'Operation not permitted')`。 | 当前执行沙箱的网络接口能力限制；不修改产品、不关闭沙箱、不扩大 skip。 |
+| 渲染进程控制通道 | 14 | supervisor 在 `render_runtime.py` 建立 `AF_UNIX` 的 `control.sock` 时被拒绝；返回码 1、stderr `PermissionError: [Errno 1] Operation not permitted`，随后引发未生成 worker 标记或清理退出码不符。独立的 `AF_UNIX` socket/bind 最小程序同样返回 EPERM。 | 当前执行沙箱的 Unix socket 限制；不把未启动的 worker 当作产品清理失败，不放宽门禁。 |
+| PPT 设计错误响应解析 | 18 | 两个模块的 `json.loads(result.stderr)` 报 `JSONDecodeError: Extra data: line 2 column 1`。原命令使用 `--tb=short`，没有保留 `stderr` 字符串实际内容与返回码，因此不能确定附加文本来自哪里。 | 原全量中的失败保留。单独复现未重现，根因未定，不能宣称修复或归因于环境；后续完整 CI 需继续观察。 |
+
+PPT 组的最小复现证据：
+
+1. `uv run --no-sync pytest -q --tb=short --showlocals tests/test_pptx_design_plan.py tests/test_pptx_design_recovery.py`：`57 passed, 3 skipped in 87.28s`。
+2. `uv run --no-sync pytest -q --tb=short --showlocals -n 2 tests/test_pptx_design_plan.py::test_two_failed_design_attempts_cannot_be_replaced_by_a_third`：`1 passed in 3.87s`。
+3. 为核对全套收集阶段是否导致额外输出，仅收集全套并选该单例：`uv run --no-sync pytest tests/ -q --tb=short --showlocals -k test_two_failed_design_attempts_cannot_be_replaced_by_a_third`：`1 passed, 5 skipped, 16848 deselected in 10.27s`。
+
+上述复现没有再次运行全量，也没有重写失败记录。后续 CI 结果与本次基线应分开记录。
+
+### 1.2 失败用例目录
+
+| 文件 | 数量 | 用例（参数化计入数量） |
+| --- | --- | --- |
+| `tests/test_file_change_receipts.py` | 1 | `test_python_can_call_a_nested_sdk_writer_without_popen_patches[True]` |
+| `tests/test_sub_agent_execution.py` | 1 | `test_parallel_child_python_preserves_local_state_and_cleans_only_children` |
+| `tests/test_python_environment.py` | 3 | `test_real_selected_python_executes_and_retains_variables_without_host`；`test_child_kernel_receives_refreshed_host_environment[False/True]` |
+| `tests/test_jupyter_runtime_python.py` | 2 | `test_sandbox_kernel_survives_its_own_python_interrupt`；`test_execute_code_runs_with_runtime_env_python` |
+| `tests/test_jupyter_output.py` | 1 | `test_real_kernel_large_print_is_recoverable_and_next_call_keeps_state` |
+| `tests/test_jupyter_kernel_tree_cancellation.py` | 2 | `test_stopping_real_kernel_stops_its_child_and_preserves_peer[False/True]` |
+| `tests/test_jupyter_artifact_root_guard.py` | 1 | `test_execute_code_blocks_parent_writes_and_allows_cwd_writes` |
+| `tests/test_kernel_stop_acp.py` | 1 | `test_kernel_stop_reaps_process_and_both_same_directory_sessions_continue` |
+| `tests/test_presentation_render_lifecycle.py` | 12 | `test_supervised_worker_returns_output_and_releases_its_slot`；`test_timeout_reaps_registered_detached_browser_and_preserves_unrelated_process`；`test_guard_cleans_browser_when_supervisor_is_killed`；`test_supervisor_reaps_browser_even_when_guard_alone_is_killed[False/True]`；`test_retry_waits_until_previous_worker_exits`；`test_content_or_cleanup_failure_never_retries[ValueError/RenderCleanupError]`；`test_failure_keeps_diagnostics_written_before_timeout`；`test_primary_error_is_captured_before_cleanup_can_hang[context/browser/driver]` |
+| `tests/test_presentation_windows_runtime.py` | 2 | `test_cli_preserves_receipt_and_diagnostics_with_windows_text_streams[LF/CRLF]` |
+| `tests/test_pptx_design_plan.py` | 5 | `test_two_failed_design_attempts_cannot_be_replaced_by_a_third`；`test_local_correction_needs_only_its_bound_packet[False/True]`；`test_unparseable_first_response_requires_a_fully_read_complete_correction[False/True]` |
+| `tests/test_pptx_design_recovery.py` | 13 | `test_theme_patch_cannot_change_page_count_or_colors`；`test_failed_correction_keeps_valid_accepted_plan_without_neutral_fallback[unread/missing_pages]`；`test_profile_correction_preserves_other_choices_and_revalidates`（`full_read/local/json_patch/still_invalid` × `visual_profile/profile_id`，8 项）；`test_unknown_designer_fields_request_and_accept_full_replacement`；`test_unknown_slide_field_is_corrected_on_the_affected_page` |
+
+## 2. 已有 GitHub Actions 证据
+
+基线之前最近的代码提交为 `b61f269f98f80ee21355933ec650183b21865614`。其 [ci 运行 49010215094](https://github.com/CareyChi/Box-Agent/actions/runs/49010215094) 已成功；基线 HEAD 仅更新 C07 完成记录，按现有路径过滤不触发 CI。
+
+| 作业 | 结果 | 可核实输出 |
+| --- | --- | --- |
+| [Linux Python 3.12 主套件](https://github.com/CareyChi/Box-Agent/actions/runs/49010215094/job/150747299837) | 成功 | `16349 passed, 491 skipped, 4 warnings in 779.06s`；ACP 离线评测 `247 passed, 1 skipped in 13.17s`。该作业使用 `--skip-pty`。 |
+| [Windows Python 3.12 终端专项](https://github.com/CareyChi/Box-Agent/actions/runs/49010215094/job/150747409463) | 成功 | `1263 passed, 45 skipped in 466.55s`，覆盖工作流列出的终端、共享会话、鉴权和提示词契约；不是 Windows 全量测试。 |
+| [Windows ACP console-and-pipes](https://github.com/CareyChi/Box-Agent/actions/runs/49010215094/job/150747409369) | 成功 | Windows 控制台中断、工具退出、宿主关闭专项。 |
+| Linux Python 3.10、Linux/macOS 终端、三平台 ripgrep 与 render、构建预检 | 成功 | 运行作业列表可核验；Windows PPT export 按路径过滤跳过。 |
+
+## 3. X10 参考登记核对
+
+只读取固定提交及许可证，没有更新参考基线，也未操作 Box-Agent 上游。完整 SHA 由对应 GitHub 提交接口返回，许可证读取固定 SHA 下的 `LICENSE`。随后在被忽略的 `reference/claw-code`、`reference/codex`、`reference/minimax-code` 建立对应 SHA 的浅检出（`--depth=1`，detached HEAD）；各自 `rev-parse HEAD` 与下表一致，三个 `LICENSE` 均在本地可读，`git check-ignore` 确认均不会入库。未向任何参考仓库写入远程。
+
+| 参考仓库 | 已登记提交的完整 SHA | 固定提交许可证 | 本轮核对结果 |
+| --- | --- | --- | --- |
+| [CareyChi/claw-code](https://github.com/CareyChi/claw-code/commit/45e18d33340ea5ee70644b9df695d6ccf2199979) | `45e18d33340ea5ee70644b9df695d6ccf2199979` | [MIT](https://github.com/CareyChi/claw-code/blob/45e18d33340ea5ee70644b9df695d6ccf2199979/LICENSE) | 提交与许可证存在，和任务表一致。 |
+| [openai/codex](https://github.com/openai/codex/commit/3ce49efb2151da65cd03d45b6ba46441b7edcfcd) | `3ce49efb2151da65cd03d45b6ba46441b7edcfcd` | [Apache-2.0](https://github.com/openai/codex/blob/3ce49efb2151da65cd03d45b6ba46441b7edcfcd/LICENSE) | 提交与许可证存在，和任务表一致。 |
+| [MiniMax-AI/minimax-code](https://github.com/MiniMax-AI/minimax-code/commit/eccd4e06eef3dac11878fecdc33c034ef215b9f3) | `eccd4e06eef3dac11878fecdc33c034ef215b9f3` | [MIT](https://github.com/MiniMax-AI/minimax-code/blob/eccd4e06eef3dac11878fecdc33c034ef215b9f3/LICENSE) | 已明确任务表简称所指仓库；提交与许可证一致。 |
+
+本轮独立工作副本中的三个参考目录已就位；用户本机原有的 `reference/` 与已登记的 Windows `claw` 构建产物仍不可访问。本轮未声称 `claw` 已启动到 Windows 输入界面。X10 的该验收缺口保留到 `dev-plan1.md` 遗留事项。遵守 D10，未启动 Claude Code，未安装 Rust 或编译参考项目。
+
+## 4. 验证边界
+
+- Windows x64 全量基线：未执行；缺少对应本机环境。
+- D08 真实 Office 冒烟：未执行；不能访问用户本机只读 Office 凭据。
+- 未发起付费模型、生产 MCP 市场或 Computer Use 请求。
+- 本轮源码基线已采集且存在 §1 的 44 项失败；ACP 离线评测通过。所列历史 CI 的成功不替代本轮失败记录。

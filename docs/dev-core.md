@@ -155,9 +155,9 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | 未开始 |
-| X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | 未开始 |
-| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因 | 汇报附命令输出摘要与基线提交号 | 未开始 |
+| X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | ✔ 完成 |
+| X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | ✔ 完成 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux 基线已采集；Windows 待验 |
 
 ## 10. 构建与 CI
 

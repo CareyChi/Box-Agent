@@ -50,6 +50,8 @@ box_agent/
 | X14 | 斜杠命令对照 | 逐个对照 Claude Code 内置斜杠命令与 Box-Agent `cli_commands.py` 的命令：名称、别名、参数、输出与行为；列出 Claude Code 有而 Box-Agent 缺失、两边同功能不同名、Box-Agent 独有的命令 | 每条附官方文档链接与 `文件:行号`；主会话据此补写 ui.md §6 并拆出 L05 | ✔ 完成 |
 | X15 | 次级按键与终端行为 | 对照 Claude Code 官方文档与 Box-Agent 现状：Ctrl+O 完整记录视图、Ctrl+R 历史搜索、Ctrl+G 外部编辑器、Ctrl+V 图片粘贴、Ctrl+B 后台运行、Ctrl+L、Ctrl+Z、Ctrl+_、Alt+T、vim 模式、首次信任对话、完成与待批准通知、终端标题 | 每项给 Claude Code 的表现（附官方文档链接）与 Box-Agent 源码位置；主会话据此补写 ui.md | ✔ 完成 |
 
+X10 本轮核对：三个参考已按登记提交浅检出到被忽略的 `reference/`，完整 SHA 与许可证见 [补充批次证据](review/dev-plan1-supplement-baseline.md) §3；登记与就位已完成。Windows `claw` 输入界面实测仍未执行，不能把登记完成视为该验收通过。
+
 ## 3. 终端界面（U）
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |

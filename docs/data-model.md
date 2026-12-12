@@ -56,9 +56,166 @@
 
 ## 5. 记忆
 
-- 记忆目录 `memory/`：`MEMORY.md` 为核心记忆（自动注入），`memory_summary.md` 为用于决定是否检索的摘要，`v2/experiences/` 为按主题分片、按需检索的内容。
-- 记忆的提取、维护（衰减、归档、去重）与提升流程由 `memory.py`、`memory_maintainer.py` 实现；格式细节待整理（[dev-core.md](dev-core.md) X02）。
-- 测试不读写用户真实记忆目录。
+### 5.1 后端与目录归属
+
+本节的源码位置按 X02 基线 `955c9bf` 核对。后端由 `agent.memory_backend_type` 选择；以下本地文件表适用于 `MemoryManager`，不能套用于远端服务或桌面宿主的存储。
+
+- `local` 使用 `agent.memory_dir`（默认 `<home>/memory`）。身份 `memory_tenant_id=default`、`memory_user_id=default` 保留该目录；其他身份使用其下 `identities/<摘要>/`，摘要是 `[tenant_id, user_id]` 的 JSON UTF-8 内容的 SHA-256。空身份值归一为 `default`。源码：`box_agent/memory.py:3524`、`box_agent/memory.py:3529`。
+- `memsense`、`generic`、`mem0`、`memu` 使用远端记忆，同时构造同身份的本地管理器承载纠错记录；远端模式不启用本地自动提取与维护。后两项目前复用通用 HTTP 映射，没有独立原生协议适配。源码：`box_agent/memory.py:3537`、`box_agent/memory.py:3542`、`box_agent/memory.py:3582`、`box_agent/session_assembly.py:149`。
+- `desktop` 由桌面宿主管理数据、身份与授权，不构造可写本地管理器，`corrections=None`；不能回落为其他后端。源码：`box_agent/memory.py:3544`、`box_agent/desktop_memory/backend.py:76`。
+- 测试把 `BOX_AGENT_HOME` 与记忆目录指向临时目录，不读取真实记忆或凭据；身份隔离已有用例 `tests/test_memory_backends.py:130`。
+
+### 5.2 本地文件目录
+
+下表均相对于当前身份的记忆目录，文本采用 UTF-8。
+
+| 文件 | 格式、用途与更新时机 | 源码位置 |
+| --- | --- | --- |
+| `MEMORY.md` | 普通 Markdown 核心正文，无 `ctx` 元数据头；读取时去首尾空白，覆盖写入时加末尾换行；随路由摘要用于召回 | `box_agent/memory.py:643`、`box_agent/memory.py:698`、`box_agent/memory.py:1518` |
+| `memory_summary.md` | 自动生成的 Markdown 路由索引；含检索指引、最多 12 个主题及每主题最多 16 个词，不含完整经验正文。主题写入与读取摘要时刷新；无内容时首次不创建，已有文件则写“无可搜索记忆”摘要 | `box_agent/memory.py:318`、`box_agent/memory.py:855`、`box_agent/memory.py:890` |
+| `v2/state.json` | 首次建立 v2 时创建的切换标记，已有文件不重写；字段见下方 JSON | `box_agent/memory.py:985` |
+| `v2/experiences/<topic>.md` | 当前可写经验分片，使用 §5.3 的 `ContextEntry` 记录；默认主题为 `general`，`corrections` 为纠错专用主题 | `box_agent/memory.py:604`、`box_agent/memory.py:758`、`box_agent/memory.py:1035` |
+| `v2/experiences/_index.json` | 主题 slug 到索引记录的 JSON 对象；每项为 `count`（记录数）、`last_updated`（最大的 `last_used`）、`hits_total`、`terms`（排序后最多 120 个词）。记录数包含非活动纠错，词表跳过非活动或无验证的纠错；主题保存时更新，主题集合不符或缺 `terms` 时重建 | `box_agent/memory.py:401`、`box_agent/memory.py:506`、`box_agent/memory.py:547` |
+| `context/<topic>.md`、`CONTEXT.md` | v2 之前的主题分片与单文件格式；保留原文件，仅显式搜索无 v2 命中时回退读取，不自动迁移，不参与当前维护或提升 | `box_agent/memory.py:604`、`box_agent/memory.py:842`、`box_agent/memory.py:1268` |
+| `CONTEXT.archive.md` | 与经验相同的 `ctx` 记录格式；保存衰减条目与语义冲突中的淘汰条目，不自动注入，也不参与普通搜索 | `box_agent/memory.py:682`、`box_agent/memory_maintainer.py:195`、`box_agent/memory_maintainer.py:738` |
+| `trash/YYYY-MM-DD/context-archive-HHMMSS.md` | 过期归档条目的软删除快照，保留记录元数据 | `box_agent/memory_maintainer.py:226` |
+| `trash/YYYY-MM-DD/compact/<topic>.<时间戳>.md` | LLM 压缩覆盖前的各主题 Markdown 原文；时间戳中的冒号替换为连字符 | `box_agent/memory_maintainer.py:447`、`box_agent/memory_maintainer.py:501` |
+| `.maintainer_last_run` | 一行 UTC `YYYY-MM-DDTHH:MM:SS`，用于维护间隔判断；各阶段分别容错，因此存在该标记不表示每个阶段均成功 | `box_agent/memory_maintainer.py:79`、`box_agent/memory_maintainer.py:99`、`box_agent/memory_maintainer.py:142` |
+| `.openclaw_imported` | 单行 `no-content` 或 `done`，阻止重复导入。显式设置 `BOX_AGENT_HOME` 时不读取全局 OpenClaw 文件，也不创建此标记 | `box_agent/memory.py:1563`、`box_agent/memory.py:1595` |
+
+`v2/state.json` 的字段和值如下（时间为虚构示例）：
+
+```json
+{
+  "schema_version": 2,
+  "cutover_at": "2026-01-01T00:00:00",
+  "legacy_context_policy": "explicit_search_fallback_only",
+  "legacy_promotion_policy": "disabled"
+}
+```
+
+`topic` 转小写，空白与文件名不安全字符折叠为 `-`，去掉首尾连字符，最长 64 字符，空结果为 `general`；保留中文等非 ASCII 字符。一次全量主题写入会删除已无记录的非下划线主题文件；定向写入只修改涉及主题。源码：`box_agent/memory.py:313`、`box_agent/memory.py:323`、`box_agent/memory.py:413`、`box_agent/memory.py:439`。
+
+### 5.3 经验与纠错记录
+
+每条记录为一行 `<!-- ctx key=value ... -->`，后接可跨行的正文，记录之间空一行。正文首尾空白在解析时去掉，`content` 不放在头部。普通新记录的示例：
+
+```markdown
+<!-- ctx id=ctx_20260101_000000_a1b2c3 created=2026-01-01T00:00:00 last_used=2026-01-01T00:00:00 hits=0 source=tool confidence=1.00 topic=project -->
+- Example 项目的验证命令为 pytest。
+```
+
+| 字段 | 持久化含义与缺省 | 源码位置 |
+| --- | --- | --- |
+| `id` | `ctx_<UTC年月日_时分秒>_<6位随机十六进制>`；缺失时生成 | `box_agent/memory.py:80`、`box_agent/memory.py:118`、`box_agent/memory.py:268` |
+| `content` | 元数据头之后的正文块；空正文不形成记录 | `box_agent/memory.py:81`、`box_agent/memory.py:255` |
+| `created` | 创建 UTC 时间，秒精度、无时区后缀；缺失时为当前时间 | `box_agent/memory.py:82`、`box_agent/memory.py:113`、`box_agent/memory.py:270` |
+| `last_used` | 最近使用时间；缺失时取 `created`，两者均缺时取当前时间 | `box_agent/memory.py:83`、`box_agent/memory.py:271` |
+| `hits` | 整数，默认 0；显式 v2 搜索命中与模糊重复追加都会增加，维护合并会求和，因此不能视为纯搜索次数 | `box_agent/memory.py:84`、`box_agent/memory.py:822`、`box_agent/memory.py:1284`、`box_agent/memory_maintainer.py:291` |
+| `source` | 来源字符串；普通新写入为 `tool`，自动提取为 `extractor`，旧格式为 `legacy`，压缩为 `compact`；纠错可用其草稿来源或 `explicit`。不限定为注释中的四项枚举 | `box_agent/memory.py:85`、`box_agent/memory.py:133`、`box_agent/memory.py:1085`、`box_agent/memory.py:2983`、`box_agent/memory_maintainer.py:477` |
+| `confidence` | 浮点数，默认 1.0；写头部时格式化为两位小数 | `box_agent/memory.py:86`、`box_agent/memory.py:183`、`box_agent/memory.py:274` |
+| `topic` | 主题 slug，默认 `general`；用于将记录分组写入主题文件 | `box_agent/memory.py:87`、`box_agent/memory.py:421` |
+| `session_id`、`turn_id`、`trigger` | 可选来源关联，空值不写；解析也兼容旧 `sessionId`、`turnId`；自动提取记录本次会话、可见回合与触发类型 | `box_agent/memory.py:88`、`box_agent/memory.py:186`、`box_agent/memory.py:276`、`box_agent/memory.py:2983` |
+| `core_status` | 默认 `none` 且不写头部；`rejected` 表示永久拒绝提升 | `box_agent/memory.py:95`、`box_agent/memory.py:192`、`box_agent/memory.py:1947` |
+| `last_proposed` | 最近提出提升的 UTC 时间，未提出为空且不写；用于冷却窗口 | `box_agent/memory.py:96`、`box_agent/memory.py:1899` |
+| `entry_type` | 空值为普通经验，`correction` 为纠错；空值不写 | `box_agent/memory.py:98`、`box_agent/memory.py:196` |
+| `status` | 纠错生命周期 `draft`、`active`、`superseded`、`deleted`；普通记录为空。软删除与被替代记录仍在文件中 | `box_agent/memory.py:99`、`box_agent/memory.py:1059`、`box_agent/memory.py:1153` |
+| `error_fingerprint` | 纠错的错误指纹；纠错写入时必填 | `box_agent/memory.py:100`、`box_agent/memory.py:1046` |
+| `subject_kind`、`subject_name`、`subject_version` | 纠错适用对象；类型用于区分 Skill、工具、路径模式、环境或流程，名称必填；版本升级可把旧版本活动记录标为 `superseded` | `box_agent/memory.py:101`、`box_agent/memory.py:1054`、`box_agent/memory.py:1175` |
+| `lesson`、`symptom` | 纠错教训与症状的头部摘要；教训必填，完整可检索文本另写在正文 `lesson/symptom/error/scope` 各行 | `box_agent/memory.py:104`、`box_agent/memory.py:162`、`box_agent/memory.py:1048` |
+| `verification` | 成功执行证据；旧条目可为空，激活纠错时必填；默认搜索仅包括 `active` 且证据非空的纠错 | `box_agent/memory.py:106`、`box_agent/memory.py:155`、`box_agent/memory.py:1062` |
+
+可选头部字符串使用空白分隔的 `key=value`；写入时空白替换为下划线，通常最多 256 字符，`verification` 最多 512 字符。未声明字段当前解析时忽略；无任何 `ctx` 头的旧文件按非空行生成 `source=legacy` 的记录。存在头部时只解析头部后的记录块；无效 `hits` 或 `confidence` 会记录警告并为该正文生成缺省 legacy 记录。这些是当前读取行为，不表示原元数据已被无损保留。源码：`box_agent/memory.py:124`、`box_agent/memory.py:176`、`box_agent/memory.py:236`。
+
+### 5.4 写入、召回与旧格式兼容
+
+- 核心追加去重按去空白、忽略大小写后的整行判定。普通经验追加先排除核心与现有经验中的相同行，再按 token Jaccard 相似度合并；命中时保留原记录与主题，只更新 `hits/last_used`。源码：`box_agent/memory.py:716`、`box_agent/memory.py:779`。
+- `write_context` 只覆盖指定主题，会重建其记录元数据；`apply_context_operations` 的 `replace/drop` 必须唯一匹配完整正文，替换保留原元数据并更新 `last_used`，若新正文已存在则删除重复记录；`add` 按整行去重。通用操作不能修改纠错记录或向保留的 `corrections` 主题追加。源码：`box_agent/memory.py:758`、`box_agent/memory.py:1757`。
+- 默认召回为核心正文加轻量路由摘要，不自动装入全部主题正文。显式搜索先按索引路由 v2 主题，未命中时扩大到全部 v2，仍未命中才读旧主题或 `CONTEXT.md`；旧搜索不更新计数。自动匹配只提供弱提示，不增加 `hits`。源码：`box_agent/memory.py:1268`、`box_agent/memory.py:1345`、`box_agent/memory.py:1518`。
+- v2 是新增存储层，不是全量迁移；旧文件保持原文。若可写的 v2 主题文件本身还是逐行旧格式，解析后经正常保存会写成带头部格式；`context_file` 兼容属性现在指向 `v2/experiences/general.md`。源码：`box_agent/memory.py:604`、`box_agent/memory.py:668`、`box_agent/memory.py:224`、`box_agent/memory.py:297`；兼容用例：`tests/test_memory_context_entries.py:113`、`tests/test_memory_context_entries.py:276`。
+- 主题读改写使用管理器实例内的重入锁；该锁不提供跨管理器或跨进程事务。不能把普通 Markdown 写入描述为跨文件原子提交。源码：`box_agent/memory.py:619`、`box_agent/memory.py:413`。
+
+### 5.5 自动提取
+
+触发类型为 `pre_summarize`、`step_interval`、`loop_end`：周期触发受步数与冷却限制，压缩前受冷却限制，回合结束只在高信号输入时执行；周期提取不重叠排队，生命周期触发等待已在进行的提取。请求或验证失败最多重试相同输入一次；最终失败进入 30 秒退避，持久化失败不重放写入。源码：`box_agent/memory.py:2746`、`box_agent/memory.py:2781`、`box_agent/memory.py:2875`。
+
+模型响应先整体验证为包含以下任意操作数组的 JSON 对象，验证通过才写盘：
+
+| 字段 | 输入形式与写入结果 | 源码位置 |
+| --- | --- | --- |
+| `core_additions` | 字符串，或含字符串 `text` 的对象；按行去重追加到 `MEMORY.md` | `box_agent/memory.py:2912`、`box_agent/memory.py:2949` |
+| `additions` | 字符串按 `general` 处理；对象使用 `text` 与可选 `topic`；来源写为 `extractor`，关联本次 `session_id/turn_id/trigger` | `box_agent/memory.py:2969` |
+| `merges` | 含字符串 `old/new` 的对象；转换为普通经验的唯一完整正文替换 | `box_agent/memory.py:2924`、`box_agent/memory.py:2962` |
+
+自动提取的主题词表为 `user_profile`、`preferences`、`project`、`feedback`、`general`，未识别主题归入 `general`。这只限制自动提取，普通主题存储仍接受规范化后的自定义主题。源码：`box_agent/memory.py:2140`、`box_agent/memory.py:2143`。
+
+### 5.6 定期维护
+
+维护按“衰减 → 归档清理 → 去重 → 语义冲突处理 → 压缩”执行，默认相隔至少 24 小时。各阶段失败写日志后继续，完成调度后记录维护时间。文件与 CPU 密集阶段在线程中运行；本地普通记录参与维护，纠错记录排除于以下通用转换。源码：`box_agent/memory_maintainer.py:103`、`box_agent/memory_maintainer.py:115`。
+
+| 阶段 | 当前处理规则 | 源码位置 |
+| --- | --- | --- |
+| 衰减 | 仅把 `hits == 0` 且 `last_used` 早于 `now - memory_decay_days` 的普通 v2 条目移到归档；有过命中的记录不会仅因时间变老而衰减 | `box_agent/memory_maintainer.py:195` |
+| 归档清理 | 归档中的普通记录早于 `now - (memory_decay_days + memory_archive_days)` 时写入日期 trash 快照后从归档移除；不是按“进入归档的日期”计时 | `box_agent/memory_maintainer.py:226` |
+| 去重 | Jaccard 达阈值时优先保留命中多、创建早的记录；合并 `hits` 总和、最早 `created`、最近 `last_used` 与最大 `confidence` | `box_agent/memory_maintainer.py:260` |
+| 语义冲突 | 有 LLM 且开关启用时，按主题相似度聚类后请求选择胜者与淘汰者；淘汰者归档。应用前核对参与记录仍存在且正文未变，否则保留现状 | `box_agent/memory_maintainer.py:647`、`box_agent/memory_maintainer.py:724` |
+| 压缩 | 普通记录数或估算 token 超过阈值且有 LLM 时执行；无效结果不写。应用前核对快照，备份各主题后写回；保留并发新增与全部纠错。合并记录使用新 ID、`source=compact`、聚合计数/时间/置信度；来源同主题则保留该主题，否则归 `general`；任何来源已拒绝提升则保留拒绝标记 | `box_agent/memory_maintainer.py:388`、`box_agent/memory_maintainer.py:450` |
+
+### 5.7 核心记忆提升
+
+候选仅来自普通 v2 记录，要求 `hits >= memory_promotion_hit_threshold`、未永久拒绝、已过提议冷却、来源不是 `core`；主题必须为 `user_profile/preferences`，正文最多 360 字符与 2 个非空行，并排除密集任务历史摘要。阈值不大于 0 时不产生候选。源码：`box_agent/memory.py:1852`、`box_agent/memory.py:2282`、`box_agent/memory.py:2336`。
+
+- 提议前更新候选的 `last_proposed`。候选载荷为 `entry_id/content/hits/confidence`，可带 `MemoryPromotionPlan`（`current_core/new_core/consumed_entry_ids/rationale`）；计划生成失败时回落逐条提议。源码：`box_agent/kernel/loop.py:943`、`box_agent/kernel/loop.py:976`、`box_agent/events.py:382`。
+- 逐条 `pin` 把正文去重追加到核心并移除该 v2 条目；`reject` 保留条目并写 `core_status=rejected`；`skip` 不改内容，使用已写的提议时间进行冷却。返回 `pinned/rejected/skipped` 计数。源码：`box_agent/memory.py:1915`。
+- 整体计划只允许消费本次候选 ID，`new_core` 非空且不能缩短现有核心超过一半。批准时用 `new_core` 完整覆盖核心并删除消费条目，拒绝时只标记这些条目永久拒绝。源码：`box_agent/memory.py:1981`、`box_agent/memory.py:2106`、`box_agent/memory.py:2121`。
+- CLI 和 ACP 经各自提案协商器消费相同计划或逐条决定；ACP 宿主不支持反向提案请求时跳过，不能视为批准。源码：`box_agent/cli_memory_proposal.py:108`、`box_agent/acp/__init__.py:7505`。线上的请求字段见 [interfaces.md](interfaces.md)。
+
+### 5.8 外部与桌面记忆格式
+
+| 后端/数据 | 格式与边界 | 源码位置 |
+| --- | --- | --- |
+| 通用 HTTP 记忆 | 按 `recall/read/search/save` 映射操作；本项目不定义其远端磁盘布局。只启用已配置操作，`mem0/memu` 同此映射 | `box_agent/memory.py:3582`、`box_agent/config.py:213` |
+| MemSense 核心文件 | 资源为 `memory://user.md` 与 `memory://memory.md`；显式修改工具只接受短路径 `user.md/memory.md`。存储条目为 `<mem time="YYYY-MM-DD HH:MM:SS" priority="整数">正文</mem>`，新条目的时间来自本地带时区时钟的格式化值，默认优先级 1。模型写入使用无属性完整 `<mem>正文</mem>`；工具继承未变条目的属性，`priority < 1` 的条目不可修改/删除，含受保护条目的文件不可完整重写 | `box_agent/memory.py:3750`、`box_agent/memory.py:3811`、`box_agent/memory.py:3850`、`box_agent/memory.py:3889` |
+| MemSense 读取版本 | 返回含 `path/content/exists/revision`；已存在内容的版本须为 `sha256:<UTF-8正文摘要>`。显式读取同一路径后才可修改，已有文件写入携带 `base_revision`；冲突或结果无法确认时撤销读记录，要求重新读取 | `box_agent/memory.py:3824`、`box_agent/memory.py:3948` |
+| 日期记忆 | `memory://date-memory/YYYY-MM-DD.md`，按 UTC 日期选择；预载只使用摘要正文并去掉开头 YAML 前言，实际远端落盘由服务端负责。桌面显式读取返回 `path/date/content/exists/truncated`，正文最多 4000 字符 | `box_agent/memory.py:4005`、`box_agent/memory.py:4028`、`box_agent/desktop_memory/backend.py:338` |
+| 桌面私有启动文件 | 宿主提供的 UTF-8 JSON 必须恰有 `protocol/base_url/token/control_token/identity_epoch/profile_id`；`protocol=2`，地址限定本机回环 `/memory/v2`，两个令牌不同且必须保持私有。路径、文件权限与身份在传输边界校验，不记录进公共元数据 | `box_agent/desktop_memory/transport.py:107`、`box_agent/desktop_memory/transport.py:140`、`box_agent/desktop_memory/launch.py:17` |
+| 桌面核心读取与写入 | 复用核心条目格式；缺失文件版本为 `absent`，存在时为 `sha256:…`。读取额外带 `read_id`；修改须匹配当前回合绑定、已提供给模型的读取证明和原版本，经宿主 `core/mutate` 写入 | `box_agent/desktop_memory/backend.py:326`、`box_agent/desktop_memory/backend.py:359`、`box_agent/desktop_memory/backend.py:383` |
+
+自动注入快照仍由 Session Log（§4）持久化，不另建一套记忆消息数据库：
+
+- 本地与通用映射后端的 `memory/system-snapshot` 数据为 `day/scope/block`；日期使用执行环境本地日期，`scope` 为后端/身份配置生成的命名空间摘要；确认空结果也可保存，读取失败的 `None` 不当作空结果。源码：`box_agent/memory.py:3028`、`box_agent/memory.py:3075`。
+- MemSense 与桌面后端的 `memory/session-preload` 数据为 `backend/session_id/scope/block`；冻结第一次已派发模型请求使用的快照（包括空快照），恢复时沿用该会话记录。旧会话已有派发迹象却无可确认快照时冻结为空，避免换入较新正文。源码：`box_agent/memory.py:3155`、`box_agent/memory.py:3185`、`box_agent/memory.py:3278`。
+- 旧版运行时消息使用 `source=runtime`、`name=memsense_memory:<命名空间摘要>`（其他后端增加后端前缀，桌面还含内容摘要），读取时按身份筛选；这些是背景快照，不是新的用户输入事实。源码：`box_agent/memory.py:3017`、`box_agent/memory.py:3092`、`box_agent/memory.py:3103`。
+
+### 5.9 配置键目录
+
+下表为 `AgentConfig` 字段（运行时 `config.agent.<键>`，YAML 使用同名顶层键），列出源码默认值；并非新增设置。
+
+| 键 | 默认值与用途 | 源码位置 |
+| --- | --- | --- |
+| `enable_memory`、`memory_dir` | `true`；默认数据目录下的 `memory`，路径受 §1 约束 | `box_agent/config.py:329` |
+| `memory_backend_type` | `local`；可选 `local/memsense/generic/mem0/memu/desktop` | `box_agent/config.py:332` |
+| `memory_tenant_id`、`memory_user_id` | 各为 `default`，空值也归此值 | `box_agent/config.py:333`、`box_agent/config.py:358` |
+| `enable_memory_extraction` | `true`，启用本地自动提取 | `box_agent/config.py:339` |
+| `memory_extraction_cooldown`、`memory_extraction_step_interval` | 300 秒、10 步；触发差异见 §5.5 | `box_agent/config.py:340` |
+| `memory_maintainer_enabled`、`memory_maintainer_interval_hours` | `true`、24 小时 | `box_agent/config.py:343` |
+| `memory_decay_days`、`memory_archive_days` | 30、90 天；具体判断见 §5.6 | `box_agent/config.py:345` |
+| `memory_dedup_jaccard` | 0.85；模糊追加与维护去重阈值 | `box_agent/config.py:347` |
+| `memory_compaction_enabled` | `true`；同时需要可用 LLM | `box_agent/config.py:348` |
+| `memory_context_max_entries`、`memory_context_max_tokens` | 50、8000；普通记录超过任一阈值时尝试维护压缩 | `box_agent/config.py:349` |
+| `memory_conflict_resolution_enabled` | `true`；同时需要可用 LLM | `box_agent/config.py:351` |
+| `memory_conflict_cluster_threshold`、`memory_conflict_max_clusters_per_run` | 0.3、5；冲突聚类阈值与单次聚类数上限 | `box_agent/config.py:352` |
+| `memory_promotion_proposal_enabled`、`memory_promotion_hit_threshold`、`memory_promotion_cooldown_days` | `true`、5、14 天 | `box_agent/config.py:354` |
+| `memory_external.base_url/headers` | 空地址、空映射；连接头可能含凭据，不写日志或公开示例 | `box_agent/config.py:232` |
+| `memory_external.timeout_seconds/max_retries` | 5 秒（大于 0、最多 60）、1 次（0–3） | `box_agent/config.py:237` |
+| `memory_external.context_max_chars/date_memory_load_days` | 16000 字符、0 天（0–31；仅 MemSense 日期预载） | `box_agent/config.py:239` |
+| `memory_external.save_queue_limit/shutdown_timeout_seconds` | 128 项、20 秒（大于 0、最多 60） | `box_agent/config.py:242` |
+| `memory_external.recall/read/search/save` | 默认各为空；单项映射含 `path`、`method`（GET/POST，默认 POST）、`request`、`response_path`、`success_path`、`success_value`，路径必须以单个 `/` 开头 | `box_agent/config.py:213`、`box_agent/config.py:245` |
+| `memory_desktop.bootstrap_file/identity_epoch/preload_verify_key` | 默认空字符串；分别最长 4096/64/64 字符，私有字段；验证密钥不参加配置序列化 | `box_agent/config.py:258` |
+
+另有 `officev3.permissions.memory.openclaw_import`（默认 `true`）控制 OpenClaw 导入权限，见 `box_agent/config.py:430`；显式 `BOX_AGENT_HOME` 的隔离规则仍按 §5.2 执行。
+
+现有格式与生命周期用例包括 `tests/test_memory_context_entries.py:44`（记录往返）、`:276`（旧文件保留）、`:288`（主题索引）、`tests/test_memory_extractor.py:541`（先验证后写入）、`tests/test_memory_maintainer.py:225`（归档保留元数据）、`:567`（压缩保留并发写入）、`tests/test_memory_promotion.py:248`（提升状态持久化）、`tests/test_correction_memory.py:74`（纠错字段往返）与 `tests/test_memory_backends.py:1258`（远端属性保留）。这些是源码索引；本节整理不代表已执行对应测试。
 
 ## 6. 凭据
 
