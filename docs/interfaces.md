@@ -39,11 +39,11 @@
 ## 3. 无头输出
 
 - 触发：`box-agent -p TEXT`、`-p`（从 stdin 读取）或 `--task TEXT`。
-- stdin 处理：stdin 非终端时，管道内容在前、TEXT 在后，以空行连接。给出 TEXT 时，3 秒内 stdin 没有任何数据则忽略 stdin 继续运行，收到数据后读到 EOF；省略 TEXT 时读到 EOF 为止。
+- stdin 处理：stdin 非终端时，管道内容在前、TEXT 在后，以空行连接。给出 TEXT 时，3 秒内 stdin 没有任何数据则忽略 stdin 继续运行，收到数据后读到 EOF；省略 TEXT 时读到 EOF 为止。stdin 一律按 UTF-8 严格解码，无法解码时输出错误并以退出码 1 结束；累计超过 16 MiB 同样报错退出。
 - 无头参数：
   - `--max-turns N`：助理回合数上限，到达后与步数预算耗尽同样结束，退出码 1。
-  - `--allowedTools RULES`、`--disallowedTools RULES`：规则以逗号或空格分隔，可重复；规则为 `Tool` 或 `Tool(specifier)`，如 `Bash(git status:*)`（命令前缀）、`mcp__服务器__工具`。allow 命中的调用免确认执行，不绕过沙箱与 `plan` 的只读限制；deny 命中的调用被拒绝，deny 优先于 allow；整工具名的 deny 同时把该工具从提供给模型的列表中移除。
-  - `--input-format text|stream-json`：`stream-json` 仅与 `-p` 和 `--output-format stream-json` 同用，stdin 每行一个 `{"type":"user","message":{"role":"user","content":<字符串或内容块数组>}}`，每行启动一轮，EOF 结束，每轮输出各有一个 `result`；非法行输出 `error`，退出码 1。
+  - `--allowedTools RULES`、`--disallowedTools RULES`：规则以逗号或空格分隔，可重复；规则为 `Tool` 或 `Tool(specifier)`，如 `Bash(git status:*)`（命令前缀）、`mcp__服务器__工具`。Bash 规则按子命令判定：命令先按 `&&`、`||`、`;`、`|`、`&`、换行切分，`$(…)`、反引号、`<(…)`、`>(…)` 内的命令也作为子命令；allow 须每个子命令都命中才免确认，deny 任一子命令命中即拒绝；无法可靠切分（如引号未闭合）时 allow 不命中，deny 退回对整条命令的前缀匹配。allow 命中的调用免确认执行，不绕过沙箱与 `plan` 的只读限制；deny 命中的调用被拒绝，deny 优先于 allow；整工具名的 deny 同时把该工具从提供给模型的列表中移除。
+  - `--input-format text|stream-json`：`stream-json` 仅与 `-p` 和 `--output-format stream-json` 同用，stdin 每行一个 `{"type":"user","message":{"role":"user","content":<字符串或文本块数组>}}`（块仅支持 `{"type":"text","text":…}`），每行启动一轮，EOF 结束，每轮输出各有一个 `result`；非法行输出 `error`，退出码 1；stdin 为空或只有空白时依次输出 `init`、`error`、`result`，退出码 1。
   - `--append-system-prompt TEXT`：追加到主 Agent 工作指令末尾，不改三份内置提示词模板与固定能力提示。
   - `--mcp-config PATH_OR_JSON`：可重复，JSON 文件或 JSON 字符串（`mcpServers` 结构），与已配置的 MCP 合并，同名以参数为准。
   - `--add-dir PATH`：可重复，追加文件工具与命令沙箱可访问的目录；目录不存在时退出码 1。
