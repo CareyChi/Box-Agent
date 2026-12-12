@@ -64,7 +64,7 @@
 
 | 批次 | 任务 | 说明 |
 | --- | --- | --- |
-| 3a | L06 | 设置文件分层：用户 `~/.box-agent/settings.json`、项目 `.box-agent/settings.json`、本机 `.box-agent/settings.local.json` 的合并顺序与键（先改 data-model.md 与 interfaces.md） |
+| 3a | L06 ✔ | 设置文件分层：用户 `~/.box-agent/settings.json`、项目 `.box-agent/settings.json`、本机 `.box-agent/settings.local.json` 的合并顺序与键（先改 data-model.md 与 interfaces.md） |
 | 3b | T02、K01、E01 | 权限规则 `allow`/`ask`/`deny` 与 `Tool(specifier)` 匹配，“不再询问”写入本机设置；设置中的命令钩子（工具执行前后、提交输入、停止、子代理停止、会话开始与结束、压缩前、通知；退出码 2 阻断）；项目指令分层读取（用户级、工作区及上级目录的 `AGENTS.md` 与 `CLAUDE.md`，子目录按访问加载，`@path` 导入），`/memory` 编辑 |
 | 3c | T03、P01、P02 | 工作区 `.mcp.json`、`box-agent mcp add/list/get/remove`、`${VAR}` 展开与 `@服务器:资源` 引用；自定义斜杠命令（用户与项目 `commands/*.md`、前言、`$ARGUMENTS`）；自定义子代理类型（用户与项目 `agents/*.md`，按类型名委派） |
 | 3d | U18、U19 | `/mcp`、`/agents`、`/permissions`、`/hooks`、`/memory` 管理面板；`/output-style` 与自定义状态行（`statusLine` 命令） |

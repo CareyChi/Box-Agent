@@ -196,8 +196,8 @@
 
 ### 5.2 设置
 
-- 优先级：本次命令行 → 恢复的会话 → 项目设置 → 用户设置 → 主 Agent 默认值 → 内置默认值。存放位置见 [data-model.md](data-model.md) §1。
-- `settings show|get|set KEY VALUE [--project]`（交互 `/settings`，别名 `/config`）。项目范围不能保存 `full` 权限。`set model null` 清除该范围的模型覆盖后按优先级重新解析，并以同一会话 ID 重开；`null` 与空字符串含义不同。
+- 优先级：本次命令行 → 恢复的会话 → 项目本机设置 → 项目设置 → 新用户设置 → 旧用户设置 → 主 Agent 默认值 → 内置默认值。存放位置与键见 [data-model.md](data-model.md) §3.1。
+- `settings show|get|set KEY VALUE [--project|--local]`（交互 `/settings`，别名 `/config`）。无范围参数时写用户设置；`--project` 与 `--local` 互斥，只用于 set。show/get 保持展示当前有效终端值。项目和本机范围均不能保存 `full` 权限，也不能通过 Agent 默认权限间接启用。`set model null` 清除该范围的模型覆盖后按优先级重新解析，并以同一会话 ID 重开；`null` 与空字符串含义不同。
 - `config` 子命令管理服务商 YAML；`settings` 管理终端偏好。`settings`、`agents`、`sessions`、`skills`、`plugins`、`init` 无需凭据即可使用。
 
 ### 5.3 模型、effort、权限、计划与执行策略

@@ -77,7 +77,7 @@ async def test_directory_grants_rebind_files_shell_and_input_together(directory_
         await session.add_user_input(UserInput(({"type": "resource_link", "uri": denied.as_uri(), "name": denied.name},)))
     log = session.agent.session_log
     assert SessionService.metadata(log)["extra_allowed_directories"] == [str(shared)]
-    assert not (tmp_path / "state" / "config" / "cli-settings.json").exists()
+    assert not (tmp_path / "state" / "settings.json").exists()
     assert not (session.agent.workspace_dir / ".box-agent" / "settings.json").exists()
 
 

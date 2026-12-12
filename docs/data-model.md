@@ -15,7 +15,8 @@
 | `config/mcp.json` | 用户级 MCP 服务配置（样例 `mcp-example.json`） |
 | `config/auth.json`、`config/terminal-auth.json` | 登录凭据；共享 Office 登录时终端只写自己的绑定（§6） |
 | `config/model-profiles.json`、`config/terminal-model-profiles.json` | 模型档案；终端导入的档案单独存放 |
-| `config/cli-settings.json` | 终端用户级设置 |
+| `settings.json` | 用户级共享设置文件；终端键见 §3.1 |
+| `config/cli-settings.json` | 旧版终端用户设置，只读兼容；新写入使用 `settings.json` |
 | `config/terminal-extensions.json` | 终端安装的插件包登记 |
 | `config/workspaces.json`、`config/obsidian.json` | 工作区登记、Obsidian 集成配置 |
 | `config/*.md` | 用户覆盖的提示词模板（§2） |
@@ -30,14 +31,14 @@
 | `workspace/` | 未指定工作区时的默认工作区 |
 | `trash/` | 文件修改前的备份 |
 
-项目级数据在工作区的 `.box-agent/` 下：`settings.json`（项目设置）、`agents/`（项目主 Agent 定义）、`skills/`（项目 Skill）。
+项目级数据在工作区的 `.box-agent/` 下：`settings.json`（项目设置）、`settings.local.json`（当前项目的本机设置）、`agents/`（项目主 Agent 定义）、`skills/`（项目 Skill）。本机设置不是可执行配置的信任凭证。
 
 ## 2. 配置查找
 
 - 设置了 `BOX_AGENT_HOME`：只查 `<home>/config/`；只有三份内置提示词模板（`system_prompt.md`、`analysis_prompt.md`、`code_prompt.md`）可回落到包内资源，配置、凭据与 MCP 不回落。终端入口在 `<home>/config/` 下缺少 `config.yaml` 时从样例生成到该目录（样例中的 `memory_dir` 不设值，解析到 `<home>/memory`）；直接调用 `Config.load()` 的入口缺少 `config.yaml` 时报错。
 - 未设置：依次查当前目录的 `box_agent/config/`（开发态）、`~/.box-agent/config/`、包内资源；都没有 `config.yaml` 时从样例生成。
 - 终端的配置优先级：显式 `--config` → 同目录的 `terminal-config.yaml` → 上述查找。
-- 终端设置的优先级：本次调用的显式参数 → 恢复的会话选择 → 项目设置 → 用户设置 → 内置默认值。主 Agent 的默认值只作为缺省，不覆盖显式选择。
+- 终端设置的优先级：本次调用的显式参数 → 恢复的会话选择 → 项目本机设置 → 项目设置 → 新用户设置 → 旧用户设置 → 主 Agent 默认值 → 内置默认值。主 Agent 的默认值只作为缺省，不覆盖显式选择。
 - 用户覆盖的提示词模板与包内模板的占位符不一致时仍然使用，并在 stderr 与 `doctor` 中报告一次。
 
 ## 3. 配置键
@@ -45,6 +46,29 @@
 - 配置模型定义在 `box_agent/config.py`（Pydantic），样例在 `box_agent/config/config-example.yaml`。新增、改名或删除配置键按 AGENTS.md「契约变更同步」处理，并同步样例文件。
 - 读取未知键不报错；已有用户配置中的键不得因升级而失效。
 - 模型服务字段 `provider` 取 `anthropic` 或 `openai`，决定使用的客户端；`api_base` 原样使用，不自动补路径。
+
+### 3.1 共享设置文件与终端键
+
+从低到高读取 `<home>/config/cli-settings.json`、`<home>/settings.json`、工作区 `.box-agent/settings.json`、工作区 `.box-agent/settings.local.json`。缺失文件为空层；文件必须为 UTF-8 JSON 对象。每层保留来源、路径与原始字段，已知字段值非法时报错，未知字段读取时保留但不作为终端设置执行。显式 `settings set` 只能写入下表已声明的键，未知键报错。模型服务商仍使用 YAML，L06 不新增服务商配置键。
+
+| 键 | 类型与语义 |
+| --- | --- |
+| `agent` | 非空字符串；保留 `claudecode` → `clawcode` 别名 |
+| `model` | 字符串或 null；空字符串是网关默认模型，null 表示该层不覆盖下层 |
+| `model_profile_revision` | 非空字符串或 null；该层选择模型但未指定 revision 时清除下层 revision，不能混用另一模型的档案版本；该层 `model` 为 null 时忽略同层 revision 并继承下层完整模型选择 |
+| `effort` | 非空字符串或 null；仍由选定模型校验其支持值 |
+| `permission_mode` | `default`、`acceptEdits`、`plan`、`full`；项目与本机层不能保存 full，也不能经项目选择的 Agent 默认值间接启用 full |
+| `auto_compact`、`verbose` | 布尔值 |
+| `compact_threshold` | 大于0且不大于1的数字或 null；布尔值不作为数字 |
+| `token_budget` | 正整数或 null；布尔值不作为整数 |
+| `execution_profile` | `fast`、`standard`、`deep` |
+| `theme` | `auto`、`dark`、`light`、`plain` |
+
+写入范围为 `user`、`project`、`local`。用户范围只写新文件；首次写入合并旧用户字段和新用户字段，后者优先，原旧文件不修改或删除。所有更新保留目标文件未改动字段；同一路径的读取、合并和原子替换串行，避免并发写入丢字段。保存后才激活当前会话；激活失败回滚该次写入，若目标已被其他写入更新则保留较新内容并明确报告冲突，不能覆盖它。
+
+`settings_store.read_settings_layers` 返回每层的 `SettingsLayer(scope, path, values)`；`legacy_user` 是只读来源，三个可写范围由 `settings_store.settings_path` 定位。`settings_store.update_settings` 的回调接收当前原始对象；只有新用户文件尚不存在时才以旧用户字段作为初始对象，已存在的新文件保持独立覆盖层。`cli_settings` 负责终端字段验证、Agent 别名和模型/revision 配对；后续共享调用方可直接读写自己的命名空间，调用和回滚契约见 [interfaces.md](interfaces.md) §11。
+
+会话选择和显式 CLI 参数仍在文件层之后合并，用户/项目文件中的 null 模型语义与既有版本一致。权限循环读取合并后的用户层；新增本机层不改变 ACP 已有权限模式枚举。共享文件层不依赖 CLI 或 ACP，后续权限规则与 hooks 复用其原始层及写入服务。
 
 ## 4. 会话
 

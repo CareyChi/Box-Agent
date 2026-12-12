@@ -19,6 +19,7 @@ NEUTRAL_RUNTIME_MODULES = (
     "session_context.py",
     "session_assembly.py",
     "session_prompts.py",
+    "settings_store.py",
     "cli_renderer.py",
     "env_context.py",
     "goal_runtime.py",
@@ -28,6 +29,14 @@ NEUTRAL_RUNTIME_MODULES = (
     "skill_runtime.py",
     "turn_runtime.py",
 )
+
+
+def test_shared_settings_store_does_not_depend_on_terminal_settings_or_commands():
+    path = PACKAGE_ROOT / "settings_store.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+    imports.extend(alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names)
+    assert not any(part.startswith("cli") or part == "acp" for name in imports for part in name.split("."))
 PRESENTATION_WORKFLOW_TOKENS = (
     "controlled_presentation",
     "presentation_research_mode",

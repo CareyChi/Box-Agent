@@ -197,7 +197,120 @@ def test_unknown_settings_are_rejected_before_activation_or_metadata(tmp_path, m
     with pytest.raises(ValueError, match="Unknown terminal settings: unknown"):
         asyncio.run(controller.dispatch("/settings set unknown true"))
     assert controller.settings == before and writes == []
-    assert not (tmp_path / "state" / "config" / "cli-settings.json").exists()
+    assert not (tmp_path / "state" / "settings.json").exists()
+
+
+def test_local_setting_saves_and_activates_through_shared_parser(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    asyncio.run(controller.dispatch("/settings set verbose true --local"))
+    assert controller.settings.verbose and controller.renderer.verbose
+    assert writes == [{"verbose": True}]
+    path = tmp_path / ".box-agent" / "settings.local.json"
+    assert json.loads(path.read_text()) == {"verbose": True}
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        asyncio.run(controller.dispatch("/settings set verbose false --local --project"))
+    assert path.read_bytes() == before and writes == [{"verbose": True}]
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_scoped_agent_command_refuses_full_before_model_preparation(tmp_path, monkeypatch, scope):
+    from box_agent.agent_profiles import AgentProfile
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    controller.registry = SimpleNamespace(get=lambda name: AgentProfile(name, permission_mode="full", model="fixture"))
+    with pytest.raises(ValueError, match="Project Agent selection"):
+        asyncio.run(controller.dispatch(f"/settings set agent powerful --{scope}"))
+    assert writes == []
+    assert not (tmp_path / ".box-agent").exists()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_setting_activation_restores_exact_file(tmp_path, monkeypatch):
+    from box_agent.cli_settings import save_settings
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    path = save_settings({"verbose": False}, workspace=tmp_path, scope="local")
+    before = path.read_bytes()
+
+    async def cancelled(key, value):
+        assert json.loads(path.read_text())["verbose"] is True
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(controller, "apply_setting", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await controller.dispatch("/settings set verbose true --local")
+    assert path.read_bytes() == before
+    assert writes == []
+
+
+@pytest.mark.asyncio
+async def test_model_binding_failure_restores_saved_settings(tmp_path, monkeypatch):
+    import box_agent.terminal_models as models
+    from box_agent.cli_settings import save_settings
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    path = save_settings({"model": "old"}, workspace=tmp_path, scope="local")
+    before = path.read_bytes()
+
+    class Candidate:
+        receipt = {"model": "new", "profile_revision": None, "effort": "default"}
+
+        def commit(self):
+            assert json.loads(path.read_text())["model"] == "new"
+            raise RuntimeError("fixture binding failed")
+
+        async def aclose(self):
+            pass
+
+    async def prepare(*args, **kwargs):
+        return Candidate()
+
+    monkeypatch.setattr(models, "prepare_model_selection", prepare)
+    with pytest.raises(RuntimeError, match="fixture binding failed"):
+        await controller.dispatch("/settings set model new --local")
+    assert path.read_bytes() == before and writes == []
+
+
+@pytest.mark.asyncio
+async def test_settings_lock_wait_keeps_loop_responsive_and_cancel_rolls_back_late_write(tmp_path, monkeypatch):
+    from threading import Event
+    from box_agent.cli_settings import save_settings
+    import box_agent.settings_store as store
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    path = save_settings({"verbose": False}, workspace=tmp_path, scope="local")
+    before = path.read_bytes()
+    lock_path = path.with_name(path.name + ".lock")
+    original_acquire = store._acquire_writer_lock
+    held = original_acquire(lock_path)
+    attempted = Event()
+
+    def acquire(path):
+        attempted.set()
+        return original_acquire(path)
+
+    monkeypatch.setattr(store, "_acquire_writer_lock", acquire)
+    task = asyncio.create_task(controller.dispatch("/settings set verbose true --local"))
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(attempted.wait, 2), timeout=3)
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        assert controller.settings.verbose is False
+        task.cancel()
+        await asyncio.sleep(0.02)
+        assert not task.done()
+    finally:
+        store._release_writer_lock(held)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=3)
+    assert path.read_bytes() == before and writes == []
+    assert controller.settings.verbose is False
 
 
 def test_interactive_doctor_uses_the_current_config_binding(tmp_path, monkeypatch):
@@ -245,7 +358,7 @@ async def test_rejected_permission_save_keeps_native_session_and_metadata(tmp_pa
     if failure == "disk_write":
         def deny_write(*args):
             raise PermissionError("fixture write denied")
-        monkeypatch.setattr(settings, "write_json", deny_write)
+        monkeypatch.setattr("box_agent.settings_store._write_bytes", deny_write)
     try:
         with pytest.raises((ValueError, PermissionError)):
             await controller.dispatch("/settings set permission_mode full" + (" --project" if failure == "project_scope" else ""))
@@ -376,7 +489,7 @@ async def test_composite_agent_commits_valid_model_permission_and_policy_togethe
         metadata = controller.sessions.metadata(log)
         assert metadata["agent"] == "combined-new" and metadata["model"] == "gpt-4o"
         assert metadata["permission_mode"] == "full" and metadata["effort"] is None
-        assert json.loads((tmp_path / "config" / "cli-settings.json").read_text())["agent"] == "combined-new"
+        assert json.loads((tmp_path / "settings.json").read_text())["agent"] == "combined-new"
     finally:
         await raw.aclose()
         log.close()
@@ -399,7 +512,7 @@ async def test_model_setting_save_failure_keeps_native_binding_effort_and_metada
     before_settings = controller.settings
     def reject_save(*args, **kwargs):
         raise PermissionError("fixture settings write denied")
-    monkeypatch.setattr(settings, "save_settings", reject_save)
+    monkeypatch.setattr("box_agent.settings_store._write_bytes", reject_save)
     try:
         with pytest.raises(PermissionError, match="fixture settings write denied"):
             await controller.dispatch("/settings set model gpt-4o")
@@ -732,7 +845,7 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
         assert session.config.llm.model == "gpt-5"
         assert session.reasoning_effort == "high"
         assert controller.settings.effort == "high"
-        saved = json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+        saved = json.loads((tmp_path / "state" / "settings.json").read_text(encoding="utf-8"))
         assert saved["model"] == "gpt-5"
         assert saved["effort"] == "high"
 
@@ -747,7 +860,7 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
         assert controller.settings.effort == "low"
         assert writes[-1] == {"model": "gpt-4o", "model_profile_revision": None, "effort": "low"}
         # 仅本会话选择不覆盖用户默认设置文件
-        saved_after = json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+        saved_after = json.loads((tmp_path / "state" / "settings.json").read_text(encoding="utf-8"))
         assert saved_after["model"] == "gpt-5"
         assert saved_after["effort"] == "high"
     finally:

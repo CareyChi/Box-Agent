@@ -433,7 +433,7 @@ def test_real_rejected_startup_keeps_prior_agent_policy_and_metadata(terminal_pr
     if rejection == "permission":
         assert "REPL sandbox is unavailable" in rejected.stderr
     if rejection == "revision":
-        assert json.loads((case["home"] / "config" / "cli-settings.json").read_text())["agent"] == "codex"
+        assert json.loads((case["home"] / "settings.json").read_text())["agent"] == "codex"
     case["behavior"]["probe_failure"] = False
     resumed = case["run"]("--resume", session_id, "-p", "ordinary-resume-after-error", "--output-format", "json", input="")
     assert resumed.returncode == 0, resumed.stderr
@@ -548,12 +548,12 @@ def test_real_default_agent_save_without_key_and_save_with_task(terminal_process
                             cwd=terminal_process["workspace"], env=environment,
                             capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert result.returncode == 0, result.stderr
-    assert json.loads((empty / "config" / "cli-settings.json").read_text())["agent"] == "codex"
+    assert json.loads((empty / "settings.json").read_text())["agent"] == "codex"
     assert terminal_process["requests"] == []
     result = terminal_process["run"]("--default-agent", "original", "-p", "hello", "--output-format", "json", input="")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["completed"]
-    assert json.loads((terminal_process["home"] / "config" / "cli-settings.json").read_text())["agent"] == "original"
+    assert json.loads((terminal_process["home"] / "settings.json").read_text())["agent"] == "original"
     assert not any("Selected working profile" in str(message["content"])
                    for message in terminal_process["requests"][-1]["messages"])
 
@@ -901,7 +901,7 @@ def test_real_invalid_commands_and_rejected_permission_save_keep_terminal_usable
         child.send("/status\r")
         child.expect('"permission_mode": "default"')
         assert not (case["workspace"] / ".box-agent" / "settings.json").exists()
-        blocked = case["home"] / "config" / "cli-settings.json"
+        blocked = case["home"] / "settings.json"
         blocked.mkdir(parents=True)
         child.send("/permissions default full\r")
         child.expect("Is a directory")
@@ -958,6 +958,7 @@ def test_real_invalid_queue_position_does_not_cancel_an_active_turn(terminal_pro
 
 
 @pytest.mark.parametrize("scope,lower,expected", [
+    ("local", "project", "project-model"),
     ("user", "project", "project-model"),
     ("project", "user", "user-model"),
     ("user", "profile", "profile-model"),
@@ -970,8 +971,8 @@ def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(te
     import pexpect
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
     case = terminal_process
-    user = case["home"] / "config" / "cli-settings.json"
-    user.parent.mkdir(parents=True)
+    user = case["home"] / "settings.json"
+    user.parent.mkdir(parents=True, exist_ok=True)
     if lower == "yaml_with_old_effort":
         user.write_text('{"effort":"high"}')
         config = yaml.safe_load(case["config"].read_text())
@@ -1002,7 +1003,7 @@ def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(te
         child.expect_exact("? for shortcuts")
         child.send("history-before-null-model\r")
         child.expect("Hello from fixture")
-        child.send("/settings set model null" + (" --project" if scope == "project" else "") + "\r")
+        child.send("/settings set model null" + (f" --{scope}" if scope != "user" else "") + "\r")
         child.expect("reopening the session with inherited model settings")
         child.expect("Welcome to Box Agent!")
         child.expect_exact("? for shortcuts")
@@ -1121,7 +1122,7 @@ def test_real_profile_only_settings_switch_saves_actual_effort_and_resumes(termi
     finally:
         if child.isalive():
             child.close(force=True)
-    saved = json.loads((case["home"] / "config" / "cli-settings.json").read_text())
+    saved = json.loads((case["home"] / "settings.json").read_text())
     assert saved["model"] == "gpt-5" and saved["model_profile_revision"] == "no-effort-route" and saved["effort"] is None
     resumed = case["run"]("--resume", session_id, "-p", "after-profile-resume", "--output-format", "json", input="")
     assert resumed.returncode == 0, resumed.stderr

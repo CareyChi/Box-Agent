@@ -176,7 +176,7 @@ jobs:
       - name: Verify terminal and native compatibility
         run: >-
           uv run --frozen pytest -q --tb=short
-          tests/test_cli*.py tests/test_terminal_*.py
+          tests/test_cli*.py tests/test_terminal_*.py tests/test_settings_*.py
           tests/test_agent_profiles_cli.py tests/test_context_control.py
           tests/test_session_control.py tests/test_runtime_integration.py tests/test_auth*.py
           tests/test_reasoning_effort.py tests/test_model_profiles.py

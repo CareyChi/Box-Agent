@@ -70,7 +70,7 @@ def test_save_preserves_prior_fields_and_unicode(tmp_path):
     save_settings({"model": "模型", "agent": "hybrid"}, workspace=tmp_path, home=tmp_path)
     path = save_settings({"auto_compact": False}, workspace=tmp_path, home=tmp_path)
     assert json.loads(path.read_text(encoding="utf-8")) == {"model": "模型", "agent": "hybrid", "auto_compact": False}
-    assert not list(path.parent.glob(".cli-settings.json.*"))
+    assert not list(path.parent.glob(".settings.json.*"))
 
 
 def test_gateway_default_model_and_profile_revision_survive_resume(tmp_path):
@@ -108,7 +108,7 @@ def test_scope_validation_and_disk_rejection_run_before_activation(tmp_path, mon
                 pytest.fail("Rejected preferences must not be activated")
     def reject_write(*args):
         raise PermissionError("fixture disk rejection")
-    monkeypatch.setattr(settings, "write_json", reject_write)
+    monkeypatch.setattr("box_agent.settings_store._write_bytes", reject_write)
     with pytest.raises(PermissionError):
         with settings.saved_settings({"permission_mode": "full"}, workspace=tmp_path, home=tmp_path):
             pytest.fail("A failed save must not be activated")
@@ -120,10 +120,120 @@ def test_activation_rejection_restores_original_preference_bytes(tmp_path, exist
     path = settings_path(tmp_path, home=tmp_path)
     original = b'{ "theme" : "plain" }\n'
     if existing:
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(original)
     with pytest.raises(ValueError, match="activation rejected"):
         with saved_settings({"effort": "unsupported"}, workspace=tmp_path, home=tmp_path):
             assert json.loads(path.read_text())["effort"] == "unsupported"
             raise ValueError("activation rejected")
     assert path.read_bytes() == original if existing else not path.exists()
+
+
+def test_all_layers_precedence_and_legacy_file_remains_read_only(tmp_path):
+    from box_agent.settings_store import read_settings_layers
+
+    workspace, home = tmp_path / "project", tmp_path / "home"
+    layers = read_settings_layers(workspace, home=home)
+    for index, layer in enumerate(layers):
+        layer.path.parent.mkdir(parents=True, exist_ok=True)
+        layer.path.write_text(json.dumps({"model": f"model-{index}", "model_profile_revision": f"route-{index}",
+                                         "verbose": bool(index % 2), "future": {"level": index}}))
+    profile = {"name": "coding", "model": "profile", "model_profile_revision": "profile-route"}
+    assert load_settings(workspace, home=home, profile=profile).model == "model-3"
+    assert load_settings(workspace, home=home, session={"model": "session"}).model == "session"
+    selected = load_settings(workspace, home=home, session={"model": "session"}, overrides={"model": "", "verbose": False})
+    assert selected.model == "" and selected.model_profile_revision is None and selected.verbose is False
+    legacy = layers[0].path.read_bytes()
+    save_settings({"theme": "plain"}, workspace=workspace, home=home)
+    assert json.loads(layers[1].path.read_text())["future"] == {"level": 1}
+    assert layers[0].path.read_bytes() == legacy
+    for layer in reversed(layers):
+        layer.path.unlink()
+        remaining = load_settings(workspace, home=home, profile=profile)
+        previous = layers.index(layer) - 1
+        assert remaining.model == (f"model-{previous}" if previous >= 0 else "profile")
+        assert remaining.model_profile_revision == (f"route-{previous}" if previous >= 0 else "profile-route")
+
+
+def test_first_cli_write_copies_legacy_fields_without_pairing_a_new_model_with_old_revision(tmp_path):
+    legacy = tmp_path / "config" / "cli-settings.json"
+    legacy.parent.mkdir()
+    original = '{"model":"old","model_profile_revision":"old-route","future":{"rules":["fixture"]}}\n'
+    legacy.write_text(original)
+    assert load_settings(tmp_path, home=tmp_path).model == "old"
+    path = save_settings({"model": "new"}, workspace=tmp_path, home=tmp_path)
+    assert path == tmp_path / "settings.json"
+    assert json.loads(path.read_text()) == {"model": "new", "future": {"rules": ["fixture"]}}
+    selected = load_settings(tmp_path, home=tmp_path)
+    assert selected.model == "new" and selected.model_profile_revision is None
+    assert legacy.read_text() == original
+
+
+@pytest.mark.parametrize("scope", ["user", "project", "local"])
+def test_null_model_does_not_apply_its_stale_revision_to_inherited_model(tmp_path, scope):
+    path = settings_path(tmp_path, scope=scope, home=tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"model":null,"model_profile_revision":"stale"}')
+    selected = load_settings(tmp_path, home=tmp_path, profile={"model": "profile", "model_profile_revision": "profile-route"})
+    assert selected.model == "profile" and selected.model_profile_revision == "profile-route"
+
+
+@pytest.mark.parametrize("scope", ["user", "project", "local"])
+def test_reads_preserve_unknown_fields_but_reject_invalid_known_values(tmp_path, scope):
+    path = settings_path(tmp_path, home=tmp_path, scope=scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"future":{"nested":[1,null]},"verbose":"yes"}')
+    with pytest.raises(ValueError, match="booleans"):
+        load_settings(tmp_path, home=tmp_path)
+    path.write_text('{"future":{"nested":[1,null]},"verbose":true}')
+    save_settings({"theme": "plain"}, workspace=tmp_path, home=tmp_path, scope=scope)
+    assert load_settings(tmp_path, home=tmp_path).verbose is True
+    assert json.loads(path.read_text())["future"] == {"nested": [1, None]}
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_local_and_project_reject_full_and_unsafe_profile_inheritance(tmp_path, scope):
+    with pytest.raises(ValueError, match="Full access"):
+        save_settings({"permission_mode": "full"}, workspace=tmp_path, home=tmp_path, scope=scope)
+    path = save_settings({"agent": "power"}, workspace=tmp_path, home=tmp_path, scope=scope)
+    profile = {"name": "power", "permission_mode": "full"}
+    with pytest.raises(ValueError, match="Project Agent selection"):
+        load_settings(tmp_path, home=tmp_path, profile=profile)
+    assert load_settings(tmp_path, home=tmp_path, profile=profile, session={"agent": "power"}).permission_mode == "full"
+    save_settings({"permission_mode": "plan"}, workspace=tmp_path, home=tmp_path, scope=scope)
+    assert load_settings(tmp_path, home=tmp_path, profile=profile).permission_mode == "plan"
+    path.write_text('{"permission_mode":"full"}')
+    with pytest.raises(ValueError, match="Full access"):
+        load_settings(tmp_path, home=tmp_path, overrides={"permission_mode": "default"})
+
+
+def test_permission_cycle_uses_effective_user_layer_only(tmp_path):
+    from types import SimpleNamespace
+    from box_agent.cli_settings import cyclable_permission_modes
+
+    session = SimpleNamespace(agent=SimpleNamespace(workspace_dir=tmp_path))
+    legacy = tmp_path / "config" / "cli-settings.json"
+    legacy.parent.mkdir()
+    legacy.write_text('{"permission_mode":"full"}')
+    assert "full" in cyclable_permission_modes(session, home=tmp_path)
+    save_settings({"permission_mode": "default"}, workspace=tmp_path, home=tmp_path)
+    assert "full" not in cyclable_permission_modes(session, home=tmp_path)
+    project = settings_path(tmp_path, scope="local")
+    project.parent.mkdir()
+    project.write_text('{"permission_mode":"full"}')
+    assert "full" not in cyclable_permission_modes(session, home=tmp_path)
+    session._terminal_started_with_full_permissions = True
+    assert "full" in cyclable_permission_modes(session, home=tmp_path)
+
+
+def test_failed_activation_reports_conflict_and_retains_concurrent_fields(tmp_path):
+    from box_agent.cli_settings import saved_settings
+    from box_agent.settings_store import SettingsConflictError
+
+    path = save_settings({"theme": "plain"}, workspace=tmp_path, home=tmp_path)
+    with pytest.raises(SettingsConflictError, match="newer contents kept") as error:
+        with saved_settings({"verbose": True}, workspace=tmp_path, home=tmp_path):
+            save_settings({"token_budget": 1024}, workspace=tmp_path, home=tmp_path)
+            raise ValueError("fixture activation failed")
+    assert isinstance(error.value.__context__, ValueError)
+    assert json.loads(path.read_text()) == {"theme": "plain", "verbose": True, "token_budget": 1024}

@@ -123,6 +123,25 @@ def test_native_suite_skips_tests_only_with_explicit_flag(fake_uv):
     assert "+ bash general_review/ci/test.sh" in result.stderr.splitlines()
 
 
+@pytest.mark.parametrize("path", ["tests/test_settings_store.py", "tests/test_settings_cli_process.py"])
+def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path):
+    from general_review.ci.changed_scopes import SCOPES, matches
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    terminal = jobs["terminal"]
+    assert terminal["if"] == "needs.changes.outputs.terminal == 'true'"
+    assert set(terminal["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest", "macos-latest"}
+    assert any(matches(pattern, path) for pattern in SCOPES["terminal"])
+    command = next(step["run"] for step in terminal["steps"] if step.get("name") == "Verify terminal and native compatibility")
+    arguments = shlex.split(command)
+    selected = {candidate.relative_to(ROOT).as_posix()
+                for argument in arguments if argument.startswith("tests/")
+                for candidate in ROOT.glob(argument)}
+    assert path in selected
+    assert not any(argument in {"-k", "-m", "--deselect"} or argument.startswith("--ignore")
+                   for argument in arguments)
+
+
 @pytest.mark.parametrize("failed_gate,count", [
     ("sync", 1), ("compileall", 2), ("pytest", 3),
     ("test_workspace/acp_eval/tests", 4),

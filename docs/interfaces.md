@@ -415,3 +415,28 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 `BashTool` 的前台、后台与 `run_foreground_command` 使用同一 Shell 启动器，输出按 UTF-8 解码。Windows PowerShell 子进程在执行用户命令之前将自身文本 stdout/stderr 配置为无 BOM 的 UTF-8；不修改宿主终端配置或系统代码页，原命令的退出码、取消、超时及进程树归属保持原语义。
 
 此设置不改变 `Get-Content`、`Set-Content` 等文件命令的默认编码。读取已知 UTF-8 文件时应显式指定 `-Encoding UTF8`，其他文件按其实际编码选择参数。任意第三方程序直接输出的字节仍由该程序的编码选项决定，不保证自动识别或转换（D29）。
+
+## 11. 分层设置服务
+
+文件、键及顺序见 [data-model.md](data-model.md) §3.1，命令语法见 [ui.md](ui.md) §5.2。L06 保留 `cli_settings.CLISettings`、`load_settings`、`settings_path`、`prepare_settings`、`save_settings`、`saved_settings` 的已有调用方式，范围参数新增 `local`。新用户路径为 `<home>/settings.json`，旧用户文件继续只读参与合并。
+
+共享文件服务提供带 `scope/path/values` 的原始层视图，以及针对一个范围的原子读取、合并和写入；不把 CLISettings 或终端权限枚举传入 ACP。终端适配器筛选并校验已声明键，未知持久字段原样保留。显式写入非法范围、未知终端键、非法已知值或项目/本机 full 权限时，在修改文件前报错。
+
+共享入口位于 `box_agent.settings_store`：
+
+| API | 契约 |
+| --- | --- |
+| `SettingsLayer(scope, path, values)` | 单层原始 JSON 对象；`scope` 依次为 `legacy_user`、`user`、`project`、`local`，不含 CLI 默认值或权限解释。 |
+| `read_settings_layers(workspace, *, home=None) -> tuple[SettingsLayer, ...]` | 按上述顺序读取全部四层；缺失文件给空对象且不创建目录；保留未知字段，非 JSON 对象或编码/文件读取错误向调用方传播。 |
+| `settings_path(workspace, *, scope="user", home=None) -> Path` | 定位 `user`、`project` 或 `local` 可写文件；其余范围报错。`legacy_settings_path(*, home=None)` 只定位兼容读来源。 |
+| `read_settings_file(path) -> dict` | 读取一个原始 JSON 对象，缺失时为空；文件层不验证终端、权限规则或 hooks 的字段模型。 |
+| `update_settings(update, *, workspace, scope="user", home=None) -> SettingsWrite` | `update(current) -> dict` 在目标文件锁内接收当前字段并返回完整新对象；目标用户文件尚不存在时，`current` 为旧用户文件字段。回调应保留未修改字段，不在回调内激活会话或递归更新同一文件。写入 flush/fsync 后原子替换，回执记录本次临时文件身份及已知写出字节；`path` 规范化父目录，但不跟随末级文件符号链接改变替换对象。 |
+| `SettingsWrite.rollback() -> None` | 只在磁盘仍是本次写入的文件版本时恢复原字节或删除本次新建文件；后写内容即使相同也不回滚，抛 `SettingsConflictError` 并保留它。 |
+
+锁文件为目标文件旁的 `<文件名>.lock`，复用 Session Log 的跨平台锁；读、回调和替换处于同一临界段，释放锁后才激活会话。锁占用超过10秒同样抛 `SettingsConflictError`。`cli_settings.write_json` 继续兼容已有完整 JSON 文件写入调用；共享设置的字段更新使用 `update_settings`，不通过该兼容函数绕过读取与合并。
+
+异步终端调用使用 `cli_settings.asaved_settings(values, *, workspace, scope="user", home=None)`（异步上下文管理器）或 `await cli_settings.asave_settings(...) -> Path`。它们复用同一更新服务，通过 `run_session_io` 将锁等待、原子写入与回滚移出事件循环。等待期间取消时先等磁盘操作结束取得回执，再回滚未激活写入并传播取消；若后续写入已接管，仍按冲突规则保留后写内容。模型候选先准备，保存完成后才提交绑定。
+
+`cli_settings.prepare_settings` 仍提供不写文件的预验证与合并预览；`save_settings`、`saved_settings` 在真正写入时重新在锁内合并，预览不会成为过期覆盖。`cli_commands.parse_settings_assignment(arguments)` 为离线与交互入口共同解析 `KEY VALUE [--project|--local]`，返回 `(key, value, scope)`。`cli_settings.validate_agent_settings_scope(profile, *, scope)` 在显式保存项目/本机 Agent 选择前拒绝默认 full 的候选；读取现有选择时按最终有效权限裁定，安全权限覆盖不被拒绝。
+
+保存及当前会话激活使用既有先保存后激活顺序；写入失败不激活，激活失败只回滚本次写入，后续并发写入存在时报告冲突并保留后续内容。未存在的目标在成功回滚时删除，既有文件恢复原字节。终端与离线入口使用同一解析及保存接口；无需凭据、模型调用或新的 ACP RPC。后续任务通过共享原始层接入自己的权限规则与 hooks 格式，不复制设置文件查找逻辑。

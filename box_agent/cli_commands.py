@@ -11,6 +11,7 @@ import subprocess
 import sys
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,19 @@ def parse_setting(value: str) -> Any:
         return json.loads(value)
     except json.JSONDecodeError:
         return value
+
+
+def parse_settings_assignment(arguments: list[str]) -> tuple[str, Any, str]:
+    flags = [value for value in arguments if value in {"--project", "--local"}]
+    if len(flags) > 1:
+        raise ValueError("--project and --local are mutually exclusive and may appear only once")
+    scope = flags[0][2:] if flags else "user"
+    if flags and arguments[-1] != flags[0]:
+        raise ValueError("Put --project or --local after the setting value")
+    values = arguments[:-1] if flags else arguments
+    if len(values) < 2:
+        raise ValueError("settings set KEY VALUE [--project|--local]")
+    return values[0], parse_setting(" ".join(values[1:])), scope
 
 
 def split_command_arguments(value: str) -> list[str]:
@@ -420,10 +434,12 @@ class CommandController:
 
     async def _select_agent(self, name: str, *, scope: str | None = None) -> Path | None:
         from box_agent.agent_profiles import apply_agent_profile, validate_permission_mode
-        from box_agent.cli_settings import saved_settings
+        from box_agent.cli_settings import asaved_settings, validate_agent_settings_scope
         from box_agent.terminal_models import prepare_model_selection
 
         profile = self.registry.get(name)
+        if scope is not None:
+            validate_agent_settings_scope(profile.to_dict(), scope=scope)
         prepared = None
         if profile.model is not None or profile.effort is not None:
             prepared = await prepare_model_selection(self.session, profile.model,
@@ -444,7 +460,7 @@ class CommandController:
                               **self.session.context_policy)
 
             if scope is not None:
-                with saved_settings({"agent": profile.name}, workspace=self.workspace, scope=scope) as path:
+                async with asaved_settings({"agent": profile.name}, workspace=self.workspace, scope=scope) as path:
                     await activate()
                 return path
             await activate()
@@ -604,7 +620,7 @@ class CommandController:
             await self.apply_setting("verbose", args[0] == "verbose")
             print(f"Output style: {args[0]}")
         elif command == "/model":
-            from box_agent.cli_settings import save_settings
+            from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import effort_options, model_options, prepare_model_selection, set_model
             revision = args[1] if len(args) > 1 else None
             if args:
@@ -634,16 +650,14 @@ class CommandController:
                         effort_explicit=False,
                     )
                     try:
-                        before_bind = (
-                            (lambda receipt: save_settings(self.model_settings(receipt), workspace=self.workspace, scope="user"))
-                            if selection.save_default
-                            else None
-                        )
-                        result = prepared.commit(before_bind=before_bind)
+                        activation = (asaved_settings(self.model_settings(prepared.receipt), workspace=self.workspace)
+                                      if selection.save_default else nullcontext())
+                        async with activation:
+                            result = prepared.commit()
+                            self.remember_model(result)
                     finally:
                         await prepared.aclose()
                     print_value(result)
-                    self.remember_model(result)
         elif command == "/effort":
             from box_agent.terminal_models import effort_options, set_effort
             options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]
@@ -656,32 +670,33 @@ class CommandController:
         elif command in {"/agent", "/agents"}:
             return await self._agents(command, args)
         elif command in {"/settings", "/config"}:
-            from box_agent.cli_settings import validate_settings, prepare_settings, save_settings, saved_settings, load_settings
+            from box_agent.cli_settings import validate_settings, asaved_settings, load_settings
             if not args or args == ["show"]:
                 print_value(asdict(self.settings))
             elif args[0] == "get" and len(args) == 2:
                 print_value(asdict(self.settings)[args[1]])
             elif args[0] == "set" and len(args) >= 3:
-                scope = "project" if args[-1] == "--project" else "user"
-                raw = args[2:-1] if scope == "project" else args[2:]
-                key, value = args[1], parse_setting(" ".join(raw))
+                key, value, scope = parse_settings_assignment(args[1:])
                 validate_settings({key: value}, current=self.settings)
                 if key == "agent":
                     path = await self._select_agent(value, scope=scope)
                     print(f"Saved {path}")
                     return CommandOutcome()
                 if key == "model_profile_revision" or key == "model" and value is not None:
-                    from box_agent.terminal_models import set_model
-                    path, _ = prepare_settings({key: value}, workspace=self.workspace, scope=scope)
-                    def save_model(result):
-                        save_settings(self.model_settings(result), workspace=self.workspace, scope=scope)
+                    from box_agent.terminal_models import prepare_model_selection
                     model = value if key == "model" else self.session.config.llm.model
                     revision = value if key == "model_profile_revision" else None
-                    result = set_model(self.session, model, profile_revision=revision, before_bind=save_model)
-                    self.remember_model(result)
+                    prepared = await prepare_model_selection(self.session, model, profile_revision=revision)
+                    try:
+                        async with asaved_settings(self.model_settings(prepared.receipt),
+                                                  workspace=self.workspace, scope=scope) as path:
+                            result = prepared.commit()
+                            self.remember_model(result)
+                    finally:
+                        await prepared.aclose()
                     print(f"Saved {path}")
                     return CommandOutcome()
-                with saved_settings({key: value}, workspace=self.workspace, scope=scope) as path:
+                async with asaved_settings({key: value}, workspace=self.workspace, scope=scope) as path:
                     if key == "model" and value is None:
                         metadata = self.sessions.metadata(self.log)
                         for name in ("model", "model_profile_revision"):
@@ -698,9 +713,9 @@ class CommandController:
                     await self.apply_setting(key, value)
                 print(f"Saved {path}")
             else:
-                raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project]]")
+                raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project|--local]]")
         elif command == "/permissions":
-            from box_agent.cli_settings import saved_settings
+            from box_agent.cli_settings import asaved_settings
             persist = bool(args and args[0] == "default") and len(args) > 1
             selected = (args[-1] if args else await self._pick("Permissions", [
                 {"id": "default", "label": "Default — workspace permissions and approvals"},
@@ -710,7 +725,7 @@ class CommandController:
             ], self.settings.permission_mode))
             if selected:
                 if persist:
-                    with saved_settings({"permission_mode": selected}, workspace=self.workspace):
+                    async with asaved_settings({"permission_mode": selected}, workspace=self.workspace):
                         await self.apply_setting("permission_mode", selected)
                 else:
                     await self.apply_setting("permission_mode", selected)
@@ -787,10 +802,10 @@ class CommandController:
                 self.remember(model=None, model_profile_revision=None, effort=None)
                 return CommandOutcome(resume=self.session_id, config_file=Path(result.get("config_path", self.config_path)))
             if command == "/logout":
-                from box_agent.cli_settings import save_settings
+                from box_agent.cli_settings import asaved_settings
                 cleared = {"model": None, "model_profile_revision": None, "effort": None}
-                self.remember(**cleared)
-                save_settings(cleared, workspace=self.workspace)
+                async with asaved_settings(cleared, workspace=self.workspace):
+                    self.remember(**cleared)
                 return CommandOutcome(exit=True)
         elif command in {"/attach", "/image"}:
             if not args:
@@ -885,7 +900,7 @@ class CommandController:
 
     async def _agents(self, command, args):
         from box_agent.agent_profiles import AgentProfile
-        from box_agent.cli_settings import save_settings
+        from box_agent.cli_settings import asave_settings
 
         if command == "/agents" and (not args or args == ["list"]):
             print_value([asdict(profile) for profile in self.registry.list()])
@@ -893,7 +908,7 @@ class CommandController:
             print_value(asdict(self.registry.get(args[1])))
         elif args and args[0] == "default" and len(args) == 2:
             profile = self.registry.get(args[1])
-            print(f"Saved {save_settings({'agent': profile.name}, workspace=self.workspace)}")
+            print(f"Saved {await asave_settings({'agent': profile.name}, workspace=self.workspace)}")
         elif args and args[0] == "create" and len(args) == 3:
             instructions = (self.workspace / args[2]).read_text(encoding="utf-8")
             print(self.registry.save(AgentProfile(name=args[1], description=args[1], instructions=instructions)))

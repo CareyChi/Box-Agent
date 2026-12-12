@@ -3947,8 +3947,8 @@ async def _run_interactive_terminal(
 def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | None:
     from dataclasses import asdict
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
-    from box_agent.cli_settings import load_settings, save_settings
-    from box_agent.cli_commands import auth_command, initialize_project, parse_setting, print_value
+    from box_agent.cli_settings import load_settings, save_settings, validate_agent_settings_scope
+    from box_agent.cli_commands import auth_command, initialize_project, parse_settings_assignment, print_value
     from box_agent.session_control import SessionService
 
     if args.command not in {"agents", "settings", "sessions", "login", "logout", "auth", "init", "plugins", "skills"}:
@@ -3995,19 +3995,20 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
         else:
             raise ValueError("agents: list | show NAME | default NAME | create NAME FILE | import FILE | export NAME FILE")
     elif args.command == "settings":
-        if action in {"list", "show"}:
-            print_value(asdict(load_settings(workspace)))
+        if action in {"list", "show"} and not values:
+            selected = load_settings(workspace)
+            print_value(asdict(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict())))
         elif action == "get" and len(values) == 1:
-            print_value(asdict(load_settings(workspace))[values[0]])
+            selected = load_settings(workspace)
+            print_value(asdict(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict()))[values[0]])
         elif action == "set" and len(values) >= 2:
-            scope = "project" if values[-1] == "--project" else "user"
-            rest = values[1:-1] if scope == "project" else values[1:]
-            key, value = values[0], parse_setting(" ".join(rest))
+            key, value, scope = parse_settings_assignment(values)
             if key == "agent":
-                AgentRegistry(workspace).get(value)
+                profile = AgentRegistry(workspace).get(value)
+                validate_agent_settings_scope(profile.to_dict(), scope=scope)
             print(save_settings({key: value}, workspace=workspace, scope=scope))
         else:
-            raise ValueError("settings: show | get KEY | set KEY VALUE [--project]")
+            raise ValueError("settings: show | get KEY | set KEY VALUE [--project|--local]")
     else:
         service = SessionService()
         if action == "list":
