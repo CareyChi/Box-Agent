@@ -171,8 +171,12 @@ async def test_bash_native_path_refusal_has_no_receipt_or_process(
                 engine._home_dir = workspace.parent.resolve()
             options["permission_engine"] = engine
     elif gate == "unverifiable":
+        import box_agent.tools.permissions as permissions
+
         command, expected = "cd / && pwd", "Cannot verify path permissions"
         options["permission_engine"] = permission_engine(workspace)
+        monkeypatch.setattr(permissions, "extract_absolute_paths", lambda *args, **kwargs: [])
+        monkeypatch.setattr(permissions, "extract_relative_shell_paths", lambda *args, **kwargs: {})
     else:
         command, expected = "echo safe", "HOST_CONTROL_PROTECTED:"
         options["permission_engine"] = permission_engine(workspace)

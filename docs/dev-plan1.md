@@ -247,3 +247,9 @@ b74两版Linux主集的九个失败、Ubuntu/macOS terminal的三个失败及Win
 Windows focused保留原72个selector顺序；新增7函数共25参数，连同原函数新增home-escalation参数，实际收集293项、无重复。新增来源路径全部可触发既有作业，job/平台/时限不变；preflight测试93通过（6.53秒）。收集不计原生Windows执行，待新提交CI给出实际结果。
 
 当前源`bash general_review/ci/preflight.sh --skip-tests`退出0：锁定依赖安装检查、compileall、sdist/wheel构建成功，版本仍1.0.7。该构建门不代表完整测试通过，完整门禁由本次推送的精确源CI继续验收。
+
+### dda75e Windows 专项夹具修正
+
+D66源码已发布`dda75e044e96e2f9fb8b2930ddd7f09a143104b6`，tree `a883d57dd22c5890066eeddda3130caddc7e6a0c`，对应[CI49128402724](https://github.com/CareyChi/Box-Agent/actions/runs/49128402724)。Windows focused job151127228243为1失败/286通过/6跳过/1警告（106.66秒）：唯一失败是native receipt的`unverifiable`参数没有可靠固定“无可验证路径”的前提，真实Windows根路径进入了具体scope拒绝。零进程和零执行回执断言已通过；产品权限检查正确，产品代码不改。
+
+本次只在该测试参数固定两种路径提取结果为空，保留原错误分类、零批准请求、零进程/回执和私有标记不序列化断言。native完整模块与两个managed_soffice函数的六参数共37通过（1.81秒），8个依赖SHA前后稳定；Linux定向通过不代替Windows执行。新测试blob为`2b62092937d37fbeca0d192580aef31192cbd192`，无新增skip、选择器或时限变化。后续门禁按新提交记录，4a尚未恢复。

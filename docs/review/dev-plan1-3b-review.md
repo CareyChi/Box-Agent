@@ -372,3 +372,9 @@ b74原全量结束前没有修改执行源码或测试，终态时工作树为�
 [run49125442980](https://github.com/CareyChi/Box-Agent/actions/runs/49125442980)两个Linux主集均失败：Python3.10为9失败/17551通过/532跳过/2警告（737.89秒），Python3.12为9失败/17554通过/529跳过/3警告（789.74秒）；九个节点一致，都是上表managed_soffice四项、文件回执两项、ACP两项和预算一项，脚本后续ACP段均未执行。Ubuntu terminal为3失败/2463通过/34跳过/44警告（637.23秒），macOS为3失败/2460通过/37跳过/44警告（871.29秒），共同失败是CLI旧文字及文件回执两项。Windows focused为1失败/266通过/1警告（124.91秒）；此原始失败不改写为本次源码已经原生通过。Windows terminal在2026-12-13 15:27:40 UTC仍运行，未预填终态。
 
 上述修复属于既有3b/3c审查的集中整合与已定位验收修正。两批里程碑保持完成；4a完整审查尚未完成，依§1.8在新执行源门禁通过后接续。
+
+### dda75e 原生 Windows 夹具前提
+
+[CI49128402724](https://github.com/CareyChi/Box-Agent/actions/runs/49128402724)绑定`dda75e044e96e2f9fb8b2930ddd7f09a143104b6`。Windows Server 2022 / Python3.12.10的focused job151127228243实际为1失败/286通过/6跳过/1警告（106.66秒）。唯一失败是`test_bash_native_path_refusal_has_no_receipt_or_process[unverifiable]`：日志中的原路径为`/`，absolute提取为空，权限引擎解析成D盘根后返回具体scope拒绝，未到测试期待的“无可验证路径”分类。此前的零进程、零执行回执断言通过。原日志42895字节、SHA-256 `f9874e063623ffd7eec997841714bda5d8aa607c1ab6fa828c335140080d2483`；完整relative字典未记录，Linux PureWindowsPath诊断没有被写成原生中间值事实。
+
+修复仅在该参数内固定absolute与relative提取结果为空，使前提与断言一致；真实Bash拒绝门仍执行，原错误、零请求/进程/回执及私有标记不序列化断言全部保留。没有新增产品盘符特判，没有修改路径权限边界、CI选择器、skip或时限。最终测试blob`2b62092937d37fbeca0d192580aef31192cbd192`，native整个模块及两个managed_soffice函数六参数37通过（1.81秒），8个依赖SHA稳定，diff-check通过。产品Bash、permissions、safety与dda75e逐字节相同；此Linux回归不宣称Windows已通过。
