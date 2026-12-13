@@ -365,7 +365,7 @@ class TopicStore:
         return sorted(
             p.stem
             for p in self._dir.glob("*.md")
-            if p.is_file() and not p.stem.startswith("_")
+            if p.is_file()
         )
 
     def read_topic(self, topic: str) -> list[ContextEntry]:
@@ -429,8 +429,6 @@ class TopicStore:
         for slug, group in grouped.items():
             write_context_file(self._dir / f"{slug}.md", group)
         for stale in existing - set(grouped.keys()):
-            if stale.startswith("_"):
-                continue
             try:
                 (self._dir / f"{stale}.md").unlink()
             except OSError:
@@ -3291,8 +3289,16 @@ class SessionMemoryHistory(MemoryHistory):
         # for that session. A clean pre-dispatch cancellation is retryable.
         unsent = {(e["data"].get("turn"), e["data"]["undispatchedHeaderSeq"]) for e in log.events_of_type("turn/end")
                   if type(e["data"].get("undispatchedHeaderSeq")) is int}
-        if any((end is None or e.get("seq", 0) < end) and (e["data"].get("turn"), e.get("seq")) not in unsent
-               for e in log.events_of_type("request/header")):
+        headers = [e for e in log.events_of_type("request/header") if end is None or e.get("seq", 0) < end]
+        replaced = {(e["data"].get("turn"), e["data"].get("step"), e["data"]["replacesHeaderSeq"])
+                    for e in headers if type(e["data"].get("replacesHeaderSeq")) is int}
+        adjacent_replaced = {index - 1 for index, e in enumerate(headers) if index
+                             and "replacesHeaderSeq" not in e["data"]
+                             and e["data"].get("replacesPreviousHeader") is True
+                             and all(e["data"].get(key) == headers[index - 1]["data"].get(key) for key in ("turn", "step"))}
+        if any(index not in adjacent_replaced
+               and (e["data"].get("turn"), e["data"].get("step"), e.get("seq")) not in replaced
+               and (e["data"].get("turn"), e.get("seq")) not in unsent for index, e in enumerate(headers)):
             return (None, ""), True
         return None, False
 
@@ -3367,6 +3373,11 @@ class SessionMemoryHistory(MemoryHistory):
     def omit_for_request(self) -> None:
         self._request_block = ""
 
+    def permits_snapshot(self, scope: str | None, block: str) -> bool:
+        """Check final eligibility without freezing or recording a prepared request."""
+        return not block or (not self._restore_pending and self.name == scope
+                             and (self._pinned is None or self._pinned == (scope, block)))
+
     def claim_snapshot(self, scope: str | None, block: str) -> tuple[bool, Callable[[], None] | None]:
         """Select on the session loop at provider dispatch. Disk work follows independently."""
         if self._restore_pending:
@@ -3388,7 +3399,7 @@ class SessionMemoryHistory(MemoryHistory):
                     logger.warning("memory operation=persist reason=%s", type(exc).__name__)
             elif callable(getattr(log, "events_of_type", None)):
                 persist = partial(self._persist_snapshot, log, session_id, saved)
-        permitted = not block or (self._pinned == (scope, block) and self.name == scope)
+        permitted = self.permits_snapshot(scope, block)
         if not permitted:
             self.omit_for_request()
         return permitted, persist

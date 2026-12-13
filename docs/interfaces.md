@@ -87,6 +87,7 @@ X16 定位基线为 `714f972`。下列类名、方法名、字段及行号经源
 - 一个 Skill 是一个目录，含 `SKILL.md`（YAML 前言给出名称与描述）及其引用的脚本与资源。
 - 内置 Skill 在 `box_agent/skills/`，由 `_manifest.json` 登记，清单由 `scripts/generate_skills_manifest.py` 生成。第三方来源的 Skill 在 `THIRD_PARTY_NOTICES.md` 中声明。
 - 用户级 Skill 在 `<home>/skills/`，项目级在工作区 `.box-agent/skills/`；终端的安装、启停与卸载见 [ui.md](ui.md) §6。
+- `/skills list`、`/skills show NAME` 读取原生管理目录，可展示禁用定义并准确给出 disabled / `available:false`；查看不激活Skill，不新增执行选择、Skill日志或对话。可调用范围和Agent ceiling继续约束 `/skills use`、显式 `/NAME` 及模型消费，管理查看不等于执行授权（D75、5A-UI-06）。
 
 ## 6. 插件包
 
@@ -267,7 +268,7 @@ E02批准一致性契约：整体提升计划增加 `candidateRevisions:{条目I
 
 外层事务等待进程锁最多 10 秒；超时抛出 `MemoryTransactionBusyError(TimeoutError)`，延迟RPC返回 `error:"memory_transaction_busy"`。CLI显示“记忆正在更新，本次提升未应用；请稍后重新取得提议。”；ACP反向协商发送同文 `agent_message_chunk`，附 `_meta.memoryProposal:{status:"busy",code:"memory_transaction_busy"}`。CLI与ACP的计划 apply/reject 写入线程经 `run_session_io` 收束后才传播取消，不把取消回执描述为已回滚已启动的写入。
 
-实现与消费定位：`_promotion_candidate_revision`（`box_agent/memory.py:612`）、`MemoryManager._validate_promotion_plan`（`box_agent/memory.py:2177`）、`MemoryPromotionConflictError`（`box_agent/memory.py:574`）、`MemoryTransactionBusyError`（`box_agent/memory.py:582`）、`CLIMemoryProposalNegotiator._negotiate_plan`（`box_agent/cli_memory_proposal.py:116`）、`BoxACPAgent._memory_proposal_apply`（`box_agent/acp/__init__.py:6111`）、`_MemoryProposalNegotiator.negotiate`（`box_agent/acp/__init__.py:7709`）。实际等待窗口、延迟错误和繁忙通知用例分别为 `test_host_approval_wait_preserves_successful_memory_write`（`tests/test_memory_promotion_consistency.py:134`）、`test_delayed_acp_apply_reports_revision_error`（`tests/test_memory_promotion_consistency.py:220`）、`test_busy_commit_notifies_host_without_claiming_application`（`tests/test_memory_promotion_consistency.py:385`）。
+实现与消费定位：`_promotion_candidate_revision`（`box_agent/memory.py:610`）、`MemoryManager._validate_promotion_plan`（`box_agent/memory.py:2175`）、`MemoryPromotionConflictError`（`box_agent/memory.py:572`）、`MemoryTransactionBusyError`（`box_agent/memory.py:580`）、`CLIMemoryProposalNegotiator._negotiate_plan`（`box_agent/cli_memory_proposal.py:116`）、`BoxACPAgent._memory_proposal_apply`（`box_agent/acp/__init__.py:6111`）、`_MemoryProposalNegotiator.negotiate`（`box_agent/acp/__init__.py:7709`）。实际等待窗口、延迟错误和繁忙通知用例分别为 `test_host_approval_wait_preserves_successful_memory_write`（`tests/test_memory_promotion_consistency.py:134`）、`test_delayed_acp_apply_reports_revision_error`（`tests/test_memory_promotion_consistency.py:220`）、`test_busy_commit_notifies_host_without_claiming_application`（`tests/test_memory_promotion_consistency.py:385`）。
 
 `ServerStatus` 包含 `name,owner,configId,connectorId,connectorName,sourcePath,state,transport,toolCount,tools,error,authStatus`，浏览器服务器可附 `browser`。浏览器信息无管理池时为 `{mode:"shared_context"}`，有池时返回池快照，可带进程 `pid,url`。状态响应不含 MCP headers 或认证 token（`get_mcp_status`（`box_agent/tools/mcp_loader.py:2919`））。
 
@@ -533,6 +534,20 @@ ACP交出旧state前，须保留本session ID与workspace拥有的权限、命�
 | 结果 | `{type:"result",session_id,...RunResult,exit_code,...任务汇总}`；未创建运行时基础结果为 `{status:"error"/"completed",final_content:""}`。任务汇总字段与退出码含义见 §3，stream-json 多轮输入每轮各自输出一次 result | `MachineOutput.finish`（`box_agent/cli_output.py:93`）、`MachineOutput.finish_turn`（`box_agent/cli_output.py:103`） |
 
 SDK 与 CLI 已有验证入口为 `test_sdk_client_starts_and_completes_a_run`（`tests/test_sdk.py:71`）（启动/结果）、`test_sdk_result_only_run_uses_permission_callback`（`tests/test_sdk.py:104`）（仅结果消费时权限）、`test_sdk_client_exposes_handle_for_streaming_and_control`（`tests/test_sdk.py:137`）（流/控制）、`test_sdk_handle_pauses_and_resumes_before_the_next_kernel_action`（`tests/test_sdk.py:152`）（暂停恢复）、`test_sdk_permission_response_controls_real_file_access`（`tests/test_sdk.py:173`）（真实文件权限），以及 `test_json_has_one_result_and_no_event_or_terminal_prefix`（`tests/test_cli_output.py:12`）（单 JSON）、`test_ndjson_is_the_public_event_protocol`（`tests/test_cli_output.py:27`）（NDJSON 公共事件）。ACP、SDK 与 CLI 分享内核运行结果，但协议字段命名、停止原因和表现层通知不是同一套对象，消费方须按各自表格读取。
+
+### 9.5 最终请求投影与持久记录（D75）
+
+主请求仍先追加并flush `request/header` 与 `request/context`。这份header保存准备阶段的投影；返回原生seq的新内核context带 `headerSeq` 指向本请求的原准备头。最后资格复核只在记忆被撤销、system实际改变时追加另一条 `request/header`，其 `data.replacesHeaderSeq` 指向被替代的准备头seq，turn、step、config和tools保持，system取移除记忆后的完整内容。修订复用原请求context，不新增模型轮次、工具调用或资源计量；正常未变更请求不增加header或异步等待。事件只追加，旧JSONL字节仍为原样前缀，canonical history不回写。
+
+`replacesHeaderSeq` 与 `headerSeq` 都属于同一个SessionLog的seq域，修订只覆盖同turn/step的准备头。SessionStorePort的append类型标注为dict，但既有最小Store允许返回None；保留这一真实调用约定。无seq返回时context省略headerSeq，修订只带 `replacesPreviousHeader:true`，表示同一Store有序记录中紧邻的上一条同turn/step请求头，不制造seq或全局ID。读取优先使用明确整数replacesHeaderSeq；只有该字段缺省时才采用replacesPreviousHeader，且不跨越另一turn/step的请求头。审计读取先按这一关系排除被替代头，再排除被同turn的 `turn/end.undispatchedHeaderSeq` 标记的最终头；修订后的取消标记指向新头，原头仍经替代关系识别为未发送的准备事实。原始 `events` / `events_of_type` 继续返回全部物理记录。没有修订字段的旧日志保持原读取语义；旧版本可忽略这些普通字段读取物理事件，但不据此宣称旧读取器已经理解修订关系；未结束或崩溃中断且没有发送回执的日志仍属发送状态未知，不能仅凭准备头宣称provider已读取，记忆恢复继续按原保守规则冻结空快照。child持有独立日志，不借父seq；现有fork复制完整事件前缀、export复制原始字节，原seq关系保持。
+
+内部可选 `PreparedContext.prepare_dispatch() -> bool` 只同步复核记忆资格并在失效时移除本请求的记忆，不pin快照、不写日志；true表示已发生这种单调移除。内核仅在true分支持久化修订头，然后复核取消。之后原 `on_dispatch` 再同步执行最终claim；从该检查到provider首次读取没有await。新增等待只发生在投影已经不含记忆的分支，后来的撤销不能使已去除的记忆再次失效；等待期间取消或写入失败不执行claim、不冻结可选preload，也不调用provider。
+
+审计消费回归 `box_agent/skills/document-skills/pptx/tests/test_native_delegation_status.py::test_revised_header_is_one_current_request_in_its_own_session` 纳入 `general_review/ci/test.sh` 的现有主集，随 Python 3.10/3.12 矩阵验证有序号与无序号修订的归属；原 `tests/` 范围、排除规则和作业时限保持。
+
+provider前原主header/context或新增修订头的append/flush失败均保持零provider调用；取消保留本请求 `undispatched_header_seq` 归属，不因失败重试模型。可选memory `stage_ignorable` 及兼容persist回调仍按原异步路径工作，不替代任何主日志耐久门；既有IO取消、异常链与shield收束保持。内核必须直接在最终派发接缝补这条门，普通Hook或事件消费者不能改写已准备的请求记录。
+
+实际读取者同步：`SessionMemoryHistory._read_snapshot` 先排除被修订头，再应用未发送标记；原生委派状态脚本按同请求唯一未被替代头读取工具schema，不把修订当第二次provider调用。回归在provider入口冻结不可变system并读取真实磁盘，证明有效最终头在首次读取前已耐久；同时覆盖修订门取消/失败、最后撤销、父/子热更新、重开、旧字节前缀与canonical历史。不新增公开RPC、配置、版本或执行循环。
 
 ## 10. 终端命令服务
 
@@ -1027,7 +1042,7 @@ D69限定完成统计：继续摘要后仅计算最终发布surface中实际保�
 | 同口径指标与恢复后的资源失效 | `HistoryTransformResult`（`box_agent/context_resources.py:96`）、`ContextResourceLedger.invalidate_paths`（`box_agent/context_resources.py:196`） |
 | 压缩输入、结果与原始正文保存 | `CompactionInput.resource_ledger`（`box_agent/kernel/context_types.py:113`）、`CompactionOutcome.resource_transform`（`box_agent/kernel/context_types.py:158`）；`_resource_shedding_edits`（`box_agent/kernel/context_engine.py:1395`） |
 | 一次前置门、卸载与零摘要 | `_maybe_summarize`（`box_agent/kernel/context_engine.py:1466`） |
-| 持久化后发布及成功事件 | `_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1404`）；`SummarizationEvent.resource_shedding`（`box_agent/events.py:263`） |
+| 持久化后发布及成功事件 | `_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1411`）；`SummarizationEvent.resource_shedding`（`box_agent/events.py:263`） |
 | 手动摘要意图与日志指标 | `_compact_session`（`box_agent/context_control.py:131`） |
 | 独立工具回合身份与按次绑定 | `ToolTurnContext`（`box_agent/tools/model_tool_context.py:21`）、`current_tool_turn_context`（`box_agent/tools/model_tool_context.py:45`）、`_ScopedModelToolIterator`（`box_agent/tools/model_tool_context.py:85`）；`run_agent_loop`（`box_agent/runtime.py:31`） |
 | 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:580`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2433`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2450`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2512`） |

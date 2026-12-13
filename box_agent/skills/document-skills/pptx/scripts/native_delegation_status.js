@@ -143,8 +143,19 @@ function inspect(marker) {
     || ["turn/start", "step/start", "request/header"].includes(record.type))) {
     return unknown("invocation has completed or its turn has advanced");
   }
-  const headers = session.records.filter(record => record.type === "request/header"
-    && record.seq < call.seq && record.data.turn === turn && record.data.step === step);
+  const priorHeaders = session.records.filter(record => record.type === "request/header" && record.seq < call.seq);
+  const candidates = priorHeaders.filter(record => record.data.turn === turn && record.data.step === step);
+  const replaced = new Set(candidates.map(record => record.data.replacesHeaderSeq).filter(Number.isInteger));
+  for (let index = 1; index < priorHeaders.length; index++) {
+    const record = priorHeaders[index];
+    const previous = priorHeaders[index - 1];
+    if (!("replacesHeaderSeq" in record.data) && record.data.replacesPreviousHeader === true
+      && record.data.turn === turn && record.data.step === step
+      && previous.data.turn === turn && previous.data.step === step) replaced.add(previous.seq);
+  }
+  const unsent = new Set(session.records.filter(record => record.type === "turn/end" && record.data.turn === turn)
+    .map(record => record.data.undispatchedHeaderSeq).filter(Number.isInteger));
+  const headers = candidates.filter(record => !replaced.has(record.seq) && !unsent.has(record.seq));
   if (headers.length !== 1) return unknown("no unique request header for this invocation");
   const header = headers[0];
   const tools = header.data.header?.tools;

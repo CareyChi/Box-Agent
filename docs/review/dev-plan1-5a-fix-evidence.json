@@ -8,7 +8,7 @@
   "concentrated_fix_rounds": 1,
   "second_formal_review": false,
   "batch_review_and_fix_complete": true,
-  "publication_pending": true,
+  "publication_pending": false,
   "global_review_started": false,
   "dispositions": [
     {
@@ -1069,5 +1069,14 @@
     "purpose": "Last snapshot before the new 5a execution source is pushed. An in-progress macOS job must not block that push or be called successful. New-source CI will be recorded independently."
   },
   "native_ci_for_new_execution_source": "To be collected after this source is published; prior 802 success is not substituted.",
-  "public_log_policy": "Only commands, bounded summaries, source identities and log hashes are published. Raw logs stay outside the repository."
+  "public_log_policy": "Only commands, bounded summaries, source identities and log hashes are published. Raw logs stay outside the repository.",
+  "publication": {
+    "commit": "4b1af944bf7c9d1ab0d04ac4d9a53fe3443e7d82",
+    "parent": "2296010d458ad053f288705d396f94c14a616256",
+    "tree": "c2997672993d3a2ac338269ce4afa1ed5d736319",
+    "published_at_utc": "2026-12-13T19:12:42.141947+00:00",
+    "remote_tree_matches_index": true,
+    "post_publication_clean": true,
+    "ordinary_fast_forward_cas": true
+  }
 }

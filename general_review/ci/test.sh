@@ -36,6 +36,7 @@ if [[ "${1:-}" == "--context-cache-only" ]]; then
 fi
 
 uv run pytest tests/ -q --tb=short \
+  box_agent/skills/document-skills/pptx/tests/test_native_delegation_status.py::test_revised_header_is_one_current_request_in_its_own_session \
   -n auto --maxprocesses=4 --dist=loadfile --durations=20 \
   --deselect tests/test_mcp.py::test_connection_timeout_on_unreachable_server \
   "${skip_pty_args[@]}"

@@ -177,7 +177,7 @@ def test_diagnostics_are_limited_to_windows_baseline_and_terminal():
     assert 'PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}"' in acp["run"]
 
 
-@pytest.mark.parametrize("failure_stage", ["none", "main", "acp"])
+@pytest.mark.parametrize("failure_stage", ["none", "main", "nested", "acp"])
 def test_external_observer_survives_old_tree_checkout_and_original_suite_entries(tmp_path, failure_stage):
     bash = shutil.which("bash")
     assert bash is not None, "The Windows baseline workflow requires Bash"
@@ -253,11 +253,18 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     (acp_root / "tests").mkdir(parents=True)
     (acp_root / "src/acp_eval").mkdir(parents=True)
     (acp_root / "src/acp_eval/__init__.py").write_text("", encoding="utf-8")
-    for name, directory in (("main", main_tests), ("acp", acp_root / "tests")):
-        (directory / f"test_{name}_entry.py").write_text(
+    nested_test = workspace / "box_agent/skills/document-skills/pptx/tests/test_native_delegation_status.py"
+    nested_test.parent.mkdir(parents=True)
+    nested_function = "test_revised_header_is_one_current_request_in_its_own_session"
+    for name, path, function in (
+        ("main", main_tests / "test_main_entry.py", "test_main_entry"),
+        ("nested", nested_test, nested_function),
+        ("acp", acp_root / "tests/test_acp_entry.py", "test_acp_entry"),
+    ):
+        path.write_text(
             "from pathlib import Path\nimport box_agent_ci_windows_diagnostics as observer\n"
             + ("import acp_eval\n" if name == "acp" else "")
-            + f"def test_{name}_entry():\n"
+            + f"def {function}():\n"
             + f"    assert Path(observer.__file__).resolve() == Path({str(observer)!r}).resolve()\n"
             + f"    assert {failure_stage != name!r}, 'deliberate {name} entry failure'\n",
             encoding="utf-8")
@@ -267,20 +274,26 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     assert '"stage": "pytest-return"' in result.stdout
     assert (runner_temp / "windows-baseline-command.log").is_file()
     assert (runner_temp / "windows-baseline-suite.log").is_file()
-    if failure_stage != "none":
+    if failure_stage == "none":
+        assert "2 passed" in result.stdout
+        assert "1 passed" in result.stdout
+    else:
         assert f"deliberate {failure_stage} entry failure" in result.stdout
         recovered = run_step(fallback)
         assert recovered.returncode == 0, recovered.stdout
-        if failure_stage == "main":
+        if failure_stage in ("main", "nested"):
             assert "1 passed" in recovered.stdout
             assert '"stage": "pytest-return"' in recovered.stdout
         else:
             assert "ACP offline checks already ran" in recovered.stdout
     invocations = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
     assert [args[2] for args in invocations] == ["tests/", "test_workspace/acp_eval/tests"]
+    nested_node = f"{nested_test.relative_to(workspace).as_posix()}::{nested_function}"
+    assert invocations[0].count(nested_node) == 1
+    assert nested_node not in invocations[1]
     assert not (source_dir / "windows_baseline_diagnostics.py").exists()
     assert not (source_dir / "command_supervisor.py").exists()
-    assert not (workspace / "box_agent").exists()
+    assert not helper_dir.exists()
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["pass", "fail"])

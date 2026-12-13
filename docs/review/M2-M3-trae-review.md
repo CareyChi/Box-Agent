@@ -55,7 +55,7 @@
   - 渲染：交互主屏、记录视图打开/关闭、权限与计划批准前关闭视图、重启同一会话时记录不重复（`replay_history=False`）、无头 text/JSON/NDJSON 下 stdout 被重定向到 stderr（`box_agent/cli.py:4389-4390`），记录视图的 `sys.stdout.write` 仅交互路径可达。
   - 启动：保存 effort、命令行显式 effort、`model_reset` 三条路径；`SessionSwitch` 传递 `permission_mode`。
 - 契约影响：新增 `SessionService.entries()`（仅 `cli_resume` 使用），`list/deleted/info/latest/rename` 签名与返回不变；`TerminalRenderer` 新增可选关键字参数，现有构造点均用关键字调用；`render()` 新增默认关闭的 `replayed` 关键字；`run_agent`/`_run_interactive_terminal`/`_run_configured_terminal` 的新增参数只在同一文件内传递；`model_options` 不变，新增 `gateway_model_options`/`uses_model_catalog`/`model_completion_ids` 为加法；`COMMANDS` 增加 `/todos`，ACP 只发布自定义 Skill 目录（`box_agent/acp/__init__.py:3652-3666`），不受影响，但 Skill 名称保留集随之包含 `/todos`（`box_agent/custom_commands.py:332`）。
-- 决策编号：D75（记录视图）、D76（设置面板/`/context` 分类）、D77（`/help`、`/todos` 与无参 `/tasks`）、D78（`/resume` 文案）、D79（用量累计）、D80（未命名会话标题）、D81（自定义命令只列可见 Skill）、D82（`/effort` 默认档位）。以上已决定的做法未按问题计。D88 已将无参 `/tasks` 改为后台任务面板，但当前实现仍按 D77 打开 Todos 面板，且后台任务面板尚不存在；该路由属后续阶段，未计入本节。
+- 决策编号：D96（记录视图）、D76（设置面板/`/context` 分类）、D77（`/help`、`/todos` 与无参 `/tasks`）、D78（`/resume` 文案）、D79（用量累计）、D80（未命名会话标题）、D81（自定义命令只列可见 Skill）、D82（`/effort` 默认档位）。以上已决定的做法未按问题计。D88 已将无参 `/tasks` 改为后台任务面板，但当前实现仍按 D77 打开 Todos 面板，且后台任务面板尚不存在；该路由属后续阶段，未计入本节。
 - 未查到的部分：按公共要求未运行测试、构建或真实终端，全部结论为静态审查；`prompt_toolkit>=3.0.0` 未随仓库提供，`in_terminal()` 在取消路径上的运行时行为、以及 `box_agent/cli_input.py:1446-1454` 通过反射查找搜索工具栏父容器（找不到会 `AttributeError`）未实测；真实网关 `/model_catalog` 的响应字段与鉴权行为未验证；未读 M2-B/M2-C/M2-D/M3 的 patch、测试与文档，也未做 `docs/data-model.md` §6 的全量凭据审计（仅核对了新增目录请求的请求头与错误输出不落凭据）。
 
 REVIEW-DONE
@@ -291,7 +291,7 @@ REVIEW-DONE
 
 - 结论：不通过。按 patch 基线 f262ca71 的版本，以上 3 项必须修复：slash 菜单两个用例会失败、experience_process 新断言会 FileNotFoundError、U24 的 B33 引用无法追溯；当前工作区已分别出现对应修正（tests/test_cli_slash_menu.py:510-538、tests/test_cli_experience_process.py:630、docs/dev-ui.md:84），说明这些问题在后续已处理，但 patch 版本本身不满足验收。
 - 已检查的状态与断点：
-  - 文档：docs/ui.md §3.1、§4.3、§4.4、§4.6、§4.9、§4.10、§5.1–§5.5；docs/dev-ui.md U10–U17、U24；docs/decisions.md D26–D33；docs/bugs.md 新增 B32/B34 与删除 B28。D26–D33 在 patch 基线与已有 D25 连续，无重复；U10–U17/U24 与已有 U01–U09 无重复；B32/B34 与 B01–B31 无重复（B33 仅在 U24 中被错误引用）。当前工作区把同一组决策重编号为 D75–D82，属于后续插入 D26–D54 的结果，不是本节 patch 的冲突。
+  - 文档：docs/ui.md §3.1、§4.3、§4.4、§4.6、§4.9、§4.10、§5.1–§5.5；docs/dev-ui.md U10–U17、U24；docs/decisions.md D26–D33；docs/bugs.md 新增 B32/B34 与删除 B28。D26–D33 在 patch 基线与已有 D25 连续，无重复；U10–U17/U24 与已有 U01–U09 无重复；B32/B34 与 B01–B31 无重复（B33 仅在 U24 中被错误引用）。当前工作区把同一组决策重编号为 D76–D82 与 D96，属于后续插入 D26–D54 的结果，不是本节 patch 的冲突。
   - 测试与源码接口：`SessionService.entries/list/_snapshot/_entry/info/search/latest`（box_agent/session_control.py:205-314）；`CommandController.take_pending_input`、`PendingTerminalState`、`usage`；`_apply_startup_effort`、`_session_usage_accumulator`、`_replay_resumed_session`、SessionSwitch 现代/legacy 分支（box_agent/cli.py:2596-2674、2854-2855、3456-3460、4099-4116、4613-4630）；`UsageAccumulator/usage_lines`；`context_breakdown/configure_context`；`TranscriptView.visible_lines/close_active_view`；`command_entries/_slash_menu_items/SlashMenu._filter`；`settings_store.settings_path/legacy_settings_path/update_settings`。
   - 状态归属：新会话、同会话重开、切换到其他会话、切换工作区、`/permissions` 后权限模式沿用、用量累加（main/subagent）、会话日志缺少 assistant message 字段、55 个会话下 entries 不限条数与 list 50 条上限、context 自动压缩开/关/超触发线/超上限、shell 模式下 Ctrl+O 打开/关闭记录视图、交互与无头 effort 回落。
   - 对外契约与数据：本节改动只涉及测试与文档，未改变 CLI/ACP 的接口字段；ACP 侧未发现 `SessionService.entries/list` 的消费方；测试使用临时 home/workspace，不读取真实凭据、日志或工作区外路径，未引入外部命令执行，docs/data-model.md §6 未受影响。

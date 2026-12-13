@@ -206,13 +206,20 @@ async def _dispatch_stream(
     on_dispatch: Callable[[], Callable[[], None] | None],
     session_log: object,
     cancelled: Callable[[], bool],
+    *,
+    prepare_dispatch: Callable[[], Callable[[], None] | None] | None = None,
 ) -> AsyncIterator[StreamEvent]:
-    """Run final input checks on the first provider read, with no intervening await."""
+    """Persist a revoked projection before the final synchronous provider check."""
     if cancelled():
         return
+    record_revision = prepare_dispatch() if prepare_dispatch is not None else None
+    if record_revision is not None:
+        await run_session_write(session_log, record_revision)
+        if cancelled():
+            return
+    persist = on_dispatch()
     if hasattr(session_log, "undispatched_header_seq"):
         session_log.undispatched_header_seq = None
-    persist = on_dispatch()
     writer = asyncio.create_task(run_session_write(session_log, persist)) if persist is not None else None
     try:
         stream = open_stream()
@@ -2034,6 +2041,7 @@ async def _run_agent_loop_impl(
             if output_override is not None:
                 request_max_output = output_override
 
+            prepare_dispatch_header = None
             if session_log is not None and session_turn is not None:
                 request_provider = getattr(llm, "provider", None)
                 if not isinstance(request_provider, str):
@@ -2087,13 +2095,37 @@ async def _run_agent_loop_impl(
 
                 def record_request_context():
                     header = session_log.append("request/header", request_header)
+                    header_seq = header.get("seq") if header is not None else None
                     if (context_engine is not None and getattr(projection, "on_dispatch", None) is not None
                             and hasattr(session_log, "undispatched_header_seq")):
-                        session_log.undispatched_header_seq = header["seq"]
-                    session_log.append("request/context", request_context)
+                        session_log.undispatched_header_seq = header_seq
+                    context = {**request_context, "headerSeq": header_seq} if header_seq is not None else request_context
+                    session_log.append("request/context", context)
                     session_log.flush()
+                    return header_seq
 
-                await run_session_write(session_log, record_request_context)
+                request_header_seq = await run_session_write(session_log, record_request_context)
+                prepare_dispatch = getattr(projection, "prepare_dispatch", None) if context_engine is not None else None
+                if prepare_dispatch is not None:
+                    def prepare_dispatch_header():
+                        if not prepare_dispatch():
+                            return None
+                        revision = ({"replacesHeaderSeq": request_header_seq} if request_header_seq is not None
+                                    else {"replacesPreviousHeader": True})
+                        revised = {**request_header, **revision,
+                                   "header": {**request_header["header"], "system": provider_request_messages[0].content}}
+
+                        def record_revision():
+                            header_seq = request_header_seq
+                            try:
+                                header = session_log.append("request/header", revised)
+                                header_seq = header.get("seq") if header is not None else None
+                            finally:
+                                if hasattr(session_log, "undispatched_header_seq"):
+                                    session_log.undispatched_header_seq = header_seq
+                            session_log.flush()
+
+                        return record_revision
             if history_edits:
                 await run_session_write(session_log, publish_history_edits, history_edits)
             mark_submitted_tool_results(reversed(messages))
@@ -2127,6 +2159,7 @@ async def _run_agent_loop_impl(
                 initial_context_transition = None
                 result_storage.set_context_token_limit(token_limit)
 
+            provider_started = False
             llm_debug_sink_token = (
                 set_llm_debug_sink(logger.log_llm_debug_record)
                 if logger
@@ -2170,11 +2203,16 @@ async def _run_agent_loop_impl(
                     local_input_tokens=request_local_input_tokens,
                 )
                 on_dispatch = getattr(projection, "on_dispatch", None) if context_engine is not None else None
+                def open_provider_stream():
+                    nonlocal provider_started
+                    provider_started = True
+                    return llm.generate_stream(**stream_kwargs)
+
                 if on_dispatch is None:
-                    llm_stream = llm.generate_stream(**stream_kwargs)
+                    llm_stream = open_provider_stream()
                 else:
-                    llm_stream = _dispatch_stream(lambda: llm.generate_stream(**stream_kwargs),
-                                                  on_dispatch, session_log, cancelled)
+                    llm_stream = _dispatch_stream(open_provider_stream, on_dispatch, session_log, cancelled,
+                                                  prepare_dispatch=prepare_dispatch_header)
                 async with aclosing(_stream_with_activity(
                     llm_stream,
                     stale_seconds=effective_provider_stale_seconds,
@@ -2330,6 +2368,8 @@ async def _run_agent_loop_impl(
                 )
 
             except Exception as exc:
+                if prepare_dispatch_header is not None and not provider_started:
+                    raise
                 from ..llm.error_messages import client_error_details
                 from ..llm.image_payload import RequestBodyTooLargeError
                 from ..retry import StreamInterrupted

@@ -363,13 +363,17 @@ async def test_late_snapshot_from_an_unindexed_log_keeps_the_dispatched_empty_pr
 
 
 @pytest.mark.parametrize("ended", [None, "interrupted", "cancelled_after_dispatch", "cancelled_before_dispatch"])
-def test_reopen_unknown_dispatch_keeps_private_preload_empty(tmp_path, ended):
+@pytest.mark.parametrize("revised", [None, "seq", "previous"])
+def test_reopen_unknown_dispatch_keeps_private_preload_empty(tmp_path, ended, revised):
     from box_agent.memory import SessionMemoryHistory
     from box_agent.session_log import SessionLog
 
     root = tmp_path / "logs"
     log = SessionLog.create(root, session_id="s", cwd=tmp_path)
     header = log.append("request/header", {"turn": 1, "step": 1, "header": {}})
+    if revised:
+        relation = {"replacesHeaderSeq": header["seq"]} if revised == "seq" else {"replacesPreviousHeader": True}
+        header = log.append("request/header", {"turn": 1, "step": 1, "header": {}, **relation})
     if ended == "cancelled_before_dispatch":
         log.undispatched_header_seq = header["seq"]
     if ended:
