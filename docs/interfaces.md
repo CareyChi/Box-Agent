@@ -884,3 +884,17 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 | CLI 与 ACP 的实际卸载事实 | `CliRenderer.render`（`box_agent/cli_renderer.py:96`）、`TerminalRenderer.render`（`box_agent/cli_renderer.py:1735`）；`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6237`） |
 
 固定大文件的本轮实际测量及测试结果记录于 [dev-plan1.md](dev-plan1.md) 的4a验收记录；该数值来自本地估算器，不代表服务商计费。
+
+## 20. 状态行命令
+
+交互终端按用户设置 `statusLine`（[data-model.md](data-model.md) §3.1）运行外部命令。命令经 shell 执行（Windows 有 Git Bash 时用 Git Bash，否则用 PowerShell），工作目录为会话工作区，环境变量附加 `COLUMNS`、`LINES`。stdin 为一个 UTF-8 JSON 对象，字段名取 Claude Code 状态行约定的子集：
+
+| 字段 | 内容 |
+| --- | --- |
+| `session_id`、`cwd`、`version` | 会话 ID、工作区绝对路径、Box-Agent 版本 |
+| `model.id`、`model.display_name` | 当前模型 |
+| `workspace.current_dir`、`workspace.project_dir`、`workspace.added_dirs` | 工作区、项目根与附加目录 |
+| `effort.level` | 当前 effort；模型默认时省略 `effort` |
+| `context_window.context_window_size`、`used_percentage`、`remaining_percentage` | 上下文窗口与占比；尚无估算时两个占比为 null |
+
+stdout 按 UTF-8 解码后原样显示。后续只增加字段。

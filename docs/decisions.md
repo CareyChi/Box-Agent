@@ -66,3 +66,6 @@
 | D60 | 2026-12-13 | 未命名会话在 `/session list` 与 `/resume` 中读取首条用户消息作标题 | 没有标题的会话只凭 ID 无法辨认；内容只在本机显示 | `box_agent/session_control.py` |
 | D61 | 2026-12-13 | `/help` 的 `custom-commands` 只列用户可见的 Skill；隐藏的 Skill 仍可用 `/NAME` 调用 | 隐藏只控制是否列出，不改变可调用范围 | `box_agent/cli_help.py`、`box_agent/cli_commands.py` |
 | D62 | 2026-12-13 | `/effort` 对没有可调档位的模型确认 `Provider default` 按用户的显式选择处理，保存默认时清除已保存的档位 | 用户在面板中确认的就是模型默认 | `box_agent/cli_commands.py` |
+| D63 | 2026-12-13 | M3 的 U19 只做自定义状态行；Claude Code 的输出风格会改系统提示词，本项目不实现，`/output-style` 保持 `compact`/`verbose` | 改提示词违反原生请求结构，且需要后端装配支持 | `docs/ui.md` §5.6 |
+| D64 | 2026-12-13 | 状态行命令只从用户设置读取 | Claude Code 以工作区信任为前提运行项目设置中的命令，本项目没有信任确认，项目文件不能直接触发命令执行 | `docs/data-model.md` §3.1 |
+| D65 | 2026-12-13 | M3 管理面板只提供后端已有的操作：不含新增、删除权限规则和命令 Hook，不含删除 Agent；新增与删除 MCP 服务仍用子命令 | 用户要求前端阶段不改后端 | `docs/ui.md` §5.6 |

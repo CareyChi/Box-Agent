@@ -70,10 +70,12 @@ X10 本轮核对：三个参考已按登记提交浅检出到被忽略的 `refer
 | U11 | `/model` 与 effort 选择器 | [ui.md](ui.md) §5.5 | pipe-input 测试：当前项标记、提示行、effort 档位移动、保存默认与仅本会话、取消 | ✔ 完成 |
 | U12 | `/resume` 会话选择器 | [ui.md](ui.md) §5.5；消息数与预览由 `session_control` 提供 | 列表字段、目录切换、正文搜索、预览、重命名、恢复与取消 | ✔ 完成 |
 | U13 | 设置面板与 `/theme` | [ui.md](ui.md) §5.5；新建 `cli_panels.py` | 各标签内容、配置项修改落盘、主题选择与取消、非交互输出不变 | ✔ 完成 |
-| U15 | Ctrl+R 历史搜索 | [ui.md](ui.md) §5.5 | pipe-input 测试：逐级回溯、各接受与取消键、草稿恢复、无匹配 | 进行中 |
+| U15 | Ctrl+R 历史搜索 | [ui.md](ui.md) §5.5 | pipe-input 测试：逐级回溯、各接受与取消键、草稿恢复、无匹配 | ✔ 完成 |
 | U16 | `/context` 与用量 | [ui.md](ui.md) §5.5 | 分类占用与总数一致、网格与图例、窄终端、累计用量 | ✔ 完成 |
 | U14 | 完整记录视图 | [ui.md](ui.md) §4.10：新建 `cli_transcript.py`（记录与全屏查看器），渲染器记录事件并复用展开渲染，`cli.py` 把 Ctrl+O 接到视图，权限对话出现时关闭视图 | 单测与 pipe-input 测试：记录内容与顺序、全部展开、时间与模型行、滚动与跟随、各关闭键、权限请求时关闭 | ✔ 完成 |
 | U17 | `/help`、`/todos`、`/tasks` 面板 | [ui.md](ui.md) §5.5；用 U10 的标签面板；`/tasks` 带子命令的行为不变 | 各标签内容、无 Skill 时不显示 `custom-commands`、任务项全部列出与空态、Esc 关闭、非交互输出不变 | ✔ 完成 |
+| U18 | `/mcp`、`/agents`、`/permissions`、`/hooks`、`/memory` 面板 | [ui.md](ui.md) §5.6；只用现有宿主服务，每个面板单独成模块，`cli_commands.py` 只接线 | 各面板的列表、分组、空态、详情动作与失败提示，Esc 逐层返回，非交互与带子命令输出不变 | 未开始 |
+| U19 | 自定义状态行 | [ui.md](ui.md) §5.6、[interfaces.md](interfaces.md) 状态行契约；新建 `cli_statusline.py` | 回环单测：stdin 字段、合并与取消、超时与非 0 清空、只读用户层、padding、非交互不运行 | 未开始 |
 | U24 | 模型列表取自网关目录 | [ui.md](ui.md) §5.3 `/model`：`terminal_models.py` 异步请求网关 `model_catalog` 并据此列表、切换与给出 effort 档位，`cli_commands.py` 接线 | 回环模拟服务单测：列表顺序与去重、当前模型不在目录、目录独有模型的切换与 effort、请求失败的提示、非网关服务商行为不变 | ✔ 完成 |
 
 - 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。U10 依赖 X14、X15。

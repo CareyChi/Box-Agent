@@ -254,6 +254,17 @@
   - `custom-commands`：可用 `/<名称>` 调用的 Skill，列名称与说明；没有时不显示该标签。
 - `/todos`：只读面板 `Todos`，按 §4.7 的状态符号列出全部任务项，不截断；没有任务项时显示 `No todos currently tracked`。无参数的 `/tasks` 打开同一面板。
 
+### 5.6 管理面板与状态行
+
+下列面板沿用 §5.5 的规则：只在交互终端出现，非交互与兼容输入环境保持文本输出，带子命令参数的写法行为不变；版式用 §3.1 的选择器与标签面板。面板中的动作经宿主服务执行，与对应子命令同一路径；失败时显示一行错误原因并停留在面板。Enter 进入详情或执行动作，Esc 返回上一层，在第一层关闭面板。
+
+- `/mcp`（无参数）：标题 `MCP servers`，按 `User`、`Project` 分组，每项 `<名称> · <状态>`，状态为 `✔ connected`、`✘ failed`、`○ disabled`，其余取服务给出的状态词。详情列状态、传输方式、工具数与错误；动作 `View tools`（仅已连接）、`Reconnect`、`Enable` 或 `Disable`（项目项的 `Enable` 即批准当前指纹）。没有服务器时显示 `No MCP servers configured`。
+- `/agents`（无参数）：标题 `Agents`，按 `Project`、`User`、`Built-in` 分组，每项 `<名称> · <模型或 inherit>`，当前项标 `✔`。详情列说明、模型、effort、权限模式、工具与来源；动作 `Use in this session`（同 `/agent <名称>`）、`Set as default`（同 `/agents default <名称>`）。
+- `/permissions`（无参数）：标签 `Mode`、`Allow`、`Ask`、`Deny`。`Mode` 列四种权限模式，当前项标 `✔`，Enter 切换。其余三页每项 `<规则> · <范围>`，待批准项附 `pending approval`；详情列来源路径、范围与批准状态，项目与本机来源的条目提供 `Approve` 或 `Revoke`。没有规则时显示 `No rules`；配置诊断逐行列在页首。
+- `/hooks`（无参数）：标题 `Hooks`。命令 Hook 按事件名分组，每项 `<matcher 或 *> · <命令>`，过长截断，待批准项附 `pending approval`；详情列事件、matcher、完整命令、超时、范围与来源，动作同权限规则。已配置的 Python Hook 列在 `Python hooks` 组，只读。都没有时显示 `No hooks configured`。
+- `/memory`（无参数）：标题 `Memory`，列出分层项目指令来源，每项 `<范围> · <路径>`，不可编辑项附 `read-only`。详情动作 `View`（只读查看正文）与 `Edit`（仅可编辑项）：以 `VISUAL`、`EDITOR` 指定的编辑器打开正文副本（两者都未设置时 Windows 用记事本，其他系统用 `vi`），编辑器退出后按打开时的修订写回；修订冲突时报错且不覆盖。没有来源时显示 `No memory files`。
+- 状态行：用户设置 `statusLine`（[data-model.md](data-model.md) §3.1）指定的命令，其标准输出显示在输入框下方、底部提示行之上的独立行，支持多行与 ANSI 颜色，`padding` 为左侧缩进列数。会话开始、每条助手消息、压缩完成、权限模式切换后刷新，300ms 内的多次触发合并；新触发到来时取消仍在运行的命令。命令以非 0 退出、无输出或超过 10 秒时状态行清空，不提示错误。配置了状态行时不显示 `? for shortcuts` 提示。只在现代输入的交互终端运行。stdin 字段见 [interfaces.md](interfaces.md)。
+
 ## 6. 斜杠命令与管理子命令
 
 - 斜杠命令全集见 `cli_commands.py` 的 `COMMANDS`，按用途分为：会话状态（`/help`、`/todos`、`/status`、`/info`、`/version`、`/stats`、`/history`、`/log`、`/doctor`、`/keybindings`）；模型与 Agent（§5.1–5.3）；上下文与会话（§5.4）；扩展（下表）；项目工作流（§6.2）；运行控制（`/stop`、`/steer`、`/queue`、`/retry`、`/exit`、`/quit`）；沙箱（`/sandbox`、`/sandbox_status`）；记忆与目标（`/memory review`、`/goal`）。
