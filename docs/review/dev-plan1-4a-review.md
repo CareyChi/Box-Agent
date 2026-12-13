@@ -166,3 +166,23 @@ D71先行`5a984099f5f29613217bce9c9cc78e45eeb3de43`与接口先行`5ee1af9f2532e
 最终9路径作者候选均已云端创建并全文回读，源码/测试已停止写入；接口只在先行规范上再更新21处当前锚点，data-model另2处，原历史发现位置保持。CI选择、矩阵、时限均未改，不做额外测试或本地完整构建。本次必要验证通过后统一普通提交，实际新源CI结果再独立登记。
 
 冻结源码与实际验证完整收据为`8d67e8f5e5ac800cdd63247be72c27d804572eae`，完整相对5710补丁为`cedf92f82566480611ae6ed71ba23111f91f093b`，均已全文回读。作者9路径（2产品、4测试、3规范）全部冻结，发布代理再合入本进度与中央报告；新增会话恢复10参数由既有Windows focused整模块选择覆盖，CI文件、96选择、92触发路径及矩阵/时限保持。该覆盖事实不等于已经运行新原生CI。
+
+## bf7发布后的CI夹具修正
+
+两项集成回归已随`bf7e18d08e3d7fb9480345fa2b94b864ab81b836`发布，tree为`78f06f8a2323cf52fdb5d6d4a9fd882e8c4e7388`。以下是已定位CI失败的必要处理，不追加4a完整审查。原五项及两项集成回归的发现、分级和历史证据保持。
+
+### 4A-CI-01 / P2：异常诊断夹具的预设context在真实抛错时失效
+
+**位置与触发：** bf7的`tests/test_checkpoint_session_restore.py:510–534`，`test_restore_source_fallback_keeps_all_primary_error_diagnostics`的ValueError、CancelledError两个参数。实际[CI49142906993](https://github.com/CareyChi/Box-Agent/actions/runs/49142906993)的Python3.10作业151173436932在该函数的四诊断可达断言失败：2 failed、17709 passed、532 skipped、1 warning，923.37秒；主集exit1后没有运行ACP。
+
+**确定原因：** 现有Python3.10.22环境独立运行原两个节点同样2失败。pytest-asyncio在Python<3.11使用backports.asyncio.runner.Runner，其Task继承纯Python`asyncio.tasks._PyTask`。`__wakeup`的外层异常处理仍活动，夹具执行`raise source`时解释器把预设的source context改成activation；实际产品trace证明旧context在进入`_link_cleanup_diagnostics`之前已不可达。该独立进程没有调用nest_asyncio.apply，不归因为其他测试污染。标准库的3.10/3.12、C Task/纯PythonTask对照也确认这是Task抛错边界差异，不是产品helper丢弃收到的诊断。
+
+**集中修复边界：** 仅在该测试的fail_source回调里先真实抛出并捕获既有source context，再抛出source，使四诊断以解释器真实异常链交给产品。主异常身份、四个原诊断全部可达、回调一次、revision及配置门断言保持原样；产品代码、D71控制流契约、测试选择和CI矩阵均不变。两版本完整会话恢复测试模块及显式纯PythonTask下原两个节点用于必要验证；不以增加产品yield或减弱断言消除失败。
+
+**先行与处理记录：** 本节完整定位和修复边界先行blob为`6ad45c3fba63b739c44dd230cfd44f695cad35d5`，随后仅应用该测试三行净增加。Python3.10完整模块30通过/3.94秒，Python3.12完整模块30通过/2.94秒；3.12显式纯PythonTask原两节点2通过/1.51秒，三次exit0，五个绑定源/测试指纹前后一致。测试blob为`76b2c3e89879bc3a93712c13847ac87c00f2d668`，原两参数及五条assert的AST相同，产品未改。完整源绑定、诊断与分源门禁见[CI证据](dev-plan1-4a-ci-evidence.json)；本次普通推送后新CI独立记录，不追加审查或扩大验证。
+
+### 精确源门禁及5a暂停
+
+bf7的Linux3.12主集17714通过/529跳过、ACP247通过/1跳过；Ubuntu终端2581通过/34跳过；macOS终端2578通过/37跳过。构建作业使用--skip-tests，仅证明依赖、编译与构建。Windows focused取消且日志404，Windows完整作业尚在观察；未将整CI或Windows记为通过。
+
+5a于2026-12-13 18:10:56 UTC按当时已取得的上述成功门禁开始；18:13:54 UTC取得3.10失败日志后立即暂停，保留已读范围继续同一轮，未实施5a修复。3.10失败输出时间为18:10:31 UTC，早于实际取证，二者分别记录。5a范围补齐X16验收提交714f972的四条实现/测试路径，共九篇完整文档加四条验收路径；整体审查仍未开始。

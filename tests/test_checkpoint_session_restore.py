@@ -519,7 +519,10 @@ async def test_restore_source_fallback_keeps_all_primary_error_diagnostics(
 
     def fail_source():
         calls.append(log.current_revision())
-        raise source
+        try:
+            raise diagnostics[3]
+        except RuntimeError:
+            raise source
 
     monkeypatch.setattr(history, "activate_agent_history_revision", fail_activation)
     monkeypatch.setattr(session, "_restore_user_source_text", fail_source)

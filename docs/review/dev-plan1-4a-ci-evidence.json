@@ -1,0 +1,571 @@
+{
+  "schema_version": 1,
+  "repository": "CareyChi/Box-Agent",
+  "kind": "4a-published-source-and-located-ci-fixture-fix",
+  "source_before": {
+    "commit": "bf7e18d08e3d7fb9480345fa2b94b864ab81b836",
+    "tree": "78f06f8a2323cf52fdb5d6d4a9fd882e8c4e7388"
+  },
+  "issue": "4A-CI-01",
+  "specification_first_blob": "6ad45c3fba63b739c44dd230cfd44f695cad35d5",
+  "failure": {
+    "observed_at_utc": "2026-12-13T18:13:54.094486+00:00",
+    "source": "bf7e18d08e3d7fb9480345fa2b94b864ab81b836",
+    "job_id": 151173436932,
+    "job_conclusion": "failure",
+    "failed_nodes": [
+      "2026-12-13T18:10:31.5898238Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[ValueError] - assert False",
+      "2026-12-13T18:10:31.5900277Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[CancelledError] - assert False"
+    ],
+    "summary": "2 failed, 17709 passed, 532 skipped, 1 warning in 923.37s",
+    "failure_output_timestamp": "2026-12-13T18:10:31Z",
+    "log_sha256": "70de6d23b5950ed9f683b4d18c176646cf8e155872e6802f125fb09fb22f940a",
+    "acp_stage": "not_reached_after_main_failure",
+    "reading_preserved": true,
+    "review_restarted": false,
+    "reason": "Located current-source CI failure must be resolved under D47 before continuing formal reading."
+  },
+  "mechanism": {
+    "producer": "pytest_asyncio.plugin imports backports.asyncio.runner.Runner for Python <3.11; backport Task inherits asyncio.tasks._PyTask",
+    "observed": "At fail_source raise event source.__context__ is replaced with the active outer __wakeup exception before product helper receives source.",
+    "nest_asyncio_apply_calls_in_isolated_baseline": 0,
+    "fix": "Raise and catch the intended RuntimeError source context before raising source, keeping all existing assertions and parameters.",
+    "product_changed": false,
+    "assertions_changed": false
+  },
+  "validation": {
+    "started_at": "2026-12-13T18:19:03.913609+00:00",
+    "before": {
+      "box_agent/session_control.py": {
+        "sha256": "04d3b91e2cd2642b7e3e24d97456906429be7814dc41bc9f7beef994e08ac465",
+        "blob": "90c3efdd694a91deec3eb0917dee501596ab5e5f"
+      },
+      "box_agent/session_log.py": {
+        "sha256": "1576636fcd062abe84b3c05ff016d07716a41ce32580f9a5af2f6bf08b0879d9",
+        "blob": "8a5dd6720603449a45f6a88f1a3000624fe37e07"
+      },
+      "box_agent/settings_store.py": {
+        "sha256": "3d53af36eb40ad8d1693d667213a37e9511c20646c0eeb07ebba4c8570034716",
+        "blob": "0c2f6a36680d7506a468671c8f21f3ca4c7168fe"
+      },
+      "box_agent/session_history.py": {
+        "sha256": "1d225dac6395fd18eab9bd1d344be3fa89ecf4f20dc8e8b12136f07d813f06cb",
+        "blob": "84d7876a39dc2d2c7f6f647b56a47048cb256b7f"
+      },
+      "tests/test_checkpoint_session_restore.py": {
+        "sha256": "a27fbcb64d0a29651117180c93d327303603cca9b947941883690354d478d769",
+        "blob": "76b2c3e89879bc3a93712c13847ac87c00f2d668"
+      }
+    },
+    "after": {
+      "box_agent/session_control.py": {
+        "sha256": "04d3b91e2cd2642b7e3e24d97456906429be7814dc41bc9f7beef994e08ac465",
+        "blob": "90c3efdd694a91deec3eb0917dee501596ab5e5f"
+      },
+      "box_agent/session_log.py": {
+        "sha256": "1576636fcd062abe84b3c05ff016d07716a41ce32580f9a5af2f6bf08b0879d9",
+        "blob": "8a5dd6720603449a45f6a88f1a3000624fe37e07"
+      },
+      "box_agent/settings_store.py": {
+        "sha256": "3d53af36eb40ad8d1693d667213a37e9511c20646c0eeb07ebba4c8570034716",
+        "blob": "0c2f6a36680d7506a468671c8f21f3ca4c7168fe"
+      },
+      "box_agent/session_history.py": {
+        "sha256": "1d225dac6395fd18eab9bd1d344be3fa89ecf4f20dc8e8b12136f07d813f06cb",
+        "blob": "84d7876a39dc2d2c7f6f647b56a47048cb256b7f"
+      },
+      "tests/test_checkpoint_session_restore.py": {
+        "sha256": "a27fbcb64d0a29651117180c93d327303603cca9b947941883690354d478d769",
+        "blob": "76b2c3e89879bc3a93712c13847ac87c00f2d668"
+      }
+    },
+    "source_stable": true,
+    "checks": [
+      {
+        "name": "py310-module",
+        "started_at": "2026-12-13T18:19:03.929026+00:00",
+        "finished_at": "2026-12-13T18:19:08.815313+00:00",
+        "exit_code": 0,
+        "log_sha256": "638e06195db26901e5cb7658056ec1c222b8acc41d0438f6891b44f65045cdf0",
+        "command": [
+          "PYTHON310",
+          "-m",
+          "pytest",
+          "-q",
+          "--tb=short",
+          "-o",
+          "cache_dir=${EVIDENCE_ROOT}/bf7-ci-diagnostics-pytest-cache",
+          "tests/test_checkpoint_session_restore.py"
+        ],
+        "summary": [
+          "30 passed in 3.94s"
+        ]
+      },
+      {
+        "name": "py312-module",
+        "started_at": "2026-12-13T18:19:08.828355+00:00",
+        "finished_at": "2026-12-13T18:19:12.454485+00:00",
+        "exit_code": 0,
+        "log_sha256": "0b06099c1f7a904d60dbee3557bc2e782bdb80ec7241731b1e83e32a68cbfc4f",
+        "command": [
+          "PYTHON312",
+          "-m",
+          "pytest",
+          "-q",
+          "--tb=short",
+          "-o",
+          "cache_dir=${EVIDENCE_ROOT}/bf7-ci-diagnostics-pytest-cache",
+          "tests/test_checkpoint_session_restore.py"
+        ],
+        "summary": [
+          "30 passed in 2.94s"
+        ]
+      },
+      {
+        "name": "py312-python-task",
+        "started_at": "2026-12-13T18:19:12.464077+00:00",
+        "finished_at": "2026-12-13T18:19:14.760079+00:00",
+        "exit_code": 0,
+        "log_sha256": "4da8284f12d350ce14aef6412bebd82332e2da8e4283a31bf033d841aea46cf5",
+        "command": [
+          "PYTHON312",
+          "${EVIDENCE_ROOT}/bf7-session-diagnostics-pytest-probe.py",
+          "--python-task",
+          "--output",
+          "${EVIDENCE_ROOT}/bf7-session-diagnostics-final-python-task.json"
+        ],
+        "summary": [
+          "2 passed in 1.51s"
+        ]
+      }
+    ]
+  },
+  "bf7_author_receipt": {
+    "blob": "8d67e8f5e5ac800cdd63247be72c27d804572eae",
+    "authored_paths_match_bf7": 9,
+    "execution_inputs_match_bf7": 14,
+    "actual_result": "86 passed in 10.95s; includes the new 11; no summed total",
+    "root_reran_author_validation": false
+  },
+  "bf7_ci": {
+    "run_id": 49142906993,
+    "required_jobs": [
+      {
+        "id": 151173437236,
+        "kind": "Linux3.12 full main + ACP",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "d8c2a5a6f6bbbf3033426ac6c7870b27181143f0261a29785ce26bd476ba0214",
+        "pytest_summaries": [
+          "2026-12-13T18:07:03.5182737Z 17714 passed, 529 skipped, 4 warnings in 707.42s (0:11:47)",
+          "2026-12-13T18:07:14.3875763Z 247 passed, 1 skipped in 10.10s"
+        ],
+        "scope": "actual job output; skipped cases not counted as passed"
+      },
+      {
+        "id": 151173514589,
+        "kind": "Ubuntu terminal",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "70b056891b81df52dff0c572315fd3ad23cf495522a498a4f53101047add9569",
+        "pytest_summaries": [
+          "2026-12-13T18:05:45.0237175Z 2581 passed, 34 skipped, 44 warnings in 620.53s (0:10:20)"
+        ],
+        "scope": "actual job output; skipped cases not counted as passed"
+      },
+      {
+        "id": 151173514537,
+        "kind": "macOS terminal",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "65417ffd37fbafd70e5c396f4e1cf6e87962fcb0797aede83be3a62e6c3f0634",
+        "pytest_summaries": [
+          "2026-12-13T18:09:54.9784020Z 2578 passed, 37 skipped, 44 warnings in 860.80s (0:14:20)"
+        ],
+        "scope": "actual job output; skipped cases not counted as passed"
+      },
+      {
+        "id": 151173514585,
+        "kind": "locked dependencies, compilation and build only",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "ae18e85aee2252949dfe12f6c506fa74ec7e10a71cdd6e2a481b6f66eecee9be",
+        "pytest_summaries": [],
+        "scope": "--skip-tests build only"
+      }
+    ],
+    "python310": {
+      "observed_at_utc": "2026-12-13T18:13:54.094486+00:00",
+      "source": "bf7e18d08e3d7fb9480345fa2b94b864ab81b836",
+      "job_id": 151173436932,
+      "job_conclusion": "failure",
+      "failed_nodes": [
+        "2026-12-13T18:10:31.5898238Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[ValueError] - assert False",
+        "2026-12-13T18:10:31.5900277Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[CancelledError] - assert False"
+      ],
+      "summary": "2 failed, 17709 passed, 532 skipped, 1 warning in 923.37s",
+      "failure_output_timestamp": "2026-12-13T18:10:31Z",
+      "log_sha256": "70de6d23b5950ed9f683b4d18c176646cf8e155872e6802f125fb09fb22f940a",
+      "acp_stage": "not_reached_after_main_failure",
+      "reading_preserved": true,
+      "review_restarted": false,
+      "reason": "Located current-source CI failure must be resolved under D47 before continuing formal reading."
+    },
+    "whole_ci_passed": false,
+    "windows_focused": "cancelled; terminal log 404; no test summary",
+    "windows_full": "pending latest observation"
+  },
+  "review_5a": {
+    "source": "bf7e18d08e3d7fb9480345fa2b94b864ab81b836",
+    "tree": "78f06f8a2323cf52fdb5d6d4a9fd882e8c4e7388",
+    "started_at_utc": "2026-12-13T18:10:56.512249+00:00",
+    "phase": "5a full read-only review",
+    "gate_basis": [
+      "docs/dev-core.md section 1.8",
+      "docs/decisions.md D47; Windows evidence separately limited by H03"
+    ],
+    "run_id": 49142906993,
+    "run_url": "https://github.com/CareyChi/Box-Agent/actions/runs/49142906993",
+    "required_jobs": [
+      {
+        "id": 151173437236,
+        "kind": "Linux3.12 full main + ACP",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "d8c2a5a6f6bbbf3033426ac6c7870b27181143f0261a29785ce26bd476ba0214",
+        "pytest_summaries": [
+          "2026-12-13T18:07:03.5182737Z 17714 passed, 529 skipped, 4 warnings in 707.42s (0:11:47)",
+          "2026-12-13T18:07:14.3875763Z 247 passed, 1 skipped in 10.10s"
+        ],
+        "scope": "actual job output; skipped cases not counted as passed"
+      },
+      {
+        "id": 151173514589,
+        "kind": "Ubuntu terminal",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "70b056891b81df52dff0c572315fd3ad23cf495522a498a4f53101047add9569",
+        "pytest_summaries": [
+          "2026-12-13T18:05:45.0237175Z 2581 passed, 34 skipped, 44 warnings in 620.53s (0:10:20)"
+        ],
+        "scope": "actual job output; skipped cases not counted as passed"
+      },
+      {
+        "id": 151173514537,
+        "kind": "macOS terminal",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "65417ffd37fbafd70e5c396f4e1cf6e87962fcb0797aede83be3a62e6c3f0634",
+        "pytest_summaries": [
+          "2026-12-13T18:09:54.9784020Z 2578 passed, 37 skipped, 44 warnings in 860.80s (0:14:20)"
+        ],
+        "scope": "actual job output; skipped cases not counted as passed"
+      },
+      {
+        "id": 151173514585,
+        "kind": "locked dependencies, compilation and build only",
+        "status": "completed",
+        "conclusion": "success",
+        "log_sha256": "ae18e85aee2252949dfe12f6c506fa74ec7e10a71cdd6e2a481b6f66eecee9be",
+        "pytest_summaries": [],
+        "scope": "--skip-tests build only"
+      }
+    ],
+    "other_jobs_at_start": {
+      "test_3_10": "in_progress",
+      "Windows_focused": "in_progress",
+      "Windows_full": "in_progress",
+      "auxiliary_skipped": 4
+    },
+    "whole_ci_passed": false,
+    "whole_review_started": false,
+    "production_or_test_edits_allowed_during_review": false,
+    "read_plan": "review-5a-read-plan-bf7/manifest.json",
+    "history_commit": "7daafd1d788d8456b4f65b49cc5e09ab3507fa9d",
+    "scope": {
+      "full_document_paths": [
+        "docs/data-model.md",
+        "docs/decisions.md",
+        "docs/dev-plan1.md",
+        "docs/dev-ui.md",
+        "docs/interfaces.md",
+        "docs/milestones.md",
+        "docs/review/dev-plan1-supplement-baseline.md",
+        "docs/ui-checklist.md",
+        "docs/ui.md"
+      ],
+      "acceptance_commit": "714f97271f67b2dbb6e3cdac586a2b5091d3ea3b",
+      "acceptance_paths": [
+        "box_agent/cli_commands.py",
+        "box_agent/kernel/loop.py",
+        "tests/test_cli_experience_process.py",
+        "tests/test_project_services.py"
+      ],
+      "acceptance_reading_method": "Complete historical 714 diff; current changed functions with their actual callers and regression consumers. No claim that the entire very large host or loop module was audited in 5a.",
+      "primary_path_count": 13,
+      "root_implementation_review_claimed": false
+    },
+    "status": "paused_for_located_4a_CI_failure",
+    "pause": {
+      "observed_at_utc": "2026-12-13T18:13:54.094486+00:00",
+      "source": "bf7e18d08e3d7fb9480345fa2b94b864ab81b836",
+      "job_id": 151173436932,
+      "job_conclusion": "failure",
+      "failed_nodes": [
+        "2026-12-13T18:10:31.5898238Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[ValueError] - assert False",
+        "2026-12-13T18:10:31.5900277Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[CancelledError] - assert False"
+      ],
+      "summary": "2 failed, 17709 passed, 532 skipped, 1 warning in 923.37s",
+      "failure_output_timestamp": "2026-12-13T18:10:31Z",
+      "log_sha256": "70de6d23b5950ed9f683b4d18c176646cf8e155872e6802f125fb09fb22f940a",
+      "acp_stage": "not_reached_after_main_failure",
+      "reading_preserved": true,
+      "review_restarted": false,
+      "reason": "Located current-source CI failure must be resolved under D47 before continuing formal reading."
+    }
+  },
+  "prior_source_context": {
+    "local_5710_preflight": {
+      "head": "5710cba23925aa35628ec682fb5a55317515397e",
+      "tree": "e89f23fdcbee5ae30eae5fb141cd7a445945864d",
+      "command": [
+        "bash",
+        "general_review/ci/preflight.sh"
+      ],
+      "environment": {
+        "UV_OFFLINE": "1"
+      },
+      "platform": "cloud Linux Python 3.12",
+      "started_at_utc": "2026-12-13T17:28:51.583018+00:00",
+      "status": "completed",
+      "exit_code": 1,
+      "wall_seconds": 782.545320254,
+      "completed_at_utc": "2026-12-13T17:41:54.128764+00:00",
+      "head_after": "5710cba23925aa35628ec682fb5a55317515397e",
+      "tracked_status_after": "",
+      "log_sha256": "d20c786907bb28393ce786cf3e15cfb324d4d9ec35dfee9439f73d33eb073c64",
+      "source_unchanged": true,
+      "summary": {
+        "passed": 17800,
+        "failed": 27,
+        "skipped": 501,
+        "warnings": 51,
+        "pytest_seconds": 778.95
+      },
+      "stages": {
+        "locked_dependencies": "passed",
+        "compile": "passed",
+        "main_pytest": "failed",
+        "acp": "not_reached",
+        "build": "not_reached"
+      }
+    },
+    "h07": {
+      "jupyter": {
+        "failed_nodes": [
+          {
+            "nodeid": "tests/test_file_change_receipts.py::test_python_can_call_a_nested_sdk_writer_without_popen_patches[True]",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "300d060d132098a26614c8f8171d350621add257a626719765a67a6779c3e42e"
+          },
+          {
+            "nodeid": "tests/test_sub_agent_execution.py::test_parallel_child_python_preserves_local_state_and_cleans_only_children",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "f1a10e9134036cac46927a9256707d14d9ea3904f5f5dad4321bbb311796a7b7"
+          },
+          {
+            "nodeid": "tests/test_python_environment.py::test_real_selected_python_executes_and_retains_variables_without_host",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "b693cb633f6b400dd176c84d93632421ea8ceb0e09e083cc03d552b4421295cf"
+          },
+          {
+            "nodeid": "tests/test_python_environment.py::test_child_kernel_receives_refreshed_host_environment[False]",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "69417501fb5395347c93f3b00b9dd03c75c2e84883051ad3ec9c7f3d31832571"
+          },
+          {
+            "nodeid": "tests/test_python_environment.py::test_child_kernel_receives_refreshed_host_environment[True]",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "fcc8f9e0d51a38b09b8e25fdd3db7d0d5058376b859ab14f6268025a5d63bc90"
+          },
+          {
+            "nodeid": "tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "2e401517b317cdc09ed1cdf7f45ad3c21a24694be456959be3fa68bba75663e4"
+          },
+          {
+            "nodeid": "tests/test_jupyter_runtime_python.py::test_kernel_uses_host_packages_when_shared_fallback_is_incompatible",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "8d32e238e1b1e1ea81822266567d7f442f919cce4ef8906a20495b788925bb21"
+          },
+          {
+            "nodeid": "tests/test_jupyter_runtime_python.py::test_execute_code_runs_with_runtime_env_python",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "4e79e427a02a1ca22abc156f220e29e0d997eeba7e022df8c09ee4a51ee945a8"
+          },
+          {
+            "nodeid": "tests/test_jupyter_output.py::test_real_kernel_large_print_is_recoverable_and_next_call_keeps_state",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "9458c9797bee37bc010437f8da11fc70318ddf4df77d994224885c0888b873a5"
+          },
+          {
+            "nodeid": "tests/test_jupyter_kernel_tree_cancellation.py::test_stopping_real_kernel_stops_its_child_and_preserves_peer[False]",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "859838643375f06539155924d68c559295802dcdb004009a3e6d0e57a8eb9ebd"
+          },
+          {
+            "nodeid": "tests/test_jupyter_kernel_tree_cancellation.py::test_stopping_real_kernel_stops_its_child_and_preserves_peer[True]",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "6a3eedd1ebe7179172f00250af470589289f9a720e366a22b578f00a80ae3284"
+          },
+          {
+            "nodeid": "tests/test_jupyter_artifact_root_guard.py::test_execute_code_blocks_parent_writes_and_allows_cwd_writes",
+            "classification": "H07_direct_kernel_ready_failure",
+            "direct_libzmq_ip_resolver_eperm": true,
+            "acp_failed_kernel_start_phase": false,
+            "trace_sha256": "5bed0defe4659a4c008e743d1eb057022d00e3bdb89f8225d2f2a14e15e60d3e"
+          },
+          {
+            "nodeid": "tests/test_kernel_stop_acp.py::test_kernel_stop_reaps_process_and_both_same_directory_sessions_continue",
+            "classification": "H07_acp_kernel_start_error_projection",
+            "direct_libzmq_ip_resolver_eperm": false,
+            "acp_failed_kernel_start_phase": true,
+            "trace_sha256": "8e82d9c896e2d3312912022c40046a15099f216f4aa50b52f3fc5369d6c1c945"
+          }
+        ],
+        "direct_ip_resolver_signatures": 12,
+        "acp_failed_kernel_start_projection": 1,
+        "primitives": {
+          "getifaddrs": "EPERM",
+          "AF_NETLINK_socket_creation": "EPERM",
+          "IPv4_loopback_bind": "success"
+        },
+        "retests": 0,
+        "limits": "ACP wrapper has failed kernel-start evidence without an independent libzmq stderr signature."
+      },
+      "presentation": {
+        "failed_nodes": [
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_supervised_worker_returns_output_and_releases_its_slot",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_timeout_reaps_registered_detached_browser_and_preserves_unrelated_process",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_guard_cleans_browser_when_supervisor_is_killed",
+            "explicit_eperm_in_original_failure_block": false,
+            "original_observation": "parent exited before browser marker"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_supervisor_reaps_browser_even_when_guard_alone_is_killed[False]",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_supervisor_reaps_browser_even_when_guard_alone_is_killed[True]",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_retry_waits_until_previous_worker_exits",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_content_or_cleanup_failure_never_retries[ValueError('content error')]",
+            "explicit_eperm_in_original_failure_block": false,
+            "original_observation": "worker attempt marker absent"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_content_or_cleanup_failure_never_retries[RenderCleanupError('cleanup failed')]",
+            "explicit_eperm_in_original_failure_block": false,
+            "original_observation": "worker attempt marker absent"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_failure_keeps_diagnostics_written_before_timeout",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_primary_error_is_captured_before_cleanup_can_hang[context]",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_primary_error_is_captured_before_cleanup_can_hang[browser]",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_render_lifecycle.py::test_primary_error_is_captured_before_cleanup_can_hang[driver]",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_windows_runtime.py::test_cli_preserves_receipt_and_diagnostics_with_windows_text_streams[\\n]",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          },
+          {
+            "nodeid": "tests/test_presentation_windows_runtime.py::test_cli_preserves_receipt_and_diagnostics_with_windows_text_streams[\\r\\n]",
+            "explicit_eperm_in_original_failure_block": true,
+            "original_observation": "explicit EPERM in result.stderr"
+          }
+        ],
+        "direct_eperm_failure_blocks": 11,
+        "secondary_marker_or_exit_assertions": 3,
+        "actual_runtime_probe": {
+          "AF_UNIX_socket_creation": "EPERM",
+          "run_renderer_return_code": 1,
+          "subprocess_events": 0,
+          "worker_marker_created": false,
+          "IPv4_loopback_bind": "success"
+        },
+        "retests": 0,
+        "limits": "Three original failures have no independent EPERM stderr; provenance and one actual runtime startup probe establish the bounded startup condition, not an executed assertion path."
+      },
+      "changed_permissions_or_sandbox": false,
+      "product_or_test_edits_to_hide_failures": false
+    },
+    "5710_final_ci": {
+      "success": 11,
+      "cancelled": 3,
+      "skipped": 2,
+      "python310_main": "17700P/532S/1 warning; job cancelled, ACP no terminal summary",
+      "windows": "both cancelled; logs unavailable, reason unknown"
+    }
+  },
+  "diagnosis_artifacts": {
+    "bf7-session-diagnostics-diagnosis.md": "6f67f165ee481049c0a64eeea879379488d777b584b644dc243d85c0af491e23",
+    "bf7-session-diagnostics-actual-baseline-310.json": "6fed9a0ec8860762cd1d1c873de839e3a8785e22bb7c662e366a84e94ca3cfb7",
+    "bf7-session-diagnostics-actual-candidate-310.json": "07e17aa85c6321ad1af1b86f3e05002d8da8d561504cfe48e3055c5fc7ebd2b5",
+    "bf7-exception-context-diagnosis.json": "b5050fc36d76ae802b021223883a39ed761ede33bfc6c84d51f4a8b8d2e4e4ae",
+    "bf7-session-diagnostics-final-validation.json": "10d2c403bcaa42800158e1b6c568fd9db215085cad5448ed820ec1c01888eb36"
+  }
+}

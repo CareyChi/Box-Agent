@@ -41,7 +41,7 @@
 | 3a ✔ | L06 审查、五项修复及已定位 CI 失败修复完成 | `5b1a0ab`、`05864da`；见 [3a 审查报告](review/dev-plan1-3a-review.md) |
 | 3b ✔ | 完整审查、23类集中修复及D62三方源码整合完成 | 原报告先行`84e2baf`、修复`17b400ff`、验证修正`60e3f00`事实保持；[中央报告](review/dev-plan1-3b-review.md)保留60e3的234行，[05864档案](review/dev-plan1-3b-review-05864da.md)原样保留688行及处理记录；b74完成D62源码整合；D66后续候选裁决及门禁修复见报告末节，平台缺口单列 |
 | 3c ✔ | 完整审查及十五项集中修复完成 | 报告先行 `f0cac4f`；见 [3c审查报告](review/dev-plan1-3c-review.md)。精确提交CI与平台验证边界在当前进度单列 |
-| 4a ✔ | 唯一完整审查、五项集中修复及并发整合完成 | 报告先行`adc1b32`；保留089并发修复与双方回归；[4a报告](review/dev-plan1-4a-review.md)及[整合证据](review/dev-plan1-4a-integration-evidence.json)。最终组合209P、CI接线106P、96选择收集517项；完成状态立即随源码推送，原生CI单列 |
+| 4a ✔ | 唯一完整审查、五项集中修复及并发整合完成 | 报告先行`adc1b32`，整合`5710cba`，两项接续回归修复已推`bf7e18d`；[4a报告](review/dev-plan1-4a-review.md)和[整合证据](review/dev-plan1-4a-integration-evidence.json)保留全部发现及分源验证。已定位CI夹具修正随进度即时发布，原生平台结果独立记录 |
 
 上述状态按每批已完成的审查与修复登记。H03 Windows 完整验证、H04 真实 Office 冒烟等缺口不因此变为通过，详见 [当前进度](dev-plan1.md)。
 
