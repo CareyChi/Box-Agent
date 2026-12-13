@@ -39,7 +39,7 @@
 | 补充 ✔ | 后端审查、六项修复完成 | X01、X02、X03、X10 及 E02 修复；见 [补充审查报告](review/dev-plan1-supplement-review.md)。Windows 完整验证缺口 H03 保留 |
 | 2e 后端 ✔ | L05 审查、八项修复完成 | `11086d2c`、`f835425b`、`ac37295b`；见 [2e 审查报告](review/dev-plan1-2e-review.md)。U17 未实施 |
 | 3a ✔ | L06 审查、五项修复及已定位 CI 失败修复完成 | `5b1a0ab`、`05864da`；见 [3a 审查报告](review/dev-plan1-3a-review.md) |
-| 3b ✔ | 重新完整审查及十项集中修复完成 | 报告先行 `84e2baf`；见 [3b 审查报告](review/dev-plan1-3b-review.md)。定向验证通过，全量和新 CI 结果在当前进度单列 |
+| 3b ✔ | 重新完整审查及十项集中修复完成 | 报告先行 `84e2baf`、修复 `17b400f`；见 [3b 审查报告](review/dev-plan1-3b-review.md)。定向验证通过，全量和新 CI 结果在当前进度单列 |
 
 上述状态按每批已完成的审查与修复登记。H03 Windows 完整验证、H04 真实 Office 冒烟等缺口不因此变为通过，详见 [当前进度](dev-plan1.md)。
 

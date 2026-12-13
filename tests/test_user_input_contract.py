@@ -890,31 +890,35 @@ def test_compaction_keeps_original_display_history_and_shared_image_blob(tmp_pat
     log.close()
 
 
-def test_provider_retry_keeps_input_version_until_a_valid_response(tmp_path):
+@pytest.mark.asyncio
+async def test_provider_retry_keeps_input_version_until_a_valid_response(tmp_path):
     from box_agent.context_input import DefaultContextEngine
     from box_agent.tools.engine.preparation import prepare_tools
     path = tmp_path / 'retry.txt'
     path.write_text('one')
     log = SessionLog.create(tmp_path / 'sessions', session_id='retry-version', cwd=tmp_path)
     agent = Agent(llm_client=CaptureLLM(), system_prompt='system', tools=[], workspace_dir=str(tmp_path), session_log=log)
-    agent.add_user_input(UserInput((link(path),), input_id='pending'))
-    engine = DefaultContextEngine(image_context=agent.image_context)
-    engine.configure_run(session_store=log)
-    def prepare():
-        return engine.prepare_request(agent.messages, prepared_tools=prepare_tools([]), token_limit=20000)
-    first = prepare()
-    assert not first.blocked_reason
-    first.on_committed()
-    path.write_text('two')  # Same length; first request did not produce a valid response.
-    assert 'INPUT_RESOURCE_VERSION_CHANGED' in prepare().blocked_reason
-    path.write_text('one')
-    retry = prepare()
-    retry.on_committed()
-    assert len([e for e in log.events if e['type'] == 'input/adopted']) == 1
-    retry.on_response()
-    path.write_text('two')  # A later tool read follows ordinary shared-workspace semantics.
-    assert not prepare().blocked_reason
-    log.close()
+    try:
+        await agent.aadd_user_input(UserInput((link(path),), input_id='pending'))
+        engine = DefaultContextEngine(image_context=agent.image_context)
+        engine.configure_run(session_store=log)
+        def prepare():
+            return engine.prepare_request(agent.messages, prepared_tools=prepare_tools([]), token_limit=20000)
+        first = prepare()
+        assert not first.blocked_reason
+        first.on_committed()
+        path.write_text('two')  # Same length; first request did not produce a valid response.
+        assert 'INPUT_RESOURCE_VERSION_CHANGED' in prepare().blocked_reason
+        path.write_text('one')
+        retry = prepare()
+        retry.on_committed()
+        assert len([e for e in log.events if e['type'] == 'input/adopted']) == 1
+        retry.on_response()
+        path.write_text('two')  # A later tool read follows ordinary shared-workspace semantics.
+        assert not prepare().blocked_reason
+    finally:
+        await agent.aclose()
+        log.close()
 
 
 @pytest.mark.asyncio

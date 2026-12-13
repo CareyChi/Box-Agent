@@ -98,7 +98,7 @@ Glob/Grep 对 src 目录/文件授权后成功访问，但未加载 src/AGENTS.m
 
 ## 集中修复与验收
 
-报告先行推送：`84e2bafff24ee990bae641007df4bf4f71346a97`。随后按全部发现进行一次集中修复，没有追加审查轮次。
+报告先行推送：`84e2bafff24ee990bae641007df4bf4f71346a97`。随后按全部发现进行一次集中修复，已推`17b400ff42a9299ec13118dfc487e34f566a4544`（tree `fbf6a0466ca1658b0806427a9ba354a9f8375c3c`），没有追加审查轮次。
 
 | 问题 | 已实施处理与回归 |
 | --- | --- |
@@ -121,9 +121,14 @@ Glob/Grep 对 src 目录/文件授权后成功访问，但未加载 src/AGENTS.m
 | 指令、搜索/分段写、上下文投影相关模块 | 223 passed，11.99 秒 |
 | project_services、command_hook_gates、run_lifetime | 72 passed，4.78 秒 |
 | compileall / 包构建 | 编译通过；uv build 成功产生 sdist 与 wheel；不等于独立运行时安装或真实 Office 冒烟 |
-| 原全量脚本 `bash general_review/ci/test.sh` | 运行中；候选 tree `2dc7f99b47bd917fe5a3d00097e598dabb499368`，最终结果待补 |
+| 修复提交的 GitHub CI | [49118794497](https://github.com/CareyChi/Box-Agent/actions/runs/49118794497)，精确源17b400f；两版Python主集各仅1项已定位测试调用失败，Linux/macOS终端成功，Windows完整终端待收 |
+| 原全量脚本 `bash general_review/ci/test.sh` | 主集 33 failed / 17285 passed / 493 skipped / 53 warnings，878.23 秒，exit 1；候选 tree `2dc7f99b47bd917fe5a3d00097e598dabb499368` 的源码、测试及门禁与17b400f完全相同，差异仅进度文档 |
+| 原脚本被主集失败阻断的独立 ACP 段 | 按原范围单独执行：247 passed / 1 skipped，16.11 秒，exit 0 |
+| 文件输入调用测试迁移 | `user_input_contract`、`project_services`、`run_lifetime`：93 passed，9.88 秒；失败节点改走异步文件准备入口，原版本/重试断言保持 |
 
-十项审查修复已经完成并立即同步 milestones.md；本次先推送修复与文档，使新 CI 和已启动的原全量验证并行。当前只确认上述定向验证及构建结果，不将正在运行的全量或 CI 计为通过；具体失败在本批继续修正，结果另行补记。Windows 与真实 Office 的证据不互相替代。
+十项审查修复已经完成并立即同步 milestones.md。原全量失败分为：1项仍使用同步文件资源入口的测试调用，5项PPT设计错误响应的额外JSON输出，13项真实Python内核启动失败，14项渲染子进程失败。第一项已保留全部原断言迁移到异步入口并验证。PPT短日志未保存附加行，独立捕获26次子进程返回时5节点通过（10.71秒），预期错误均为单行JSON；没有确认原根因，B32/H08保留到整体审查，不放宽解析或把复跑通过称为修复。后27项的日志显示网络接口/ZeroMQ和渲染控制通道受限，独立最小复现确认 `psutil.net_if_addrs()` 与 AF_UNIX bind 均返回 errno 1，IPv4 loopback bind 成功；不修改环境安全设置或缩减测试。
+
+同源GitHub CI的Python3.10主集为1 failed / 17190 passed / 524 skipped / 2 warnings（763.47秒），Python3.12为1 failed / 17193 passed / 521 skipped / 4 warnings（915.62秒），两者唯一失败均为已迁移的文件输入调用，没有Jupyter/PPT/render失败；Ubuntu terminal 2289通过/30跳过（742.27秒），macOS terminal 2286通过/33跳过（828.11秒）。其他结果在dev-plan1的3b节记录；完整CI尚未通过，Windows与真实Office的证据不互相替代。本次仅修正具体测试调用并补齐记录，没有追加审查轮次。
 
 ## 路径覆盖
 
