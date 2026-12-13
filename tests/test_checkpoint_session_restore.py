@@ -1,0 +1,284 @@
+"""Checkpoint restores keep input admission and live user provenance coherent."""
+
+import asyncio
+import base64
+import json
+import threading
+
+import pytest
+
+from box_agent.api.input import UserInput
+from box_agent.cli_commands import CommandController
+from box_agent.schema import Message
+from box_agent.session_control import SessionService
+from box_agent.session_log import SessionLog
+from box_agent.tools.bash_tool import BashTool
+from box_agent.tools.file_tools import WriteTool
+from box_agent.tools.skill_execution_env import bind_user_source_text
+from tests.test_checkpoint_session import ScriptedModel, complete, open_session
+from tests.test_terminal_shell import python_command
+
+
+@pytest.fixture(autouse=True)
+def private_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+
+
+def bind_source(session, text):
+    session.source_text = bind_user_source_text(session.agent.tools, session.source_text, text)
+
+
+def decoded_source(bash):
+    return base64.b64decode(bash._subprocess_env["BOX_AGENT_SOURCE_TEXT_B64"]).decode("utf-8")
+
+
+def controller_for(session, root):
+    controller = object.__new__(CommandController)
+    controller.session = session
+    controller.sessions = SessionService(root)
+    controller.session_id = session.agent.session_log.header["id"]
+    return controller
+
+
+async def child_source(bash):
+    result = await bash.execute(python_command(
+        "import base64,json,os; "
+        "print(json.dumps(base64.b64decode(os.environ['BOX_AGENT_SOURCE_TEXT_B64']).decode('utf-8')))"
+    ))
+    assert result.success and result.exit_code == 0, result
+    assert result.stderr == ""
+    return json.loads(result.stdout)
+
+
+def input_events(log, input_id):
+    return [event for event in log.events if event["type"] == "user/message"
+            and (event["data"].get("input_facts") or {}).get("id") == input_id]
+
+
+@pytest.mark.parametrize("mode", ["conversation", "code", "both"])
+@pytest.mark.parametrize("completion", ["success", "error", "cancel"])
+async def test_restore_admission_gate_rejects_before_facts_and_releases(
+    tmp_path, monkeypatch, mode, completion,
+):
+    import box_agent.session_history as history
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="admission", cwd=workspace)
+    session = await open_session(workspace, log, ScriptedModel(["first answer"]))
+    entered, release = asyncio.Event(), asyncio.Event()
+    restoring = None
+    original = (history.prepare_agent_history_revision if mode == "conversation"
+                else session.code_checkpoints.prepare_restore)
+
+    async def pause_after_prepare(*args, **kwargs):
+        prepared = await original(*args, **kwargs)
+        entered.set()
+        await release.wait()
+        if completion == "error":
+            raise OSError("fixture restore preparation failed")
+        return prepared
+
+    try:
+        bind_source(session, "first request")
+        await complete(session, "first request")
+        before = log.events
+        if mode == "conversation":
+            monkeypatch.setattr(history, "prepare_agent_history_revision", pause_after_prepare)
+        else:
+            monkeypatch.setattr(session.code_checkpoints, "prepare_restore", pause_after_prepare)
+        service = SessionService(tmp_path / "sessions")
+        restoring = asyncio.create_task(service.checkpoints(session, action="restore", mode=mode))
+        await asyncio.wait_for(entered.wait(), 5)
+        blocked = UserInput.text("must remain unaccepted during restore", input_id="blocked-input")
+        with pytest.raises(RuntimeError, match="session is not available for input"):
+            await session.add_user_input(blocked)
+        assert session.agent.accepted_input(blocked) is None
+        assert not log.has_committed_input(blocked.input_id)
+        assert input_events(log, blocked.input_id) == []
+        assert log.events == before
+        assert session.source_text == "first request"
+        if completion == "cancel":
+            restoring.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await restoring
+        else:
+            release.set()
+            if completion == "error":
+                with pytest.raises(OSError, match="fixture restore preparation failed"):
+                    await restoring
+            else:
+                assert (await restoring)["state"] == "restored"
+        assert not session._host_configuration_busy
+        if completion != "success":
+            assert log.events == before
+            assert session.source_text == "first request"
+        await session.add_user_input(blocked)
+        assert session.agent.accepted_input(blocked) is not None
+        assert log.has_committed_input(blocked.input_id)
+        assert len(input_events(log, blocked.input_id)) == 1
+    finally:
+        release.set()
+        if restoring is not None:
+            await asyncio.gather(restoring, return_exceptions=True)
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["conversation", "code", "both"])
+async def test_controller_restore_rebinds_next_real_skill_process(tmp_path, mode, capsys):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="source", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace), allow_full_access=True,
+                    runtime_env={"BOX_AGENT_BUNDLED_BASH": ""})
+    session = await open_session(workspace, log, ScriptedModel(["first answer", "second answer"]), tools=[bash])
+    try:
+        retained, removed, replacement = "Retained original request.", "Discarded second request.", "Replacement request."
+        for text in (retained, removed):
+            bind_source(session, text)
+            await complete(session, text)
+        controller = controller_for(session, tmp_path / "sessions")
+        outcome = await controller._session("/rewind", [mode, "1"])
+        assert outcome.handled and outcome.resume is None and controller.session is session
+        assert json.loads(capsys.readouterr().out)["state"] == "restored"
+        expected = "\n\n".join((retained, removed)) if mode == "code" else retained
+        assert session.source_text == expected
+        assert decoded_source(bash) == expected
+        assert [message.content for message in session.agent.messages
+                if message.role == "user" and message.source == "user"] == (
+                    [retained, removed] if mode == "code" else [retained]
+                )
+        bind_source(session, replacement)
+        await session.add_user_input(replacement)
+        assert await child_source(bash) == expected + "\n\n" + replacement
+    finally:
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+async def test_restore_sources_use_effective_original_facts_after_compaction(tmp_path, mode):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    commands = workspace / ".box-agent" / "commands"
+    commands.mkdir(parents=True)
+    (commands / "source-note.md").write_text("Expanded template must not become user source: $ARGUMENTS", encoding="utf-8")
+    log = SessionLog.create(tmp_path / "sessions", session_id="original-facts", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace), allow_full_access=True,
+                    runtime_env={"BOX_AGENT_BUNDLED_BASH": ""})
+    writer = WriteTool(str(workspace))
+    session = await open_session(workspace, log, ScriptedModel([
+        ("write_file", {"path": "tool-produced.txt", "content": "tool-created content"}),
+        "generated answer", "discarded answer",
+    ]), tools=[bash, writer])
+    try:
+        legacy = "Retained legacy request."
+        original = "Retained original facts."
+        supplement = "Retained supplementary facts."
+        command = "/source-note Keep these command arguments."
+        session.agent.messages.append(Message(role="user", content=legacy))
+        session.agent._persist_unlogged_messages(turn=1, step=0)
+        log.flush()
+        request = UserInput(({"type": "text", "text": "host-rendered input"},), context={
+            "input_context": {"schemaVersion": 1, "userRequest": original,
+                              "appshot": {"text": "captured reference text"}},
+        }, input_id="retained-structured")
+        await session.add_user_input(request)
+        await session.add_user_input(UserInput.text(supplement, input_id="retained-supplement"))
+        await session.add_user_input(UserInput.text("Refused request.", input_id="local-reply"),
+                                     input_facts={"policy": {"local_reply": "This request was refused."}})
+        await complete(session, command)
+        session.agent.messages.append(Message(role="user", source="runtime", content="synthetic continuation"))
+        session.agent._persist_unlogged_messages(turn=1, step=1)
+        log.flush()
+        log.replace_surface([Message(role="user", source="runtime", content="synthetic summary")], turn=1, step=2)
+        log.flush()
+        session.agent.restore_session_projection(log.replay())
+        assert original not in str([message.content for message in session.agent.messages])
+        for text in (legacy, original, supplement, command, "Discarded request."):
+            bind_source(session, text)
+        await complete(session, "Discarded request.")
+        result = await SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode=mode)
+        assert result["state"] == "restored"
+        expected = "\n\n".join((legacy, original, supplement, command))
+        assert session.source_text == expected
+        assert decoded_source(bash) == expected
+        assert await child_source(bash) == expected
+        assert session.agent.accepted_input(request) is not None
+        assert log.has_committed_input("retained-supplement")
+        assert [message.content for message in session.agent.messages
+                if message.role == "user" and message.source == "user"] == []
+        assert any(message.content == "synthetic summary" for message in session.agent.messages)
+    finally:
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+async def test_committed_restore_cancellation_activates_source_before_releasing_gate(
+    tmp_path, monkeypatch, mode,
+):
+    import box_agent.session_history as history
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="cancelled-source", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace), allow_full_access=True,
+                    runtime_env={"BOX_AGENT_BUNDLED_BASH": ""})
+    session = await open_session(workspace, log, ScriptedModel(["first answer", "second answer"]), tools=[bash])
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    restoring = None
+    original_commit = history.commit_history_revision
+    env_updates = []
+    original_update = bash.update_runtime_env
+
+    def pause_after_durable_commit(*args, **kwargs):
+        original_commit(*args, **kwargs)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5), "restore commit was not released"
+
+    def observe_update(values):
+        env_updates.append(dict(values))
+        original_update(values)
+
+    try:
+        for text in ("Retained request.", "Discarded request."):
+            bind_source(session, text)
+            await complete(session, text)
+        monkeypatch.setattr(history, "commit_history_revision", pause_after_durable_commit)
+        monkeypatch.setattr(bash, "update_runtime_env", observe_update)
+        controller = controller_for(session, tmp_path / "sessions")
+        restoring = asyncio.create_task(controller._session("/rewind", [mode, "1"]))
+        await asyncio.wait_for(entered.wait(), 5)
+        assert log.current_revision() != "initial"
+        assert [message.content for message in log.replay().messages
+                if message.role == "user" and message.source == "user"] == ["Retained request."]
+        assert session.source_text == "Retained request.\n\nDiscarded request."
+        assert env_updates == []
+        assert restoring.cancel()
+        await asyncio.sleep(0)
+        assert not restoring.done()
+        blocked = UserInput.text("blocked after commit", input_id="blocked-after-commit")
+        with pytest.raises(RuntimeError, match="session is not available for input"):
+            await session.add_user_input(blocked)
+        assert input_events(log, blocked.input_id) == []
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(restoring, 5)
+        assert not session._host_configuration_busy
+        assert session.source_text == "Retained request."
+        assert decoded_source(bash) == "Retained request."
+        assert len(env_updates) == 1
+        assert [message.content for message in session.agent.messages
+                if message.role == "user" and message.source == "user"] == ["Retained request."]
+        bind_source(session, "Next request.")
+        await session.add_user_input("Next request.")
+        assert await child_source(bash) == "Retained request.\n\nNext request."
+    finally:
+        release.set()
+        if restoring is not None:
+            await asyncio.gather(restoring, return_exceptions=True)
+        await session.aclose()
+        log.close()

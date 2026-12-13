@@ -104,6 +104,7 @@ class PreparedHistoryRevision:
     projection: Any
     repaired: list
     changed: bool
+    on_activated: Callable[[], None] | None = None
 
 
 async def prepare_agent_history_revision(agent: Agent, revision: dict[str, Any]) -> PreparedHistoryRevision:
@@ -153,14 +154,18 @@ def activate_agent_history_revision(agent: Agent, prepared: PreparedHistoryRevis
                                        projection.skills, projection.images, projection.model_round)
     agent.skill_runtime.clear_references()
     agent.restore_session_projection(projection)
+    if prepared.on_activated is not None:
+        prepared.on_activated()
 
 
 async def revise_agent_history(
     agent: Agent, revision: dict[str, Any], *, cancelled: Callable[[], bool] | None = None,
+    on_activated: Callable[[], None] | None = None,
 ) -> None:
     """Commit a checked prefix and restore the same live Agent from that prefix."""
     from .session_log import run_session_write
     prepared = await prepare_agent_history_revision(agent, revision)
+    prepared.on_activated = on_activated
 
     def commit_revision():
         if cancelled is not None and cancelled():

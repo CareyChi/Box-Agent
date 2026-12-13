@@ -81,3 +81,25 @@ Store 只核验 session/workspace 和 `start_seq`，没有核验日志世代。�
 ## 集中修复状态
 
 报告先行时五项均待修复。文件单作者分工：核心组修改 file_checkpoints 及核心测试；会话组修改共享 Session 恢复及会话测试；效率组修改共享 context engine 及资源测试；主会话同步规范、必要集成和发布。修复结束后在本节记录真实命令与结果，即时更新 4a 里程碑并推送；5a 结束并推送后才开始整体审查。
+
+## 集中修复处理记录（adc1b32基线）
+
+本节追加实现与验收事实；以上完整报告、5项发现及b824固定源码锚点原文保持。没有追加审查轮次；五项集中修复和必要同源门禁已完成，随本批普通提交推送，原生新CI待实际结果。
+
+| 编号 | 级别 | 处理状态 | 当前证据 |
+| --- | --- | --- | --- |
+| 4A-CORE-02 | P1 | 源码测试通过：header五字段log_identity、分代根、legacy迁移和完整根隔离；核验先于采用row/恢复journal | 核心两文件53通过（含新14参数）；新空回合不借旧checkpoint，旧证据保留，新世代仍可恢复 |
+| 4A-SESSION-01 | P1 | 源码测试通过：三种session恢复共用配置/输入门，覆盖prepare、durable commit、live activation | 新模块16通过；兼容13通过、真实CLI1通过分别记录，同源组合82通过，原生CI待验 |
+| 4A-CORE-01 | P2 | 源码测试通过：保存原取消与诊断，退出取消处理后收束IO并连接迟到故障，原取消主交付 | 核心53通过内含prepare/commit、重复取消和无取消普通错误；原脚本修后task.cancelled为真且文件/历史保持 |
+| 4A-SESSION-02 | P2 | 源码测试通过：中立同步激活回调按有效原始用户事实重建来源与真实Bash环境 | conversation/both、压缩前原文、local_reply排除和提交后取消均进入新模块；code-only保持来源 |
+| 4A-EFF-01 | P2 | 源码测试通过：最终surface实际替换集合决定resource完成诊断和同口径预算 | 资源模块13通过（含新3节点）、保护切点另3通过；旧实现新3节点失败，修后原探针无虚假完成诊断 |
+
+SESSION冻结为agent_session、session_control、session_history、新test_checkpoint_session_restore及interfaces五文件，328增/7删。真实新回归基线2失败；首修14通过/2新夹具期望失败，按runtime摘要修正并加入local_reply后16通过（2.36秒）；既有兼容13通过（4.23秒）、真实modern-both CLI1通过（6.36秒）。各运行及原脚本分别归属，不相加。新模块四函数16参数没有平台skip；其中真实Bash/Python来源消费沿既有Windows原生PowerShell命令分支，本机仅实际运行Linux。
+
+EFF冻结仅context_engine与resource测试，125增/2删，blob分别`9081e8bf9f5c47c756e77ba30c43fc0819e94288`与`cb7b59138e5439989516126a47a3ca2087566984`。新三节点旧实现3失败（2.62秒）；修后资源模块13通过（3.15秒）、原保护切点另3通过（1.24秒）。修后原探针cutSeq=39、总体10470→1339保持，resource完成诊断为空，summary/PreCompact各一次，零新增持久占位、原文可取且live=replay；修前同探针9399节约与报告原9404属于不同路径长度版本，未混用。
+
+CORE候选清单`5ca7bf8d52dd3cab020882ee4b0ac9b45ba25fb4`、完整补丁`51269e3f5dea09c63cc6220c442bdf4a676f8a42`已回读。产品仅file_checkpoints，测试仅recovery模块，另同步D68/data-model；原test_file_checkpoints未改。原两核心整文件53通过、0失败/错误/跳过/警告（3.111秒），含新14参数；这是adc1会话依赖上的作者组结果。RestorePlan/prepared_history接口保持，log_identity不进入公开operations结果；世代身份与迁移细则见data-model§4.1。原脚本的修前缺陷与修后正确结果按各自source_sha256区分，修后不因沿用b824元数据标签冒称基线已修。
+
+三组候选已在独立集成区合并并冻结执行文件。CI保留原90选择顺序、15分钟和完整terminal矩阵，追加12个精确函数共102 selectors，六个缺失路径接入原windows_acp和现有守卫。指定四测试文件同源一次运行实际82通过（6.98秒、exit0），12绑定文件前后不变；没有将作者组计数相加。最终102 selectors实际收集354节点（8.96秒、exit0，无收集skip/error/warning），88精确路径逐条真实main全部触发，既有两个guard函数展开34通过（1.23秒、exit0）。preflight.sh --skip-tests实际exit0（wall51.439秒）：锁定依赖、compile、sdist/wheel完成，没有运行整库测试；53绑定文件前后不变。执行冻结`002f9a91728d6861d546c97a8c6c763fdfe53498`及11候选全文回读相等，原生新CI尚未运行。候选回读和Linux实测均不等同Windows/macOS或整批CI通过，D08/其余环境边界见进度遗留项。
+
+报告中的“审查门禁冻结时仍in_progress”保留原时点：其后b824/run49131488693已completed/cancelled，13成功、1完整Windows取消、2条件跳过。Windows151135516320于16:38:04 UTC结束；16:38:37和16:39:28终态日志均404，artifact为空，最终节点/计数/退出码及原因未知，Verify步骤元数据仍未完成。收据`9813bc9caa3bd17a5a56bf9a9e75b6006a348330`完整回读后封存；按D47/H03继续本批修复，不把整CI或完整Windows计为通过。

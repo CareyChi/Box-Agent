@@ -127,6 +127,28 @@ class AgentSession:
     def run_handle(self) -> AgentRunHandle:
         return self._run_handle
 
+    def _restore_user_source_text(self) -> None:
+        from .input_context import original_request
+        from .tools.skill_execution_env import bind_user_source_text
+
+        source = ""
+        for _, message, _ in self.agent.session_log.history_messages():
+            if message.role != "user" or message.source != "user":
+                continue
+            facts = message.input_facts
+            if facts:
+                if isinstance(facts.get("policy", {}).get("local_reply"), str):
+                    continue
+                original = (facts["commandInvocation"]["originalInput"]
+                            if "commandInvocation" in facts else facts)
+                text = "\n".join(block["text"] for block in original["blocks"] if block["type"] == "text")
+                text = original_request(text, original["context"])
+            else:
+                text = (message.content if isinstance(message.content, str) else
+                        "\n".join(block["text"] for block in message.content if block["type"] == "text"))
+            source = bind_user_source_text({}, source, text)
+        self.source_text = bind_user_source_text(self.agent.tools, "", source)
+
     async def add_user_input(self, value, **kwargs) -> None:
         if (self._closed or self._closing or self.turn_active or self._run_handle.is_active
                 or getattr(self, "_host_configuration_busy", False)

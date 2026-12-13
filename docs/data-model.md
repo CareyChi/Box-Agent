@@ -155,23 +155,25 @@ manifest记录版本、session/turn/workspace、历史revision、受管相对路
 
 code-only恢复保留原会话回合，持久记录真实runtime恢复事实并失效相关读缓存；同operation的重试不重复追加。both在文件恢复后持久提交history/revise再发布live，无法安全补偿时保留recovery_required与必要快照供诊断。同ID重开可恢复状态，fork不借父代码检查点。细则、覆盖边界与取消语义见interfaces§18。
 
-K02在原日志目录下使用 `code-checkpoints/manifest.json`、`code-checkpoints/blobs/<sha256>`、`code-checkpoints/journals/<operation-id>.json`。`captures/<checkpoint-id>/before/<relative-path>`只复用原before快照机制，回合收束后清理。manifest/journal/blob原子替换并fsync文件；POSIX还fsync父目录，Windows不调用目录fsync。
+K02新建活动存储位于原日志目录的 `code-checkpoints/generations/<generation>/`，其下为 `manifest.json`、`blobs/<sha256>`、`journals/<operation-id>.json` 与 `captures/<checkpoint-id>/before/<relative-path>`；captures只复用原before快照机制，回合收束后清理。`log_identity` 是持久SessionLog header的五字段对象 `{version,id,createdAt,cwd,recoverySource}`，缺省recoverySource明确为null，其他值保留header原值；generation为该对象按key排序、无分隔空白、ensure_ascii=false编码的UTF-8 JSON之SHA-256小写摘要。普通追加、revision或同ID重开不改变此身份，重建的recoverySource使新世代拥有独立命名空间。manifest/journal/blob原子替换并fsync文件；POSIX还fsync父目录，Windows不调用目录fsync。
 
 | 记录 | 实际字段 |
 | --- | --- |
-| manifest | `version:1,session_id,workspace,checkpoints` |
+| manifest | `version:1,session_id,workspace,log_identity,checkpoints` |
 | checkpoint | `id,turn,start_seq,history_revision,state,files,reasons,warnings,restore_operation`；可选`last_conflict:{code,paths}` |
 | files中的相对路径条目 | `path,before_sha256,before_blob,before_size,before_mode,after_sha256,after_size,writes,pending,pending_before` |
-| journal | `version,operation_id,session_id,workspace,state,mode,checkpoint_ids,target_turn,revision,source_operations,previous_checkpoints,files,conflicts,warnings` |
+| journal | `version,operation_id,session_id,workspace,log_identity,state,mode,checkpoint_ids,target_turn,revision,source_operations,previous_checkpoints,files,conflicts,warnings` |
 | 恢复文件计划的补充字段 | `original_identity,rollback_mode,rollback_blob,prepared_identity,applied`；按进度增`intent,compensation_intent,compensated,compensated_identity,already_satisfied,required_identity,identity_rebased_by` |
 
 新建文件的before摘要和blob为null，空文件使用真实空字节摘要，两者不混同。journal状态为restoring/restored/aborted/recovery_required；文件身份为`[dev,ino,size,mtime_ns]`，prepared_identity和intent在文件替换前持久化。source_operations关联已完成code组，previous_checkpoints保留补偿时所需的旧状态和操作归属。最多100个未过期回合；过期项保留轻量诊断并清空文件引用，restoring/recovery_required的证据优先保留，共享blob按引用回收。
 
 没有新增SessionLog事件类型。code恢复沿既有`user/message`类别保存显式`source="runtime",name="file_restore"`，它是系统运行事实，不是新用户提交；both沿`history/revise`。两者携带`code_checkpoint_restore:{operation_id,mode,paths}`，paths为相对路径数组；both的revision_id须等于operation_id。成功判定要求正确事件类别、source/name、mode及匹配revision，普通用户消息或其他事件中的同名字段不能充当已提交证据。
 
-格式生产与恢复入口：`FileCheckpointStore._save`（`box_agent/file_checkpoints.py:336`）、`FileCheckpointStore._save_journal`（`box_agent/file_checkpoints.py:344`）、`FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:583`）、`FileCheckpointStore._result`（`box_agent/file_checkpoints.py:691`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:813`）；已提交事实由 `is_code_restore_fact`（`box_agent/session_history.py:55`）与 `SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`）识别。对外状态、错误码和服务签名见 [interfaces.md](interfaces.md) §18.4。
+格式生产与恢复入口：`FileCheckpointStore._save`（`box_agent/file_checkpoints.py:347`）、`FileCheckpointStore._save_journal`（`box_agent/file_checkpoints.py:356`）、`FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:645`）、`FileCheckpointStore._result`（`box_agent/file_checkpoints.py:753`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:875`）；已提交事实由 `is_code_restore_fact`（`box_agent/session_history.py:55`）与 `SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`）识别。对外状态、错误码和服务签名见 [interfaces.md](interfaces.md) §18.4。
 
-D68：检查点manifest/journal需绑定稳定SessionLog header身份，包含重建的recoverySource；读取row或恢复journal前核验。旧无身份格式仅在未重建日志上迁移采用，其他旧sidecar隔离保存，禁止与新日志复用的seq建立归属；新世代使用独立捕获/恢复命名空间。具体目录与字段在集中修复落实后同步本表。会话用户来源属于当前有效用户事实的宿主投影，conversation/both激活及提交后取消收束时同步，不能保留撤回分支的工具环境正文。
+D68迁移：当前generation目录不存在时，未重建日志可以采用原 `code-checkpoints/` 根下session/workspace一致、身份缺省或相同的旧manifest；采用后仍在旧根运行，不搬移快照。仅无recoverySource且manifest尚未绑定身份的迁移过程允许无身份journal，已补同一身份的journal也可接续；先逐个保存journal的log_identity，最后保存manifest的log_identity。中断重开可继续迁移，不在全部顶层归属核验完成前采用row或恢复journal。已绑定manifest下的无身份journal、任何不匹配的manifest/journal，以及重建日志遇到的旧根均不得借用；把该完整活动根重命名为同级 `<原目录名>.isolated-<uuid>` 保留证据，再建立当前generation目录。既有其他generation保持原样，不参与当前世代恢复。
+
+隔离目录和其他世代属于诊断证据，不参与当前活动存储的恢复、引用GC和配额；当前世代仍受100个未过期回合、512MiB正文、单文件50MiB、每回合2048路径的原限制。保留证据不会耗尽新世代的捕获额度，也不自动删除旧证据或新增全局配置。prepare/commit取消先等待实际工作收束，再交付同一原取消；原取消与后到I/O错误的cause/context诊断全部保持可达，没有取消时保留普通错误类型。会话用户来源属于当前有效用户事实的宿主投影，conversation/both激活及提交后取消收束时同步，不能保留撤回分支的工具环境正文。
 
 ### 4.2 资源卸载
 
@@ -188,7 +190,7 @@ D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后�
 | 原生事件目录 | data字段或引用结构 | 生产/读取入口 |
 | --- | --- | --- |
 | `turn/start`、`turn/end` | start含turn；end含turn/reason，未真正派发的header可附undispatchedHeaderSeq | `Agent.run_events`（`box_agent/agent.py:1556`）、`SessionLog.append`（`box_agent/session_log.py:893`） |
-| `turn/binding`、`history/revise` | binding含turn_id/prompt_fingerprint/input_fingerprint；revision含revision_id/previous_revision_id/restore_through_seq/target_turn_id/turn_id/prompt_fingerprint，可增reason及§4.1恢复事实 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`）、`revision_request`（`box_agent/session_history.py:66`）、`rewind_revision`（`box_agent/session_history.py:174`） |
+| `turn/binding`、`history/revise` | binding含turn_id/prompt_fingerprint/input_fingerprint；revision含revision_id/previous_revision_id/restore_through_seq/target_turn_id/turn_id/prompt_fingerprint，可增reason及§4.1恢复事实 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`）、`revision_request`（`box_agent/session_history.py:66`）、`rewind_revision`（`box_agent/session_history.py:179`） |
 | `step/start`、`step/end` | turn/step；原生StepEnd事件中的执行计时不复制到这两个持久事件 | `Agent.run_events`（`box_agent/agent.py:1556`） |
 | `user/message` | Message字段直接位于data，显式保存source；可附input_facts、images、surface派生元数据及§4.1恢复事实 | `SessionLog.append_unlogged_messages`（`box_agent/session_log.py:1162`）、`SessionLog._append_surface_message`（`box_agent/session_log.py:1339`） |
 | `assistant/message`、`tool/result` | turn/step/message；assistant可附modelRound/contextUsage，tool可附真实result或恢复时的error，images和surface元数据沿各自节点保存 | `SessionLog.append_unlogged_messages`（`box_agent/session_log.py:1162`）、`SessionLog._append_message_event`（`box_agent/session_log.py:1013`） |

@@ -435,11 +435,16 @@ class SessionService:
         return target_id
 
     async def rewind(self, log_or_session: Any, turns: int = 1) -> SessionProjection:
+        session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
+        if session is not None:
+            async with session_configuration_change(session):
+                return await self._rewind(log_or_session, turns)
+        return await self._rewind(log_or_session, turns)
+
+    async def _rewind(self, log_or_session: Any, turns: int) -> SessionProjection:
         if type(turns) is not int or turns < 1:
             raise ValueError("Rewind turns must be positive")
         session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
-        if session is not None and (session.turn_active or session.run_handle.is_active):
-            raise RuntimeError("Finish the active turn before rewinding")
         value = session.agent.session_log if session is not None else log_or_session
         with self._opened(value) as log:
             active = effective_events(list(log.events))
@@ -462,7 +467,7 @@ class SessionService:
                 "turn_id": revision_id, "prompt_fingerprint": "", "reason": "cli-rewind",
             }
             if session is not None:
-                await revise_agent_history(session.agent, revision)
+                await revise_agent_history(session.agent, revision, on_activated=session._restore_user_source_text)
             else:
                 from .kernel.tool_messages import validate_tool_history
 
@@ -502,6 +507,8 @@ class SessionService:
             try:
                 plan = await store.prepare_restore(mode=mode, turns=turns,
                                                    agent=session.agent if session is not None else None)
+                if session is not None and plan.prepared_history is not None:
+                    plan.prepared_history.on_activated = session._restore_user_source_text
                 return await store.restore(plan, agent=session.agent if session is not None else None)
             except CheckpointError as error:
                 state = "conflicted" if error.paths or error.code == "HISTORY_CONFLICT" else "unavailable"

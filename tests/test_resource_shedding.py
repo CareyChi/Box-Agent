@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
@@ -154,8 +155,6 @@ async def test_agent_sheds_read_body_without_summary_and_old_version_remains_rec
             ending = [item for item in log.events if item["type"] == "compaction/end"][-1]["data"]
             assert ending["resource_shedding"] == metrics and ending["mode"] == "resource_shedding"
         else:
-            from pathlib import Path
-
             stored = Path(replacement.content.split("Original result: ", 1)[1])
             assert stored.read_text(encoding="utf-8") == full.content
         path.write_bytes(original.encode("utf-8"))
@@ -253,6 +252,114 @@ async def test_manual_compaction_still_summarizes_and_commits_resource_rewrites_
         assert next(message for _, message, _ in log.history_messages()
                     if message.tool_call_id == full.tool_call_id).content == full.content
         assert agent.messages[1:] == log.replay().messages
+        validate_tool_history(agent.messages)
+
+
+async def test_manual_compaction_does_not_report_resource_candidates_cut_by_summary(tmp_path):
+    async with read_session(tmp_path) as (agent, model, gate, path, original, full, log):
+        for number in range(8):
+            agent.add_user_message(f"Continue discussion {number}.")
+            events = [event async for event in agent.run_events()]
+            assert any(isinstance(event, DoneEvent) for event in events)
+        event_count = len(log.events)
+        session = AgentSession(agent)
+        session.command_hooks = gate
+
+        result = await compact_session(session)
+
+        added = log.events[event_count:]
+        ending, = [event["data"] for event in added if event["type"] == "compaction/end"]
+        assert result["mode"] == "summary" and result["summary_calls"] == 1
+        assert ending["cutSeq"] > full._surface_seq
+        assert "resource_shedding" not in ending
+        assert not any(event["type"] == "tool/result" and event["data"].get("surfaceDerived") for event in added)
+        assert not any(message.tool_call_id == full.tool_call_id for message in agent.messages)
+        assert len(model.summary_requests) == len(gate.calls) == 1
+        assert gate.calls[0]["cutIndex"] == 0
+        assert any(message.tool_call_id == full.tool_call_id and "body unloaded" in message.content
+                   for message in model.summary_requests[0])
+        assert next(message for _, message, _ in log.history_messages()
+                    if message.tool_call_id == full.tool_call_id).content == full.content
+        assert agent.messages[1:] == log.replay().messages
+        validate_tool_history(agent.messages)
+
+
+@pytest.mark.parametrize("durable", [True, False])
+async def test_manual_compaction_measures_only_retained_resource_replacements(tmp_path, monkeypatch, durable):
+    async with read_session(tmp_path, durable=durable) as (agent, model, gate, path, original, full, log):
+        for number in range(8):
+            agent.add_user_message(f"Continue discussion {number}.")
+            events = [event async for event in agent.run_events()]
+            assert any(isinstance(event, DoneEvent) for event in events)
+        path.write_bytes(original.replace("EVIDENCE_", "RETAINED_").encode("utf-8"))
+        agent.add_user_message("Read fixture retained version.")
+        events = [event async for event in agent.run_events()]
+        assert any(isinstance(event, DoneEvent) for event in events)
+        retained = next(message for message in agent.messages if message.tool_call_id == "fixture-read-2")
+        assert "RETAINED_000" in retained.content and "RETAINED_239" in retained.content
+        assert agent.context_resource_ledger.source_ids == (full.tool_call_id, retained.tool_call_id)
+        retained_seq = retained._surface_seq
+        event_count = len(log.events) if log is not None else 0
+        agent._context_token_calibration.record(model, 3, 2)
+        observed = []
+        compact = DefaultCompactEngine.compact_if_needed
+
+        async def observe_compaction(engine, inputs):
+            outcome = await compact(engine, inputs)
+            observed.append((inputs, outcome))
+            return outcome
+
+        monkeypatch.setattr(DefaultCompactEngine, "compact_if_needed", observe_compaction)
+        session = AgentSession(agent)
+        session.command_hooks = gate
+        result = await compact_session(session)
+
+        inputs, outcome = observed[-1]
+        assert len(observed) == len(model.summary_requests) == len(gate.calls) == 1
+        assert result["mode"] == "summary" and result["summary_calls"] == 1
+        assert gate.calls[0]["cutIndex"] == 0
+        assert inputs.calibration.ratio(inputs.llm) == 1.5
+        assert "read_file" in inputs.estimate_tools
+        source = list(inputs.history)
+        prefix_index = next(index for index, message in enumerate(source) if message.tool_call_id == full.tool_call_id)
+        retained_index = next(index for index, message in enumerate(source) if message.tool_call_id == retained.tool_call_id)
+        assert prefix_index < outcome.plan.cut_index <= retained_index
+        replacements = [message for message in agent.messages
+                        if isinstance(message.content, str) and message.content.startswith("[read_file body unloaded]")]
+        replacement, = replacements
+        assert replacement.tool_call_id == retained.tool_call_id
+        assert tuple(message.tool_call_id for _, message in outcome.resource_edits) == (retained.tool_call_id,)
+        assert outcome.resource_transform.replaced_source_tool_call_ids == (retained.tool_call_id,)
+        after = list(source)
+        after[retained_index] = source[retained_index].model_copy(update={"content": replacement.content})
+        before_tokens = _calibrated_context_estimate(source, inputs.estimate_tools, llm=inputs.llm, calibration=inputs.calibration)
+        after_tokens = _calibrated_context_estimate(after, inputs.estimate_tools, llm=inputs.llm, calibration=inputs.calibration)
+        metrics = {"tokens_before": before_tokens, "tokens_after": after_tokens,
+                   "tokens_saved": before_tokens - after_tokens, "transformed": 1}
+        assert metrics["tokens_saved"] > 7_000
+        assert outcome.resource_transform.metrics() == metrics
+        assert not any(message.tool_call_id == full.tool_call_id for message in agent.messages)
+        assert {message.tool_call_id for message in model.summary_requests[0]
+                if "body unloaded" in str(message.content)} == {full.tool_call_id, retained.tool_call_id}
+        if log is not None:
+            assert set(outcome.plan.rewrites) == {retained_seq}
+            added = log.events[event_count:]
+            rewrites = [event["data"]["message"] for event in added
+                        if event["type"] == "tool/result" and event["data"].get("surfaceDerived")]
+            assert [message["tool_call_id"] for message in rewrites] == [retained.tool_call_id]
+            ending, = [event["data"] for event in added if event["type"] == "compaction/end"]
+            assert ending["resource_shedding"] == metrics
+            for original_message in (full, retained):
+                assert next(message for _, message, _ in log.history_messages()
+                            if message.tool_call_id == original_message.tool_call_id).content == original_message.content
+            assert agent.messages[1:] == log.replay().messages
+        else:
+            assert not outcome.plan.rewrites and all(message._surface_seq is None for message in source)
+            for original_message in (full, retained):
+                summary_copy = next(message for message in model.summary_requests[0]
+                                    if message.tool_call_id == original_message.tool_call_id)
+                stored = Path(summary_copy.content.split("Original result: ", 1)[1])
+                assert stored.read_text(encoding="utf-8") == original_message.content
         validate_tool_history(agent.messages)
 
 

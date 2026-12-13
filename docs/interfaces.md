@@ -352,9 +352,9 @@ MCP App跟进的内部排序（D42）：请求开始时间 `started_at` 为主�
 | --- | --- | --- |
 | `AgentService` | `AgentService(*,agent_factory=Agent)`；`create_agent(**kwargs)->Agent`；`async start(request:RunRequest,*,session,options=None,delivery_options=None,control=None)->AgentRunHandle`，拒绝活动、已关闭或清理未确认的会话。 | `AgentService.__init__`（`box_agent/agent_service.py:24`）、`AgentService.start`（`box_agent/agent_service.py:45`） |
 | `AgentClient` | `AgentClient(session,*,service=None)`；`async start(request,*,options=None,delivery_options=None)->AgentRunHandle`；`async run(...) -> RunResult` 消费本轮结果，不取得调用方 session 的关闭所有权。 | `AgentClient.__init__`（`box_agent/sdk.py:25`） |
-| `AgentSession.create` | 同步 `create(*,config,llm_client,system_prompt,tools,workspace_dir=None,token_limit=None,hooks=None,plugins=(),session_log=None,session_projection=None,session_id=None,skill_runtime=未指定,utility=False,allowed_connector_ids_provider=None,connector_discovery=None,agent_factory=Agent,**state)`。 | `AgentSession.create`（`box_agent/agent_session.py:157`） |
-| `AgentSession.open` | `async open(*,config,options:SessionOptions=None,host:HostBindings=None,runtime=None,agent_factory=Agent,session_projection=None,**state)`；共享会话装配入口。 | `AgentSession.open`（`box_agent/agent_session.py:241`） |
-| `AgentSession` 运行/释放 | `build_run_options(**overrides)->AgentRunOptions`；`run_events(*,options=None)->AsyncIterator[AgentEvent]`；`request_cancel()`；`async aclose()`。 | `AgentSession.build_run_options`（`box_agent/agent_session.py:346`）、`AgentSession.request_cancel`（`box_agent/agent_session.py:363`）、`AgentSession.run_events`（`box_agent/agent_session.py:372`）、`AgentSession.aclose`（`box_agent/agent_session.py:499`） |
+| `AgentSession.create` | 同步 `create(*,config,llm_client,system_prompt,tools,workspace_dir=None,token_limit=None,hooks=None,plugins=(),session_log=None,session_projection=None,session_id=None,skill_runtime=未指定,utility=False,allowed_connector_ids_provider=None,connector_discovery=None,agent_factory=Agent,**state)`。 | `AgentSession.create`（`box_agent/agent_session.py:182`） |
+| `AgentSession.open` | `async open(*,config,options:SessionOptions=None,host:HostBindings=None,runtime=None,agent_factory=Agent,session_projection=None,**state)`；共享会话装配入口。 | `AgentSession.open`（`box_agent/agent_session.py:266`） |
+| `AgentSession` 运行/释放 | `build_run_options(**overrides)->AgentRunOptions`；`run_events(*,options=None)->AsyncIterator[AgentEvent]`；`request_cancel()`；`async aclose()`。 | `AgentSession.build_run_options`（`box_agent/agent_session.py:371`）、`AgentSession.request_cancel`（`box_agent/agent_session.py:388`）、`AgentSession.run_events`（`box_agent/agent_session.py:397`）、`AgentSession.aclose`（`box_agent/agent_session.py:524`） |
 | `AgentRunHandle` | `events()->AsyncIterator[EventEnvelope]` 只允许一个事件消费者；`async send(command:ControlCommand)`、`async cancel()`；`async result(*,consume_events=True)->RunResult` 可自动消费结果；取消等待 result 的任务不等于取消 Agent 运行；`async aclose()` 与异步上下文管理器负责结束运行资源。属性 `run_id,is_active,control_state`。 | `AgentRunHandle.run_id`（`box_agent/agent_run.py:81`）、`AgentRunHandle.control_state`（`box_agent/agent_run.py:139`）、`AgentRunHandle.events`（`box_agent/agent_run.py:257`）、`AgentRunHandle.send`（`box_agent/agent_run.py:284`）、`AgentRunHandle.cancel`（`box_agent/agent_run.py:366`）、`AgentRunHandle.result`（`box_agent/agent_run.py:371`）、`AgentRunHandle.aclose`（`box_agent/agent_run.py:394`） |
 | `Agent` 构造 | 必填 `llm_client,system_prompt,tools`；可选工作区、上下文/步数/工具并行预算、hooks、思考、记忆提升、截断重试、工具限制、MCP 延迟加载、session_log/session_projection/session_id、plugins/skill_runtime/image_context/tool_interface_version/connector_discovery/require_browser_repl。 | `Agent.__init__`（`box_agent/agent.py:471`） |
 | `Agent.run_events` | `run_events(cancel_event=None,*,options=None,force_plan_start=None,require_plan_approval=None,plan_approval=None,pause_after_plan_write=None,artifact_detection_enabled=None)->AsyncIterator[AgentEvent]`；新宿主使用完整 `AgentRunOptions` 注入能力。 | `Agent.run_events`（`box_agent/agent.py:1556`） |
@@ -369,8 +369,8 @@ MCP App跟进的内部排序（D42）：请求开始时间 `started_at` 为主�
 
 | 对象/用途 | 方法与边界 | 源码位置 |
 | --- | --- | --- |
-| `AgentSession` 输入 | `async add_user_input(value, **kwargs)`；接纳字符串或 `UserInput`，准备期由会话持有，命令/MCP 资源沿共享异步服务处理 | `AgentSession.add_user_input`（`box_agent/agent_session.py:127`） |
-| `AgentSession` 运行句柄 | 只读属性 `run_handle:AgentRunHandle`；引用当前会话已有运行控制对象，不创建新的运行或所有权 | `AgentSession.run_handle`（`box_agent/agent_session.py:124`） |
+| `AgentSession` 输入 | `async add_user_input(value, **kwargs)`；接纳字符串或 `UserInput`，准备期由会话持有，命令/MCP 资源沿共享异步服务处理 | `AgentSession.add_user_input`（`box_agent/agent_session.py:152`） |
+| `AgentSession` 运行句柄 | 只读属性 `run_handle:AgentRunHandle`；引用当前会话已有运行控制对象，不创建新的运行或所有权 | `AgentSession.run_handle`（`box_agent/agent_session.py:127`） |
 | `Agent` 输入 | `async aadd_user_input(value, **kwargs)`、`async aadd_user_message(content, *, image_content=None, image_source="user_upload", image_context_eligible=True, host_connector_status=None, input_facts=None, ...)`；同步 `add_user_input/add_user_message` 保留兼容，但需要异步项目服务、命令或资源准备时明确拒绝；`accepted_input(value)` 返回已接受事实或 None，同 ID 不同指纹报冲突 | `Agent.aadd_user_input`（`box_agent/agent.py:998`）、`Agent.aadd_user_message`（`box_agent/agent.py:1137`）、`Agent.add_user_message`（`box_agent/agent.py:1221`）、`Agent.accepted_input`（`box_agent/agent.py:1079`） |
 | `Agent` 注入与释放 | `inject(content)`、`async ainject(content)`、`async prepare_injected_input(message, injection)`、`async aclose()`；关闭前须收束活动运行 | `Agent.inject`（`box_agent/agent.py:1487`）、`Agent.ainject`（`box_agent/agent.py:1496`）、`Agent.prepare_injected_input`（`box_agent/agent.py:1207`）、`Agent.aclose`（`box_agent/agent.py:1090`） |
 | `Agent` 历史/指令 | `restore_session_projection(projection)`、`seed_continuation_messages(messages, *, model_round=0)`、`clear_history()`；`set_system_prompt(system_prompt, *, preserve_child_prompt=False)`、`set_child_system_prompt(system_prompt)` | `Agent.restore_session_projection`（`box_agent/agent.py:747`）、`Agent.seed_continuation_messages`（`box_agent/agent.py:1301`）、`Agent.clear_history`（`box_agent/agent.py:1512`）、`Agent.set_system_prompt`（`box_agent/agent.py:871`）、`Agent.set_child_system_prompt`（`box_agent/agent.py:866`） |
@@ -879,6 +879,8 @@ D68补齐恢复归属：session-backed conversation/code/both恢复在原配置�
 
 共享文件服务取自 `box_agent.file_checkpoints`：`FileCheckpointStore(session_log, workspace_dir)`，异步 `load(*, agent=None)`、`begin_turn(turn)`、`end_turn(capture)`、`list()`、`prepare_restore(*, mode="code", turns=1, agent=None)`、`restore(plan, *, agent=None)`。`FileCheckpointEvents(events, capture)` 为逐次 `anext/aclose` 绑定捕获归属。宿主使用 `SessionService.checkpoints(log_or_session, action="list", *, mode="code", turns=1)`；action为list或restore，mode为code/conversation/both，restore在共享服务内完成准备和提交。
 
+共享历史准备对象可携带仅进程内的激活回调；session-backed conversation/both在持久提交和live投影完成后，以该回调同步有效用户来源，再交付后续取消；提交前失败/取消不激活，code-only不裁剪来源。回调同步执行且每次成功激活只调用一次，普通错误不吞；没有回调的既有消费者行为不变，不增加RPC或持久字段。
+
 已进入journal的操作结果含 `session_id,operation_id,mode,state,checkpoint_ids,target_turn,revision_id,files,conflicts,warnings,coverage`。files逐项返回`path,before_sha256,after_sha256,applied,compensated`，before/after以这次恢复操作为视角；list返回`session_id,mode:"list",state,coverage,checkpoints,warnings,operations`，checkpoint带活动历史分支标记active，operations不含files计划正文。合法零文件回合仍可有ready记录，未捕获的外部写入始终在coverage中明确排除。
 
 准备阶段尚未进入journal的CheckpointError由SessionService转换为`state,code,checkpoint_ids:[],target_turn:null,revision_id,files:[],conflicts,warnings`及session_id/mode，没有operation_id；conflicts逐项为path/code。conversation沿旧rewind返回实际revision和空文件列表，不创建代码恢复journal。不合法的action或mode抛ValueError。
@@ -887,14 +889,15 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 
 | 接缝 | 源码位置 |
 | --- | --- |
-| 会话选项与日志前置条件 | `SessionOptions.code_checkpoints`（`box_agent/session_context.py:33`）；`AgentSession.open`（`box_agent/agent_session.py:241`） |
-| 恢复后绑定共享store | `AgentSession.open`（`box_agent/agent_session.py:241`） |
+| 会话选项与日志前置条件 | `SessionOptions.code_checkpoints`（`box_agent/session_context.py:33`）；`AgentSession.open`（`box_agent/agent_session.py:266`） |
+| 恢复后绑定共享store | `AgentSession.open`（`box_agent/agent_session.py:266`） |
 | 实际turn开始与收束 | `Agent.run_events`（`box_agent/agent.py:1556`） |
-| 捕获、逐次事件绑定、store | `CheckpointCapture`（`box_agent/file_checkpoints.py:164`）、`FileCheckpointEvents`（`box_agent/file_checkpoints.py:293`）、`FileCheckpointStore`（`box_agent/file_checkpoints.py:310`） |
-| 回合开始/结束、list/load | `FileCheckpointStore.begin_turn`（`box_agent/file_checkpoints.py:403`）、`FileCheckpointStore.end_turn`（`box_agent/file_checkpoints.py:438`）、`FileCheckpointStore.list`（`box_agent/file_checkpoints.py:500`）、`FileCheckpointStore.load`（`box_agent/file_checkpoints.py:512`） |
-| 全量准备、中断恢复、实际提交 | `FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:583`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:813`）、`FileCheckpointStore.restore`（`box_agent/file_checkpoints.py:837`） |
-| 共享宿主入口 | `SessionService.checkpoints`（`box_agent/session_control.py:480`） |
-| 历史准备、durable提交、live发布 | `prepare_agent_history_revision`（`box_agent/session_history.py:109`）、`commit_history_revision`（`box_agent/session_history.py:137`）、`activate_agent_history_revision`（`box_agent/session_history.py:148`） |
+| 捕获、逐次事件绑定、store | `CheckpointCapture`（`box_agent/file_checkpoints.py:169`）、`FileCheckpointEvents`（`box_agent/file_checkpoints.py:298`）、`FileCheckpointStore`（`box_agent/file_checkpoints.py:315`） |
+| 回合开始/结束、list/load | `FileCheckpointStore.begin_turn`（`box_agent/file_checkpoints.py:415`）、`FileCheckpointStore.end_turn`（`box_agent/file_checkpoints.py:450`）、`FileCheckpointStore.list`（`box_agent/file_checkpoints.py:512`）、`FileCheckpointStore.load`（`box_agent/file_checkpoints.py:574`） |
+| 全量准备、中断恢复、实际提交 | `FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:645`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:875`）、`FileCheckpointStore.restore`（`box_agent/file_checkpoints.py:899`） |
+| 共享宿主入口与配置门 | `SessionService.checkpoints`（`box_agent/session_control.py:485`）、`SessionService.rewind`（`box_agent/session_control.py:437`） |
+| 历史准备、durable提交、live发布 | `prepare_agent_history_revision`（`box_agent/session_history.py:110`）、`commit_history_revision`（`box_agent/session_history.py:138`）、`activate_agent_history_revision`（`box_agent/session_history.py:149`） |
+| 激活后的有效用户来源与工具环境 | `AgentSession._restore_user_source_text`（`box_agent/agent_session.py:130`）；从未压缩的有效用户事实重建，保留旧日志正文与原始命令输入，排除runtime、工具、摘要副本及local_reply |
 | 已flush恢复事实的严格识别 | `is_code_restore_fact`（`box_agent/session_history.py:55`）；`SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`） |
 | recorder、完成回执与稳定锁键 | `ChangeCheckpointTarget.recorder`（`box_agent/tools/file_change_receipts.py:97`）、`file_change_result`（`box_agent/tools/file_change_receipts.py:449`）、`_destination_lock_keys`（`box_agent/tools/file_change_receipts.py:459`） |
 | CLI交互启用与文字入口 | `run_agent`（`box_agent/cli.py:2228`）；`CommandController._session`（`box_agent/cli_commands.py:1107`） |

@@ -380,6 +380,18 @@ jobs:
           tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts
           tests/test_delegated_budget.py::test_unexecuted_call_releases_reservation_without_confirming
           tests/test_file_change_receipts.py::test_append_keeps_legacy_semantics_but_does_not_claim_a_scripts_intervening_bytes
+          tests/test_resource_shedding.py::test_manual_compaction_does_not_report_resource_candidates_cut_by_summary
+          tests/test_resource_shedding.py::test_manual_compaction_measures_only_retained_resource_replacements
+          tests/test_checkpoint_session_restore.py::test_restore_admission_gate_rejects_before_facts_and_releases
+          tests/test_checkpoint_session_restore.py::test_controller_restore_rebinds_next_real_skill_process
+          tests/test_checkpoint_session_restore.py::test_restore_sources_use_effective_original_facts_after_compaction
+          tests/test_checkpoint_session_restore.py::test_committed_restore_cancellation_activates_source_before_releasing_gate
+          tests/test_file_checkpoints_recovery.py::test_cancelled_checkpoint_io_keeps_original_cancel_and_diagnostics
+          tests/test_file_checkpoints_recovery.py::test_checkpoint_io_without_cancellation_keeps_original_error
+          tests/test_file_checkpoints_recovery.py::test_rebuilt_log_empty_turn_cannot_borrow_old_checkpoint
+          tests/test_file_checkpoints_recovery.py::test_rebuilt_log_ignores_old_journal_and_recovers_its_new_generation
+          tests/test_file_checkpoints_recovery.py::test_foreign_checkpoint_identity_isolates_the_complete_store
+          tests/test_file_checkpoints_recovery.py::test_legacy_checkpoint_identity_migration_resumes_before_journal_recovery
   code-search:
     name: ripgrep
     needs: changes

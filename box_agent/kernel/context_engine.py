@@ -1728,6 +1728,22 @@ async def _maybe_summarize(
                                  summary_calls=summary_calls, summary_retries=summary_retries,
                                  summary_path=summary_path, error="No prefix before the protected assistant round")
     plan, new_messages = _compaction_plan(original_effective, durable_history, cut, new_messages)
+    if resource_transform is not None:
+        resource_edits = tuple(
+            (index, updated) for index, updated in resource_edits
+            if index >= cut and (retained := new_messages[2 + index - cut]).content == updated.content
+            and (not isinstance(session_log, SessionLog) or plan.rewrites.get(retained._surface_seq) is retained)
+        )
+        resource_transform = None
+        if resource_edits:
+            shed = list(original_effective)
+            for index, updated in resource_edits:
+                shed[index] = updated
+            resource_transform = HistoryTransformResult(
+                len(resource_edits), tuple(updated.tool_call_id for _, updated in resource_edits),
+                _calibrated_context_estimate(original_effective, budget_tools, llm=llm, calibration=calibration),
+                _calibrated_context_estimate(shed, budget_tools, llm=llm, calibration=calibration),
+            )
     if estimated_after > token_limit:
         mode = "blocked"
     _log.info(
