@@ -5,7 +5,34 @@ import re
 import subprocess
 import sys
 
-SCOPES = {'terminal': ['box_agent/**', 'tests/test_cli*.py', 'tests/test_terminal_*.py', 'tests/test_agent_profiles_cli.py', 'tests/test_context_control.py', 'tests/test_session_control.py', 'tests/test_runtime_integration.py', 'tests/test_agent_run_options.py', 'tests/test_kernel_compatibility.py', 'tests/test_user_paths.py', 'pyproject.toml', 'uv.lock', 'general_review/ci/**', '.gitattributes'], 'windows_acp': ['box_agent/acp/__init__.py', 'box_agent/tools/bash_tool.py', 'box_agent/tools/jupyter_tool.py', 'tests/desktop_runtime_fixture.py', 'tests/test_acp_stdio.py', 'tests/test_bash_tool.py', 'tests/test_desktop_runtime_fixture.py', 'tests/test_jupyter_runtime_python.py'], 'code_search': ['box_agent/tools/ripgrep_tool.py', 'tests/test_ripgrep_tool.py', 'box_agent/session_assembly.py', 'box_agent/tools/bash_tool.py', 'box_agent/config/code_prompt.md', 'tests/test_session_adapter_assembly.py', 'tests/test_bash_tool.py'], 'ppt_platform': ['box_agent/skills/presentation-suite/**', 'box_agent/skills/presentation-design/skills/sn-ppt-design-tools/**', 'scripts/presentation_suite_overlays/**', 'scripts/sync_presentation_suite.py', 'tests/test_presentation_*.py', 'tests/test_ppt_design_tools.py'], 'ppt_design': ['box_agent/skills/presentation-design/**', 'scripts/build_runtime.py', 'scripts/build_win_runtime.py', 'scripts/verify_ppt_design_runtime.py', 'tests/test_build_win_runtime.py', 'tests/test_runtime_resource_layout.py']}
+SCOPES = {'terminal': ['box_agent/**', 'tests/test_cli*.py', 'tests/test_terminal_*.py', 'tests/test_settings_*.py', 'tests/test_agent_profiles_cli.py', 'tests/test_context_control.py', 'tests/test_session_control.py', 'tests/test_runtime_integration.py', 'tests/test_agent_run_options.py', 'tests/test_kernel_compatibility.py', 'tests/test_user_paths.py', 'pyproject.toml', 'uv.lock', 'general_review/ci/**', '.gitattributes'], 'windows_acp': ['box_agent/acp/__init__.py', 'box_agent/tools/bash_tool.py', 'box_agent/tools/jupyter_tool.py', 'tests/desktop_runtime_fixture.py', 'tests/test_acp_stdio.py', 'tests/test_bash_tool.py', 'tests/test_desktop_runtime_fixture.py', 'tests/test_jupyter_runtime_python.py'], 'code_search': ['box_agent/tools/ripgrep_tool.py', 'tests/test_ripgrep_tool.py', 'box_agent/session_assembly.py', 'box_agent/tools/bash_tool.py', 'box_agent/config/code_prompt.md', 'tests/test_session_adapter_assembly.py', 'tests/test_bash_tool.py'], 'ppt_platform': ['box_agent/skills/presentation-suite/**', 'box_agent/skills/presentation-design/skills/sn-ppt-design-tools/**', 'scripts/presentation_suite_overlays/**', 'scripts/sync_presentation_suite.py', 'tests/test_presentation_*.py', 'tests/test_ppt_design_tools.py'], 'ppt_design': ['box_agent/skills/presentation-design/**', 'scripts/build_runtime.py', 'scripts/build_win_runtime.py', 'scripts/verify_ppt_design_runtime.py', 'tests/test_build_win_runtime.py', 'tests/test_runtime_resource_layout.py']}
+
+
+SCOPES["windows_acp"].extend([
+    "box_agent/terminal_utilities.py", "box_agent/tools/bash_windows_job.py",
+    "tests/test_terminal_shell_encoding.py", "tests/test_terminal_utilities.py",
+    "box_agent/command_hooks.py", "box_agent/cli_settings.py",
+    "box_agent/cli_commands.py", "box_agent/cli.py", "box_agent/agent_profiles.py",
+    "box_agent/permission_rules.py", "box_agent/project_approvals.py",
+    "tests/test_command_hooks.py", "tests/test_project_services.py",
+    "tests/test_cli_settings.py", "tests/test_cli_commands.py",
+    "tests/test_settings_cli_process.py", "tests/test_cli_experience_process.py",
+    "tests/test_permission_rules_runtime.py",
+])
+
+
+SCOPES["terminal"].extend([
+    "tests/test_permission_rules_*.py", "tests/test_tool_rules.py", "tests/test_control_paths.py",
+    "tests/test_command_hook*.py", "tests/test_project_instruction*.py", "tests/test_project_services*.py",
+    "tests/test_custom_commands.py", "tests/test_custom_command_process.py", "tests/test_command_entrypoints.py", "tests/test_invocation_capabilities.py",
+    "tests/test_agent_types.py", "tests/test_invocation_model_policy.py", "tests/test_sub_agent_types.py",
+    "tests/test_project_mcp*.py", "tests/test_mcp_configuration*.py", "tests/test_mcp_input_resources.py",
+    "tests/test_file_checkpoints*.py", "tests/test_checkpoint*.py", "tests/test_file_change_receipts.py",
+    "tests/test_resource_shedding.py", "tests/test_bash_output_polling.py",
+    "tests/test_memory_promotion_consistency.py", "tests/test_acp_memory_proposal.py",
+    "tests/test_mcp_app_followup.py", "tests/test_acp_mcp_app_followup.py",
+    "tests/test_ci_command_supervisor.py",
+])
 
 
 def matches(pattern: str, path: str) -> bool:

@@ -347,7 +347,8 @@ class PermissionBroker:
                     persistent_label=str(request.get("persistent_label") or ""),
                     command=str(request.get("command") or ""),
                     risk=str(request.get("risk") or ""),
-                    **{key: request[key] for key in ("operation", "diff") if key in request},
+                    **{key: request[key] for key in ("operation", "diff", "rule_source", "matched_rule",
+                                                    "persist_rule_supported", "suggested_rule") if key in request},
                     request_id=request_id,
                 ))
             else:
@@ -358,10 +359,15 @@ class PermissionBroker:
             grant_scope = await future
             if grant_scope is None or self._cancelled:
                 return False
+            if grant_scope == "rule":
+                from .tools.engine.execution import approve_permission_rule
+                if not await approve_permission_rule(request):
+                    return False
+                grant_scope = "prompt"
             if self._grant_store is not None:
                 return self._grant_store.apply_permission_grant(request, grant_scope)
             # Safety retries need a one-shot decision, not a durable grant.
-            return request.get("scope") == "safety"
+            return request.get("scope") in {"safety", "tool_rule"}
         except asyncio.CancelledError:
             raise
         finally:
@@ -379,7 +385,7 @@ class PermissionBroker:
         option_id = command.payload.get("option_id", command.payload.get("optionId"))
         approved = command.payload.get("approved")
         choices = {
-            "approve": "prompt", "approve_session": "session",
+            "approve": "prompt", "approve_session": "session", "approve_rule": "rule",
             "reject": None, "deny": None, "denied": None,
         }
         if "approved" in command.payload and not isinstance(approved, bool):
@@ -401,8 +407,9 @@ class PermissionBroker:
         if future.done():
             return False
         if grant_scope is not None:
-            support_key = "temporary_supported" if grant_scope == "prompt" else "persistent_supported"
-            if request.get(support_key, True) is False:
+            support_key = {"prompt": "temporary_supported", "session": "persistent_supported",
+                           "rule": "persist_rule_supported"}[grant_scope]
+            if request.get(support_key, grant_scope != "rule") is False:
                 raise ValueError("permission response option is not supported by this request")
         future.set_result(grant_scope)
         return True

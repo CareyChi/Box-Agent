@@ -25,6 +25,8 @@ async def test_legacy_positional_session_profile_starts_without_log_restore(tmp_
     try:
         assert session.plugin_session is not None
         assert session.plugin_session.resources.context.options.profile == "python"
+        assert session.plugin_session.resources.context.options.code_checkpoints is False
+        assert session.code_checkpoints is session.agent.code_checkpoints is None
         assert session.agent.session_log is None
     finally:
         await session.aclose()
@@ -203,6 +205,8 @@ async def test_acp_preparation_preserves_direct_prompt_and_tool_contract(tmp_pat
     state = adapter._sessions[result.sessionId]
     resources = state.plugin_session.resources
     options = resources.context.options
+    assert options.code_checkpoints is False
+    assert state.code_checkpoints is state.agent.code_checkpoints is None
     available_tools = frozenset(tool.name for tool in resources.tools)
     # The real Agent adds discovery after resource preparation. Use its actual
     # capability when comparing with the lower-level prompt builder.

@@ -510,8 +510,12 @@ def test_shell_mode_uses_isolated_history_file_and_reverse_search(tmp_path):
         pipe.send_text("!")
         await wait_until(lambda: terminal.shell_mode)
         await asyncio.sleep(0.05)
-        pipe.send_text("\x12from-shell\r")
+        pipe.send_text("\x12from-shell")
         await wait_until(lambda: terminal.session.default_buffer.text == "echo from-shell")
+        # 搜索中 Enter 接受并提交（ui.md §5.5）：匹配到的命令直接按 shell 命令执行
+        pipe.send_text("\r")
+        await wait_until(lambda: received == ["echo from-shell", "echo from-shell"])
+        await wait_until(lambda: not terminal.shell_mode)
 
         await terminal.stop_reading()
         pending.cancel()

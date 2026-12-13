@@ -156,13 +156,71 @@ def submit_user_input(value, *, agent, queue, active=True, local_reply=None):
         raise ValueError("no_active_turn")
     if not value.user_text and not any(block["type"] != "text" for block in value.blocks):
         raise ValueError("empty_text")
-    record, images = prepare_user_input(value, agent.workspace_dir,
+    from .custom_commands import load_command_catalog
+    from .mcp_input_resources import has_mcp_resources
+    loader = agent.skill_runtime.loader
+    catalog = load_command_catalog(agent.workspace_dir,
+        skill_names=loader.list_skills() if loader is not None else ())
+    invocation = catalog.resolve(value, active=True) if local_reply is None else None
+    effective = invocation.expanded_input if invocation is not None else value
+    if local_reply is None and has_mcp_resources(effective):
+        raise ValueError("MCP resources require ainject or the asynchronous control API")
+    record, images = prepare_user_input(effective, agent.workspace_dir,
                                        getattr(agent, "_input_permission_engine", None),
+                                       extra_allowed_directories=getattr(agent, "_input_allowed_directories", ()),
                                        local_reply=local_reply)
     record.update(id=identifier, kind="user_supplement")
+    record["fingerprint"] = fingerprint
+    if invocation is not None:
+        record["commandInvocation"] = invocation.snapshot()
     queue.submit(MessageInjection(InjectionKind.USER_SUPPLEMENT, value.user_text,
                                   identifier, input_facts=record, input_images=tuple(images)))
     return {"ok": True, "injectionId": identifier, "status": "pending"}
+
+
+async def asubmit_user_input(value, *, agent, queue, active=True, local_reply=None):
+    from .api.input import UserInput
+    from .input_preparation import aprepare_user_input
+
+    value = UserInput.text(value) if isinstance(value, str) else value
+    if not isinstance(value, UserInput):
+        raise TypeError("input must be a string or UserInput")
+    identifier = value.input_id or str(uuid4())
+    value = UserInput(value.blocks, value.context, identifier)
+    fingerprint = value.fingerprint()
+    lock = queue._preparation_locks.setdefault(identifier, asyncio.Lock())
+    async with lock:
+        receipt = queue.receipt(identifier, fingerprint)
+        try:
+            accepted = agent.accepted_input(value)
+        except ValueError as error:
+            if str(error) == "TURN_IDEMPOTENCY_CONFLICT":
+                raise ValueError("INJECTION_IDEMPOTENCY_CONFLICT") from error
+            raise
+        if receipt is not None or accepted is not None:
+            return {"ok": True, "injectionId": identifier, "deduplicated": True,
+                    "status": receipt.value if receipt is not None else InjectionStatus.INJECTED.value}
+        if not active:
+            raise ValueError("no_active_turn")
+        if not value.user_text and not any(block["type"] != "text" for block in value.blocks):
+            raise ValueError("empty_text")
+        run_id = queue.run_id
+        prepared = await aprepare_user_input(value, agent, local_reply=local_reply, active=True)
+        try:
+            if queue.run_id != run_id or queue._run_finished:
+                raise ValueError("no_active_turn")
+            prepared.record.update(id=identifier, kind="user_supplement")
+            item = MessageInjection(InjectionKind.USER_SUPPLEMENT, value.user_text, identifier,
+                input_facts=prepared.record, input_images=tuple(prepared.images))
+            if not queue.submit(item):
+                return {"ok": True, "injectionId": identifier, "deduplicated": True,
+                        "status": queue.status(identifier).value}
+            queue._prepared_inputs[identifier] = prepared
+            prepared = None
+            return {"ok": True, "injectionId": identifier, "status": "pending"}
+        finally:
+            if prepared is not None:
+                await prepared.close()
 
 
 class InjectionManager(asyncio.Queue[Any]):
@@ -180,6 +238,8 @@ class InjectionManager(asyncio.Queue[Any]):
         self._committing: set[str] = set()
         self._run_finished = False
         self.prepare_input = None
+        self._prepared_inputs = {}
+        self._preparation_locks = {}
 
     def status(self, injection_id: str) -> InjectionStatus | None:
         return self._statuses.get(injection_id)
@@ -264,6 +324,7 @@ class InjectionManager(asyncio.Queue[Any]):
             self.task_done()
         if removed:
             self._statuses[injection_id] = InjectionStatus.CANCELLED
+            self._prepared_inputs.pop(injection_id, None)
         return removed
 
     def discard_pending(self) -> list[Any]:
@@ -274,6 +335,7 @@ class InjectionManager(asyncio.Queue[Any]):
             injection = parse_queued_injection(item)
             if injection is not None and injection.injection_id is not None:
                 self._statuses[injection.injection_id] = InjectionStatus.DISCARDED
+                self._prepared_inputs.pop(injection.injection_id, None)
             discarded.append(item)
         return discarded
 
@@ -285,6 +347,7 @@ class InjectionManager(asyncio.Queue[Any]):
             if status is InjectionStatus.PENDING
         }
         self._inputs = {identifier: self._inputs[identifier] for identifier in self._statuses}
+        self._preparation_locks.clear()
         self.run_id = str(uuid4())
         self._run_finished = False
         return discarded
@@ -320,6 +383,7 @@ class InjectionManager(asyncio.Queue[Any]):
         length = len(messages)
         accept_input = None
         status = InjectionStatus.DISCARDED
+        prepared = self._prepared_inputs.pop(injection.injection_id, None)
 
         def accept_and_commit():
             nonlocal status
@@ -341,12 +405,18 @@ class InjectionManager(asyncio.Queue[Any]):
             else:
                 if injection.injection_id is not None:
                     self._committing.add(injection.injection_id)
+                if prepared is not None:
+                    await prepared.publish()
                 await run_session_write(session_log, accept_and_commit)
         except BaseException:
             if status is not InjectionStatus.INJECTED:
                 del messages[length:]
             raise
         finally:
+            if prepared is not None:
+                if status is InjectionStatus.INJECTED:
+                    prepared.accept()
+                await prepared.close()
             if injection.injection_id is not None:
                 self._statuses[injection.injection_id] = status
                 self._committing.discard(injection.injection_id)

@@ -186,6 +186,9 @@ class PreparedTools:
         definition = self.routed_definitions.get(name)
         if target is None or definition is None:
             return "Unknown or expired tool_ref; search again."
+        from ...invocation_capabilities import current_invocation_capabilities
+        if not current_invocation_capabilities().allows_tool(target):
+            return f"INVOCATION_CAPABILITY_DENIED: {name} is outside this invocation's tools"
         if self.route_visible is not None and not self.route_visible(name):
             return f"Tool '{name}' is not available in this conversation."
         if self._tool_exposure is not None:
@@ -244,6 +247,9 @@ class PreparedTools:
                 "Use tool_search and call an activated result on the next step."
             )
         generation = self.mcp_generations.get(name)
+        from ...invocation_capabilities import current_invocation_capabilities, is_invocation_transport
+        if not is_invocation_transport(target) and not current_invocation_capabilities().allows_tool(target):
+            return f"INVOCATION_CAPABILITY_DENIED: {name} is outside this invocation's tools"
         if self._tool_exposure is not None and getattr(self._tool_exposure, "stable_prefix", False) and not self._tool_exposure.is_current_target(name, target):
             return f"Tool '{name}' is no longer available."
         if self._tool_exposure is not None:

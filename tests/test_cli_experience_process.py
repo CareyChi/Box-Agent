@@ -33,7 +33,7 @@ def terminal_process(tmp_path):
                 request_targets[-1]["api_key"] = self.headers["x-api-key"]
             user = next((str(message.get("content", "")) for message in reversed(payload["messages"])
                          if message["role"] == "user"), "")
-            if behavior.get("probe_failure") and not payload.get("stream"):
+            if (behavior.get("probe_failure") or behavior.get("probe_failure_model") == payload.get("model")) and not payload.get("stream"):
                 self.send_response(401)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -212,6 +212,178 @@ def test_real_headless_original_and_piped_prompt(terminal_process):
     assert any("piped material\n\nsummarize" in str(message["content"]) for message in request["messages"])
 
 
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+def test_real_status_reports_package_version_and_preserves_context(terminal_process, adapter):
+    from box_agent import __version__
+
+    case = terminal_process
+    driver = r'''
+import asyncio
+from pathlib import Path
+import sys
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+commands = iter(('/status\r', '/context\r', '/version\r', '/exit\r'))
+original_prompt = PromptSession.prompt_async
+
+async def scripted_prompt(self, *args, **kwargs):
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+PromptSession.prompt_async = scripted_prompt
+options = {'agent': 'original', 'permission_mode': 'default', 'theme': 'plain'} if adapter == 'modern' else None
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        status = asyncio.run(cli.run_agent(
+            workspace, task=None, sandbox_mode=False, verify_api=False,
+            session_id='status-consumer-' + adapter, config_file=config,
+            cli_options=options, goal_autopilot_enabled=False,
+        ))
+assert status == 0
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=25,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    reports = []
+    decoder = json.JSONDecoder()
+    for start in re.finditer(r'\{\s*"estimated_tokens"', result.stdout):
+        report, _ = decoder.raw_decode(result.stdout[start.start():])
+        reports.append(report)
+    status, context = reports
+    assert status["version"] == __version__
+    assert status["session_id"] == "status-consumer-" + adapter
+    assert Path(status["workspace"]) == case["workspace"]
+    assert status["model"] == "fixture-model"
+    assert status["settings"]["permission_mode"] == "default"
+    assert isinstance(status["tools"], int)
+    assert status["context_window"] == 32768
+    assert status["input_limit"] > 0 and status["estimated_tokens"] >= 0
+    assert status["usage"] is None
+    assert "version" not in context
+    assert {key: status[key] for key in context} == context
+    assert f"Box Agent {__version__}" in result.stdout
+    assert case["requests"] == []
+
+
+def test_real_directory_resume_revalidates_grants_and_scopes_input(terminal_process, tmp_path):
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["tools"]["enable_file_tools"] = True
+    case["config"].write_text(yaml.safe_dump(config))
+    shared = tmp_path / "shared inputs"
+    shared.mkdir()
+    selected = shared / "input.txt"
+    selected.write_text("known external input", encoding="utf-8")
+    prompt = f'Inspect @"{selected}"'
+    initial = case["run"]("--session-id", "directory-resume", "--agent", "original",
+        "--permission-mode", "acceptEdits", "--add-dir", str(shared), "-p", prompt,
+        "--output-format", "json", input="")
+    assert initial.returncode == 0, initial.stderr
+    assert json.loads(initial.stdout)["final_content"].strip() == "Hello from fixture"
+    resumed = case["run"]("--resume", "directory-resume", "-p", prompt, "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads(resumed.stdout)["final_content"].strip() == "Hello from fixture"
+    service = SessionService(case["home"] / "sessions")
+    log = service.open("directory-resume", cwd=case["workspace"])
+    try:
+        assert service.metadata(log)["extra_allowed_directories"] == [str(shared)]
+        assert len([event for event in log.events if event["type"] == "input/adopted"]) == 2
+    finally:
+        log.close()
+    request_count = len(case["requests"])
+    unrelated = case["run"]("--session-id", "other-directory-session", "--agent", "original",
+        "-p", prompt, "--output-format", "json", input="")
+    assert unrelated.returncode == 1
+    assert len(case["requests"]) == request_count
+    selected.unlink()
+    shared.rmdir()
+    removed = case["run"]("--resume", "directory-resume", "-p", "next turn", "--output-format", "json", input="")
+    assert removed.returncode == 1 and "Invalid session directories" in removed.stderr
+    assert len(case["requests"]) == request_count
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives commands; directory and clipboard services cover Windows separately")
+def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, tmp_path):
+    import pexpect
+
+    case = terminal_process
+    config = yaml.safe_load(case["config"].read_text())
+    config["tools"]["enable_file_tools"] = True
+    case["config"].write_text(yaml.safe_dump(config))
+    config_before = case["config"].read_bytes()
+    shared = tmp_path / "shared directory"
+    shared.mkdir()
+    selected = shared / "input.txt"
+    selected.write_text("external command input", encoding="utf-8")
+    clipboard = tmp_path / "clipboard.txt"
+    providers = tmp_path / "clipboard-provider"
+    providers.mkdir()
+    provider = providers / ("pbcopy" if sys.platform == "darwin" else "wl-copy")
+    provider.write_text(f"#!{sys.executable}\nimport pathlib, sys\npathlib.Path({str(clipboard)!r}).write_bytes(sys.stdin.buffer.read())\n",
+                        encoding="utf-8")
+    provider.chmod(0o755)
+    environment = {**case["env"], "WAYLAND_DISPLAY": "fixture-wayland",
+                   "PATH": str(providers) + os.pathsep + case["env"]["PATH"]}
+    child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original",
+        "--permission-mode", "acceptEdits", "--session-id", "directory-commands"],
+        cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 180))
+    try:
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("accept edits on")
+        child.send("/copy\r")
+        child.expect("No visible assistant response")
+        assert not clipboard.exists()
+        child.send(f'/adddir "{shared}"\r')
+        child.expect_exact('"directories": [')
+        child.expect_exact(str(shared))
+        child.send("/terminal-setup\r")
+        child.expect_exact('"changed": false')
+        child.send("/todos add Verify directory command\r")
+        child.expect_exact("Set todo list with 1 item.")
+        assert not case["requests"]
+        child.send(f'Inspect @"{selected}"\r')
+        child.expect("Hello from fixture")
+        child.send("/copy\r")
+        child.expect_exact('"copied": true')
+        assert clipboard.read_text(encoding="utf-8") == "Hello from fixture\n"
+        child.send("/session new\r")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("? for shortcuts")
+        child.send("/add-dir\r")
+        child.expect_exact('"directories": []')
+        child.send("/resume directory-commands\r")
+        child.expect("Welcome to Box Agent!")
+        child.expect_exact("accept edits on")
+        child.send("/add-dir\r")
+        child.expect_exact('"directories": [')
+        child.expect_exact(str(shared))
+        child.send("/q\r")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0
+    finally:
+        if child.isalive():
+            child.close(force=True)
+    assert len(case["requests"]) == 1
+    assert case["config"].read_bytes() == config_before
+
+
 def test_real_headless_provider_error_is_machine_readable(terminal_process):
     result = terminal_process["run"]("-p", "server-error", "--output-format", "stream-json", input="")
     assert result.returncode != 0
@@ -328,7 +500,7 @@ def test_real_rejected_startup_keeps_prior_agent_policy_and_metadata(terminal_pr
     if rejection == "permission":
         assert "REPL sandbox is unavailable" in rejected.stderr
     if rejection == "revision":
-        assert json.loads((case["home"] / "config" / "cli-settings.json").read_text())["agent"] == "codex"
+        assert json.loads((case["home"] / "settings.json").read_text())["agent"] == "codex"
     case["behavior"]["probe_failure"] = False
     resumed = case["run"]("--resume", session_id, "-p", "ordinary-resume-after-error", "--output-format", "json", input="")
     assert resumed.returncode == 0, resumed.stderr
@@ -426,7 +598,7 @@ def test_real_unchanged_model_does_not_hide_an_invalid_configured_effort(termina
     assert "Effort 'high' is unavailable for the current model; using provider default." in started.stderr
     assert len(case["requests"]) == 1
     assert "reasoning_effort" not in case["requests"][-1]
-    assert json.loads((case["home"] / "config" / "cli-settings.json").read_text(encoding="utf-8"))["effort"] == "high"
+    assert json.loads((case["home"] / "settings.json").read_text(encoding="utf-8"))["effort"] == "high"
 
 
 def test_real_local_commands_need_no_api_credentials(terminal_process, tmp_path):
@@ -447,12 +619,12 @@ def test_real_default_agent_save_without_key_and_save_with_task(terminal_process
                             cwd=terminal_process["workspace"], env=environment,
                             capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert result.returncode == 0, result.stderr
-    assert json.loads((empty / "config" / "cli-settings.json").read_text())["agent"] == "codex"
+    assert json.loads((empty / "settings.json").read_text())["agent"] == "codex"
     assert terminal_process["requests"] == []
     result = terminal_process["run"]("--default-agent", "original", "-p", "hello", "--output-format", "json", input="")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["completed"]
-    assert json.loads((terminal_process["home"] / "config" / "cli-settings.json").read_text())["agent"] == "original"
+    assert json.loads((terminal_process["home"] / "settings.json").read_text())["agent"] == "original"
     assert not any("Selected working profile" in str(message["content"])
                    for message in terminal_process["requests"][-1]["messages"])
 
@@ -470,6 +642,83 @@ def test_real_plan_approval_stops_then_resumes_with_explicit_decision(terminal_p
     assert resumed.returncode == 0, resumed.stderr
     assert json.loads(resumed.stdout)["completed"]
     assert len(terminal_process["requests"]) == 2
+
+
+def test_real_legacy_plan_approval_continues_native_plan_by_id(terminal_process):
+    case = terminal_process
+    case["behavior"]["plan"] = True
+    driver = r'''
+import asyncio
+import json
+from pathlib import Path
+import sys
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config = Path(sys.argv[1]), Path(sys.argv[2])
+commands = iter(('/approve\r', '/plan on\r', 'Implement a fixture change and run relevant checks.\r',
+                 '/approve\r', '/exit\r'))
+original_prompt = PromptSession.prompt_async
+
+async def scripted_prompt(self, *args, **kwargs):
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+PromptSession.prompt_async = scripted_prompt
+original_turn = cli._run_session_turn
+observations = []
+
+async def observe_turn(session, **kwargs):
+    approval = getattr(session, '_terminal_plan_response', None)
+    answer = await original_turn(session, **kwargs)
+    observations.append({'stop_reason': session.agent.last_stop_reason,
+        'pending': session.pending_plan_approval, 'require_plan': session.require_plan_approval,
+        'incoming_approval': approval,
+        'terminal_enabled': getattr(session, '_terminal_settings', None) is not None})
+    return answer
+
+cli._run_session_turn = observe_turn
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        status = asyncio.run(cli.run_agent(workspace, sandbox_mode=False, verify_api=False,
+            session_id='legacy-plan', config_file=config, cli_options=None, goal_autopilot_enabled=False))
+print('PLAN_OBSERVATIONS=' + json.dumps(observations))
+assert status == 0
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"])],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=25,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    observations = json.loads(result.stdout.rsplit("PLAN_OBSERVATIONS=", 1)[1].strip())
+    assert len(observations) == 2, result.stdout + result.stderr
+    events = [json.loads(line) for path in (case["home"] / "sessions").glob("*/session.jsonl")
+              for line in path.read_text(encoding="utf-8").splitlines()]
+    snapshot = next(event["data"]["result"]["rawOutput"] for event in events
+                    if event["type"] == "tool/result"
+                    and event["data"]["result"].get("rawOutput", {}).get("type") == "plan_snapshot")
+    assert snapshot["approval"]["required"] and snapshot["approval"]["state"] == "pending"
+    pending = observations[0]["pending"]
+    assert pending["plan_id"] == snapshot["plan"]["id"]
+    assert pending["request_id"] == snapshot["approval"]["request_id"]
+    assert observations[0]["terminal_enabled"] and observations[0]["require_plan"]
+    assert observations[1]["incoming_approval"] == {
+        "decision": "approved", "request_id": pending["request_id"],
+        "plan_id": pending["plan_id"], "source": "terminal",
+    }
+    assert observations[1]["pending"] is None
+    assert result.stdout.count("There is no pending plan approval") == 1
+    assert len(case["requests"]) == 2
 
 
 def test_real_session_recycle_management_works_without_credentials(terminal_process):
@@ -800,7 +1049,7 @@ def test_real_invalid_commands_and_rejected_permission_save_keep_terminal_usable
         child.send("/status\r")
         child.expect('"permission_mode": "default"')
         assert not (case["workspace"] / ".box-agent" / "settings.json").exists()
-        blocked = case["home"] / "config" / "cli-settings.json"
+        blocked = case["home"] / "settings.json"
         blocked.mkdir(parents=True)
         child.send("/permissions default full\r")
         child.expect("Is a directory")
@@ -857,6 +1106,7 @@ def test_real_invalid_queue_position_does_not_cancel_an_active_turn(terminal_pro
 
 
 @pytest.mark.parametrize("scope,lower,expected", [
+    ("local", "project", "project-model"),
     ("user", "project", "project-model"),
     ("project", "user", "user-model"),
     ("user", "profile", "profile-model"),
@@ -869,8 +1119,8 @@ def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(te
     import pexpect
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
     case = terminal_process
-    user = case["home"] / "config" / "cli-settings.json"
-    user.parent.mkdir(parents=True)
+    user = case["home"] / "settings.json"
+    user.parent.mkdir(parents=True, exist_ok=True)
     if lower == "yaml_with_old_effort":
         user.write_text('{"effort":"high"}')
         config = yaml.safe_load(case["config"].read_text())
@@ -901,7 +1151,7 @@ def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(te
         child.expect_exact("? for shortcuts")
         child.send("history-before-null-model\r")
         child.expect("Hello from fixture")
-        child.send("/settings set model null" + (" --project" if scope == "project" else "") + "\r")
+        child.send("/settings set model null" + (f" --{scope}" if scope != "user" else "") + "\r")
         child.expect("reopening the session with inherited model settings")
         child.expect("Welcome to Box Agent!")
         child.expect_exact("? for shortcuts")
@@ -1020,7 +1270,7 @@ def test_real_profile_only_settings_switch_saves_actual_effort_and_resumes(termi
     finally:
         if child.isalive():
             child.close(force=True)
-    saved = json.loads((case["home"] / "config" / "cli-settings.json").read_text())
+    saved = json.loads((case["home"] / "settings.json").read_text())
     assert saved["model"] == "gpt-5" and saved["model_profile_revision"] == "no-effort-route" and saved["effort"] is None
     resumed = case["run"]("--resume", session_id, "-p", "after-profile-resume", "--output-format", "json", input="")
     assert resumed.returncode == 0, resumed.stderr
@@ -1562,3 +1812,362 @@ def test_real_pty_permission_picker_retains_busy_draft(terminal_process, tmp_pat
     finally:
         if child.isalive():
             child.close(force=True)
+
+
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+def test_real_setting_cancellation_preserves_owner_in_both_hosts(terminal_process, adapter, same_bytes):
+    case = terminal_process
+    driver = r'''
+import asyncio
+import sys
+import threading
+from pathlib import Path
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+from box_agent.cli_commands import CommandController
+import box_agent.cli_settings as settings
+from box_agent.settings_store import SettingsConflictError
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+same_bytes = sys.argv[4] == "true"
+path = settings.save_settings({"verbose": False}, workspace=workspace, scope="local")
+persisted, release = threading.Event(), threading.Event()
+persist = settings._persist_settings
+activated = []
+reads = []
+original_prompt = PromptSession.prompt_async
+original_apply = CommandController.apply_setting
+
+def hold_receipt(*args, **kwargs):
+    written = persist(*args, **kwargs)
+    persisted.set()
+    assert release.wait(10)
+    return written
+
+async def apply(self, key, value, **kwargs):
+    activated.append(key)
+    return await original_apply(self, key, value, **kwargs)
+
+async def scripted_prompt(self, *args, **kwargs):
+    reads.append(True)
+    pipe.send_text("/settings set verbose true --local\r" if len(reads) == 1 else "/exit\r")
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+settings._persist_settings = hold_receipt
+CommandController.apply_setting = apply
+PromptSession.prompt_async = scripted_prompt
+
+async def exercise():
+    options = {"agent": "original", "theme": "plain"} if adapter == "modern" else None
+    cancellations = []
+
+    async def run_agent():
+        try:
+            return await cli.run_agent(
+                workspace, sandbox_mode=False, verify_api=False, session_id="cancel-owner-" + adapter,
+                config_file=config, cli_options=options, goal_autopilot_enabled=False,
+            )
+        except asyncio.CancelledError as error:
+            cancellations.append(error)
+            raise
+
+    task = asyncio.create_task(run_agent())
+    try:
+        assert await asyncio.to_thread(persisted.wait, 10)
+        task.cancel()
+        await asyncio.to_thread(persist, {"verbose": same_bytes}, workspace=workspace, scope="local", home=None)
+        before, identity = path.read_bytes(), path.stat()
+        release.set()
+        try:
+            await asyncio.wait_for(task, 10)
+        except asyncio.CancelledError as error:
+            assert len(cancellations) == 1
+            assert isinstance(cancellations[0].__cause__, SettingsConflictError)
+            assert "newer contents kept" in str(cancellations[0].__cause__)
+            pending, seen, conflicts = [error], set(), []
+            while pending:
+                current = pending.pop()
+                if id(current) in seen:
+                    continue
+                seen.add(id(current))
+                if isinstance(current, SettingsConflictError):
+                    conflicts.append(current)
+                pending.extend(item for item in (current.__cause__, current.__context__) if item is not None)
+            assert id(cancellations[0]) in seen
+            assert conflicts == [cancellations[0].__cause__]
+            assert str(path) in str(conflicts[0])
+        else:
+            raise AssertionError("The terminal consumed cancellation as an ordinary command error")
+        assert task.cancelled() and activated == [] and len(reads) == 1
+        assert path.read_bytes() == before
+        after = path.stat()
+        assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+            identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+        )
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        asyncio.run(exercise())
+print("HOST_CANCELLATION_PRESERVED")
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter,
+         "true" if same_bytes else "false"],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "HOST_CANCELLATION_PRESERVED" in result.stdout
+    assert "Error: Settings changed" not in result.stdout + result.stderr
+    assert case["requests"] == []
+
+
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+def test_real_model_reset_rejects_inherited_revision_before_any_write(terminal_process, adapter):
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    user = case["home"] / "settings.json"
+    user.write_text('{"model":"fallback-model","model_profile_revision":"missing-revision"}', encoding="utf-8")
+    local = case["workspace"] / ".box-agent" / "settings.local.json"
+    local.parent.mkdir()
+    local.write_text('{ "model": "working-model", "future": {"keep": true} }\n', encoding="utf-8")
+    before = user.read_bytes(), local.read_bytes()
+    driver = r'''
+import asyncio
+import sys
+from pathlib import Path
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+from box_agent.cli_commands import CommandController
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+commands = iter(("/settings set model null --local\r", "/status\r", "/exit\r"))
+original_prompt = PromptSession.prompt_async
+original_init = CommandController.__init__
+controllers = []
+
+def controller_init(self, **kwargs):
+    original_init(self, **kwargs)
+    controllers.append(self)
+
+async def scripted_prompt(self, *args, **kwargs):
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+CommandController.__init__ = controller_init
+PromptSession.prompt_async = scripted_prompt
+options = {"agent": "original", "theme": "plain"} if adapter == "modern" else None
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        status = asyncio.run(cli.run_agent(
+            workspace, sandbox_mode=False, verify_api=False,
+            session_id="invalid-reset-" + adapter, config_file=config,
+            cli_options=options, goal_autopilot_enabled=False,
+        ))
+assert status == 0 and len(controllers) == 1
+assert controllers[0].settings.model == controllers[0].session.config.llm.model == "working-model"
+print("RESET_PREPARATION_REJECTED")
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Requested model profile revision is unavailable" in result.stdout + result.stderr
+    assert "RESET_PREPARATION_REJECTED" in result.stdout
+    assert "reopening the session" not in result.stdout
+    assert (user.read_bytes(), local.read_bytes()) == before
+    service = SessionService(case["home"] / "sessions")
+    log = service.open("invalid-reset-" + adapter)
+    try:
+        metadata = service.metadata(log)
+        assert metadata["model"] == "working-model"
+        assert metadata.get("model_profile_revision") is None
+        assert not metadata.get("model_reset_pending")
+        assert all(not event["data"].get("model_reset_pending")
+                   for event in log.events if event["type"] == "cli/metadata")
+    finally:
+        log.close()
+    assert case["requests"] == []
+
+
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+@pytest.mark.parametrize("failure", ["probe", "cancel"])
+def test_real_model_reset_reopen_failure_restores_same_id_and_pending_input(terminal_process, adapter, failure):
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    session_id = "reset-recovery-" + adapter + "-" + failure
+    (case["home"] / "settings.json").write_text('{"model":"fallback-model"}', encoding="utf-8")
+    local = case["workspace"] / ".box-agent" / "settings.local.json"
+    local.parent.mkdir()
+    local.write_text('{ "model": "working-model", "future": {"keep": true} }\n', encoding="utf-8")
+    (case["workspace"] / "pending.txt").write_text("pending attachment", encoding="utf-8")
+    initial = case["run"]("--session-id", session_id, "--agent", "original",
+                          "-p", "history-before-reset", "--output-format", "json", input="")
+    assert initial.returncode == 0, initial.stderr
+    before = local.read_bytes()
+    if failure == "probe":
+        case["behavior"]["probe_failure_model"] = "fallback-model"
+    driver = r'''
+import asyncio
+import sys
+from pathlib import Path
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+from box_agent.cli_commands import CommandController
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter, failure, session_id = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+commands = iter(("/attach pending.txt\r", "/settings set model null --local\r", "\x15/exit\r"))
+original_prompt = PromptSession.prompt_async
+original_init = CommandController.__init__
+original_dispatch = CommandController.dispatch
+original_run = cli.run_agent
+original_probe = cli._probe_llm_api
+controllers, resets, cancellations, cancellation_tasks = [], [], [], []
+reads = []
+
+def controller_init(self, **kwargs):
+    original_init(self, **kwargs)
+    controllers.append(self)
+    if len(controllers) == 2:
+        assert failure == "probe"
+        pending = kwargs["pending_input"]
+        assert pending is resets[0].pending_input
+        assert pending.session_id == self.session_id == session_id
+        assert pending.workspace == workspace.resolve()
+        assert self.queued == ["/status"] and self.attachments == ["pending.txt"]
+        assert self.last_prompt == "retry prompt" and self.last_attachments == ("retry.txt",)
+        assert self.terminal.take_draft() == "unsent draft"
+        self.terminal.restore_draft("unsent draft")
+        assert self.settings.model == self.session.config.llm.model == "working-model"
+
+async def dispatch(self, text):
+    outcome = await original_dispatch(self, text)
+    if text == "/settings set model null --local":
+        assert outcome.settings_reopen is not None
+        resets.append(outcome.settings_reopen)
+        self.queued.append("/status")
+        self.terminal.restore_draft("unsent draft")
+        self.last_prompt, self.last_attachments = "retry prompt", ("retry.txt",)
+    return outcome
+
+async def scripted_prompt(self, *args, **kwargs):
+    reads.append(True)
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+async def run_agent(*args, **kwargs):
+    if adapter == "legacy":
+        kwargs["cli_options"] = None
+    return await original_run(*args, **kwargs)
+
+async def probe(client):
+    if failure == "cancel" and client.model == "fallback-model":
+        task = asyncio.current_task()
+        cancellation_tasks.append(task)
+        task.cancel()
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError as error:
+            cancellations.append(error)
+            raise
+    return await original_probe(client)
+
+CommandController.__init__ = controller_init
+CommandController.dispatch = dispatch
+PromptSession.prompt_async = scripted_prompt
+cli.run_agent = run_agent
+cli._probe_llm_api = probe
+sys.argv = ["box-agent", "--config", str(config), "--workspace", str(workspace), "--resume", session_id,
+            "--agent", "original", "--theme", "plain", "--no-sandbox"]
+caught = None
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        try:
+            status = cli.main()
+        except asyncio.CancelledError as error:
+            caught = error
+if failure == "cancel":
+    assert isinstance(caught, asyncio.CancelledError)
+    assert len(cancellations) == 1
+    assert len(cancellation_tasks) == 1 and cancellation_tasks[0].cancelled()
+    pending, seen = [caught], set()
+    while pending:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+    assert id(cancellations[0]) in seen
+    assert caught.settings_reopen is resets[0]
+    pending = caught.settings_reopen.pending_input
+    assert pending.session_id == session_id and pending.queued == ("/status",)
+    assert pending.attachments == ("pending.txt",) and pending.draft == "unsent draft"
+    assert pending.last_prompt == "retry prompt" and pending.last_attachments == ("retry.txt",)
+    assert len(controllers) == 1 and len(reads) == 2
+else:
+    assert caught is None and status == 0 and len(controllers) == 2
+assert len(resets) == 1 and resets[0].settled and not resets[0].activation.committed
+print("SAME_ID_RESET_RECOVERED")
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter, failure, session_id],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=50,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SAME_ID_RESET_RECOVERED" in result.stdout
+    assert local.read_bytes() == before
+    if failure == "probe":
+        assert "Model reset could not reopen the session" in result.stdout + result.stderr
+        assert "Fixture probe rejected" in result.stdout + result.stderr
+        assert any(request["model"] == "fallback-model" for request in case["requests"])
+    service = SessionService(case["home"] / "sessions")
+    log = service.open(session_id)
+    try:
+        metadata = service.metadata(log)
+        assert metadata["model"] == "working-model"
+        assert metadata.get("model_profile_revision") is None
+        assert not metadata.get("model_reset_pending")
+        assert "history-before-reset" in str([message.content for message in log.replay().messages])
+    finally:
+        log.close()
+    resumed = case["run"]("--resume", session_id, "-p", "after-failed-reset", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    assert case["requests"][-1]["model"] == "working-model"
+    assert "history-before-reset" in json.dumps(case["requests"][-1]["messages"])

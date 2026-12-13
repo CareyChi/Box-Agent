@@ -187,6 +187,10 @@ def _resolve_write_target() -> Path:
 class McpConfigTool(Tool):
     """Manage MCP server entries in mcp.json."""
 
+    def __init__(self, *, allow_full_access: bool = False, permission_engine=None):
+        self.allow_full_access = allow_full_access
+        self._perm = permission_engine
+
     @property
     def name(self) -> str:
         return "mcp_config"
@@ -278,6 +282,10 @@ class McpConfigTool(Tool):
             if live is not None:
                 return ToolResult(success=True, content=json.dumps(live))
 
+        if action in {"add", "update", "remove", "enable", "disable"} and not self.allow_full_access:
+            return ToolResult(success=False, error=(
+                "HOST_CONTROL_PROTECTED: Persistent MCP configuration requires the host /mcp or offline mcp interface"
+            ))
         target = _resolve_write_target()
 
         if target.exists():

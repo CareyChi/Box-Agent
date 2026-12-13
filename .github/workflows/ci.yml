@@ -7,15 +7,107 @@ on:
   pull_request:
     paths-ignore: ['docs/**', 'obsolete/**', '**/*.md']
   workflow_dispatch:
+    inputs:
+      windows_baseline:
+        description: Also run the full Windows x64 baseline
+        type: boolean
+        default: false
+      baseline_ref:
+        description: Optional baseline ref (defaults to the triggering commit)
+        type: string
+        default: ''
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}-${{ ((github.event_name == 'workflow_dispatch' && inputs.windows_baseline) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))) && 'windows-baseline' || 'normal' }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  windows-baseline:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.windows_baseline)
+      || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      PYTEST_ADDOPTS: -ra -p box_agent_ci_windows_diagnostics -o faulthandler_timeout=120
+      BOX_AGENT_TEST_REQUIRE_RG: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out diagnostic source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Stage independent baseline diagnostics
+        env:
+          DIAGNOSTICS_SHA: ${{ github.sha }}
+        run: |
+          diagnostics_dir="$RUNNER_TEMP/box-agent-ci-diagnostics"
+          mkdir -p "$diagnostics_dir"
+          cp general_review/ci/windows_baseline_diagnostics.py "$diagnostics_dir/box_agent_ci_windows_diagnostics.py"
+          cp general_review/ci/command_supervisor.py "$diagnostics_dir/command_supervisor.py"
+          cp box_agent/tools/bash_windows_job.py "$diagnostics_dir/bash_windows_job.py"
+          diagnostics_path="$(cd "$diagnostics_dir" && pwd -P)"
+          printf 'Diagnostics commit: %s\n' "$DIAGNOSTICS_SHA"
+          printf 'Supervisor commit: %s\n' "$DIAGNOSTICS_SHA"
+          printf 'PYTHONPATH=%s:%s\n' "$diagnostics_path" "$PWD" >> "$GITHUB_ENV"
+          printf 'BOX_AGENT_CI_SUPERVISOR=%s/command_supervisor.py\n' "$diagnostics_path" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.baseline_ref || github.sha }}
+      - name: Record baseline commit
+        run: git rev-parse HEAD
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Install Python
+        run: uv python install 3.12
+      - name: Install locked full test dependencies
+        run: uv sync --python 3.12 --all-extras --frozen
+      - name: Install ripgrep
+        shell: pwsh
+        run: |
+          choco install ripgrep -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:ChocolateyInstall\bin" >> $env:GITHUB_PATH
+      - name: Verify ripgrep
+        run: rg --version
+      - name: Run full Windows baseline
+        id: baseline
+        timeout-minutes: 55
+        run: |
+          if [[ "${1:-}" != "--box-agent-ci-supervised" ]]; then
+            exec uv run python "$BOX_AGENT_CI_SUPERVISOR" --timeout-seconds 3300 \
+              --log-file "$RUNNER_TEMP/windows-baseline-command.log" -- \
+              "$BASH" --noprofile --norc -e -o pipefail "$0" --box-agent-ci-supervised
+          fi
+          set -o pipefail
+          bash -x general_review/ci/test.sh 2>&1 | tee "$RUNNER_TEMP/windows-baseline-suite.log"
+      - name: Upload failed Windows baseline logs
+        if: ${{ always() && (steps.baseline.outcome == 'failure' || steps.baseline.outcome == 'cancelled') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-baseline-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-baseline-command.log
+            ${{ runner.temp }}/windows-baseline-suite.log
+      - name: Run ACP offline checks when the main suite failed
+        if: ${{ always() && steps.baseline.outcome == 'failure' }}
+        run: |
+          if rg -Fq '+ uv run pytest test_workspace/acp_eval/tests' "$RUNNER_TEMP/windows-baseline-suite.log"; then
+            printf 'ACP offline checks already ran in the baseline script; retaining that result.\n'
+            exit 0
+          fi
+          PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}" \
+            uv run pytest test_workspace/acp_eval/tests -q --tb=short \
+              -n auto --maxprocesses=2 --dist=load --durations=20
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -79,12 +171,25 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
-      PYTEST_ADDOPTS: -ra
+      PYTHONPATH: ${{ matrix.os == 'windows-latest' && github.workspace || '' }}
+      PYTEST_ADDOPTS: ${{ matrix.os == 'windows-latest' && '-ra -p general_review.ci.windows_baseline_diagnostics -o faulthandler_timeout=120' || '-ra' }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Stage independent command supervisor
+        if: runner.os == 'Windows'
+        env:
+          SUPERVISOR_SHA: ${{ github.sha }}
+        run: |
+          supervisor_dir="$RUNNER_TEMP/box-agent-ci-supervisor"
+          mkdir -p "$supervisor_dir"
+          cp general_review/ci/command_supervisor.py "$supervisor_dir/command_supervisor.py"
+          cp box_agent/tools/bash_windows_job.py "$supervisor_dir/bash_windows_job.py"
+          supervisor_path="$(cd "$supervisor_dir" && pwd -P)"
+          printf 'Supervisor commit: %s\n' "$SUPERVISOR_SHA"
+          printf 'BOX_AGENT_CI_SUPERVISOR=%s/command_supervisor.py\n' "$supervisor_path" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
@@ -108,15 +213,38 @@ jobs:
       - name: Verify ripgrep
         run: rg --version
       - name: Verify terminal and native compatibility
-        run: >-
-          uv run --frozen pytest -q --tb=short
-          tests/test_cli*.py tests/test_terminal_*.py
-          tests/test_agent_profiles_cli.py tests/test_context_control.py
-          tests/test_session_control.py tests/test_runtime_integration.py tests/test_auth*.py
-          tests/test_reasoning_effort.py tests/test_model_profiles.py
-          tests/test_session_log.py tests/test_agent_session.py
-          tests/test_agent_run_options.py tests/test_kernel_compatibility.py tests/test_user_paths.py
+        id: terminal_tests
+        timeout-minutes: ${{ runner.os == 'Windows' && 25 || 360 }}
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" && "${1:-}" != "--box-agent-ci-supervised" ]]; then
+            exec uv run python "$BOX_AGENT_CI_SUPERVISOR" --timeout-seconds 1500 \
+              --log-file "$RUNNER_TEMP/windows-terminal-command.log" -- \
+              "$BASH" --noprofile --norc -e -o pipefail "$0" --box-agent-ci-supervised
+          fi
+          uv run --frozen pytest -q --tb=short \
+          tests/test_cli*.py tests/test_terminal_*.py tests/test_settings_*.py \
+          tests/test_permission_rules_*.py tests/test_tool_rules.py tests/test_control_paths.py \
+          tests/test_command_hook*.py tests/test_project_instruction*.py tests/test_project_services*.py \
+          tests/test_custom_commands.py tests/test_custom_command_process.py tests/test_command_entrypoints.py tests/test_invocation_capabilities.py \
+          tests/test_agent_types.py tests/test_invocation_model_policy.py tests/test_sub_agent_types.py \
+          tests/test_project_mcp*.py tests/test_mcp_configuration*.py tests/test_mcp_input_resources.py \
+          tests/test_file_checkpoints*.py tests/test_checkpoint*.py tests/test_file_change_receipts.py \
+          tests/test_resource_shedding.py tests/test_bash_output_polling.py \
+          tests/test_memory_promotion_consistency.py tests/test_acp_memory_proposal.py \
+          tests/test_mcp_app_followup.py tests/test_acp_mcp_app_followup.py \
+          tests/test_ci_command_supervisor.py \
+          tests/test_agent_profiles_cli.py tests/test_context_control.py \
+          tests/test_session_control.py tests/test_runtime_integration.py tests/test_auth*.py \
+          tests/test_reasoning_effort.py tests/test_model_profiles.py \
+          tests/test_session_log.py tests/test_agent_session.py \
+          tests/test_agent_run_options.py tests/test_kernel_compatibility.py tests/test_user_paths.py \
           tests/test_system_prompt_contract.py tests/test_stable_request_prefix.py
+      - name: Upload failed Windows terminal logs
+        if: ${{ always() && runner.os == 'Windows' && (steps.terminal_tests.outcome == 'failure' || steps.terminal_tests.outcome == 'cancelled') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-terminal-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-terminal-command.log
 
   native-suite:
     needs: changes
@@ -169,6 +297,23 @@ jobs:
           tests/test_bash_tool.py::test_windows_spawn_logs_filter_command_before_the_preview_cut
           tests/test_jupyter_runtime_python.py::test_windows_kernel_launch_isolates_console_and_keeps_parent_lifetime
           tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt
+          tests/test_terminal_shell_encoding.py
+          tests/test_terminal_utilities.py
+          tests/test_project_services.py::test_first_user_save_keeps_one_legacy_session_start
+          tests/test_command_hooks.py::test_user_hook_fallback_and_empty_override_keep_session_snapshot
+          tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected
+          tests/test_command_hooks.py::test_user_project_and_local_hooks_keep_explicit_order_and_duplicates
+          tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation
+          tests/test_cli_settings.py::test_async_activation_error_keeps_conflict_as_primary
+          tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller
+          tests/test_cli_commands.py::test_cancelled_permission_before_native_commit_restores_saved_default
+          tests/test_cli_commands.py::test_saved_permission_commit_publishes_consistent_native_state
+          tests/test_cli_commands.py::test_model_reset_rollback_preserves_later_file_and_metadata_owners
+          tests/test_settings_cli_process.py::test_offline_agent_container_is_a_usage_error_without_writing
+          tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts
+          tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write
+          tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input
+          tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes
   code-search:
     name: ripgrep
     needs: changes

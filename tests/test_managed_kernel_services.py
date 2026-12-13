@@ -148,7 +148,7 @@ async def test_managed_services_preserve_optional_capability_identity_and_run_ho
     permission = object()
     memory = object()
     extractor = object()
-    exposure = object()
+    exposure = agent.mcp_tool_exposure
     result_store = object()
     hooks = [Legacy()]
     services = managed_services(

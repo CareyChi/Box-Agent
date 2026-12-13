@@ -77,6 +77,22 @@ def test_cli_renderer_preserves_basic_content_and_cancellation_output(capsys) ->
     )
 
 
+@pytest.mark.parametrize("renderer_type", [CliRenderer, TerminalRenderer])
+def test_resource_shedding_reports_no_summary_call(renderer_type, capsys):
+    renderer = renderer_type(theme=cli_theme.resolve_theme("plain"))
+    renderer.render(SummarizationEvent(
+        estimated_tokens=5000, api_tokens=5000, token_limit=4000,
+        estimated_after=3000, mode="resource_shedding", summary_calls=0,
+        micro_compacted=2,
+        resource_shedding={"tokens_before": 5000, "tokens_after": 3000,
+                           "tokens_saved": 2000, "transformed": 2},
+    ))
+    output = capsys.readouterr().out.lower()
+    assert "unloaded" in output and "resource" in output
+    assert "no summary model call" in output
+    assert "full summary" not in output
+
+
 def test_cli_renderer_respects_explicit_color_theme_and_env(capsys, monkeypatch) -> None:
     colored = CliRenderer(theme=cli_theme.resolve_theme("auto", color=True))
     colored.render(ContentEvent("hello"))

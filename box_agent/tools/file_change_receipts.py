@@ -94,6 +94,7 @@ class ChangeCheckpointTarget:
     case_insensitive: bool = False
     recorded_paths: set[str] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    recorder: Any | None = field(default=None, repr=False, compare=False)
 
 
 _ACTIVE_CHECKPOINT: ContextVar[ChangeCheckpointTarget | None] = ContextVar(
@@ -233,7 +234,7 @@ def _commit_temp_before_file(temp_path: Path, dest: Path) -> None:
         temp_path.unlink(missing_ok=True)
 
 
-def _capture_before_bytes_sync(
+def _capture_before_bytes_legacy(
     checkpoint: ChangeCheckpointTarget,
     target: Path,
     original: bytes | None,
@@ -266,6 +267,13 @@ def _capture_before_bytes_sync(
     finally:
         with checkpoint.lock:
             checkpoint.recorded_paths.add(key)
+
+
+def _capture_before_bytes_sync(checkpoint: ChangeCheckpointTarget, target: Path, original: bytes | None) -> None:
+    if checkpoint.recorder is None or checkpoint.recorder.accepts(target):
+        _capture_before_bytes_legacy(checkpoint, target, original)
+    if checkpoint.recorder is not None:
+        checkpoint.recorder.before(target, hashlib.sha256(original).hexdigest() if original is not None else None)
 
 
 def capture_before_bytes(target: Path, original: bytes | None) -> None:
@@ -396,11 +404,13 @@ _UNKNOWN_BEFORE = object()
 def _before_write_sync(target: Path, checkpoint: ChangeCheckpointTarget | None) -> str | None | object:
     # Failure to read an old version must not remove existing write capability.
     try:
-        if checkpoint is not None:
-            return _hash_and_capture_before(checkpoint, target)
-        return file_hash(target)
+        capture = checkpoint is not None and (checkpoint.recorder is None or checkpoint.recorder.accepts(target))
+        before = _hash_and_capture_before(checkpoint, target) if capture else file_hash(target)
     except OSError:
-        return _UNKNOWN_BEFORE
+        before = _UNKNOWN_BEFORE
+    if checkpoint is not None and checkpoint.recorder is not None:
+        checkpoint.recorder.before(target, before)
+    return before
 
 
 def before_write(target: Path) -> str | None | object:
@@ -414,7 +424,7 @@ async def abefore_write(target: Path) -> str | None | object:
     return before
 
 
-def file_change_result(result: ToolResult, workspace_dir: str | Path, target: Path,
+def _file_change_result(result: ToolResult, workspace_dir: str | Path, target: Path,
                        before: str | None, after: str, *, verify_current: bool = False) -> ToolResult:
     """Call only after committing the bytes whose digest is `after`."""
     if before is _UNKNOWN_BEFORE:
@@ -436,6 +446,24 @@ def file_change_result(result: ToolResult, workspace_dir: str | Path, target: Pa
     return result.model_copy(update={'raw_output': raw})
 
 
+def file_change_result(result: ToolResult, workspace_dir: str | Path, target: Path,
+                       before: str | None, after: str, *, verify_current: bool = False) -> ToolResult:
+    committed = _file_change_result(result, workspace_dir, target, before, after, verify_current=verify_current)
+    checkpoint = _ACTIVE_CHECKPOINT.get()
+    if checkpoint is not None and checkpoint.recorder is not None:
+        confirmed = result.success and (before == after or committed is not result)
+        checkpoint.recorder.after(target, before, after, confirmed=confirmed)
+    return committed
+
+
+def _destination_lock_keys(target: Path) -> list[str]:
+    lexical = target.parent.resolve() / target.name
+    paths = {str(lexical), str(target.resolve())}
+    if _is_case_insensitive_dir(lexical.parent):
+        paths = {path.casefold() for path in paths}
+    return sorted(paths)
+
+
 @asynccontextmanager
 async def destination_lock(target: Path):
     """Cross-process coordination for this destination only, including aliases.
@@ -448,8 +476,7 @@ async def destination_lock(target: Path):
     streams = []
     try:
         while True:
-            lexical = target.parent.resolve() / target.name
-            keys = sorted({str(lexical), str(target.resolve())})
+            keys = _destination_lock_keys(target)
             for key in keys:
                 lock_path = records / (hashlib.sha256(os.fsencode(key)).hexdigest() + '.lock')
                 stream = lock_path.open('a+b')
@@ -471,7 +498,7 @@ async def destination_lock(target: Path):
                     except (BlockingIOError, PermissionError):
                         await asyncio.sleep(0.01)
                 check_tool_cancellation()
-            current = sorted({str(target.parent.resolve() / target.name), str(target.resolve())})
+            current = _destination_lock_keys(target)
             if current == keys:
                 break
             for stream in reversed(streams):

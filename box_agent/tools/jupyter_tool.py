@@ -204,7 +204,7 @@ async def _start_sandbox_kernel(
         raise RuntimeError(f"Sandbox kernel startup failed: {exc}") from exc
 
 
-def _kernel_write_guard_setup_code(workspace: Path, reference_policy=None, command_guard="") -> str:
+def _kernel_write_guard_setup_code(workspace: Path, reference_policy=None, command_guard="", *, protect_controls=True) -> str:
     """Build kernel code that confines user writes to artifact/internal roots."""
     roots = (
         workspace.resolve(),
@@ -214,6 +214,8 @@ def _kernel_write_guard_setup_code(workspace: Path, reference_policy=None, comma
     )
     encoded_roots = json.dumps([str(root) for root in roots])
     protected, allowed_deletions = reference_policy or ([], [])
+    from .control_paths import host_control_paths
+    controls = [str(path) for path in host_control_paths()] if protect_controls else []
     return f"""
 import os as _box_guard_os
 import sys as _box_guard_sys
@@ -255,6 +257,17 @@ if not getattr(_box_guard_sys, "_box_agent_write_guard_installed", False):
         return False
 
     def _box_agent_require_writable(path, operation="write"):
+        if isinstance(path, (str, bytes, _box_guard_os.PathLike)):
+            raw = _box_guard_os.path.abspath(_box_guard_os.fsdecode(path))
+            for target in (raw, _box_guard_os.path.realpath(raw)):
+                for protected in getattr(_box_guard_sys, "_box_agent_host_controls", ()):
+                    for root in (protected, _box_guard_os.path.realpath(protected)):
+                        try:
+                            common = _box_guard_os.path.commonpath((target, root))
+                        except ValueError:
+                            continue
+                        if common == root or (operation != "write" and common == target):
+                            raise PermissionError(f"HOST_CONTROL_PROTECTED: {{path!r}} is host settings or approval state")
         if not _box_agent_path_is_writable(path):
             raise PermissionError(
                 "EXECUTE_CODE_WRITE_OUTSIDE_WORKSPACE: writes are limited to "
@@ -308,8 +321,7 @@ if not getattr(_box_guard_sys, "_box_agent_write_guard_installed", False):
                 _box_agent_require_writable(args[0])
         elif event == "os.mkdir" and args:
             path = _box_agent_audit_path(args[0], args[2] if len(args) > 2 else -1)
-            if not _box_agent_path_is_writable(path):
-                _box_agent_require_writable(path)
+            _box_agent_require_writable(path)
         elif event in {{"os.remove", "os.rmdir", "os.unlink", "os.truncate"}} and args:
             if event == "os.truncate":
                 _box_agent_require_writable(args[0])
@@ -333,6 +345,7 @@ _box_guard_sys._box_agent_write_roots = tuple(
 _box_guard_sys._box_agent_write_guard_enabled = True
 _box_guard_sys._box_agent_chat_paths = {protected!r}
 _box_guard_sys._box_agent_chat_delete = {allowed_deletions!r}
+_box_guard_sys._box_agent_host_controls = {controls!r}
 """
 
 
@@ -348,9 +361,10 @@ def _execute_with_kernel_write_guard(
     timeout: int,
     reference_policy=None,
     scratch_dir: str | None = None,
+    protect_controls: bool = True,
 ) -> tuple[str, list[str], Optional[str]]:
     try:
-        setup = _kernel_write_guard_setup_code(session.workspace, reference_policy)
+        setup = _kernel_write_guard_setup_code(session.workspace, reference_policy, protect_controls=protect_controls)
         if scratch_dir is not None and scratch_dir != session.sandbox_env.runtime_env.get(SKILL_SCRATCH_ENV):
             # A cleanup handoff can retire the directory inherited at kernel startup.
             setup += f"\n_box_guard_os.environ[{SKILL_SCRATCH_ENV!r}] = {scratch_dir!r}\n"
@@ -1765,6 +1779,7 @@ class JupyterSandboxTool(Tool):
         runtime_env: Mapping[str, str] | None = None,
         process_owner_id: str | None = None,
         skill_scratch_dir: SessionSkillScratch | None = None,
+        allow_full_access: bool = False,
     ):
         """Initialize sandbox tool.
 
@@ -1775,6 +1790,7 @@ class JupyterSandboxTool(Tool):
                 persistent kernels. Model-provided session IDs never cross it.
         """
         self.workspace_dir = workspace_dir
+        self.allow_full_access = allow_full_access
         self.runtime_env = dict(runtime_env or {})
         self.runtime_env.pop("BOX_AGENT_OUTPUT_DIR", None)
         self._skill_scratch_dir = skill_scratch_dir
@@ -1791,6 +1807,7 @@ class JupyterSandboxTool(Tool):
             runtime_env=self.runtime_env,
             process_owner_id=f"{self.process_owner_id or '__default__'}:{child_id}",
             skill_scratch_dir=self._skill_scratch_dir,
+            allow_full_access=self.allow_full_access,
         )
         child._requires_subprocess = True
         if self.runtime_preparer is not None:
@@ -2002,7 +2019,8 @@ class JupyterSandboxTool(Tool):
     ) -> tuple[str, list[str], Optional[str]]:
         if isinstance(session, JupyterKernelSession):
             scratch_dir = self.runtime_env.get(SKILL_SCRATCH_ENV) if self._skill_scratch_dir is not None else None
-            return _execute_with_kernel_write_guard(session, code, timeout, reference_policy, scratch_dir)
+            return _execute_with_kernel_write_guard(session, code, timeout, reference_policy, scratch_dir,
+                                                    protect_controls=not self.allow_full_access)
         return session.execute(code, timeout)
 
     @property

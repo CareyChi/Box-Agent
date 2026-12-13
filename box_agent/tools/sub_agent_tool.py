@@ -14,11 +14,15 @@ from __future__ import annotations
 import asyncio
 import json
 from copy import deepcopy
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
 from ..config import AgentConfig, ToolLimitsConfig
+from ..agent_types import AgentTypeDefinition, ChildParentPolicy
+from ..execution_profile import EXECUTION_INSTRUCTIONS, FAST_OPTIONAL_SKILLS, is_skill_blocked
+from ..invocation_capabilities import InvocationCapabilities, bind_invocation_capabilities, current_invocation_capabilities
 from ..events import (
     ArtifactEvent,
     DoneEvent,
@@ -35,6 +39,7 @@ from ..events import (
 )
 from ..llm.model_routing import resolve_model_client
 from ..llm.capabilities import bound_context_token_limit
+from ..llm.invocation_policy import bind_invocation_model, current_invocation_model_binding
 from ..schema import Message
 from ..skill_dependencies import SkillDependencyError
 from ..session_log import SessionLog, SessionLogDurabilityError, run_session_io, run_session_write
@@ -232,6 +237,9 @@ class SubAgentTool(EventEmittingTool):
         super().__init__()
         self._llm = llm
         self._thinking_enabled = thinking_enabled
+        self._default_thinking_enabled = thinking_enabled
+        self._agent_type_provider: Callable[[str], AgentTypeDefinition] | None = None
+        self._parent_policy_provider: Callable[[], ChildParentPolicy] | None = None
         # Snapshot taken at construction time. Used as a fallback only; the
         # live parent tool map is preferred (see ``set_tool_provider``) so that
         # tools that load *after* construction — notably MCP tools such as
@@ -249,6 +257,7 @@ class SubAgentTool(EventEmittingTool):
         self._skill_access_filter: Callable[[Any], bool] | None = None
         self._capability_state_provider: Callable[[], Any] | None = None
         self._permission_negotiator: Any | None = None
+        self._command_hook_runtime: Any | None = None
         self._workspace_dir = workspace_dir
         self._tool_limits = tool_limits or ToolLimitsConfig()
         self._token_limit = token_limit
@@ -266,6 +275,15 @@ class SubAgentTool(EventEmittingTool):
         self._parent_session_log: SessionLog | None = None
         self._pending_handoffs: dict[str, tuple[dict[str, Any], SubAgentHandoff]] = {}
         self._resource_cleanups: dict[object, Callable[[], Awaitable[None]]] = {}
+
+    def set_command_hook_runtime(self, runtime: Any) -> None:
+        self._command_hook_runtime = runtime
+
+    def set_agent_type_provider(self, provider: Callable[[str], AgentTypeDefinition]) -> None:
+        self._agent_type_provider = provider
+
+    def set_parent_policy_provider(self, provider: Callable[[], ChildParentPolicy]) -> None:
+        self._parent_policy_provider = provider
 
     async def shutdown_owned_resources(self) -> None:
         """Retry this tool instance's captured child resources during retirement."""
@@ -302,6 +320,7 @@ class SubAgentTool(EventEmittingTool):
         child_session_id: str,
         title: str,
         messages: list[Message],
+        descriptor_snapshot: dict[str, Any] | None = None,
     ) -> SessionLog | None:
         parent = self._parent_session_log
         if parent is None:
@@ -323,6 +342,8 @@ class SubAgentTool(EventEmittingTool):
         }
         if title:
             descriptor["label"] = title
+        if descriptor_snapshot is not None:
+            descriptor["delegation"] = descriptor_snapshot
         child.append("subagent/descriptor", descriptor)
         return child
 
@@ -377,6 +398,8 @@ class SubAgentTool(EventEmittingTool):
         continuation = arguments.get("resume_from")
         if isinstance(continuation, str) and continuation in self._pending_handoffs:
             arguments = self._pending_handoffs[continuation][0]
+        if arguments.get("agent_type") and arguments.get("required_tools") is None:
+            return True
         live_tools = self._resolve_child_tools()
         parsed = self._parse_delegation(arguments, live_tools)
         if isinstance(parsed, CapabilityFailure):
@@ -405,6 +428,53 @@ class SubAgentTool(EventEmittingTool):
             general_max_tool_calls=self._tool_limits.sub_agent.general_max_tool_calls,
         )
 
+    @staticmethod
+    def _type_allows_tool(definition: AgentTypeDefinition | None, tool: Tool) -> bool:
+        if definition is None:
+            return True
+        names = {tool.name, *getattr(tool, "aliases", ())}
+        if definition.tools is not None and not names.intersection(definition.tools):
+            return False
+        server = getattr(tool, "server_name", None) or getattr(tool, "_server_name", None)
+        tool_id = getattr(tool, "mcp_tool_id", None)
+        if server is None and tool_id:
+            server = tool_id.removeprefix("mcp:").split("/", 1)[0]
+        return server is None or definition.mcp_servers is None or server in definition.mcp_servers
+
+    def _typed_delegation(
+        self, arguments: dict[str, Any], parent_tools: dict[str, Tool],
+        definition: AgentTypeDefinition | None,
+    ) -> tuple[DelegationSpec, dict[str, Tool]] | CapabilityFailure:
+        selected = dict(arguments)
+        if definition is not None:
+            if selected.get("required_tools") is None and definition.tools is not None:
+                requested = []
+                for name in definition.tools:
+                    matches = [tool.name for tool in parent_tools.values()
+                               if name in {tool.name, *getattr(tool, "aliases", ())}]
+                    requested.extend(matches or [name])
+                selected["required_tools"] = list(dict.fromkeys(requested))
+            if selected.get("skills") is None and definition.skills is not None:
+                selected["skills"] = list(definition.skills)
+        ceiling = current_invocation_capabilities()
+        eligible = {name: tool for name, tool in parent_tools.items()
+                    if self._type_allows_tool(definition, tool) and ceiling.allows_tool(tool)}
+        parsed = self._parse_delegation(selected, eligible)
+        if isinstance(parsed, CapabilityFailure):
+            return parsed
+        if definition is not None and definition.skills is not None:
+            outside = set(parsed.skill_names) - set(definition.skills)
+            if outside:
+                return CapabilityFailure("CAPABILITY_CONSTRAINT_CONFLICT",
+                                         "Requested Skills exceed the selected Agent type", False,
+                                         details={"skills": sorted(outside), "agent_type": definition.name})
+        outside = [name for name in parsed.required_tools if name in parent_tools and name not in eligible]
+        if outside:
+            return CapabilityFailure("CAPABILITY_CONSTRAINT_CONFLICT",
+                                     "Requested tools exceed the Agent type or inherited invocation ceiling", False,
+                                     details={"tools": outside, "denied_reason": "inherited_capability_ceiling"})
+        return parsed, eligible
+
     def _resolve_skill_loader(self) -> Any | None:
         if self._skill_provider is None:
             return None
@@ -427,6 +497,7 @@ class SubAgentTool(EventEmittingTool):
         arguments: dict[str, Any],
         *,
         invocation_context: ToolInvocationContext | None = None,
+        on_invoke: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Use the public standalone execution boundary for direct child calls."""
         # Runtime also composes sub-agents; import only when executing a child.
@@ -437,6 +508,7 @@ class SubAgentTool(EventEmittingTool):
             arguments,
             permission_negotiator=self._permission_negotiator,
             invocation_context=invocation_context,
+            on_invoke=on_invoke,
         )
         return result
 
@@ -460,6 +532,10 @@ class SubAgentTool(EventEmittingTool):
         return {
             "type": "object",
             "properties": {
+                "agent_type": {
+                    "type": "string",
+                    "description": "Optional named AgentRegistry type. Omitted tool/Skill selections use its declarations; parent capabilities remain the upper bound.",
+                },
                 "title": {
                     "type": "string",
                     "default": "",
@@ -585,6 +661,7 @@ class SubAgentTool(EventEmittingTool):
         *,
         include_skill_bodies: bool = True,
         checkpoint_context: str = "",
+        execution_profile: str = "standard",
     ) -> list[Message]:
         system_parts = [_EXPLICIT_SUB_AGENT_SYSTEM_PROMPT.rstrip()]
         system_parts.append(
@@ -610,7 +687,9 @@ class SubAgentTool(EventEmittingTool):
                 skill_text = "\n\n".join(skill.to_prompt().strip() for skill in bundle.skills)
             else:
                 skill_text = (
-                    "The complete reference bundle exceeds this child's context budget. "
+                    ("The fast execution strategy uses bounded Skill references. " if execution_profile == "fast" else
+                     "The complete reference bundle exceeds this child's context budget. ")
+                    +
                     "Read the assigned Skills before applying their steps, using the granted "
                     "get_skill or read_file tool and bounded pages. Follow every required dependency.\n"
                     + "\n".join(
@@ -646,8 +725,13 @@ class SubAgentTool(EventEmittingTool):
         llm: Any,
         token_limit: int,
         checkpoint_context: str = "",
+        execution_profile: str = "standard",
     ) -> list[Message] | CapabilityFailure:
-        messages = self._explicit_messages(spec, bundle, checkpoint_context=checkpoint_context)
+        can_read = spec.strategy == "general_loop" and bool({"get_skill", "read_file"} & set(child_tools))
+        messages = self._explicit_messages(
+            spec, bundle, checkpoint_context=checkpoint_context, execution_profile=execution_profile,
+            include_skill_bodies=not (execution_profile == "fast" and can_read),
+        )
         if not bundle.skills:
             return messages
         # Match the child loop's existing safe-input threshold and schema
@@ -660,10 +744,10 @@ class SubAgentTool(EventEmittingTool):
             return messages
         # batch_files performs one synthesis call with no tools after host
         # prefetch; its read_file grant is not a model-side paging capability.
-        can_read = spec.strategy == "general_loop" and bool({"get_skill", "read_file"} & set(child_tools))
         if can_read:
             messages = self._explicit_messages(
                 spec, bundle, include_skill_bodies=False, checkpoint_context=checkpoint_context,
+                execution_profile=execution_profile,
             )
             estimated, _ = _estimate_context_from_latest_response(messages, budget_tools, llm=llm)
             if estimated < token_limit:
@@ -920,6 +1004,8 @@ class SubAgentTool(EventEmittingTool):
         handoff: SubAgentHandoff | None = None,
         parallel_window: ParallelToolWindow | None = None,
         wrapup_result: Callable[[], ToolResult] | None = None,
+        thinking_enabled: bool | None = None,
+        compact_engine: Any = None,
     ) -> ToolResult:
         # Import lazily because the runtime facade initializes the core, which
         # imports tool contracts while this module may still be loading.
@@ -941,7 +1027,8 @@ class SubAgentTool(EventEmittingTool):
             messages=messages,
             tools=child_tools,
             tool_exposure_manager=tool_exposure_manager,
-            thinking_enabled=self._thinking_enabled,
+            thinking_enabled=self._thinking_enabled if thinking_enabled is None else thinking_enabled,
+            compact_engine=compact_engine,
             max_steps=max_steps,
             max_tool_calls=max_tool_calls,
             tool_limits=self._tool_limits,
@@ -951,6 +1038,10 @@ class SubAgentTool(EventEmittingTool):
             no_progress_limit=self._no_progress_limit,
             artifact_detection_enabled=self._artifact_detection_enabled,
             permission_negotiator=self._permission_negotiator,
+            hooks=([self._command_hook_runtime.provider(
+                parent_tool_call_id=parent_tool_call_id, sub_agent_id=sub_agent_id,
+                tool_resolver=child_tools.get,
+            )] if self._command_hook_runtime is not None else []),
             cache_fingerprint_context={
                 "sub_agent_strategy": diagnostic.get("strategy"),
                 "resolved_skills": diagnostic.get("resolved_skills", []),
@@ -1141,7 +1232,21 @@ class SubAgentTool(EventEmittingTool):
             )
         return ToolResult(success=True, content=final_content, raw_output=raw_output)
 
-    async def _run_batch_files(
+    async def _run_batch_files(self, **arguments: Any) -> ToolResult:
+        if self._command_hook_runtime is None:
+            return await self._run_batch_files_impl(**arguments)
+        from ..composition import standalone_tool_hooks
+
+        bundle = arguments["bundle"]
+        provider = self._command_hook_runtime.provider(
+            parent_tool_call_id=arguments["parent_tool_call_id"], sub_agent_id=arguments["sub_agent_id"],
+            tool_resolver=bundle.tools.get,
+        )
+        async with standalone_tool_hooks({"llm": arguments["llm"], "tools": bundle.tools,
+                "hooks": [provider], "session_id": self._command_hook_runtime.session_id}) as bus:
+            return await self._run_batch_files_impl(**arguments, hook_bus=bus)
+
+    async def _run_batch_files_impl(
         self,
         *,
         llm: Any,
@@ -1157,6 +1262,8 @@ class SubAgentTool(EventEmittingTool):
         token_limit: int | None = None,
         parallel_window: ParallelToolWindow | None = None,
         wrapup_result: Callable[[], ToolResult] | None = None,
+        hook_bus: Any = None,
+        thinking_enabled: bool | None = None,
     ) -> ToolResult:
         token_limit = bound_context_token_limit(llm, self._token_limit if token_limit is None else token_limit)
         files = list(bundle.spec.files)
@@ -1167,7 +1274,7 @@ class SubAgentTool(EventEmittingTool):
         def record_finish(result: ToolResult) -> ToolResult:
             if session_log is None:
                 return result
-            if result.success and result.content:
+            if result.content and (result.success or result.raw_output.get("hook_blocked")):
                 messages.append(Message(role="assistant", content=result.content))
                 session_log.append_unlogged_messages(messages[1:], turn=1, step=1)
             session_log.append("step/end", {"turn": 1, "step": 1})
@@ -1188,14 +1295,41 @@ class SubAgentTool(EventEmittingTool):
 
         async def read_one(path: str) -> tuple[str, ToolResult | Exception]:
             try:
-                return path, await self._invoke_with_permission_retry(
+                arguments = {"path": path}
+                executed = False
+
+                def on_invoke() -> None:
+                    nonlocal executed
+                    executed = True
+
+                context = None
+                if hook_bus is not None:
+                    from ..kernel.hook_types import ResultText, copy_data
+
+                    call_id = uuid4().hex
+                    context = replace(hook_bus.context, event="tool.before_execution", tool_call_id=call_id,
+                        payload={"tool_name": read_tool.name, "tool_call_id": call_id, "arguments": arguments})
+                    decision = await hook_bus.before_tool(context, arguments)
+                    if decision.action == "deny":
+                        return path, ToolResult(success=False, error=decision.reason,
+                            raw_output={"type": "hook_rejection", "code": decision.code})
+                    arguments = copy_data(decision.arguments)
+                result = await self._invoke_with_permission_retry(
                     read_tool,
-                    {"path": path},
+                    arguments,
                     invocation_context=ToolInvocationContext(
                         event_queue=queue,
                         parent_tool_call_id=parent_tool_call_id,
                     ),
+                    on_invoke=on_invoke,
                 )
+                if context is not None and executed:
+                    await hook_bus.after_tool(replace(context, event="tool.after_execution", payload={
+                        "tool_name": read_tool.name, "tool_call_id": context.tool_call_id,
+                        "arguments": arguments, "executed": True,
+                        "success": result.success,
+                    }), ResultText(result.content, result.error))
+                return path, result
             except SessionLogDurabilityError:
                 raise
             except Exception as exc:
@@ -1338,6 +1472,9 @@ class SubAgentTool(EventEmittingTool):
         messages[-1].content = f"{messages[-1].content}\n\n" + "\n".join(blocks)
 
         from ..kernel.context_engine import request_input_tokens
+        from ..project_instructions import project_request_messages
+
+        messages[:] = await project_request_messages(messages)
 
         estimated = request_input_tokens(messages, None, llm=llm)
         if estimated > token_limit:
@@ -1399,7 +1536,7 @@ class SubAgentTool(EventEmittingTool):
             synthesis = llm.generate(
                 messages=messages,
                 tools=None,
-                thinking_enabled=self._thinking_enabled,
+                thinking_enabled=self._thinking_enabled if thinking_enabled is None else thinking_enabled,
                 call_kind="subagent_step",
             )
             if self._batch_synthesis_timeout_seconds > 0:
@@ -1478,6 +1615,14 @@ class SubAgentTool(EventEmittingTool):
                 error="Sub-agent batch synthesis produced no output.",
                 raw_output=raw_output,
             ))
+        if (hook_bus is not None and getattr(response, "finish_reason", "stop") in {None, "stop", "end_turn"}
+                and (parallel_window is None or not parallel_window.wrapping_up())):
+            decision = await hook_bus.before_finish(replace(hook_bus.context, event="run.before_finish",
+                payload={"final_content": content, "continuations": 0, "strategy": "batch_files"}))
+            if decision.action != "allow":
+                code = "HOOK_STOP_BLOCKED" if decision.action == "continue" else decision.code
+                return await finish(ToolResult(success=False, content=content, error=decision.reason,
+                    raw_output={**raw_output, "error_code": code, "hook_blocked": True}))
         return await finish(ToolResult(success=True, content=content, raw_output=raw_output))
 
     def _resolve_task_llm(
@@ -1488,9 +1633,10 @@ class SubAgentTool(EventEmittingTool):
         required_tools: tuple[str, ...] = (),
         skills: tuple[str, ...] = (),
         files: tuple[str, ...] = (),
+        llm: Any = None,
     ) -> tuple[Any, dict[str, Any]]:
         return resolve_model_client(
-            self._llm,
+            self._llm if llm is None else llm,
             task=task,
             strategy=strategy,
             required_tools=required_tools,
@@ -1499,6 +1645,49 @@ class SubAgentTool(EventEmittingTool):
         )
 
     async def execute(  # type: ignore[override]
+        self, task: Any = None, title: str = "", skills: list[str] | None = None,
+        required_tools: list[str] | None = None, files: list[str] | None = None,
+        write_scope: list[str] | None = None, budget: dict[str, Any] | None = None,
+        work_items: list[dict[str, str]] | None = None, resume_from: str | None = None,
+        agent_type: str | None = None, *, _event_queue: asyncio.Queue | None = None,
+        _parent_tool_call_id: str | None = None, _parallel_window: ParallelToolWindow | None = None,
+        _previous_handoff: SubAgentHandoff | None = None, **unexpected: Any,
+    ) -> ToolResult:
+        invalid_top_level = sorted(unexpected)
+        if not isinstance(task, str) or not task.strip():
+            invalid_top_level.append("task")
+        if not isinstance(title, str):
+            invalid_top_level.append("title")
+        if agent_type is not None and (not isinstance(agent_type, str) or not agent_type.strip()):
+            invalid_top_level.append("agent_type")
+        for field_name, value in (("skills", skills), ("required_tools", required_tools),
+                                  ("files", files), ("write_scope", write_scope)):
+            if value is not None and not isinstance(value, list):
+                invalid_top_level.append(field_name)
+        if budget is not None and not isinstance(budget, dict):
+            invalid_top_level.append("budget")
+        if normalize_work_items(work_items) is None:
+            invalid_top_level.append("work_items")
+        if resume_from is not None and (
+            not isinstance(resume_from, str) or not resume_from
+            or title or any(value is not None for value in (skills, required_tools, files, write_scope, budget, work_items, agent_type))
+        ):
+            invalid_top_level.append("resume_from")
+        if invalid_top_level:
+            return self._failure_result(CapabilityFailure(
+                code="INVALID_DELEGATION_SPEC",
+                message="The sub-agent delegation contains invalid top-level fields; fix the listed fields and retry at most once.",
+                retryable=True, invalid_fields=tuple(sorted(set(invalid_top_level))),
+            ))
+        with bind_invocation_capabilities(current_invocation_capabilities()):
+            return await self._execute_delegation(
+                task=task, title=title, skills=skills, required_tools=required_tools, files=files,
+                write_scope=write_scope, budget=budget, work_items=work_items, resume_from=resume_from,
+                agent_type=agent_type, _event_queue=_event_queue, _parent_tool_call_id=_parent_tool_call_id,
+                _parallel_window=_parallel_window, _previous_handoff=_previous_handoff,
+            )
+
+    async def _execute_delegation(
         self,
         task: Any = None,
         title: str = "",
@@ -1509,49 +1698,15 @@ class SubAgentTool(EventEmittingTool):
         budget: dict[str, Any] | None = None,
         work_items: list[dict[str, str]] | None = None,
         resume_from: str | None = None,
+        agent_type: str | None = None,
         *,
         _event_queue: asyncio.Queue | None = None,
         _parent_tool_call_id: str | None = None,
         _parallel_window: ParallelToolWindow | None = None,
         _previous_handoff: SubAgentHandoff | None = None,
-        **unexpected: Any,
+        _frozen_snapshot: dict[str, Any] | None = None,
     ) -> ToolResult:
-        invalid_top_level = sorted(unexpected)
-        if not isinstance(task, str) or not task.strip():
-            invalid_top_level.append("task")
-        if not isinstance(title, str):
-            invalid_top_level.append("title")
-        for field_name, value in (
-            ("skills", skills),
-            ("required_tools", required_tools),
-            ("files", files),
-            ("write_scope", write_scope),
-        ):
-            if value is not None and not isinstance(value, list):
-                invalid_top_level.append(field_name)
-        if budget is not None and not isinstance(budget, dict):
-            invalid_top_level.append("budget")
         items = normalize_work_items(work_items)
-        if items is None:
-            invalid_top_level.append("work_items")
-        if resume_from is not None and (
-            not isinstance(resume_from, str) or not resume_from
-            or title or any(value is not None for value in (skills, required_tools, files, write_scope, budget, work_items))
-        ):
-            invalid_top_level.append("resume_from")
-        if invalid_top_level:
-            return self._failure_result(
-                CapabilityFailure(
-                    code="INVALID_DELEGATION_SPEC",
-                    message=(
-                        "The sub-agent delegation contains invalid top-level fields; "
-                        "fix the listed fields and retry at most once."
-                    ),
-                    retryable=True,
-                    invalid_fields=tuple(sorted(set(invalid_top_level))),
-                )
-            )
-
         if resume_from is not None:
             saved = self._pending_handoffs.pop(resume_from, None)
             if saved is None:
@@ -1561,11 +1716,16 @@ class SubAgentTool(EventEmittingTool):
                     retryable=False,
                 ))
             original, previous = saved
-            return await self.execute(
-                **original, work_items=previous.remaining_items(),
-                _event_queue=_event_queue, _parent_tool_call_id=_parent_tool_call_id,
-                _parallel_window=_parallel_window, _previous_handoff=previous,
-            )
+            original = dict(original)
+            frozen = original.pop("_snapshot", None)
+            inherited = (InvocationCapabilities.from_snapshot(frozen["invocation_capabilities"])
+                         if frozen is not None else InvocationCapabilities())
+            with bind_invocation_capabilities(inherited):
+                return await self._execute_delegation(
+                    **original, work_items=previous.remaining_items(),
+                    _event_queue=_event_queue, _parent_tool_call_id=_parent_tool_call_id,
+                    _parallel_window=_parallel_window, _previous_handoff=previous, _frozen_snapshot=frozen,
+                )
 
         queue = _event_queue if _event_queue is not None else self._event_queue
         parent_tool_call_id = (
@@ -1581,20 +1741,126 @@ class SubAgentTool(EventEmittingTool):
         sub_title = " ".join(title_text.split())[:60] or task_preview
         sub_agent_id = f"subagent-{uuid4().hex}"
 
-        live_tools = self._resolve_child_tools()
+        parent_tools = self._resolve_child_tools()
+        definition = None
+        if _frozen_snapshot is not None and _frozen_snapshot.get("agent_type") is not None:
+            definition = AgentTypeDefinition.from_dict(_frozen_snapshot["agent_type"])
+        elif agent_type is not None:
+            if self._agent_type_provider is None:
+                return self._failure_result(CapabilityFailure(
+                    "CAPABILITY_CONSTRAINT_CONFLICT", "Named Agent types are unavailable in this tool context", False,
+                    details={"agent_type": agent_type},
+                ))
+            try:
+                definition = await run_session_io(self._agent_type_provider, agent_type)
+            except (ValueError, OSError, TypeError) as error:
+                return self._failure_result(CapabilityFailure(
+                    "CAPABILITY_CONSTRAINT_CONFLICT", str(error), False, details={"agent_type": agent_type},
+                ))
+        policy = (self._parent_policy_provider() if self._parent_policy_provider is not None else
+                  ChildParentPolicy(self._thinking_enabled, self._default_thinking_enabled))
+        if _frozen_snapshot is not None:
+            policy = ChildParentPolicy(**_frozen_snapshot["policy"])
+        if definition is not None:
+            if definition.permission_mode is not None:
+                return self._failure_result(CapabilityFailure(
+                    "CAPABILITY_CONSTRAINT_CONFLICT", "Agent types do not support an independent child permission_mode", False,
+                    details={"agent_type": definition.name, "field": "permission_mode"},
+                ))
+            policy = replace(policy,
+                             execution_profile=definition.execution_profile or policy.execution_profile,
+                             auto_compact=policy.auto_compact if definition.auto_compact is None else definition.auto_compact,
+                             compact_threshold=(policy.compact_threshold if definition.compact_threshold is None
+                                                else definition.compact_threshold))
         original_arguments = {
             "task": task, "title": title, "skills": skills, "required_tools": required_tools,
-            "files": files, "write_scope": write_scope, "budget": budget,
+            "files": files, "write_scope": write_scope, "budget": budget, "agent_type": agent_type,
         }
-        parsed = self._parse_delegation(original_arguments, live_tools)
-        if isinstance(parsed, CapabilityFailure):
-            return self._failure_result(parsed)
+        selection = self._typed_delegation(original_arguments, parent_tools, definition)
+        if isinstance(selection, CapabilityFailure):
+            return self._failure_result(selection)
+        parsed, live_tools = selection
+        if (definition is not None and parsed.strategy == "batch_files"
+                and (definition.auto_compact is not None or definition.compact_threshold is not None)):
+            return self._failure_result(CapabilityFailure(
+                "CAPABILITY_CONSTRAINT_CONFLICT", "batch_files cannot apply explicit child compaction settings", False,
+                details={"agent_type": definition.name, "strategy": parsed.strategy},
+            ), parsed)
         if items and parsed.strategy == "batch_files":
             return self._failure_result(CapabilityFailure(
                 code="INVALID_DELEGATION_SPEC",
                 message="Work items require a general delegation. Use separate calls for independent file-only batches.",
                 retryable=True,
             ), parsed)
+
+        invocation_binding = current_invocation_model_binding()
+        parent_llm = invocation_binding.llm if invocation_binding is not None else self._llm
+        if invocation_binding is not None and _frozen_snapshot is None:
+            policy = replace(policy, thinking_enabled=invocation_binding.thinking_enabled,
+                             default_thinking_enabled=invocation_binding.default_thinking_enabled)
+        try:
+            if _frozen_snapshot is not None:
+                saved_model = _frozen_snapshot["model"]
+                effort = saved_model["effort"]
+                if effort is None and callable(getattr(parent_llm, "with_reasoning_policy", None)):
+                    effort = "default"
+                binding = bind_invocation_model(
+                    parent_llm, model=saved_model["model"], effort=effort,
+                    thinking_enabled=saved_model["thinking_enabled"],
+                    default_thinking_enabled=saved_model["thinking_enabled"],
+                    tools=tuple(live_tools[name] for name in parsed.required_tools if name in live_tools),
+                )
+                current_model = binding.snapshot()
+                if saved_model["provider"] is not None and current_model["provider"] != saved_model["provider"]:
+                    raise ValueError("The handoff model provider is no longer authorized by the parent binding")
+                limits = {attribute: min(old, current) if current is not None else old
+                          for attribute in ("context_window", "max_output_tokens")
+                          if (old := saved_model[attribute]) is not None
+                          for current in (current_model[attribute],)}
+                if any(value != current_model[name] for name, value in limits.items()):
+                    clone = getattr(binding.llm, "for_model", None)
+                    if not callable(clone) or not saved_model["model"]:
+                        raise ValueError("The current model adapter cannot retain the handoff's context/output limits")
+                    limited = clone(saved_model["model"], max_output_tokens=limits.get("max_output_tokens"))
+                    if limited is binding.llm:
+                        raise ValueError("The current model adapter cannot isolate the handoff's context/output limits")
+                    if "context_window" in limits:
+                        limited.context_window = limits["context_window"]
+                    if hasattr(limited, "set_auto_model_candidates"):
+                        limited.set_auto_model_candidates(binding.llm.auto_model_candidates)
+                    binding = replace(binding, llm=limited)
+                binding = replace(binding, default_thinking_enabled=saved_model["default_thinking_enabled"])
+                model_routing = {"mode": "handoff", "selected_model": saved_model["model"]}
+            else:
+                if definition is not None and definition.model is not None:
+                    routed = parent_llm
+                    model_routing = {"mode": "agent_type", "selected_model": definition.model}
+                else:
+                    routed, model_routing = self._resolve_task_llm(
+                        task=parsed.task, strategy=parsed.strategy,
+                        required_tools=(() if "required_tools" in parsed.defaults_applied else parsed.required_tools),
+                        skills=parsed.skill_names, files=parsed.files, llm=parent_llm,
+                    )
+                binding = bind_invocation_model(
+                    routed, model=definition.model if definition is not None else None,
+                    effort=definition.effort if definition is not None else None,
+                    thinking_enabled=policy.thinking_enabled,
+                    default_thinking_enabled=policy.default_thinking_enabled,
+                    tools=tuple(live_tools[name] for name in parsed.required_tools if name in live_tools),
+                )
+        except ValueError as error:
+            return self._failure_result(CapabilityFailure(
+                "CAPABILITY_CONSTRAINT_CONFLICT", str(error), False,
+                details={"agent_type": definition.name if definition is not None else None, "field": "model_or_effort"},
+            ), parsed)
+        child_llm = binding.llm
+        policy = replace(policy, thinking_enabled=binding.thinking_enabled,
+                         default_thinking_enabled=binding.default_thinking_enabled)
+        child_snapshot = {
+            "agent_type": definition.to_dict() if definition is not None else None,
+            "policy": asdict(policy), "model": binding.snapshot(), "capabilities": None,
+            "invocation_capabilities": current_invocation_capabilities().snapshot(),
+        }
 
         handoff = SubAgentHandoff(
             items or (), completed=dict(_previous_handoff.completed) if _previous_handoff else {},
@@ -1610,7 +1876,8 @@ class SubAgentTool(EventEmittingTool):
                 reference = sub_agent_id
                 if reference not in self._pending_handoffs and len(self._pending_handoffs) >= MAX_PENDING_HANDOFFS:
                     self._pending_handoffs.pop(next(iter(self._pending_handoffs)))
-                resume_arguments = {**original_arguments, "required_tools": list(parsed.required_tools)}
+                resume_arguments = {**original_arguments, "required_tools": list(parsed.required_tools),
+                                    "skills": list(parsed.skill_names), "_snapshot": child_snapshot}
                 self._pending_handoffs[reference] = (deepcopy(resume_arguments), deepcopy(handoff))
             return handoff.result(code, message, child_id=sub_agent_id, resume_from=reference)
 
@@ -1650,14 +1917,47 @@ class SubAgentTool(EventEmittingTool):
         )
         if isinstance(resolved, CapabilityFailure):
             return self._failure_result(resolved, parsed)
-        scope_failure = self._validate_skill_scope(resolved, live_tools, catalog=skill_loader)
+        scope_failure = self._validate_skill_scope(resolved, parent_tools, catalog=skill_loader)
         if scope_failure is not None:
             return self._failure_result(scope_failure, parsed)
+        if _frozen_snapshot is not None and _frozen_snapshot.get("capabilities") is not None:
+            original_caps = _frozen_snapshot["capabilities"]
+            if (set(resolved.resolved_tool_names) - set(original_caps["tools"])
+                    or set(resolved.resolved_skill_names) - set(original_caps["skills"])):
+                return self._failure_result(CapabilityFailure(
+                    "CAPABILITY_CONSTRAINT_CONFLICT", "The handoff cannot acquire capabilities absent from its original snapshot", False,
+                ), parsed)
+        child_snapshot["capabilities"] = {"tools": list(resolved.resolved_tool_names),
+                                           "skills": list(resolved.resolved_skill_names)}
         child_tools = self._apply_write_scopes(self._scope_skill_tools(resolved), parsed)
         checkpoint_context = ""
+        if definition is not None and definition.instructions.strip():
+            checkpoint_context += f"\n\n## Delegated Agent type: {definition.name}\n{definition.instructions.strip()}"
+        if policy.execution_profile != "standard" or definition is not None and definition.execution_profile is not None:
+            checkpoint_context += f"\n\n## Execution strategy\n{EXECUTION_INSTRUCTIONS[policy.execution_profile]}"
+        if policy.execution_profile == "fast":
+            selected_skills = set(parsed.skill_names)
+            for skill in resolved.skills:
+                if is_skill_blocked(skill.name, FAST_OPTIONAL_SKILLS, selected_skills):
+                    return self._failure_result(CapabilityFailure(
+                        "SKILL_PROFILE_BLOCKED", f"Skill '{skill.name}' is unavailable for this execution profile", False,
+                        details={"skill": skill.name},
+                    ), parsed)
+            for tool in child_tools.values():
+                if isinstance(tool, (GetSkillTool, ListSkillsTool)):
+                    tool.blocked_skill_names = frozenset(tool.blocked_skill_names) | FAST_OPTIONAL_SKILLS
+                    tool.explicitly_allowed_skill_names = set(tool.explicitly_allowed_skill_names or ()) | selected_skills
         if items:
-            child_tools[CHECKPOINT_TOOL] = SubAgentCheckpointTool(handoff)
-            checkpoint_context = (
+            checkpoint_tool = SubAgentCheckpointTool(handoff)
+            if not current_invocation_capabilities().allows_tool(checkpoint_tool):
+                return self._failure_result(CapabilityFailure(
+                    code="CAPABILITY_CONSTRAINT_CONFLICT",
+                    message="Assigned work items require sub_agent_checkpoint within the invocation tool ceiling.",
+                    retryable=False,
+                    details={"tool": CHECKPOINT_TOOL, "denied_reason": "invocation_capability_ceiling"},
+                ), parsed)
+            child_tools[CHECKPOINT_TOOL] = checkpoint_tool
+            checkpoint_context += (
                 "\n\n## Assigned work items\n"
                 "Use the task brief as context and execute only the work items below. "
                 "After verifying each result, immediately record it with sub_agent_checkpoint.\n"
@@ -1696,24 +1996,16 @@ class SubAgentTool(EventEmittingTool):
         diagnostic = {
             "type": "sub_agent_delegation",
             **resolved.diagnostic_payload(),
+            "agent_type": definition.to_dict() if definition is not None else None,
+            "invocation_model": binding.snapshot(),
         }
-        child_llm, model_routing = self._resolve_task_llm(
-            task=parsed.task,
-            strategy=parsed.strategy,
-            required_tools=(
-                ()
-                if "required_tools" in parsed.defaults_applied
-                else parsed.required_tools
-            ),
-            skills=parsed.skill_names,
-            files=parsed.files,
-        )
         diagnostic["model_routing"] = model_routing
         # Keep the resolved budget local: parallel siblings may use different models.
         token_limit = bound_context_token_limit(child_llm, self._token_limit)
         messages = self._bounded_explicit_messages(
             parsed, resolved, child_tools, llm=child_llm, token_limit=token_limit,
             checkpoint_context=checkpoint_context,
+            execution_profile=policy.execution_profile,
         )
         if isinstance(messages, CapabilityFailure):
             return self._failure_result(messages, parsed)
@@ -1722,7 +2014,7 @@ class SubAgentTool(EventEmittingTool):
             def open_child():
                 nonlocal child_session_log
                 child_session_log = self._create_child_session_log(
-                    child_session_id=sub_agent_id, title=sub_title, messages=messages,
+                    child_session_id=sub_agent_id, title=sub_title, messages=messages, descriptor_snapshot=child_snapshot,
                 )
 
             try:
@@ -1750,6 +2042,7 @@ class SubAgentTool(EventEmittingTool):
                     token_limit=token_limit,
                     parallel_window=_parallel_window,
                     wrapup_result=wrapup_result,
+                    thinking_enabled=policy.thinking_enabled,
                 )
                 interrupted = False
                 return result
@@ -1805,6 +2098,8 @@ class SubAgentTool(EventEmittingTool):
         self._resource_cleanups[registration] = retry_cleanup
         token = set_browser_session_key(child_key)
         try:
+            from ..compact_policy import ControlledCompactEngine
+
             return await self._run_general_loop(
                 llm=child_llm,
                 messages=messages,
@@ -1823,6 +2118,10 @@ class SubAgentTool(EventEmittingTool):
                 handoff=handoff,
                 parallel_window=_parallel_window,
                 wrapup_result=wrapup_result,
+                thinking_enabled=policy.thinking_enabled,
+                compact_engine=ControlledCompactEngine(
+                    auto_compact=policy.auto_compact, compact_threshold=policy.compact_threshold,
+                ),
             )
         finally:
             reset_browser_session_key(token)

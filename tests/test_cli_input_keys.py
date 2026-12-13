@@ -253,28 +253,37 @@ def test_ctrl_r_reverse_searches_input_history(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_single_escape_keeps_input_and_double_escape_clears_to_history(tmp_path):
+def test_single_escape_keeps_input_and_double_escape_clears_to_history(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("box_agent.cli_input.monotonic", lambda: clock[0])
+
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe, commands={})
+        # Resolve pipe escape prefixes independently of the user double-press clock.
+        terminal.session.app.ttimeoutlen = 0.01
+        terminal.session.app.timeoutlen = 0.01
         pending = asyncio.create_task(terminal.read())
-        await asyncio.sleep(0.05)
-        pipe.send_text("unsent draft")
-        await wait_until(lambda: terminal.session.default_buffer.text == "unsent draft")
+        try:
+            await wait_until(lambda: terminal.session.app.is_running)
+            pipe.send_text("unsent draft")
+            await wait_until(lambda: terminal.session.default_buffer.text == "unsent draft")
 
-        # 单按 Esc 不清空输入
-        pipe.send_text("\x1b")
-        await asyncio.sleep(0.1)
-        assert terminal.session.default_buffer.text == "unsent draft"
+            pipe.send_text("\x1b")
+            await wait_until(lambda: terminal._last_escape == clock[0])
+            assert terminal.session.default_buffer.text == "unsent draft"
 
-        # 第二次 Esc 在窗口内触发 Esc Esc：清空并存入历史
-        pipe.send_text("\x1b")
-        await wait_until(lambda: terminal.session.default_buffer.text == "")
+            clock[0] += 0.1
+            pipe.send_text("\x1b")
+            await wait_until(lambda: terminal.session.default_buffer.text == "")
 
-        # ↑ 可找回刚才清空的输入
-        pipe.send_text("\x1b[A")
-        await wait_until(lambda: terminal.session.default_buffer.text == "unsent draft")
-        pipe.send_text("\r")
-        assert await asyncio.wait_for(pending, 2) == "unsent draft"
+            pipe.send_text("\x1b[A")
+            await wait_until(lambda: terminal.session.default_buffer.text == "unsent draft")
+            pipe.send_text("\r")
+            assert await asyncio.wait_for(pending, 2) == "unsent draft"
+        finally:
+            await terminal.stop_reading()
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))

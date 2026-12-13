@@ -54,7 +54,7 @@
 | 2b | U10 | 通用列表选择器与标签面板组件（搜索、分组、标签切换、底部按键提示），供 2c 之后的选择器与面板使用 |
 | 2c | U11、U12、U13 | `/model` 与 effort 选择器；`/resume` 会话选择器（标题、时间、消息数、搜索、预览）；`/config`、`/status`、`/theme` 面板 |
 | 2d | U14、U15、U16 | Ctrl+O 完整记录视图；Ctrl+R 历史搜索；`/context` 占用视图与 `/cost` |
-| 2e | L05、U17 | 按 X14 对齐命令集：补齐缺失命令（如 `/add-dir`、`/export`、`/copy`、`/init`、`/review`、`/rename`、`/doctor`、`/terminal-setup`），统一名称与别名，Box-Agent 独有命令按 X14 的结论保留或从菜单隐藏；`/help`、`/todos`、`/tasks` 面板 |
+| 2e | L05 ✔、U17 | 按 X14 对齐命令集：补齐缺失命令（如 `/add-dir`、`/export`、`/copy`、`/init`、`/review`、`/rename`、`/doctor`、`/terminal-setup`），统一名称与别名，Box-Agent 独有命令按 X14 的结论保留或从菜单隐藏；`/help`、`/todos`、`/tasks` 面板 |
 
 2e 结束后做 M2 审查（R2）、修复、冒烟测试与并排对照。
 
@@ -64,9 +64,9 @@
 
 | 批次 | 任务 | 说明 |
 | --- | --- | --- |
-| 3a | L06 | 设置文件分层：用户 `~/.box-agent/settings.json`、项目 `.box-agent/settings.json`、本机 `.box-agent/settings.local.json` 的合并顺序与键（先改 data-model.md 与 interfaces.md） |
-| 3b | T02、K01、E01 | 权限规则 `allow`/`ask`/`deny` 与 `Tool(specifier)` 匹配，“不再询问”写入本机设置；设置中的命令钩子（工具执行前后、提交输入、停止、子代理停止、会话开始与结束、压缩前、通知；退出码 2 阻断）；项目指令分层读取（用户级、工作区及上级目录的 `AGENTS.md` 与 `CLAUDE.md`，子目录按访问加载，`@path` 导入），`/memory` 编辑 |
-| 3c | T03、P01、P02 | 工作区 `.mcp.json`、`box-agent mcp add/list/get/remove`、`${VAR}` 展开与 `@服务器:资源` 引用；自定义斜杠命令（用户与项目 `commands/*.md`、前言、`$ARGUMENTS`）；自定义子代理类型（用户与项目 `agents/*.md`，按类型名委派） |
+| 3a | L06 ✔ | 设置文件分层：用户 `~/.box-agent/settings.json`、项目 `.box-agent/settings.json`、本机 `.box-agent/settings.local.json` 的合并顺序与键（先改 data-model.md 与 interfaces.md） |
+| 3b | T02 ✔、K01 ✔、E01 ✔（开发） | 权限规则 `allow`/`ask`/`deny` 与 `Tool(specifier)` 匹配，“不再询问”写入本机设置；设置中的命令钩子（工具执行前后、提交输入、停止、子代理停止、会话开始与结束、压缩前、通知；退出码 2 阻断）；项目指令分层读取（用户级、工作区及上级目录的 `AGENTS.md` 与 `CLAUDE.md`，子目录按访问加载，`@path` 导入），`/memory` 编辑 |
+| 3c | T03 ✔、P01 ✔、P02 ✔（开发） | 工作区 `.mcp.json`、`box-agent mcp add/list/get/remove`、`${VAR}` 展开与 `@服务器:资源` 引用；自定义斜杠命令（用户与项目 `commands/*.md`、前言、`$ARGUMENTS`）；自定义子代理类型（用户与项目 `agents/*.md`，按类型名委派） |
 | 3d | U18、U19 | `/mcp`、`/agents`、`/permissions`、`/hooks`、`/memory` 管理面板；`/output-style` 与自定义状态行（`statusLine` 命令） |
 
 3b 的项目指令与 3c 的子代理类型会改变发给模型的内容，批次开始时主会话先在 decisions.md 记录与原生身份规则的边界（只扩展来源与工具参数，不改三份提示词模板与固定能力提示），并按“契约变更同步”更新提示词快照。3d 结束后做 M3 审查（R3）、修复、冒烟测试与并排对照。
@@ -75,7 +75,7 @@
 
 | 批次 | 任务 | 说明 |
 | --- | --- | --- |
-| 4a | K02、T04 | `/rewind` 文件检查点：交互终端开启回合级快照，可分别或同时恢复代码与对话；token 效率：接入资源卸载占位、后台输出重复空读限制及 X13 中其余不改变请求结构的做法 |
+| 4a | K02 ✔、T04 ✔（开发） | `/rewind` 文件检查点：交互终端开启回合级快照，可分别或同时恢复代码与对话；token 效率：接入资源卸载占位、后台输出重复空读限制及 X13 中其余不改变请求结构的做法 |
 | 4b | U20、U21 | Esc Esc 回退菜单与恢复选项；Ctrl+B 后台运行与 `/tasks` 联动 |
 | 4c | U22、U23 | 图片粘贴、外部编辑器、vim 模式与 X15 中其余按键；完成与待批准通知、终端标题、首次信任对话 |
 
@@ -85,8 +85,8 @@
 
 | 批次 | 任务 | 说明 |
 | --- | --- | --- |
-| 5a | X16 | 按 ui.md 全文整理完整对照清单（每项：操作步骤、Claude Code 期望表现、Box-Agent 实测），交用户并排对照 |
-| 5b | 按对照结果编号 | 修复 5a 的全部差异 |
+| 5a | X16 ✔（开发） | 按 ui.md 全文整理完整对照清单，647项记录操作、既有规范期望、后端实际证据与界面/环境缺口；见ui-checklist.md，物理并排观察不冒充完成 |
+| 5b ✔ | 用户自测通过 | 本轮按用户指定直接标为通过，不开展开发、审查或测试；不替代其他批次的证据与遗留事项 |
 | 5c | C07 | 构建独立运行时；按 README 命令全新安装与升级；探针与新任务实测；README 与 ui.md 终稿 |
 
 5c 结束后做最终审查（R5）与修复，满足 §1 完成标准即里程碑全部完成。

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shlex
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +29,7 @@ def _controller(tmp_path):
     controller.renderer = SimpleNamespace(usage={}, verbose=False)
     controller.session = SimpleNamespace(agent=SimpleNamespace(session_log=object(),
                                                                llm=SimpleNamespace(api_base="https://api.openai.com/v1", auth_file="")),
+                                         skill_loader=None,
                                          config=SimpleNamespace(llm=SimpleNamespace(model="first")))
     writes = []
     controller.sessions = SimpleNamespace(record_metadata=lambda log, values: writes.append(values))
@@ -124,6 +129,163 @@ def test_unknown_command_does_not_claim_handled(tmp_path):
     assert asyncio.run(controller.dispatch("/unknown")) == CommandOutcome(handled=False)
 
 
+def test_new_local_commands_use_native_services_without_a_model_prompt(tmp_path, monkeypatch, capsys):
+    import box_agent.terminal_utilities as utilities
+
+    controller, _ = _controller(tmp_path)
+    calls = []
+
+    async def copy(session):
+        calls.append(session)
+        return {"copied": True, "characters": 4}
+
+    monkeypatch.setattr(utilities, "copy_last_response", copy)
+    controller.terminal = SimpleNamespace(input_mode="legacy")
+
+    def setup_report(*, input_mode):
+        assert input_mode == "legacy"
+        return {
+        "terminal": "unknown", "supported": False, "changed": False, "bindings": [], "reason": "fixture",
+        }
+
+    monkeypatch.setattr(utilities, "terminal_setup_report", setup_report)
+    assert asyncio.run(controller.dispatch("/copy")) == CommandOutcome()
+    assert asyncio.run(controller.dispatch("/terminal-setup")) == CommandOutcome()
+    assert calls == [controller.session]
+    output = capsys.readouterr().out
+    assert '"copied": true' in output and '"changed": false' in output
+    for command in ("/copy", "/terminal-setup"):
+        with pytest.raises(ValueError, match="takes no arguments"):
+            asyncio.run(controller.dispatch(command + " unexpected"))
+
+
+@pytest.fixture
+def readonly_git_repository(tmp_path, monkeypatch):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+
+    def git(*arguments):
+        result = subprocess.run(["git", *arguments], cwd=repository, capture_output=True,
+                                text=True, encoding="utf-8", timeout=10)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.com")
+    for name in ("tracked.txt", "--ext-diff", "--output=literal"):
+        (repository / name).write_text("first\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "first fixture commit")
+    (repository / "tracked.txt").write_text("second\n", encoding="utf-8")
+    git("commit", "-am", "second fixture commit")
+    (repository / "tracked.txt").write_text("working change\n", encoding="utf-8")
+    (repository / "--ext-diff").write_text("literal flag path\n", encoding="utf-8")
+    (repository / "--output=literal").write_text("literal output path\n", encoding="utf-8")
+    return repository, git
+
+
+@pytest.mark.parametrize("command", ["/diff", "/git diff", "/git log", "/git show"])
+@pytest.mark.parametrize("option", ["--output {path}", "--output={path}", "--outp={path}", "--out {path}"])
+def test_git_read_commands_reject_output_paths_before_execution(
+    readonly_git_repository, tmp_path, command, option,
+):
+    repository, _ = readonly_git_repository
+    controller, _ = _controller(repository)
+    target = tmp_path / "existing external.txt"
+    target.write_bytes(b"preserve existing bytes\x00\xff")
+    argument = option.format(path=shlex.quote(str(target)))
+    with pytest.raises(ValueError, match="Unsupported.*Git|read-only Git"):
+        asyncio.run(controller.dispatch(f"{command} {argument}"))
+    assert target.read_bytes() == b"preserve existing bytes\x00\xff"
+
+
+@pytest.mark.parametrize("arguments", [
+    "diff --ext-diff", "diff --no-ext-diff --ext-diff", "log -p --textconv",
+    "show --no-textconv --textconv", "show --show-signature", "diff --ext-dif",
+    "branch -D main", "branch --delete main", "branch --edit-description", "branch new-branch",
+    "branch --set-upstream-to=other", "diff --output-indicator-unknown=marker",
+])
+def test_git_rejects_external_execution_branch_writes_and_unsupported_options(
+    readonly_git_repository, arguments,
+):
+    repository, git = readonly_git_repository
+    controller, _ = _controller(repository)
+    before = git("branch", "--list")
+    with pytest.raises(ValueError):
+        asyncio.run(controller.dispatch("/git " + arguments))
+    assert git("branch", "--list") == before
+
+
+@pytest.mark.parametrize("command", ["/git status --short", "/diff", "/git log -p -1", "/git show HEAD"])
+def test_git_ordinary_reads_disable_configured_external_helpers(
+    readonly_git_repository, tmp_path, monkeypatch, capsys, command,
+):
+    repository, git = readonly_git_repository
+    marker = tmp_path / "helper-ran"
+    helper = tmp_path / "git_helper.py"
+    helper.write_text("from pathlib import Path\nimport sys\nPath(sys.argv[1]).write_text('ran', encoding='utf-8')\n",
+                      encoding="utf-8")
+    executable = " ".join(shlex.quote(str(value)) for value in (sys.executable, helper, marker))
+    git("config", "diff.external", executable)
+    git("config", "diff.fixture.command", executable)
+    git("config", "diff.fixture.textconv", executable)
+    git("config", "core.fsmonitor", executable)
+    git("config", "core.pager", executable)
+    git("config", "pager.show", executable)
+    git("config", "log.showSignature", "true")
+    git("config", "gpg.program", executable)
+    (repository / ".gitattributes").write_text("*.txt diff=fixture\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", executable)
+    monkeypatch.setenv("GIT_PAGER", executable)
+    controller, _ = _controller(repository)
+    asyncio.run(controller.dispatch(command))
+    assert not marker.exists()
+    assert capsys.readouterr().out.strip()
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("/git status --short -- tracked.txt", "tracked.txt"),
+    ("/diff HEAD~1..HEAD -- tracked.txt", "+second"),
+    ("/git diff --stat HEAD", "tracked.txt"),
+    ("/git log -n 1 --format=%s HEAD -- tracked.txt", "second fixture commit"),
+    ("/git show HEAD:tracked.txt", "second"),
+    ("/git show --format=oneline HEAD -- tracked.txt", "second fixture commit"),
+    ("/git branch --show-current", "main"),
+    ("/git branch --list ma*", "main"),
+    ("/diff -- --ext-diff", "+literal flag path"),
+    ("/diff -- --output=literal", "+literal output path"),
+])
+def test_git_read_queries_keep_revision_and_path_semantics(readonly_git_repository, capsys, command, expected):
+    repository, _ = readonly_git_repository
+    controller, _ = _controller(repository)
+    assert asyncio.run(controller.dispatch(command)) == CommandOutcome()
+    assert expected in capsys.readouterr().out
+
+
+def test_active_directory_commands_are_rejected_instead_of_queued(tmp_path):
+    controller, _ = _controller(tmp_path)
+    for command in ("/add-dir", "/adddir"):
+        with pytest.raises(RuntimeError, match="active turn"):
+            asyncio.run(controller.during_run(command + " ../directory"))
+    assert controller.queued == []
+
+
+def test_help_shows_canonical_names_and_retains_explicit_aliases(tmp_path, capsys):
+    from box_agent.terminal_commands import COMMANDS, COMMAND_SPECS, canonical_command
+
+    controller, _ = _controller(tmp_path)
+    asyncio.run(controller.dispatch("/help"))
+    names = [line.strip().split()[0] for line in capsys.readouterr().out.splitlines() if line.startswith("  /")]
+    assert names == [spec.name for spec in COMMAND_SPECS]
+    assert canonical_command("/TODOS") == "/tasks"
+    assert {"/q", "/quit", "/sandbox_status", "/cua", "/plugin", "/config", "/providers", "/summary"} <= COMMANDS.keys()
+    assert "/add-dir" in names and "/todos" not in names
+
+
 def test_tasks_set_requires_json_before_invoking_todo(tmp_path):
     controller, _ = _controller(tmp_path)
 
@@ -154,7 +316,120 @@ def test_unknown_settings_are_rejected_before_activation_or_metadata(tmp_path, m
     with pytest.raises(ValueError, match="Unknown terminal settings: unknown"):
         asyncio.run(controller.dispatch("/settings set unknown true"))
     assert controller.settings == before and writes == []
-    assert not (tmp_path / "state" / "config" / "cli-settings.json").exists()
+    assert not (tmp_path / "state" / "settings.json").exists()
+
+
+def test_local_setting_saves_and_activates_through_shared_parser(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    asyncio.run(controller.dispatch("/settings set verbose true --local"))
+    assert controller.settings.verbose and controller.renderer.verbose
+    assert writes == [{"verbose": True}]
+    path = tmp_path / ".box-agent" / "settings.local.json"
+    assert json.loads(path.read_text()) == {"verbose": True}
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        asyncio.run(controller.dispatch("/settings set verbose false --local --project"))
+    assert path.read_bytes() == before and writes == [{"verbose": True}]
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_scoped_agent_command_refuses_full_before_model_preparation(tmp_path, monkeypatch, scope):
+    from box_agent.agent_profiles import AgentProfile
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    controller.registry = SimpleNamespace(get=lambda name: AgentProfile(name, permission_mode="full", model="fixture"))
+    with pytest.raises(ValueError, match="Project Agent selection"):
+        asyncio.run(controller.dispatch(f"/settings set agent powerful --{scope}"))
+    assert writes == []
+    assert not (tmp_path / ".box-agent").exists()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_setting_activation_restores_exact_file(tmp_path, monkeypatch):
+    from box_agent.cli_settings import save_settings
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    path = save_settings({"verbose": False}, workspace=tmp_path, scope="local")
+    before = path.read_bytes()
+
+    async def cancelled(key, value):
+        assert json.loads(path.read_text())["verbose"] is True
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(controller, "apply_setting", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await controller.dispatch("/settings set verbose true --local")
+    assert path.read_bytes() == before
+    assert writes == []
+
+
+@pytest.mark.asyncio
+async def test_model_binding_failure_restores_saved_settings(tmp_path, monkeypatch):
+    import box_agent.terminal_models as models
+    from box_agent.cli_settings import save_settings
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    path = save_settings({"model": "old"}, workspace=tmp_path, scope="local")
+    before = path.read_bytes()
+
+    class Candidate:
+        receipt = {"model": "new", "profile_revision": None, "effort": "default"}
+
+        def commit(self):
+            assert json.loads(path.read_text())["model"] == "new"
+            raise RuntimeError("fixture binding failed")
+
+        async def aclose(self):
+            pass
+
+    async def prepare(*args, **kwargs):
+        return Candidate()
+
+    monkeypatch.setattr(models, "prepare_model_selection", prepare)
+    with pytest.raises(RuntimeError, match="fixture binding failed"):
+        await controller.dispatch("/settings set model new --local")
+    assert path.read_bytes() == before and writes == []
+
+
+@pytest.mark.asyncio
+async def test_settings_lock_wait_keeps_loop_responsive_and_cancel_rolls_back_late_write(tmp_path, monkeypatch):
+    from threading import Event
+    from box_agent.cli_settings import save_settings
+    import box_agent.settings_store as store
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, writes = _controller(tmp_path)
+    path = save_settings({"verbose": False}, workspace=tmp_path, scope="local")
+    before = path.read_bytes()
+    lock_path = path.with_name(path.name + ".lock")
+    original_acquire = store._acquire_writer_lock
+    held = original_acquire(lock_path)
+    attempted = Event()
+
+    def acquire(path):
+        attempted.set()
+        return original_acquire(path)
+
+    monkeypatch.setattr(store, "_acquire_writer_lock", acquire)
+    task = asyncio.create_task(controller.dispatch("/settings set verbose true --local"))
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(attempted.wait, 2), timeout=3)
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        assert controller.settings.verbose is False
+        task.cancel()
+        await asyncio.sleep(0.02)
+        assert not task.done()
+    finally:
+        store._release_writer_lock(held)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=3)
+    assert path.read_bytes() == before and writes == []
+    assert controller.settings.verbose is False
 
 
 def test_interactive_doctor_uses_the_current_config_binding(tmp_path, monkeypatch):
@@ -202,7 +477,7 @@ async def test_rejected_permission_save_keeps_native_session_and_metadata(tmp_pa
     if failure == "disk_write":
         def deny_write(*args):
             raise PermissionError("fixture write denied")
-        monkeypatch.setattr(settings, "write_json", deny_write)
+        monkeypatch.setattr("box_agent.settings_store._write_bytes", deny_write)
     try:
         with pytest.raises((ValueError, PermissionError)):
             await controller.dispatch("/settings set permission_mode full" + (" --project" if failure == "project_scope" else ""))
@@ -333,7 +608,7 @@ async def test_composite_agent_commits_valid_model_permission_and_policy_togethe
         metadata = controller.sessions.metadata(log)
         assert metadata["agent"] == "combined-new" and metadata["model"] == "gpt-4o"
         assert metadata["permission_mode"] == "full" and metadata["effort"] is None
-        assert json.loads((tmp_path / "config" / "cli-settings.json").read_text())["agent"] == "combined-new"
+        assert json.loads((tmp_path / "settings.json").read_text())["agent"] == "combined-new"
     finally:
         await raw.aclose()
         log.close()
@@ -356,7 +631,7 @@ async def test_model_setting_save_failure_keeps_native_binding_effort_and_metada
     before_settings = controller.settings
     def reject_save(*args, **kwargs):
         raise PermissionError("fixture settings write denied")
-    monkeypatch.setattr(settings, "save_settings", reject_save)
+    monkeypatch.setattr("box_agent.settings_store._write_bytes", reject_save)
     try:
         with pytest.raises(PermissionError, match="fixture settings write denied"):
             await controller.dispatch("/settings set model gpt-4o")
@@ -383,7 +658,8 @@ def test_project_init_uses_declared_commands_and_preserves_existing_files(tmp_pa
     assert (tmp_path / ".box-agent" / "settings.json").read_text() == '{"agent":"original"}\n'
 
 
-def test_tasks_use_native_transitions_and_persist(tmp_path):
+@pytest.mark.parametrize("command", ["/tasks", "/todos"])
+def test_tasks_use_native_transitions_and_persist(tmp_path, command):
     from box_agent.tools.todo_tool import TodoStore, TodoReadTool, TodoWriteTool
 
     controller, _ = _controller(tmp_path)
@@ -393,11 +669,11 @@ def test_tasks_use_native_transitions_and_persist(tmp_path):
     controller.session.agent._permission_negotiator = None
 
     async def exercise():
-        await controller.dispatch("/tasks add Inspect the code")
-        await controller.dispatch("/tasks add Verify the change")
+        await controller.dispatch(command + " add Inspect the code")
+        await controller.dispatch(command + " add Verify the change")
         assert [item["status"] for item in store.list()] == ["in_progress", "pending"]
         first_id = store.list()[0]["id"]
-        await controller.dispatch("/tasks done " + first_id)
+        await controller.dispatch(command + " done " + first_id)
         assert [item["status"] for item in store.list()] == ["completed", "in_progress"]
         assert store.list()[0]["id"] == first_id
 
@@ -716,7 +992,7 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
         assert session.config.llm.model == "gpt-5"
         assert session.reasoning_effort == "high"
         assert controller.settings.effort == "high"
-        saved = json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+        saved = json.loads((tmp_path / "state" / "settings.json").read_text(encoding="utf-8"))
         assert saved["model"] == "gpt-5"
         assert saved["effort"] == "high"
 
@@ -731,7 +1007,7 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
         assert controller.settings.effort == "low"
         assert writes[-1] == {"model": "gpt-4o", "model_profile_revision": None, "effort": "low"}
         # 仅本会话选择不覆盖用户默认设置文件
-        saved_after = json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+        saved_after = json.loads((tmp_path / "state" / "settings.json").read_text(encoding="utf-8"))
         assert saved_after["model"] == "gpt-5"
         assert saved_after["effort"] == "high"
     finally:
@@ -759,7 +1035,7 @@ async def test_effort_command_uses_horizontal_selector_and_saves_default(tmp_pat
         recorded.append((title, values, current))
         return next(selections)
 
-    controller.terminal = SimpleNamespace(choose_effort=choose_effort)
+    controller.terminal = SimpleNamespace(input_mode="modern", choose_effort=choose_effort)
     try:
         await controller.dispatch("/effort")
         title, values, current = recorded[0]
@@ -799,7 +1075,7 @@ async def test_effort_command_keeps_list_picker_outside_interactive_terminals(tm
         assert title == "Reasoning effort" and current == "default"
         assert values[0] == ("default", "Provider default")
         assert session.reasoning_effort == "medium"
-        assert not (tmp_path / "state" / "config" / "cli-settings.json").exists()
+        assert not (tmp_path / "state" / "settings.json").exists()
     finally:
         await raw.aclose()
 
@@ -876,7 +1152,7 @@ async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session
     release_first = asyncio.Event()
     requested_modes: list[str] = []
 
-    async def delayed_switch(sess, mode: str):
+    async def delayed_switch(sess, mode: str, *, _on_committed=None):
         requested_modes.append(mode)
         sess.permission_mode = mode
         if len(requested_modes) == 1:
@@ -884,6 +1160,8 @@ async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session
             await release_first.wait()
         else:
             await asyncio.sleep(0.01)
+        if _on_committed is not None:
+            _on_committed({"permission_mode": mode})
         return {"permission_mode": mode}
 
     monkeypatch.setattr(cli_commands, "switch_permission_mode", delayed_switch)
@@ -910,7 +1188,7 @@ async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session
     assert controller.settings.permission_mode == "default"
 
     # 切换失败时异常上抛且释放锁，不影响后续切换
-    async def failing_once(sess, mode: str):
+    async def failing_once(sess, mode: str, *, _on_committed=None):
         raise RuntimeError("switch failed")
 
     monkeypatch.setattr(cli_commands, "switch_permission_mode", failing_once)
@@ -937,6 +1215,8 @@ def test_during_run_rejects_shell_command_without_queuing(tmp_path, capsys):
 
 class _PanelTerminal:
     """面板终端替身：show_panel 依次返回预设结果，choose 返回固定选择。"""
+
+    input_mode = "modern"
 
     def __init__(self, panel_results=(), *, choice=None, columns: int = 80) -> None:
         self.panel_results = list(panel_results)
@@ -979,7 +1259,7 @@ def _panel_controller(tmp_path, monkeypatch, terminal):
 
 
 def _saved_settings(tmp_path) -> dict:
-    return json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+    return json.loads((tmp_path / "state" / "settings.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("command, tab", [
@@ -1035,7 +1315,7 @@ def test_config_enum_opens_selector_and_escape_keeps_value(tmp_path, monkeypatch
     other, _ = _panel_controller(tmp_path / "other", monkeypatch, cancelled)
     asyncio.run(other.dispatch("/config"))
     assert other.settings.theme == "auto" and cancelled.themes == []
-    assert not (tmp_path / "other" / "state" / "config" / "cli-settings.json").exists()
+    assert not (tmp_path / "other" / "state" / "settings.json").exists()
 
 
 def test_config_model_enters_the_model_selector(tmp_path, monkeypatch):
@@ -1075,7 +1355,7 @@ def test_theme_selector_applies_and_saves_or_keeps_on_escape(tmp_path, monkeypat
     other, _ = _panel_controller(tmp_path / "other", monkeypatch, cancelled)
     asyncio.run(other.dispatch("/theme"))
     assert other.settings.theme == "auto" and cancelled.themes == []
-    assert not (tmp_path / "other" / "state" / "config" / "cli-settings.json").exists()
+    assert not (tmp_path / "other" / "state" / "settings.json").exists()
 
 
 def test_context_grid_reports_model_limit_and_categories(tmp_path, monkeypatch, capsys):
@@ -1258,6 +1538,207 @@ def test_todos_and_tasks_keep_text_output_outside_interactive_terminals(tmp_path
     asyncio.run(controller.dispatch("/help"))
     help_output = capsys.readouterr().out
     assert "Box Agent commands" in help_output
-    assert "/todos" in help_output
+    # 帮助使用规范名称，/todos 作为 /tasks 的别名不单列（ui.md §6.3）
+    assert "/tasks" in help_output
+    assert "/todos" not in help_output
     assert terminal.panels == []
 
+
+@pytest.fixture
+async def native_settings_controller(tmp_path, monkeypatch):
+    from box_agent.agent_profiles import AgentProfile, apply_agent_profile, set_permission_mode
+    from box_agent.agent_session import AgentSession
+    from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+    from box_agent.llm import LLMClient, SessionBoundLLM
+    from box_agent.session_context import HostBindings, SessionOptions
+    from box_agent.session_control import SessionService
+    from box_agent.session_log import SessionLog
+
+    home, workspace = tmp_path / "state", tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    raw = LLMClient(api_key="fixture", model="working-model")
+    config = Config(llm=LLMConfig(api_key="fixture", model="working-model"),
+                    agent=AgentConfig(enable_memory=False, enable_memory_extraction=False),
+                    tools=ToolsConfig(enable_mcp=False, enable_skills=False))
+    log = SessionLog.create(home / "sessions", session_id="settings-activation", cwd=workspace)
+    session = await AgentSession.open(
+        config=config, options=SessionOptions(profile="cli", workspace_dir=workspace),
+        host=HostBindings(llm_client=SessionBoundLLM(raw), tools=[],
+                          system_prompt="Original Box system", session_log=log),
+    )
+    await set_permission_mode(session, "default")
+    await apply_agent_profile(session, AgentProfile("original"))
+    session._terminal_base_client = raw
+    controller, _ = _controller(workspace)
+    controller.session = session
+    controller.session_id = "settings-activation"
+    controller.sessions = SessionService(home / "sessions")
+    controller.settings = CLISettings(agent="original", model="working-model")
+    controller.remember(**controller.settings.to_dict())
+    try:
+        yield controller
+    finally:
+        await session.aclose()
+        await raw.aclose()
+        log.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/permissions default full", "/settings set permission_mode full"],
+                         ids=["permissions", "settings"])
+@pytest.mark.parametrize("later_writer", [None, "same", "different"], ids=["none", "same-bytes", "different-bytes"])
+async def test_cancelled_committed_permission_keeps_file_metadata_and_controller(
+    native_settings_controller, monkeypatch, command, later_writer,
+):
+    import threading
+    from box_agent.cli_settings import SettingsActivation, save_settings
+    from box_agent.session_control import SessionService
+
+    controller = native_settings_controller
+    session, log = controller.session, controller.log
+    path = save_settings({"permission_mode": "default"}, workspace=controller.workspace)
+    written, release = threading.Event(), threading.Event()
+    record = SessionService.record_metadata
+    commit = SettingsActivation.commit
+    owner_thread = threading.get_ident()
+    publication_threads = []
+
+    def committed(activation):
+        assert session.permission_mode == "full"
+        assert controller.settings.permission_mode == "default"
+        publication_threads.append(threading.get_ident())
+        commit(activation)
+
+    def hold_after_metadata(log, values):
+        record(log, values)
+        if values.get("permission_mode") == "full":
+            written.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(SettingsActivation, "commit", committed)
+    monkeypatch.setattr(SessionService, "record_metadata", staticmethod(hold_after_metadata))
+    task = asyncio.create_task(controller.dispatch(command))
+    try:
+        assert await asyncio.to_thread(written.wait, 5)
+        assert session.permission_mode == controller.settings.permission_mode == "default"
+        assert controller.sessions.metadata(log)["permission_mode"] == "full"
+        task.cancel()
+        if later_writer is not None:
+            await asyncio.to_thread(save_settings, {"permission_mode": "full" if later_writer == "same" else "default"},
+                                    workspace=controller.workspace)
+        before, identity = path.read_bytes(), path.stat()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert task.cancelled()
+        assert session.permission_mode == controller.settings.permission_mode == "full"
+        assert session.config.tools.allow_full_access is True
+        assert session.agent._input_allow_full_access is True
+        assert controller.sessions.metadata(log)["permission_mode"] == "full"
+        assert publication_threads == [owner_thread]
+        assert path.read_bytes() == before
+        after = path.stat()
+        assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+            identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+        )
+        assert json.loads(path.read_text())["permission_mode"] == (
+            "default" if later_writer == "different" else "full"
+        )
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_permission_before_native_commit_restores_saved_default(
+    native_settings_controller, monkeypatch,
+):
+    import threading
+    import box_agent.cli_settings as settings
+
+    controller = native_settings_controller
+    path = settings.save_settings({"permission_mode": "default"}, workspace=controller.workspace)
+    before_file, before_metadata = path.read_bytes(), controller.sessions.metadata(controller.log)
+    saved = threading.Event()
+    persist = settings._persist_settings
+
+    def persisted(*args, **kwargs):
+        written = persist(*args, **kwargs)
+        saved.set()
+        return written
+
+    monkeypatch.setattr(settings, "_persist_settings", persisted)
+    lock = controller.session._permission_switch_lock
+    await lock.acquire()
+    task = asyncio.create_task(controller.dispatch("/permissions default full"))
+    try:
+        assert await asyncio.to_thread(saved.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+    finally:
+        lock.release()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert path.read_bytes() == before_file
+    assert controller.sessions.metadata(controller.log) == before_metadata
+    assert controller.session.permission_mode == controller.settings.permission_mode == "default"
+    assert controller.session.config.tools.allow_full_access is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/permissions default full", "/settings set permission_mode full"],
+                         ids=["permissions", "settings"])
+async def test_saved_permission_commit_publishes_consistent_native_state(native_settings_controller, command):
+    from box_agent.cli_settings import settings_path
+
+    controller = native_settings_controller
+    await controller.dispatch(command)
+    assert controller.settings.permission_mode == controller.session.permission_mode == "full"
+    assert controller.session.config.tools.allow_full_access is True
+    assert controller.sessions.metadata(controller.log)["permission_mode"] == "full"
+    assert json.loads(settings_path(controller.workspace).read_text())["permission_mode"] == "full"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+async def test_model_reset_rollback_preserves_later_file_and_metadata_owners(
+    native_settings_controller, same_bytes,
+):
+    from box_agent.cli_commands import PendingTerminalState
+    from box_agent.cli_settings import save_settings
+    from box_agent.settings_store import SettingsConflictError
+
+    controller = native_settings_controller
+    save_settings({"model": "fallback-model"}, workspace=controller.workspace)
+    path = save_settings({"model": "working-model"}, workspace=controller.workspace, scope="local")
+    original_settings = controller.settings
+    original_client = controller.session.agent.llm
+    outcome = await controller.dispatch("/settings set model null --local")
+    reopening = outcome.settings_reopen
+    assert outcome.resume == controller.session_id and not reopening.settled
+    assert controller.settings is original_settings and controller.session.agent.llm is original_client
+    assert controller.sessions.metadata(controller.log)["model_reset_pending"] is True
+    pending = PendingTerminalState(controller.session_id, controller.workspace.resolve(),
+                                   ("/status",), ("pending.txt",), "unsent draft", "previous", ())
+    reopening.pending_input = pending
+    save_settings({"model": None} if same_bytes else {"theme": "dark"},
+                  workspace=controller.workspace, scope="local")
+    before, identity = path.read_bytes(), path.stat()
+    controller.sessions.record_metadata(controller.log, {"model": "newer-model", "model_profile_revision": None})
+    with pytest.raises(SettingsConflictError, match="newer metadata kept") as conflict:
+        await reopening.arollback(ValueError("fixture reopening failed"), log=controller.log)
+    assert len(conflict.value.settings_cleanup_errors) == 2
+    assert all(isinstance(error, SettingsConflictError) for error in conflict.value.settings_cleanup_errors)
+    metadata = controller.sessions.metadata(controller.log)
+    assert metadata["model"] == "newer-model" and metadata.get("model_profile_revision") is None
+    assert not metadata.get("model_reset_pending")
+    assert path.read_bytes() == before
+    after = path.stat()
+    assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+        identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+    )
+    assert reopening.pending_input is pending
+    assert reopening.settled and not reopening.activation.committed

@@ -60,16 +60,12 @@ class AgentService:
 
         if not isinstance(request, RunRequest):
             raise TypeError("request must be a RunRequest")
-        runtime = getattr(session.agent, "skill_runtime", None)
-        validation = (await runtime.avalidate_references(runtime.selected_names)
-                      if runtime is not None and request.user_message is not None else None)
-        # Source I/O happens before the ownership checks. Everything from the
-        # checks through runner reservation remains synchronous.
         if getattr(session, "_closed", False) or getattr(session, "_closing", False):
             raise RuntimeError("agent session is closed")
         current_handle = getattr(session, "_run_handle", None)
         if (getattr(current_handle, "is_active", False)
                 or getattr(session, "_active_run_task", None) is not None
+                or getattr(session, "_host_configuration_busy", False)
                 or getattr(session, "_preparing_input", False)):
             raise RuntimeError("session already has an active run")
         previous_control = getattr(current_handle, "_control", None)
@@ -124,22 +120,25 @@ class AgentService:
         # start cannot append history or replace this handle in that interval.
         if request.user_input is not None or request.user_message is not None:
             from .api.input import UserInput
-            from .input_preparation import prepare_user_input
-
             value = request.user_input or UserInput.text(request.user_message, input_id=request.run_id)
-            record, images = prepare_user_input(value, session.agent.workspace_dir,
-                                                getattr(session, "permission_engine", None))
-            record["policy"]["turn_hints"] = not (
+            if session.agent.accepted_input(value) is not None:
+                if getattr(current_handle, "run_id", None) == request.run_id:
+                    return current_handle
+                raise ValueError("TURN_ALREADY_ACCEPTED")
+            turn_hints = not (
                 getattr(session, "utility_session", False)
                 or request.metadata.get("synthetic_continuation") is True
             )
-            if request.user_input is not None:
-                await session.add_user_input(value, input_facts=record, image_content=images)
-            elif validation is not None:
-                with runtime.reference_scope(validation):
-                    session.agent.add_user_message(value, input_facts=record)
-            else:
-                session.agent.add_user_message(value, input_facts=record)
+            await session.add_user_input(value, input_facts={"policy": {"turn_hints": turn_hints}},
+                                         _command_invocation=request.command_invocation,
+                                         _explicit_skill_invocation=request.metadata.get("explicit_skill_invocation") is True,
+                                         _submit_hook=request.metadata.get("synthetic_continuation") is not True)
+            record = next((message.input_facts for message in reversed(session.agent.messages)
+                           if message.role == "user" and message.source != "runtime"), None)
+            if record is not None:
+                request = replace(request, command_invocation=record.get("commandInvocation"))
+                options = replace(options, current_turn_text="\n".join(
+                    block["text"] for block in record["blocks"] if block["type"] == "text"))
             grant_store = getattr(session, "grant_store", None)
             if grant_store is not None:
                 grant_store.clear_prompt_grants()

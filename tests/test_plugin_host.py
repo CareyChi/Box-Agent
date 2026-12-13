@@ -511,9 +511,9 @@ def test_default_capability_schema_covers_kernel_services_in_field_order() -> No
         "context_engine": ContextEnginePort,
         "compact_engine": CompactEnginePort,
     }
-    # Provider 是多实现贡献，调用身份是值对象，二者不按服务字段一一映射。
+    # Provider 是多实现贡献；调用身份与由同一 HookBus 派生的结束门不单独注册。
     assert {binding.port_type for binding in bindings} == set(ports_by_field.values()) | {HookProviderPort}
-    assert {item.name for item in fields(KernelServices)} == set(ports_by_field) | {"hook_context"}
+    assert {item.name for item in fields(KernelServices)} == set(ports_by_field) | {"hook_context", "hook_run_gate"}
     policies = {binding.port_type: binding.policy for binding in bindings}
     assert policies[LLMPort] is CapabilityPolicy.REQUIRED_SINGLE
     assert policies[HookBusPort] is CapabilityPolicy.REQUIRED_SINGLE

@@ -1,10 +1,12 @@
 """Test cases for Bash Tool."""
 
 import asyncio
+import base64
 import json
 import logging
 import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -306,7 +308,9 @@ async def test_bash_permission_check_filters_the_logged_command_preview(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bundled", [False, True])
 async def test_windows_spawn_logs_filter_command_before_the_preview_cut(tmp_path, monkeypatch, caplog, bundled):
-    tool = BashTool(workspace_dir=str(tmp_path))
+    workspace = tmp_path / "working [copy]'s 目录"
+    workspace.mkdir()
+    tool = BashTool(workspace_dir=str(workspace))
     tool.is_windows = True
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     tool._bundled_win_bash = "bash.exe" if bundled else None
@@ -320,7 +324,14 @@ async def test_windows_spawn_logs_filter_command_before_the_preview_cut(tmp_path
     monkeypatch.setattr(bash_tool_module, "create_owned_windows_subprocess", spawn)
     with caplog.at_level(logging.INFO, logger=bash_tool_module.__name__):
         await tool._spawn_subprocess(command, environment={"PATH": path})
-    assert command in spawn.call_args.args[-1]
+    if bundled:
+        assert command in spawn.call_args.args[-1]
+    else:
+        payloads = re.findall(r"\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]+)'\)", spawn.call_args.args[-1])
+        assert [base64.b64decode(payload, validate=True).decode("utf-8") for payload in payloads] == [
+            command, str(workspace),
+        ]
+        assert all(payload not in caplog.text for payload in payloads)
     assert spawn.call_args.kwargs["creationflags"] == subprocess.CREATE_NO_WINDOW
     assert spawn.call_args.kwargs["stdin"] == subprocess.DEVNULL
     assert spawn.call_args.kwargs["env"]["PATH"] == path

@@ -156,38 +156,43 @@ async def _ensure_loaded(config: Config, session: AgentSession | None) -> None:
 
 
 def _server_config(settings: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(settings, dict):
-        raise ValueError("server_config must be a JSON object")
-    unknown = set(settings) - _ALLOWED_SERVER_FIELDS
-    if unknown:
-        raise ValueError(f"Unsupported MCP fields: {', '.join(sorted(unknown))}")
-    if bool(settings.get("command")) == bool(settings.get("url")):
-        raise ValueError("Configure one executable command or one HTTP URL")
-    if settings.get("command") and not isinstance(settings["command"], str):
-        raise ValueError("MCP command must be a string")
-    if settings.get("url") and (not isinstance(settings["url"], str) or urlsplit(settings["url"]).scheme not in {"http", "https"}):
-        raise ValueError("MCP URL must use http or https")
-    if "args" in settings and (not isinstance(settings["args"], list) or not all(isinstance(arg, str) for arg in settings["args"])):
-        raise ValueError("MCP args must be a list of strings")
-    for field in ("env", "headers"):
-        if field in settings and (not isinstance(settings[field], dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in settings[field].items())):
-            raise ValueError(f"MCP {field} must contain string keys and values")
-    for field in ("disabled", "alwaysLoad"):
-        if field in settings and not isinstance(settings[field], bool):
-            raise ValueError(f"MCP {field} must be a boolean")
-    for field in ("connect_timeout", "execute_timeout", "sse_read_timeout"):
-        if field in settings and (type(settings[field]) not in (int, float) or settings[field] <= 0):
-            raise ValueError(f"MCP {field} must be positive")
-    for field in ("type", "transport"):
-        if field in settings and settings[field] not in {"stdio", "http", "sse", "streamable_http"}:
-            raise ValueError(f"Unsupported MCP {field}")
-    return dict(settings)
+    from .tools.mcp_config_format import validate_server_config
+    return validate_server_config(settings)
 
 
 async def manage_mcp(
     config: Config, action: str, *, name: str = "",
-    server_config: dict[str, Any] | None = None, session: AgentSession | None = None,
+    server_config: dict[str, Any] | None = None, session: AgentSession | None = None, scope: str = "user",
 ) -> dict[str, Any]:
+    if scope not in {"user", "project"}:
+        raise ValueError("MCP scope must be user or project")
+    if scope == "project":
+        if session is None:
+            raise ValueError("Project MCP connection management requires a session")
+        from .session_control import manage_session_mcp_config, manage_session_mcp_project, session_configuration_change, session_configuration_idle
+        if action in {"list", "get", "add", "remove"}:
+            return await manage_session_mcp_config(session, action, scope=scope, name=name, config=server_config)
+        if action == "status":
+            return session.project_mcp.list()
+        if action in {"enable", "disable"}:
+            if action == "enable":
+                await manage_session_mcp_project(session, "reload")
+            entry = next((item for item in session.project_mcp.list()["servers"] if item["name"] == name), None)
+            if entry is None:
+                raise ValueError("Project MCP server is not configured; reload its sources")
+            return await manage_session_mcp_project(session, "approve" if action == "enable" else "revoke",
+                                                    name=name, expected_fingerprint=entry["fingerprint"])
+        if action == "reconnect":
+            if name not in session.project_mcp.shadowed_names:
+                raise ValueError("MCP server is not owned by this session")
+            async with session_configuration_change(session):
+                result = await session.project_mcp.reconnect(name)
+                session.agent._bind_project_mcp()
+                return result
+        raise ValueError("MCP project action must be list, get, status, add, remove, enable, disable or reconnect")
+    if action == "get":
+        from .mcp_configuration import amanage_mcp_configuration
+        return await amanage_mcp_configuration(session.agent.workspace_dir if session else Path.cwd(), action, scope=scope, name=name)
     if action in {"list", "status"}:
         return {"success": True, "servers": mcp_status(config)}
     if action not in {"add", "remove", "enable", "disable", "reconnect"}:

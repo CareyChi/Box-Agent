@@ -15,10 +15,11 @@ JsonValue: TypeAlias = Union[
     list["JsonValue"], tuple["JsonValue", ...],
 ]
 HookPayload = Mapping[str, JsonValue]
-HookKind = Literal["observer", "before_tool", "result_text"]
+HookKind = Literal["observer", "before_tool", "result_text", "before_finish", "before_compact"]
 HookEventName = Literal[
     "run.started", "step.started", "llm.responded", "tool.before_execution",
     "tool.after_execution", "tool.finished", "step.finished", "run.error", "run.finished",
+    "run.before_finish", "context.before_compact",
 ]
 OBSERVER_EVENTS = frozenset({
     "run.started", "step.started", "llm.responded", "tool.finished",
@@ -187,6 +188,54 @@ class ResultTextResolution:
     hook_id: str | None = None
     source: str | None = None
     modified: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class BeforeFinishDecision:
+    """A normal completion gate may accept, request feedback, or fail the run."""
+
+    action: Literal["allow", "continue", "deny"]
+    reason: str | None = None
+    code: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.action == "allow" and self.reason is None and self.code is None:
+            return
+        if self.action in {"continue", "deny"} and isinstance(self.reason, str) and self.reason:
+            if isinstance(self.code, str) and self.code:
+                return
+        raise ValueError("Invalid normal-completion Hook decision")
+
+    @classmethod
+    def allow(cls) -> BeforeFinishDecision:
+        return cls("allow")
+
+    @classmethod
+    def continue_run(cls, reason: str) -> BeforeFinishDecision:
+        return cls("continue", reason, "HOOK_DENIED")
+
+    @classmethod
+    def deny(cls, reason: str, code: str = "HOOK_EXECUTION_FAILED") -> BeforeFinishDecision:
+        return cls("deny", reason, code)
+
+
+@dataclass(frozen=True, slots=True)
+class BeforeCompactDecision:
+    """An asynchronous gate evaluated before summary, fallback, and log writes."""
+
+    allowed: bool = True
+    reason: str | None = None
+    code: str | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.allowed) is not bool:
+            raise ValueError("Compaction Hook decision must contain a boolean")
+        if self.allowed and self.reason is None and self.code is None:
+            return
+        if (not self.allowed and isinstance(self.reason, str) and self.reason
+                and isinstance(self.code, str) and self.code):
+            return
+        raise ValueError("Invalid compaction Hook decision")
 
 
 class ObserverHandler(Protocol):

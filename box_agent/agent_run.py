@@ -322,7 +322,7 @@ class AgentRunHandle:
             return
         if command.kind is ControlCommandKind.INJECT_MESSAGE:
             from .api.input import UserInput
-            from .injections import submit_user_input
+            from .injections import asubmit_user_input
             if "input" in command.payload:
                 raw = command.payload["input"]
                 value = UserInput(tuple(raw["blocks"]), raw.get("context", {}),
@@ -336,7 +336,7 @@ class AgentRunHandle:
                     self._state.inject_queue.put_nowait(item)
                     return
                 value = UserInput.text(content, input_id=command.request_id)
-            submit_user_input(value, agent=self._state.agent, queue=self._state.inject_queue)
+            await asubmit_user_input(value, agent=self._state.agent, queue=self._state.inject_queue)
             return
         raise NotImplementedError(
             f"control command {command.kind.value!r} is not supported yet"

@@ -17,6 +17,8 @@ import sys
 from typing import Any
 
 from .events import MemoryProposalEvent
+from .memory import MemoryPromotionConflictError, MemoryTransactionBusyError
+from .session_log import run_session_io
 
 
 class Colors:
@@ -135,7 +137,7 @@ class CLIMemoryProposalNegotiator:
 
         try:
             if choice in _APPLY_KEYS:
-                counts = await asyncio.to_thread(
+                counts = await run_session_io(
                     self._mgr.apply_promotion_plan,
                     plan,
                 )
@@ -144,7 +146,7 @@ class CLIMemoryProposalNegotiator:
                     f"条 context{Colors.RESET}"
                 )
             elif choice in _PLAN_REJECT_KEYS:
-                counts = await asyncio.to_thread(
+                counts = await run_session_io(
                     self._mgr.reject_promotion_plan,
                     plan,
                 )
@@ -154,6 +156,8 @@ class CLIMemoryProposalNegotiator:
                 )
             else:
                 print(f"{Colors.YELLOW}↷ 暂不（下次冷却到期后再提议）{Colors.RESET}")
+        except (MemoryPromotionConflictError, MemoryTransactionBusyError) as exc:
+            print(f"{Colors.YELLOW}{exc.user_message}{Colors.RESET}")
         except Exception as exc:
             print(f"{Colors.RED}记忆升级写入失败: {exc}{Colors.RESET}")
 

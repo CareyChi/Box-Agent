@@ -7,11 +7,12 @@ import asyncio
 import argparse
 import json
 import shlex
-import subprocess
 import sys
 import os
 import re
-from dataclasses import asdict, dataclass
+from contextlib import nullcontext
+from copy import copy
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -33,73 +34,14 @@ from box_agent.cli_panels import (
 )
 from box_agent.cli_settings import (
     PERMISSION_MODES,
+    SettingsActivation,
     cyclable_permission_modes as _cyclable_permission_modes,
     switch_permission_mode,
     validate_settings,
 )
 from box_agent.runtime import invoke_tool_with_permissions
+from box_agent.terminal_commands import COMMANDS, canonical_command, command_entries, split_command
 
-
-COMMANDS = {
-    "/help": "Commands and keyboard shortcuts", "/todos": "Show tracked task items",
-    "/status": "Live session, model and context",
-    "/model": "Choose model or /model ID [REVISION]", "/effort": "Choose supported reasoning effort",
-    "/agent": "Choose the main-session agent", "/agents": "List, create, import, export, or set default agent",
-    "/settings": "Show, get, or set terminal defaults", "/config": "Terminal settings (alias for /settings)",
-    "/permissions": "Choose default, acceptEdits, plan, or full permissions",
-    "/compact": "Compact context, optionally with focus instructions",
-    "/context": "Context usage; auto on/off, threshold or budget",
-    "/cost": "Reported usage and cache tokens", "/usage": "Reported usage and cache tokens",
-    "/tokens": "Context and API token counts", "/cache": "Provider-reported cache usage",
-    "/resume": "Choose a saved session or resume ID", "/continue": "Resume most recent workspace session",
-    "/session": "List, new, use, rename, fork, rewind, or export sessions",
-    "/rename": "Rename the current session", "/branch": "Fork the current session",
-    "/rewind": "Rewind conversation turns (files are unchanged)", "/export": "Export markdown or JSON transcript",
-    "/mcp": "List, add, remove, enable, disable, reconnect MCP servers",
-    "/computer-use": "Computer use status, enable, disable, start, probe", "/cua": "Computer use controls",
-    "/skills": "List, show, install, uninstall, reload or invoke local/project skills",
-    "/hooks": "List, add, remove or reload lifecycle hooks",
-    "/plugins": "Manage native Python plugin packages and bundled capabilities", "/plugin": "Plugin controls",
-    "/tasks": "Read tasks; add TEXT, done ID, or set JSON",
-    "/plan": "Read plan; on/off or plan a task with approval",
-    "/approve": "Approve the pending plan and continue execution",
-    "/deny": "Reject the pending plan",
-    "/tools": "List tools currently exposed in this session",
-    "/login": "Use local Office login, import credentials, or enter a token privately",
-    "/logout": "Remove terminal login credentials", "/auth": "Login status or refresh",
-    "/attach": "Attach a workspace file to the next message", "/image": "Attach a workspace image",
-    "/files": "List pending file/image attachments", "/detach": "Clear pending attachments",
-    "/theme": "Set auto, dark, light or plain theme", "/tool-details": "Toggle full tool output",
-    "/keybindings": "Keyboard shortcuts", "/diff": "Show the workspace git diff",
-    "/git": "Read git status, diff, log, or branch", "/workspace": "Show workspace or open PATH as a new session",
-    "/stop": "Cancel the active run", "/steer": "Deliver new instructions to the active run",
-    "/queue": "Show, clear, or remove queued messages", "/retry": "Repeat the last user request",
-    "/clear": "Clear conversation, preserving the original system prompt",
-    "/clear_all": "Clear conversation and sandbox state", "/history": "Show conversation history",
-    "/stats": "Session statistics", "/sandbox_status": "Inspect the Python sandbox",
-    "/log": "Open diagnostic logs", "/goal": "Manage the durable workspace goal",
-    "/memory": "Review local memory proposals", "/exit": "Save and exit", "/quit": "Save and exit",
-    "/version": "Show the Box Agent version", "/info": "Show session status",
-    "/doctor": "Run environment and connectivity diagnostics", "/sandbox": "Inspect the Python sandbox",
-    "/init": "Inspect the project and write tailored AGENTS.md guidance",
-    "/review": "Review the current changes through the agent",
-    "/security-review": "Review security-sensitive changes through the agent",
-    "/commit": "Ask the agent to prepare and commit the requested changes",
-    "/test": "Run the project-relevant tests", "/lint": "Run the project linter",
-    "/build": "Build the project", "/explain": "Explain selected code",
-    "/fix": "Investigate and fix an issue", "/refactor": "Refactor with focused verification",
-    "/docs": "Create or update project documentation",
-    "/pr": "Prepare a pull request draft from the actual changes",
-    "/issue": "Investigate and prepare an issue draft with evidence",
-    "/teleport": "Search local workspace paths and contents without a model call",
-    "/debug-tool-call": "Inspect the latest effective tool call and its matching result",
-    "/providers": "Show configured provider profiles through the model controls",
-    "/setup": "Configure Office login or an API provider",
-    "/fast": "Toggle the fast execution profile",
-    "/reasoning": "Reasoning effort (alias for /effort)", "/profile": "Main-session agent (alias for /agent)",
-    "/color": "Terminal theme (alias for /theme)", "/summary": "Compact context (alias for /compact)",
-    "/budget": "Set a context token budget", "/output-style": "Choose compact or verbose tool output",
-}
 
 WORKFLOWS = {
     "/review": "Review the current workspace changes. Identify concrete correctness, behavior, security and maintainability issues with file references and reproducible evidence. Report findings without editing files unless asked.",
@@ -125,6 +67,9 @@ class CommandOutcome:
     config_file: Path | None = None
     workspace: Path | None = None
     exit: bool = False
+    command_invocation: dict[str, Any] | None = None
+    explicit_skill_invocation: bool = False
+    settings_reopen: SettingsReopen | None = None
 
 
 @dataclass(frozen=True)
@@ -138,13 +83,116 @@ class PendingTerminalState:
     last_attachments: tuple[str, ...]
 
 
+@dataclass
+class SettingsReopen:
+    activation: SettingsActivation
+    session_id: str
+    workspace: Path
+    sessions: Any
+    previous_metadata: dict[str, Any]
+    pending_input: PendingTerminalState | None = None
+    settled: bool = False
+    _metadata_events: dict[int, dict[str, Any]] = field(default_factory=dict, repr=False)
+
+    _keys = ("model", "model_profile_revision", "effort", "model_reset_pending")
+
+    def _changed_metadata(self, log) -> set[str]:
+        from .settings_store import SettingsConflictError
+
+        if not self._metadata_events:
+            return set()
+        events = log.events
+        for seq, event in self._metadata_events.items():
+            if seq >= len(events) or events[seq] != event:
+                raise SettingsConflictError("Session model settings no longer belong to this reset; newer metadata kept")
+        changed = {key for event in events[min(self._metadata_events):]
+                   if event["type"] == "cli/metadata" and event["seq"] not in self._metadata_events
+                   for key in self._keys if key in event["data"]}
+        if changed.intersection({"model", "model_profile_revision"}):
+            changed.update(("model", "model_profile_revision"))
+        return changed
+
+    def check_metadata(self, log) -> None:
+        from .settings_store import SettingsConflictError
+
+        if self._changed_metadata(log):
+            raise SettingsConflictError("Session model settings changed while reopening; newer metadata kept")
+
+    def record_metadata(self, log, values: dict[str, Any]) -> None:
+        self.check_metadata(log)
+        start = log.event_count
+        self.sessions.record_metadata(log, values)
+        self._metadata_events.update({
+            event["seq"]: event for event in log.events[start:]
+            if event["type"] == "cli/metadata" and any(key in event["data"] for key in self._keys)
+        })
+
+    def commit(self) -> None:
+        self.activation.commit()
+        self.settled = True
+
+    def _restore_metadata(self, log) -> None:
+        from .settings_store import SettingsConflictError
+
+        changed = self._changed_metadata(log)
+        self.sessions.record_metadata(log, {
+            key: self.previous_metadata.get(key) for key in self._keys if key not in changed
+        })
+        if changed:
+            raise SettingsConflictError("Session model settings changed while reopening; newer metadata kept")
+
+    def rollback(self, *, log=None) -> None:
+        if self.settled:
+            return
+        failures = []
+        try:
+            if log is None:
+                owned_log = self.sessions.open(self.session_id, cwd=self.workspace)
+                try:
+                    self._restore_metadata(owned_log)
+                finally:
+                    owned_log.close()
+            else:
+                self._restore_metadata(log)
+        except BaseException as error:
+            failures.append(error)
+        try:
+            self.activation.rollback()
+        except BaseException as error:
+            failures.append(error)
+        self.settled = True
+        if failures:
+            failures[0].settings_cleanup_errors = tuple(failures)
+            raise failures[0]
+
+    async def arollback(self, error: BaseException, *, log=None) -> None:
+        from .cli_settings import _settle_settings_rollback
+
+        try:
+            await _settle_settings_rollback(lambda: self.rollback(log=log), error)
+        except BaseException as cleanup_error:
+            cleanup_error.settings_reopen = self
+            raise
+
+
 class SessionSwitch(Exception):
-    def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None) -> None:
+    def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None,
+                 *, previous_session=None, settings_reopen: SettingsReopen | None = None) -> None:
         self.session_id = session_id
         self.config_file = config_file
         self.workspace = workspace
         self.pending_input: PendingTerminalState | None = None
         self.permission_mode: str | None = None
+        self.settings_reopen = settings_reopen
+        self.project_services = None
+        self.extra_allowed_directories = ()
+        if (previous_session is not None and previous_session.agent.session_id == session_id
+                and (workspace is None or workspace.resolve() == previous_session.agent.workspace_dir.resolve())):
+            from .session_control import project_service_snapshot
+            from .terminal_directories import session_directories
+            self.project_services = project_service_snapshot(previous_session)
+            self.extra_allowed_directories = session_directories(previous_session)
+            previous_session._close_reason = "reconfigure"
         super().__init__(session_id)
 
 
@@ -157,6 +205,19 @@ def parse_setting(value: str) -> Any:
         return json.loads(value)
     except json.JSONDecodeError:
         return value
+
+
+def parse_settings_assignment(arguments: list[str]) -> tuple[str, Any, str]:
+    flags = [value for value in arguments if value in {"--project", "--local"}]
+    if len(flags) > 1:
+        raise ValueError("--project and --local are mutually exclusive and may appear only once")
+    scope = flags[0][2:] if flags else "user"
+    if flags and arguments[-1] != flags[0]:
+        raise ValueError("Put --project or --local after the setting value")
+    values = arguments[:-1] if flags else arguments
+    if len(values) < 2:
+        raise ValueError("settings set KEY VALUE [--project|--local]")
+    return values[0], parse_setting(" ".join(values[1:])), scope
 
 
 def split_command_arguments(value: str) -> list[str]:
@@ -396,6 +457,7 @@ class CommandController:
         self.remember(**self.model_settings(result))
 
     def choices(self, command: str):
+        command = canonical_command(command)
         if command in {"/agent", "/agents"}:
             return [profile.name for profile in self.registry.list()]
         if command == "/model":
@@ -409,6 +471,7 @@ class CommandController:
             "/context": ["auto on", "auto off", "threshold ", "budget "],
             "/mcp": ["list", "status", "add ", "remove ", "enable ", "disable ", "reconnect "],
             "/session": ["list", "new", "use ", "rename ", "fork", "rewind", "export ", "exists ", "delete ", "trash", "restore ", "purge "],
+            "/rewind": ["list", "code", "conversation", "both"],
             "/skills": ["list", "show ", "reload", "install ", "uninstall ", "use "],
             "/hooks": ["list", "add ", "remove ", "reload"],
             "/plugins": ["list", "show ", "configure ", "install ", "enable ", "disable ", "update ", "uninstall "],
@@ -496,20 +559,32 @@ class CommandController:
     async def _pick(self, title: str, options: list[dict], current: str | None = None) -> str | None:
         return await self.terminal.choose(title, [(item["id"], item.get("label", item["id"])) for item in options], current)
 
+    def _panels_available(self) -> bool:
+        """面板只接在现代输入宿主上；兼容循环的输入与非交互环境保持文本输出。"""
+
+        return interactive_panels() and self.terminal.input_mode == "modern"
+
     def _status_lines(self) -> list[str]:
         """Status 标签的内容：会话、模型、权限、工具、MCP 与生效的设置文件。"""
 
         from box_agent import __version__
-        from box_agent.cli_settings import settings_path
+        from box_agent.settings_store import read_settings_layers
         from box_agent.terminal_mcp import mcp_status
 
-        files = [path for path in (settings_path(self.workspace), settings_path(self.workspace, scope="project"))
-                 if path.exists()]
+        files = [layer.path for layer in read_settings_layers(self.workspace) if layer.path.exists()]
+        servers = mcp_status(self.session.config)
+        project = getattr(self.session, "project_mcp", None)
+        if project is not None:
+            # 项目 MCP 是本会话自有连接，同名时覆盖全局服务器。
+            servers = [row for row in servers if row["name"] not in project.shadowed_names] + [
+                {"name": row["name"], "state": row["state"], "tool_count": row["toolCount"]}
+                for row in project.list()["servers"]
+            ]
         return status_lines(
             version=__version__, session_id=self.session_id, workspace=str(self.workspace),
             agent=self.settings.agent, model=self.session.config.llm.model,
             effort=self.settings.effort or "default", permission_mode=self.settings.permission_mode,
-            tool_count=len(self.session.agent.tools), mcp_servers=mcp_status(self.session.config),
+            tool_count=len(self.session.agent.tools), mcp_servers=servers,
             settings_files=files,
         )
 
@@ -548,7 +623,7 @@ class CommandController:
         修改立即保存为用户设置并生效；取消选择器时不做改动。
         """
 
-        from box_agent.cli_settings import saved_settings
+        from box_agent.cli_settings import asaved_settings
 
         if key == "model":
             await self.dispatch("/model")
@@ -560,8 +635,12 @@ class CommandController:
             selected = await self._pick(*self._config_options(key))
             if selected is None:
                 return
-        with saved_settings({key: selected}, workspace=self.workspace):
-            await self.apply_setting(key, selected)
+        if key == "agent":
+            await self._select_agent(selected, scope="user")
+            return
+        activation = SettingsActivation()
+        async with asaved_settings({key: selected}, workspace=self.workspace, activation=activation):
+            await self.apply_setting(key, selected, activation=activation)
 
     async def _settings_panel(self, initial: int) -> None:
         """打开设置面板（ui.md §5.5）：Status、Config、Usage 三个标签；Config 修改后重新打开并停在 Config。"""
@@ -625,10 +704,12 @@ class CommandController:
 
     async def _select_agent(self, name: str, *, scope: str | None = None) -> Path | None:
         from box_agent.agent_profiles import apply_agent_profile, validate_permission_mode
-        from box_agent.cli_settings import saved_settings
+        from box_agent.cli_settings import asaved_settings, validate_agent_settings_scope
         from box_agent.terminal_models import prepare_model_selection
 
         profile = self.registry.get(name)
+        if scope is not None:
+            validate_agent_settings_scope(profile.to_dict(), scope=scope)
         prepared = None
         if profile.model is not None or profile.effort is not None:
             prepared = await prepare_model_selection(self.session, profile.model,
@@ -649,7 +730,7 @@ class CommandController:
                               **self.session.context_policy)
 
             if scope is not None:
-                with saved_settings({"agent": profile.name}, workspace=self.workspace, scope=scope) as path:
+                async with asaved_settings({"agent": profile.name}, workspace=self.workspace, scope=scope) as path:
                     await activate()
                 return path
             await activate()
@@ -658,7 +739,51 @@ class CommandController:
             if prepared is not None:
                 await prepared.aclose()
 
-    async def apply_setting(self, key: str, value: Any) -> None:
+    async def _reset_model(self, scope: str) -> CommandOutcome:
+        from .cli_settings import asaved_settings, load_settings
+        from .settings_store import SettingsConflictError
+        from .terminal_models import prepare_model_selection
+
+        previous = self.sessions.metadata(self.log)
+        inherited_metadata = {key: value for key, value in previous.items()
+                              if key not in {"model", "model_profile_revision"}}
+        profile = self.session.agent_profile.to_dict()
+        inherited = load_settings(self.workspace, session=inherited_metadata, profile=profile,
+                                  _layer_updates={scope: {"model": None}})
+        baseline = copy(self.session)
+        baseline.agent = copy(self.session.agent)
+        baseline.agent.llm = self.session._terminal_base_client
+        baseline._terminal_model_profile_revision = None
+        prepared = await prepare_model_selection(
+            baseline, inherited.model, profile_revision=inherited.model_profile_revision,
+            effort=inherited.effort or "default",
+            previous_selection={"model": self.session.config.llm.model,
+                                "profile_revision": self.settings.model_profile_revision},
+        )
+        try:
+            receipt = prepared.receipt
+        finally:
+            await prepared.aclose()
+        values = {"model": None if inherited.model is None else receipt["model"],
+                  "model_profile_revision": receipt["profile_revision"],
+                  "effort": None if receipt["effort"] == "default" else receipt["effort"]}
+        activation = SettingsActivation()
+        async with asaved_settings({"model": None}, workspace=self.workspace, scope=scope,
+                                   activation=activation) as path:
+            current = load_settings(self.workspace, session=inherited_metadata, profile=profile)
+            if any(getattr(current, key) != getattr(inherited, key)
+                   for key in ("model", "model_profile_revision", "effort")):
+                raise SettingsConflictError("Inherited model settings changed during preparation; retry the reset")
+            reopening = SettingsReopen(
+                activation, self.session_id, self.workspace, self.sessions,
+                {key: previous.get(key) for key in SettingsReopen._keys},
+            )
+            print(f"Saved {path}; reopening the session with inherited model settings")
+            reopening.record_metadata(self.log, {**values, "model_reset_pending": True})
+        return CommandOutcome(resume=self.session_id, settings_reopen=reopening)
+
+    async def apply_setting(self, key: str, value: Any, *,
+                            activation: SettingsActivation | None = None) -> None:
         from box_agent.agent_profiles import set_execution_profile
         from box_agent.context_control import configure_context
         from box_agent.terminal_models import set_effort, set_model
@@ -676,8 +801,12 @@ class CommandController:
         elif key == "effort":
             set_effort(self.session, value or "default")
         elif key == "permission_mode":
-            permission = await switch_permission_mode(self.session, value)
-            self.settings = validate_settings({key: permission[key]}, current=self.settings)
+            def committed(permission: dict) -> None:
+                if activation is not None:
+                    activation.commit()
+                self.settings = validate_settings({key: permission[key]}, current=self.settings)
+
+            await switch_permission_mode(self.session, value, _on_committed=committed)
             return
         elif key in {"auto_compact", "compact_threshold", "token_budget"}:
             context = {name: getattr(self.settings, name)
@@ -710,12 +839,24 @@ class CommandController:
         return result
 
     async def dispatch(self, text: str) -> CommandOutcome:
-        head, _, tail = text.strip().partition(" ")
-        command = head.lower()
-        tail = tail.strip()
+        command, tail = split_command(text)
         if command not in COMMANDS:
+            from .custom_commands import aload_command_catalog
+            from .cli_input import prepare_input
+            loader = self.session.skill_loader
+            catalog = await aload_command_catalog(self.workspace,
+                skill_names=loader.list_skills() if loader is not None else ())
+            value = prepare_input(text, self.workspace, self.attachments,
+                extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
+            invocation = catalog.resolve(value)
+            if invocation is not None:
+                from .llm.invocation_policy import bind_invocation_model
+                bind_invocation_model(self.session.agent.llm, model=invocation.model,
+                    thinking_enabled=self.session.agent.thinking_enabled,
+                    default_thinking_enabled=self.session.agent.default_thinking_enabled,
+                    tools=tuple(self.session.agent.tools.values()))
+                return CommandOutcome(prompt=text, command_invocation=invocation.snapshot())
             return CommandOutcome(handled=False)
-        command = {"/reasoning": "/effort", "/profile": "/agent", "/color": "/theme", "/summary": "/compact", "/providers": "/model"}.get(command, command)
         if command == "/init":
             if tail:
                 raise ValueError("/init initializes the current workspace and takes no arguments")
@@ -731,8 +872,6 @@ class CommandController:
             return CommandOutcome()
         if command in WORKFLOWS:
             return CommandOutcome(prompt=WORKFLOWS[command] + (f"\n\nUser details:\n{tail}" if tail else ""))
-        if command == "/info":
-            command = "/status"
         if command == "/version":
             from box_agent import __version__
             print(f"Box Agent {__version__}")
@@ -743,28 +882,38 @@ class CommandController:
             return CommandOutcome()
         if command == "/sandbox":
             return CommandOutcome(prompt=None, handled=False)
-        if command in {"/clear", "/clear_all", "/history", "/stats", "/sandbox_status", "/log", "/goal", "/memory", "/exit", "/quit"}:
+        if command == "/memory" and (tail == "instructions" or tail.startswith("instructions ")):
+            return await self._instructions(split_command_arguments(tail)[1:])
+        if command in {"/clear", "/clear_all", "/history", "/stats", "/log", "/goal", "/memory", "/exit"}:
             return CommandOutcome(handled=False)
         args = split_command_arguments(tail)
-        if command == "/teleport":
+        if command == "/add-dir":
+            from box_agent.terminal_directories import add_session_directories
+            print_value(await add_session_directories(self.session, args))
+        elif command == "/copy":
+            from box_agent.terminal_utilities import copy_last_response
+            if args:
+                raise ValueError("/copy takes no arguments")
+            print_value(await copy_last_response(self.session))
+        elif command == "/terminal-setup":
+            from box_agent.terminal_utilities import terminal_setup_report
+            if args:
+                raise ValueError("/terminal-setup takes no arguments")
+            print_value(terminal_setup_report(input_mode=self.terminal.input_mode))
+        elif command == "/teleport":
             print_value(await search_workspace(self.workspace, args))
         elif command == "/debug-tool-call":
             if args:
                 raise ValueError("/debug-tool-call takes no arguments and only inspects the latest tool call")
             print_value(last_tool_call(self.session))
         elif command == "/help":
-            if not args and interactive_panels():
+            if not args and self._panels_available():
                 await self._help_panel()
             else:
                 print("\nBox Agent commands")
-                for name, description in COMMANDS.items():
-                    print(f"  {name:18} {description}")
+                for entry in command_entries():
+                    print(f"  {entry.name:18} {entry.description}")
                 print("\nInput: @file or @\"path with spaces\" · Ctrl+J newline · Esc interrupt · Ctrl+O details")
-        elif command == "/todos":
-            if interactive_panels():
-                await self._todos_panel()
-            else:
-                await self._tool("todo_read", {})
         elif command == "/keybindings":
             for key, action in KEYBINDINGS.items():
                 print(f"  {key:30} {action}")
@@ -782,7 +931,7 @@ class CommandController:
                     await self.apply_setting("token_budget", int(args[1]))
                 else:
                     raise ValueError("Usage: /context auto on|off, threshold 0.8, or budget TOKENS")
-            if not args and interactive_panels() and command in {"/context", "/status", "/cost", "/usage"}:
+            if not args and command in {"/context", "/status", "/cost", "/usage"} and self._panels_available():
                 if command == "/context":
                     self._print_context_grid()
                 elif command == "/status":
@@ -792,9 +941,11 @@ class CommandController:
                 return CommandOutcome()
             status = context_status(self.session)
             if command == "/status":
+                from box_agent import __version__
+
                 status.update(session_id=self.session_id, workspace=str(self.workspace),
                               settings=asdict(self.settings), model=self.session.config.llm.model,
-                              tools=len(self.session.agent.tools))
+                              tools=len(self.session.agent.tools), version=__version__)
             if command in {"/cost", "/usage", "/cache"}:
                 status = {"usage": status.get("usage", {}), "last_response": self.renderer.usage,
                           "cost": None, "cost_note": "The configured provider has not supplied a price catalog."}
@@ -817,7 +968,7 @@ class CommandController:
             await self.apply_setting("verbose", args[0] == "verbose")
             print(f"Output style: {args[0]}")
         elif command == "/model":
-            from box_agent.cli_settings import save_settings
+            from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import (
                 effort_options, gateway_model_options, model_options, prepare_model_selection, set_model,
                 uses_model_catalog,
@@ -854,23 +1005,21 @@ class CommandController:
                         effort_explicit=False,
                     )
                     try:
-                        before_bind = (
-                            (lambda receipt: save_settings(self.model_settings(receipt), workspace=self.workspace, scope="user"))
-                            if selection.save_default
-                            else None
-                        )
-                        result = prepared.commit(before_bind=before_bind)
+                        activation = (asaved_settings(self.model_settings(prepared.receipt), workspace=self.workspace)
+                                      if selection.save_default else nullcontext())
+                        async with activation:
+                            result = prepared.commit()
+                            self.remember_model(result)
                     finally:
                         await prepared.aclose()
                     print_value(result)
-                    self.remember_model(result)
         elif command == "/effort":
-            from box_agent.cli_settings import saved_settings
+            from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import effort_options, set_effort
             options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]
             if len(options) == 1:
                 print("This model has no declared adjustable effort controls; provider default remains available.")
-            if args or not interactive_panels():
+            if args or not self._panels_available():
                 selected = args[0] if args else await self._pick("Reasoning effort", options, self.settings.effort or "default")
                 if selected:
                     print_value(set_effort(self.session, selected))
@@ -882,21 +1031,19 @@ class CommandController:
                     current=self.settings.effort or "default",
                 )
                 if selection is not None:
-                    if selection.save_default:
-                        with saved_settings(
-                            {"effort": None if selection.value == "default" else selection.value},
-                            workspace=self.workspace,
-                        ):
-                            result = set_effort(self.session, selection.value)
-                    else:
+                    activation = (asaved_settings(
+                        {"effort": None if selection.value == "default" else selection.value},
+                        workspace=self.workspace,
+                    ) if selection.save_default else nullcontext())
+                    async with activation:
                         result = set_effort(self.session, selection.value)
                     print_value(result)
                     self.remember(effort=selection.value)
         elif command in {"/agent", "/agents"}:
             return await self._agents(command, args)
         elif command in {"/settings", "/config"}:
-            from box_agent.cli_settings import validate_settings, prepare_settings, save_settings, saved_settings, load_settings
-            if not args and interactive_panels():
+            from box_agent.cli_settings import validate_settings, asaved_settings
+            if not args and self._panels_available():
                 await self._settings_panel(1)
                 return CommandOutcome()
             if not args or args == ["show"]:
@@ -904,45 +1051,42 @@ class CommandController:
             elif args[0] == "get" and len(args) == 2:
                 print_value(asdict(self.settings)[args[1]])
             elif args[0] == "set" and len(args) >= 3:
-                scope = "project" if args[-1] == "--project" else "user"
-                raw = args[2:-1] if scope == "project" else args[2:]
-                key, value = args[1], parse_setting(" ".join(raw))
+                key, value, scope = parse_settings_assignment(args[1:])
                 validate_settings({key: value}, current=self.settings)
                 if key == "agent":
                     path = await self._select_agent(value, scope=scope)
                     print(f"Saved {path}")
                     return CommandOutcome()
                 if key == "model_profile_revision" or key == "model" and value is not None:
-                    from box_agent.terminal_models import set_model
-                    path, _ = prepare_settings({key: value}, workspace=self.workspace, scope=scope)
-                    def save_model(result):
-                        save_settings(self.model_settings(result), workspace=self.workspace, scope=scope)
+                    from box_agent.terminal_models import prepare_model_selection
                     model = value if key == "model" else self.session.config.llm.model
                     revision = value if key == "model_profile_revision" else None
-                    result = set_model(self.session, model, profile_revision=revision, before_bind=save_model)
-                    self.remember_model(result)
+                    prepared = await prepare_model_selection(self.session, model, profile_revision=revision)
+                    try:
+                        async with asaved_settings(self.model_settings(prepared.receipt),
+                                                  workspace=self.workspace, scope=scope) as path:
+                            result = prepared.commit()
+                            self.remember_model(result)
+                    finally:
+                        await prepared.aclose()
                     print(f"Saved {path}")
                     return CommandOutcome()
-                with saved_settings({key: value}, workspace=self.workspace, scope=scope) as path:
-                    if key == "model" and value is None:
-                        metadata = self.sessions.metadata(self.log)
-                        for name in ("model", "model_profile_revision"):
-                            metadata.pop(name, None)
-                        inherited = load_settings(self.workspace, session=metadata,
-                                                  profile=self.session.agent_profile.to_dict())
-                        values = {"model": inherited.model, "model_profile_revision": inherited.model_profile_revision,
-                                  "effort": inherited.effort}
-                        updated = validate_settings(values, current=self.settings)
-                        self.sessions.record_metadata(self.log, {**values, "model_reset_pending": True})
-                        self.settings = updated
-                        print(f"Saved {path}; reopening the session with inherited model settings")
-                        return CommandOutcome(resume=self.session_id)
-                    await self.apply_setting(key, value)
+                if key == "model" and value is None:
+                    return await self._reset_model(scope)
+                activation = SettingsActivation()
+                async with asaved_settings({key: value}, workspace=self.workspace, scope=scope,
+                                           activation=activation) as path:
+                    if key == "permission_mode":
+                        await self.apply_setting(key, value, activation=activation)
+                    else:
+                        await self.apply_setting(key, value)
                 print(f"Saved {path}")
             else:
-                raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project]]")
+                raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project|--local]]")
         elif command == "/permissions":
-            from box_agent.cli_settings import saved_settings
+            if args and args[0] == "rules":
+                return await self._project_rules("permissions", args[1:])
+            from box_agent.cli_settings import asaved_settings
             persist = bool(args and args[0] == "default") and len(args) > 1
             selected = (args[-1] if args else await self._pick("Permissions", [
                 {"id": "default", "label": "Default — workspace permissions and approvals"},
@@ -952,8 +1096,10 @@ class CommandController:
             ], self.settings.permission_mode))
             if selected:
                 if persist:
-                    with saved_settings({"permission_mode": selected}, workspace=self.workspace):
-                        await self.apply_setting("permission_mode", selected)
+                    activation = SettingsActivation()
+                    async with asaved_settings({"permission_mode": selected}, workspace=self.workspace,
+                                               activation=activation):
+                        await self.apply_setting("permission_mode", selected, activation=activation)
                 else:
                     await self.apply_setting("permission_mode", selected)
                 print(f"Permissions: {selected}" + (" (saved as default)" if persist else ""))
@@ -961,16 +1107,22 @@ class CommandController:
             return await self._session(command, args)
         elif command == "/mcp":
             from box_agent.terminal_mcp import manage_mcp
-            action = args[0] if args else "status"
-            name = args[1] if len(args) > 1 else ""
+            from box_agent.mcp_configuration import parse_mcp_server_json
+            scope = "user"
+            raw = tail
+            scope_match = re.search(r"(?:^|\s)--scope\s+(user|project)\s*$", raw)
+            if scope_match is not None:
+                scope, raw = scope_match[1], raw[:scope_match.start()].rstrip()
+            parts = raw.split(maxsplit=2)
+            action = parts[0] if parts else "status"
+            name = parts[1] if len(parts) > 1 else ""
             server_config = None
             if action == "add":
-                parts = tail.split(maxsplit=2)
                 if len(parts) != 3:
-                    raise ValueError('Usage: /mcp add NAME {"command":"...","args":[]}')
-                server_config = json.loads(parts[2])
+                    raise ValueError('Usage: /mcp add NAME JSON [--scope user|project]')
+                server_config = parse_mcp_server_json(parts[2], workspace=self.session.agent.workspace_dir)
             print_value(await manage_mcp(self.session.config, action, name=name,
-                                        server_config=server_config, session=self.session))
+                                        server_config=server_config, session=self.session, scope=scope))
         elif command in {"/computer-use", "/cua"}:
             from box_agent.terminal_mcp import computer_use
             print_value(await computer_use(self.session.config, args[0] if args else "status", session=self.session, config_path=self.config_path))
@@ -984,7 +1136,7 @@ class CommandController:
         elif command in {"/plugins", "/plugin"}:
             return await self._plugins(args, tail)
         elif command == "/tasks":
-            if not args and interactive_panels():
+            if not args and self._panels_available():
                 await self._todos_panel()
             elif not args or args[0] in {"list", "show"}:
                 await self._tool("todo_read", {"todo_id": args[1]} if len(args) > 1 else {})
@@ -1031,16 +1183,17 @@ class CommandController:
                 self.remember(model=None, model_profile_revision=None, effort=None)
                 return CommandOutcome(resume=self.session_id, config_file=Path(result.get("config_path", self.config_path)))
             if command == "/logout":
-                from box_agent.cli_settings import save_settings
+                from box_agent.cli_settings import asaved_settings
                 cleared = {"model": None, "model_profile_revision": None, "effort": None}
-                self.remember(**cleared)
-                save_settings(cleared, workspace=self.workspace)
+                async with asaved_settings(cleared, workspace=self.workspace):
+                    self.remember(**cleared)
                 return CommandOutcome(exit=True)
         elif command in {"/attach", "/image"}:
             if not args:
                 raise ValueError(f"Usage: {command} PATH")
             for path in args:
-                reference = file_reference(path, self.workspace)
+                reference = file_reference(path, self.workspace,
+                    extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
                 if command == "/image" and not reference["mimeType"].startswith("image/"):
                     raise ValueError(f"Not an image: {path}")
                 if path not in self.attachments:
@@ -1056,12 +1209,12 @@ class CommandController:
                 if len(args) != 1 or args[0] not in THEMES:
                     raise ValueError("Usage: /theme auto|dark|light|plain")
                 await self.apply_setting("theme", args[0])
-            elif interactive_panels():
-                from box_agent.cli_settings import saved_settings
+            elif self._panels_available():
+                from box_agent.cli_settings import asaved_settings
 
                 selected = await self.terminal.choose("Theme", theme_choices(self.settings.theme), self.settings.theme)
                 if selected is not None:
-                    with saved_settings({"theme": selected}, workspace=self.workspace):
+                    async with asaved_settings({"theme": selected}, workspace=self.workspace):
                         await self.apply_setting("theme", selected)
             else:
                 raise ValueError("Usage: /theme auto|dark|light|plain")
@@ -1090,11 +1243,9 @@ class CommandController:
                 git_args = ["status", "--short", "--branch"]
             else:
                 git_args = (["diff"] + args) if command == "/diff" else (args or ["status", "--short", "--branch"])
-            if git_args[0] not in {"status", "diff", "log", "branch", "show"}:
-                raise ValueError("/git supports read commands: status, diff, log, branch, show")
-            if git_args[0] == "branch" and any(item not in {"--list", "-a", "-r", "-v", "--show-current"} for item in git_args[1:]):
-                raise ValueError("Use /git branch --list to inspect branches")
-            result = await asyncio.to_thread(subprocess.run, ["git", "--no-pager", *git_args], cwd=self.workspace, capture_output=True, text=True)
+            from box_agent.terminal_git import read_git
+
+            result = await read_git(self.workspace, git_args)
             print(result.stdout or result.stderr, end="")
         elif command == "/retry":
             if self.last_prompt is None:
@@ -1117,12 +1268,18 @@ class CommandController:
         return CommandOutcome()
 
     async def during_run(self, text: str) -> None:
-        if text.strip() == "/stop":
+        command, tail = split_command(text)
+        if command == "/add-dir":
+            if tail:
+                raise RuntimeError("Change directories after the active turn has finished")
+            await self.dispatch(text)
+        elif command == "/stop" and not tail:
             await self.session.run_handle.cancel()
-        elif text.startswith("/steer "):
-            value = prepare_input(text.partition(" ")[2], self.workspace)
+        elif command == "/steer" and tail:
+            value = prepare_input(tail, self.workspace,
+                extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
             await self.session.run_handle.send(ControlCommand.inject_message(value))
-        elif text.startswith("/queue"):
+        elif command == "/queue":
             await self.dispatch(text)
         elif text.startswith("!"):
             print("Wait for the current run to finish before running shell commands.")
@@ -1132,7 +1289,7 @@ class CommandController:
 
     async def _agents(self, command, args):
         from box_agent.agent_profiles import AgentProfile
-        from box_agent.cli_settings import save_settings
+        from box_agent.cli_settings import asave_settings
 
         if command == "/agents" and (not args or args == ["list"]):
             print_value([asdict(profile) for profile in self.registry.list()])
@@ -1140,7 +1297,7 @@ class CommandController:
             print_value(asdict(self.registry.get(args[1])))
         elif args and args[0] == "default" and len(args) == 2:
             profile = self.registry.get(args[1])
-            print(f"Saved {save_settings({'agent': profile.name}, workspace=self.workspace)}")
+            print(f"Saved {await asave_settings({'agent': profile.name}, workspace=self.workspace)}")
         elif args and args[0] == "create" and len(args) == 3:
             instructions = (self.workspace / args[2]).read_text(encoding="utf-8")
             print(self.registry.save(AgentProfile(name=args[1], description=args[1], instructions=instructions)))
@@ -1172,7 +1329,7 @@ class CommandController:
                 selected = self.sessions.latest(self.workspace)
             elif args:
                 selected = args[0]
-            elif interactive_panels():
+            elif self._panels_available():
                 from box_agent.cli_resume import choose_session
 
                 def rename(session_id: str, title: str) -> None:
@@ -1197,6 +1354,21 @@ class CommandController:
             selected = self.sessions.fork(self.log, new_id=args[0] if args else None)
             return CommandOutcome(resume=selected)
         elif action == "rewind":
+            if args and args[0] == "list":
+                if len(args) != 1:
+                    raise ValueError("Usage: /rewind list")
+                print_value(await self.sessions.checkpoints(self.session, action="list"))
+                return CommandOutcome()
+            if args and args[0] in {"code", "conversation", "both"}:
+                if len(args) > 2:
+                    raise ValueError("Usage: /rewind code|conversation|both [TURNS]")
+                print_value(await self.sessions.checkpoints(
+                    self.session, action="restore", mode=args[0],
+                    turns=int(args[1]) if len(args) == 2 else 1,
+                ))
+                return CommandOutcome()
+            if len(args) > 1:
+                raise ValueError("Usage: /rewind [TURNS] | list | code|conversation|both [TURNS]")
             await self.sessions.rewind(self.session, turns=int(args[0]) if args else 1)
             print("Conversation rewound; workspace files are unchanged")
             return CommandOutcome(resume=self.session_id)
@@ -1225,7 +1397,7 @@ class CommandController:
             else:
                 print("Session retained")
         else:
-            raise ValueError("Usage: /session list|new|use ID|rename TITLE|fork [ID]|rewind [TURNS]|export PATH [FORMAT]|exists ID|delete ID|trash|restore ID|purge ID")
+            raise ValueError("Usage: /session list|new|use ID|rename TITLE|fork [ID]|rewind [TURNS|list|code|conversation|both]|export PATH [FORMAT]|exists ID|delete ID|trash|restore ID|purge ID")
         return CommandOutcome()
 
     async def _skills(self, args):
@@ -1234,7 +1406,7 @@ class CommandController:
         if action == "use" and len(args) >= 2:
             if loader is None or loader.get_skill(args[1]) is None:
                 raise ValueError(f"Unavailable skill: {args[1]}")
-            return CommandOutcome(prompt="/" + " ".join(args[1:]))
+            return CommandOutcome(prompt="/" + " ".join(args[1:]), explicit_skill_invocation=True)
         result = await manage_extension(self.workspace, "skills", args, session=self.session)
         print_value(result)
         if action in {"install", "uninstall", "reload"}:
@@ -1242,6 +1414,8 @@ class CommandController:
         return CommandOutcome()
 
     async def _hooks(self, args):
+        if args and args[0] == "commands":
+            return await self._project_rules("hooks", args[1:])
         from box_agent.hooks import load_hooks
         configured = list(self.session.config.hooks.hooks)
         action = args[0] if args else "list"
@@ -1270,6 +1444,52 @@ class CommandController:
                     importlib.reload(sys.modules[module_name])
         print(f"Saved {len(hooks)} configured lifecycle hooks; reopening the session to activate them")
         return CommandOutcome(resume=self.session_id)
+
+    async def _project_rules(self, namespace, args):
+        from .session_control import manage_session_rules
+        action = args[0] if args else "list"
+        entry_id = args[1] if len(args) == 2 else None
+        if action not in {"list", "reload", "approve", "revoke"} or len(args) > 2:
+            raise ValueError("Usage: list | reload | approve ID | revoke ID")
+        fingerprint = None
+        if action in {"approve", "revoke"}:
+            current = await manage_session_rules(self.session, namespace)
+            entry = next((item for item in current["entries"] if item["id"] == entry_id), None)
+            if entry is None:
+                raise ValueError("Unknown entry ID; list the current configuration first")
+            fingerprint = entry["fingerprint"]
+        elif entry_id is not None:
+            raise ValueError("This command takes no entry ID")
+        print_value(await manage_session_rules(self.session, namespace, action, entry_id=entry_id,
+                                              expected_fingerprint=fingerprint))
+        return CommandOutcome()
+
+    async def _instructions(self, args):
+        from .session_control import manage_project_instructions
+        from .session_log import run_session_io
+        action = args[0] if args else "list"
+        if action == "list" and len(args) <= 1:
+            result = await manage_project_instructions(self.session)
+        elif action == "show" and len(args) == 2:
+            result = await manage_project_instructions(self.session, "read", source_id=args[1])
+        elif action == "set" and len(args) == 3:
+            path = Path(args[2]).expanduser()
+            if not path.is_absolute():
+                path = self.workspace / path
+            def read_content():
+                with path.open("rb") as stream:
+                    content = stream.read(64 * 1024 + 1)
+                if len(content) > 64 * 1024:
+                    raise ValueError("Project instruction input exceeds 64 KiB")
+                return content.decode("utf-8")
+            content = await run_session_io(read_content)
+            current = await manage_project_instructions(self.session, "read", source_id=args[1])
+            result = await manage_project_instructions(self.session, "write", source_id=args[1], content=content,
+                                                       expected_revision=current["revision"])
+        else:
+            raise ValueError("Usage: /memory instructions list | show ID | set ID FILE")
+        print_value(result)
+        return CommandOutcome()
 
     async def _plugins(self, args, tail):
         action = args[0] if args else "list"

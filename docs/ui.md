@@ -8,7 +8,7 @@
 - 技术栈不变：Python 与 prompt_toolkit，按现有分层实现。
 - 不对齐的只有 Box-Agent 的身份部分：名称 **Box Agent**、版本号、请求结构与提示词（[interfaces.md](interfaces.md) §1），以及 Claude Code 没有而本项目保留的功能（Office 登录、Python 沙箱、ACP）。
 - 终端是共享会话层之上的适配层：执行、审批、持久化都走原生运行服务，终端只负责输入、显示与命令接线。
-- 启动显示 **Box Agent** 名称、版本号与工作目录（§4.2）；逻辑会话 ID 在 `/status` 与退出提示中显示。主 Agent 与界面风格不改变 API 身份与固定提示词（[interfaces.md](interfaces.md) §1）。
+- 启动显示 **Box Agent** 名称与工作目录，版本查询入口见 §4.2；逻辑会话 ID 在 `/status` 与退出提示中显示。主 Agent 与界面风格不改变 API 身份与固定提示词（[interfaces.md](interfaces.md) §1）。
 - 取值来源：本文件 §3、§4 写明的符号、文案、颜色与布局即验收依据，按 Claude Code 的可观察表现确定（[decisions.md](decisions.md) D11）；claw-code 用作模块划分与渲染实现的参考，不照搬其品牌元素（`🦀`、`CLAW` 标识、`Code 🦞`）。用户在本机与 Claude Code 对照发现差异时，先改本文件再改代码。
 - 命令只报告实际结果：未执行的操作不显示“已完成”，没有数据时显示 `null` 或缺失，不编造模型列表、价格与缓存收益。
 - 切换模型、主 Agent、权限、工作区等先校验完整的目标状态再激活；校验或保存失败时当前状态与设置文件保持原值，不切换一半。
@@ -124,7 +124,7 @@
 ╰──────────────────────────────────────────────╯
 ```
 
-  `✻` 为 `claude` 色，`Welcome to Box Agent!` 粗体，其余 `inactive` 色。版本号不在框内显示，在 `/status` 与 `--version` 中显示。恢复会话时在欢迎框后按 §4.4 重放会话记录。
+  `✻` 为 `claude` 色，`Welcome to Box Agent!` 粗体，其余 `inactive` 色。版本号不在框内显示，在 `/status` 与 `--version` 中显示；既有显式 `/version` 查询命令保留。恢复会话时在欢迎框后按 §4.4 重放会话记录。
 - 输入框为占满终端宽度的圆角边框（`promptBorder` 色），提示符 `> `；续行缩进与提示符对齐；无占位文字。
 - 输入框上方依次为：排队消息（每条一行，`inactive` 色）、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）。
 
@@ -177,15 +177,17 @@
 ### 4.8 权限对话
 
 - 在输入框位置显示圆角边框（`permission` 色），标题按工具为 `Bash command`、`Edit file`、`Create file`、`Fetch`、`<服务器> - <工具> (MCP)` 或工具显示名，粗体；正文为命令（缩进两格）或文件路径与 diff（§4.7），下方为说明（`inactive` 色）。
-- 问题行 `Do you want to proceed?`，选项：
+- 问题行 `Do you want to proceed?`，三个基础选项示意：
   - `❯ 1. Yes`
   - `2. Yes, and don't ask again this session`（只在支持会话授权时显示；编辑类工具为 `2. Yes, allow all edits during this session (shift+tab)`，选择后切换到 `acceptEdits`）
   - `3. No, and tell Box Agent what to do differently (esc)`
-- 数字键直选，↑/↓ 与 Enter 选择，Esc 等同选项 3；选项 3 拒绝本次调用后回到输入框等待用户输入。
+- 实际可见选项按显示顺序连续编号；条件项隐藏或增加持久规则项后，数字随列表变化。数字键直选，↑/↓ 与 Enter 选择，Esc 始终等同拒绝选项；拒绝本次调用后回到输入框等待用户输入。
+
+- T02 的持久规则批准是独立的 `approve_rule` 选项，只在后端提供可安全保存的 suggested_rule 且 persist_rule_supported 为真时可用，文案说明将规则保存到本机项目设置。原会话授权与切换 acceptEdits 的选项含义不变；显式 ask 不提供持久放行。此批提供选项与应答接线，U18 管理面板不在本轮实施。
 
 ### 4.9 压缩、退出
 
-- 压缩进行中由 §4.5 的指示器显示；完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。压缩失败按 §4.4 的错误格式。
+- 压缩进行中由 §4.5 的指示器显示；摘要完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。仅资源卸载时按 §5.4 显示实际卸载与零次摘要，不显示摘要链接。压缩失败按 §4.4 的错误格式。
 - 退出时输出一行 `Resume this session with: box-agent --resume <会话 ID>`（`inactive` 色），不输出统计与告别语。
 
 ### 4.10 完整记录视图
@@ -209,8 +211,8 @@
 
 ### 5.2 设置
 
-- 优先级：本次命令行 → 恢复的会话 → 项目设置 → 用户设置 → 主 Agent 默认值 → 内置默认值。存放位置见 [data-model.md](data-model.md) §1。
-- `settings show|get|set KEY VALUE [--project]`（交互 `/settings`，别名 `/config`）。项目范围不能保存 `full` 权限。`set model null` 清除该范围的模型覆盖后按优先级重新解析，并以同一会话 ID 重开；`null` 与空字符串含义不同。
+- 优先级：本次命令行 → 恢复的会话 → 项目本机设置 → 项目设置 → 新用户设置 → 旧用户设置 → 主 Agent 默认值 → 内置默认值。存放位置与键见 [data-model.md](data-model.md) §3.1。
+- `settings show|get|set KEY VALUE [--project|--local]`（交互 `/settings`，别名 `/config`）。无范围参数时写用户设置；`--project` 与 `--local` 互斥，只用于 set。show/get 保持展示当前有效终端值。项目和本机范围均不能保存 `full` 权限，也不能通过 Agent 默认权限间接启用。`set model null` 清除该范围的模型覆盖后按优先级重新解析，并以同一会话 ID 重开；`null` 与空字符串含义不同。
 - `config` 子命令管理服务商 YAML；`settings` 管理终端偏好。`settings`、`agents`、`sessions`、`skills`、`plugins`、`init` 无需凭据即可使用。
 
 ### 5.3 模型、effort、权限、计划与执行策略
@@ -218,14 +220,15 @@
 - `/model`（别名 `/providers`）：当前路由是托管小浣熊网关（Office 登录）时，每次打开都请求 `GET <api_base>/model_catalog`，按返回顺序列出 `chat` 类别的全部模型，每个一行（`<模型 ID> · <名称>`），不混入本机档案里的历史模型；当前模型不在目录时单独排在最前。目录中的模型即使本机档案没有也能切换，effort 档位取目录给出的值。请求失败时显示错误原因，不退回本机列表；`/model ID` 仍可直接使用。参数补全用本次会话最近一次取到的目录，未取过时不补全模型 ID。其他服务商仍列出配置与模型档案中的模型。`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
 - `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
 - 权限模式：`default` 沿用工作区权限与审批，交互终端中文件工具（`write_file`、`append_file`、`edit_file`、`staged_file_write`）对工作区内文件的创建与编辑也先经权限对话确认（§4.8，附 diff）；shell 命令的写入不属于编辑确认，按命令权限判定（危险命令与工作区外路径需审批）；`acceptEdits` 自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；无头模式与 ACP 中 `acceptEdits` 与 `default` 相同，工作区内编辑不需确认；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
+- `/permissions rules list|reload|approve ID|revoke ID` 管理共享规则快照；项目放行必须批准当前配置指纹。磁盘编辑不自动改变当前授权，错误与待批准项可查看。变更只在空闲执行，当前权限对话的 approve_rule 应答除外。
 - `/plan` 读取计划，`/plan on|off` 控制计划批准，`/approve` 以原生请求与计划 ID 继续，`/deny` 拒绝。无头计划批准分两次调用：首次返回退出码 2 与 `pending_plan_approval`，第二次 `--resume SESSION_ID --approve-plan`；没有待批准计划时不伪造批准。
 - `--execution-profile fast|standard|deep` 与 effort 无关：`fast` 限制可选研究 Skill，`standard` 恢复，`deep` 增加深入调查与验证的工作策略；`/fast` 在 `fast` 与 `standard` 间切换。
 
 ### 5.4 上下文与会话
 
-- `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。
+- `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接；本轮不新增压缩面板或改变布局。
 - 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
-- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话；回退只回退会话记录与 Agent 状态，不回滚工作区文件。
+- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。U20选择器不在本轮实现，后端命令与接口见interfaces§18。
 - `/clear` 清空对话，`/clear_all` 同时关闭 Python 沙箱；两者保留固定系统内容并恢复当前 Agent 快照。
 - `/workspace PATH` 在目标目录建立新会话并重新解析该项目的设置，旧会话保留。
 - 回收：`/session exists|delete|trash|restore|purge ID`，离线为 `box-agent sessions …`。当前会话或被其他进程写入中的会话不能删除；恢复冲突时不覆盖；`purge` 交互中显示标题、ID、轮数并等待确认，离线须加 `--yes`。回收副本存在时同 ID 须先恢复。
@@ -254,27 +257,44 @@
 ## 6. 斜杠命令与管理子命令
 
 - 斜杠命令全集见 `cli_commands.py` 的 `COMMANDS`，按用途分为：会话状态（`/help`、`/todos`、`/status`、`/info`、`/version`、`/stats`、`/history`、`/log`、`/doctor`、`/keybindings`）；模型与 Agent（§5.1–5.3）；上下文与会话（§5.4）；扩展（下表）；项目工作流（§6.2）；运行控制（`/stop`、`/steer`、`/queue`、`/retry`、`/exit`、`/quit`）；沙箱（`/sandbox`、`/sandbox_status`）；记忆与目标（`/memory review`、`/goal`）。
-- 管理子命令：`setup`、`config`、`doctor`、`log`、`goal`、`install-cua`、`init`、`agents`、`settings`、`sessions`、`plugins`、`skills`、`login`、`logout`、`auth`。离线子命令与对应斜杠命令语法一致。
+- 管理子命令：`setup`、`config`、`doctor`、`log`、`goal`、`install-cua`、`init`、`agents`、`settings`、`sessions`、`plugins`、`skills`、`mcp`、`login`、`logout`、`auth`。离线子命令与对应斜杠命令语法一致。
 
 ### 6.1 扩展
 
 | 命令 | 行为 |
 | --- | --- |
-| `/mcp status|add NAME JSON|remove|enable|disable|reconnect NAME` | 保存用户级 MCP 配置，并经原生连接、发现与重连流程更新当前会话 |
-| `/computer-use status|enable|disable|start|probe`（别名 `/cua`） | `status` 区分 disabled、not_probed、ready、unavailable；其余做真实准备或探测 |
-| `/skills list|show|reload|install DIR|uninstall NAME|use NAME [TASK]`，`--scope user|project` | 读取原生 Skill 目录；安装校验后复制，遵守内置名保留；`/NAME TASK` 等同 `use` |
-| `/hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload` | 变更在当前运行结束后处理：保存失败时保留原会话；成功后关闭旧会话并同 ID 重开装配 |
-| `/plugins list|show|install SOURCE [--ref]|enable|disable|update|uninstall NAME`，`configure cua|repl JSON` | 插件包生命周期（[interfaces.md](interfaces.md) §6）；本地目录为快照，Git 来源可更新；修改后先执行旧插件的 disposer 再同 ID 重开 |
+| `/mcp status\|list\|get NAME\|add NAME JSON\|remove NAME\|enable NAME\|disable NAME\|reconnect NAME`，`--scope user\|project` | scope默认user；项目配置为.mcp.json，enable批准当前指纹，disable撤销；连接仅作用于所属会话。离线mcp add/list/get/remove只保存/读取配置，不启动模型或服务器。JSON支持对象文本或@FILE |
+| `/computer-use status\|enable\|disable\|start\|probe`（别名 `/cua`） | `status` 区分 disabled、not_probed、ready、unavailable；其余做真实准备或探测 |
+| `/skills list\|show\|reload\|install DIR\|uninstall NAME\|use NAME [TASK]`，`--scope user\|project` | 读取原生 Skill 目录；安装校验后复制，遵守内置名保留；`/NAME TASK` 等同 `use` |
+| `/hooks list\|add MODULE.CLASS\|remove MODULE.CLASS\|reload` | 保留 Python Hook 管理：变更在当前运行结束后处理，保存失败时保留原会话；成功后关闭旧会话并同 ID 重开装配 |
+| `/hooks commands list\|reload\|approve ID\|revoke ID` | 管理共享设置中的命令 Hook；项目及本机来源须批准当前指纹，变更只在空闲执行；不改变旧 Python Hook 命令 |
+| `/plugins list\|show\|install SOURCE [--ref]\|enable\|disable\|update\|uninstall NAME`，`configure cua\|repl JSON` | 插件包生命周期（[interfaces.md](interfaces.md) §6）；本地目录为快照，Git 来源可更新；修改后先执行旧插件的 disposer 再同 ID 重开 |
 
-- 只支持 Box-Agent 原生插件与 Hook 格式，不加载其他产品的插件或市场包。
+- 保留 Box-Agent 原生插件与 Python Hook；命令 Hook 的设置格式与事件见 [interfaces.md](interfaces.md) §13，不加载其他产品的插件或市场包。
 - 首个任务前完成预配置 MCP 的后台发现；切换主 Agent 时已连接的 MCP 工具按新限制保留或隐藏。
+
+- `/memory instructions list|show ID|set ID FILE` 查看和编辑分层项目指令；文件正文按 UTF-8 读取，编辑使用当前修订并在冲突时报错。`/memory review` 保持原记忆审查行为；项目指令不能直接冒用原生 MEMORY.md 后端写入。
 
 ### 6.2 项目工作流
 
 - `/init`（`box-agent init`）创建 `.box-agent/settings.json` 与 `AGENTS.md`，从项目已声明的脚本中列出检查命令，保留已有文件。
-- `/tasks`（`add TEXT`、`done ID`、`set JSON`）使用 Todo 工具与持久日志；`/diff` 与只读 `/git` 显示实际仓库输出。
+- `/tasks`（`add TEXT`、`done ID`、`set JSON`）使用 Todo 工具与持久日志；`/diff` 与只读 `/git` 显示实际仓库输出，只接受支持的只读参数组合，输出文件、外部diff/textconv及分支写操作报错；常规读取也不启动配置的外部diff。
 - `/review`、`/security-review`、`/commit`、`/test`、`/lint`、`/build`、`/explain`、`/fix`、`/refactor`、`/docs`、`/pr`、`/issue` 以固定目标文本（`cli_commands.py` 的 `WORKFLOWS`）创建用户任务，经原生运行服务执行。`/pr`、`/issue` 只在工作区写 Markdown 草稿，不创建远端对象；`/commit` 不推送。
 - 不调用模型的本地命令：`/teleport QUERY [--path] [--include] [--limit 1–200]`（ripgrep 搜索工作区，路径与内容结果各默认 20 条，截断明确显示）；`/debug-tool-call`（显示最近一次有效工具调用及按 ID 匹配的结果，缺结果显示 `missing`，缺状态回执显示 `recorded`，不重放工具）。
+
+### 6.3 命令服务补齐
+
+- `/add-dir [PATH ...]`（兼容 `/adddir`）：无参数列出当前会话附加目录；有参数时先校验全部目标存在且为目录，再规范化、去重并一起激活。文件工具、shell 沙箱与输入校验使用同一目录集合。运行中拒绝修改。同一会话 ID 重开或恢复保留这些目录并重新校验；不写用户或项目默认设置，显式新建或切换工作区不继承。
+- `/copy`：把当前对话中最近一条可见助手正文复制到本机剪贴板，不含思考、工具输出或控制序列。只使用已有系统剪贴板程序，不自动安装依赖；无可复制正文、提供者不可用、超时、取消或非零退出均明确报告，不能显示复制成功。多行与 Unicode 保留原文。
+- `/terminal-setup`：调用终端能力诊断，返回检测到的终端、当前输入适配器的已有多行输入按键与是否需要宿主键绑定。legacy只把实际Ctrl+J换行标为应用绑定，不冒用现代输入的反斜杠+Enter/Alt+Enter绑定。当前后端不自动改写第三方终端配置，返回 `changed:false`；不能输出“已配置”。宿主键绑定界面与新增按键仍归 U22。
+- `/todos` 复用当前 `/tasks` 的 Todo 行为及参数。`/help`、Todo 与任务数据继续由宿主服务提供，U17 负责面板。
+- 命令分派、帮助、补全共用名称与别名目录。既有别名仍可显式调用；联想与帮助使用规范名称，别名映射不再靠说明文字猜测。Office 登录、Python 沙箱、ACP 相关原生命令保留。
+
+### 6.4 自定义命令与类型
+
+- `/name [原始参数]` 调用用户/项目 commands 中的有效任务命令，项目同名优先；内置名称及别名始终优先；与Skill同名的含糊 `/NAME` 明确报冲突，显式 `/skills use NAME` 仍可用。五个前言字段、字面参数展开、模型及工具局部上限见 interfaces.md §16。列表提供description/argumentHint/source/revision，新增选择器与面板留U任务。
+- 输入可使用 `@server:resource` 或 `@"server:resource uri"` 引入已批准MCP普通资源，先准备全部内容再接受输入；失败不发送半条任务。Windows文件路径保持原义。已接受输入重放使用冻结内容。
+- 子代理可按 agent_type 选择已有agents定义；字段适用范围与错误见 interfaces.md §17。它沿原sub_agent执行，不切换主Agent或父会话设置。
 
 ## 7. 无头模式
 

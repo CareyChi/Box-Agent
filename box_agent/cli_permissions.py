@@ -110,6 +110,8 @@ def permission_dialog_options(
             options.append(
                 ("accept_edits", "Yes, allow all edits during this session (shift+tab)")
             )
+        if request.get("persist_rule_supported") and request.get("suggested_rule"):
+            options.append(("approve_rule", "Yes, save this exact rule in local project settings"))
         options.append(
             ("reject", "No, and tell Box Agent what to do differently (esc)")
         )
@@ -120,6 +122,8 @@ def permission_dialog_options(
         options.append(("prompt", "Yes"))
     if request.get("persistent_supported", True) is not False:
         options.append(("session", "Yes, and don't ask again this session"))
+    if request.get("persist_rule_supported") and request.get("suggested_rule"):
+        options.append(("approve_rule", "Yes, save this exact rule in local project settings"))
     options.append(("reject", "No, and tell Box Agent what to do differently (esc)"))
     return options
 
@@ -552,6 +556,9 @@ def has_existing_permission_grant(
     requested_scope = request.get("requested_scope", "")
     path = request.get("path", "")
 
+    if scope == "tool_rule":
+        return False
+
     if is_workspace_edit_request(request):
         if current_permission_mode == "acceptEdits" or accept_all_edits:
             return True
@@ -582,6 +589,11 @@ async def apply_permission_decision(
 
     if choice == "reject":
         return False, False
+    if request.get("scope") == "tool_rule":
+        return choice == "prompt", False
+    if choice == "approve_rule":
+        from .tools.engine.execution import approve_permission_rule
+        return await approve_permission_rule(request), False
 
     if choice == "accept_edits":
         if set_permission_mode is not None:

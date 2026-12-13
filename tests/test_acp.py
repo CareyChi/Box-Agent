@@ -1662,7 +1662,8 @@ async def test_structured_image_attachment_uses_shared_permission_retry(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("eligible", [True, False])
 async def test_uploaded_image_payload_reaches_user_message_boundary(tmp_path, monkeypatch, eligible):
-    blocks = [{"type": "input_image", "media_type": "image/png", "data": "cGl4ZWxz"}]
+    encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    blocks = [{"type": "input_image", "media_type": "image/png", "data": encoded}]
 
     class AttachmentTool(Tool):
         name = "inspect_images"
@@ -1674,12 +1675,15 @@ async def test_uploaded_image_payload_reaches_user_message_boundary(tmp_path, mo
                               image_content=blocks, image_source="image_inspect",
                               image_context_eligible=eligible)
 
+    class AttachmentLLM(DoneLLM):
+        capabilities = {"image_input": True}
+
     config = Config(
         llm=LLMConfig(api_key="test-key"),
         agent=AgentConfig(max_steps=2, workspace_dir=str(tmp_path)),
         tools=ToolsConfig(enable_skills=False, enable_sub_agent=False),
     )
-    adapter = BoxACPAgent(DummyConn(), config, DoneLLM(), [], "system")
+    adapter = BoxACPAgent(DummyConn(), config, AttachmentLLM(), [], "system")
     session = await adapter.new_session(**acp_params(SimpleNamespace(cwd=str(tmp_path), field_meta={})))
     agent = adapter._sessions[session.sessionId].agent
     agent.tools["inspect_images"] = AttachmentTool()
@@ -1690,7 +1694,7 @@ async def test_uploaded_image_payload_reaches_user_message_boundary(tmp_path, mo
     async def capture_user_message(content, **kwargs):
         received.append(kwargs)
         received_text.append(content)
-        await original_add(content)
+        await original_add(content, **kwargs)
 
     monkeypatch.setattr(agent, "aadd_user_message", capture_user_message)
     try:
@@ -1699,8 +1703,15 @@ async def test_uploaded_image_payload_reaches_user_message_boundary(tmp_path, mo
             field_meta={"image_attachment_paths": [str(tmp_path / "reference.png")]},
         )))
         facts = received[0].pop("input_facts")
+        prepared = received[0].pop("_prepared_input")
+        assert prepared.record is facts
+        assert prepared.original_input is received_text[0]
         assert received_text[0].user_text == "Use this reference image."
         assert facts["blocks"] == [{"type": "text", "text": "Use this reference image."}]
+        accepted = next(message.input_facts for message in agent.messages if message.input_facts)
+        assert {key: accepted[key] for key in facts} == facts
+        assert accepted.keys() == facts.keys() | {"images"}
+        assert len(accepted["images"]) == 1 and accepted["images"][0]["active"] is eligible
         projected_attachment = facts["image_result"]
         assert received == [{"image_content": blocks, "image_source": "user_upload",
                              "image_context_eligible": eligible,
@@ -4680,6 +4691,9 @@ async def test_mcp_discovery_can_retry_after_readiness_update_and_call_discovere
     agent = BoxACPAgent(DummyConn(), config, llm, [], "system")
     session = await agent.new_session(**acp_params(SimpleNamespace(cwd=str(tmp_path), field_meta={})))
     state = agent._sessions[session.sessionId]
+    assert state.project_mcp.catalog.base is catalog
+    assert state.agent.tools["tool_search"]._catalog is state.project_mcp.catalog
+    assert catalog.loading
     state.agent.tools["tool_search"]._readiness_timeout = 0.001
     response = await agent.prompt(**acp_params(SimpleNamespace(
         sessionId=session.sessionId, prompt=[{"text": "Find and use echo"}], field_meta={},
@@ -10468,15 +10482,21 @@ async def test_desktop_acp_keeps_tool_bodies_in_diagnostics_and_original_protoco
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback", [False, True])
-async def test_acp_committed_compaction_emits_scoped_display_notice(acp_agent, monkeypatch, fallback):
+@pytest.mark.parametrize("shedding", [False, True])
+async def test_acp_committed_compaction_emits_scoped_display_notice(acp_agent, monkeypatch, fallback, shedding):
     from box_agent.agent import Agent
     from box_agent.events import ContentEvent, SummarizationEvent
+
+    resource = {"tokens_before": 1000, "tokens_after": 600, "tokens_saved": 400, "transformed": 1} if shedding else None
+    mode = "fallback" if fallback else "resource_shedding" if shedding else "summary"
+    summary_calls = 5 if fallback else 0 if shedding else 1
 
     async def compacted(self, *, options=None, **kwargs):
         yield SummarizationEvent(
             estimated_tokens=1000, api_tokens=1000, token_limit=900,
-            estimated_after=200, mode="fallback" if fallback else "summary",
+            estimated_after=200, mode=mode, summary_calls=summary_calls,
             error="private provider error" if fallback else None,
+            resource_shedding=resource,
         )
         yield ContentEvent(content="done")
         yield DoneEvent(stop_reason=StopReason.END_TURN, final_content="done")
@@ -10492,7 +10512,10 @@ async def test_acp_committed_compaction_emits_scoped_display_notice(acp_agent, m
     assert notices[0].sessionId == session.sessionId
     assert notices[0].update.status == "completed"
     assert notices[0].update.toolCallId.startswith("context-compaction-")
-    assert notices[0].update.rawOutput == {"type": "context_compaction", "version": 1, "status": "completed"}
+    expected = {"type": "context_compaction", "version": 1, "status": "completed"}
+    if shedding:
+        expected.update(mode=mode, summary_calls=summary_calls, resource_shedding=resource)
+    assert notices[0].update.rawOutput == expected
     assert "private provider error" not in str(notices)
     assert any(getattr(u.update, "sessionUpdate", None) == "agent_message_chunk" for u in conn.updates)
 

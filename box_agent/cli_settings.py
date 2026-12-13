@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
+import asyncio
 from dataclasses import asdict, dataclass, fields
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
-from .user_paths import box_agent_home
+from .settings_store import (
+    SettingsWrite,
+    legacy_settings_path,
+    read_settings_file,
+    read_settings_layers,
+    settings_path,
+    update_settings,
+    write_json,
+)
+from .session_log import run_session_io
 
 AGENT_ALIASES = {"claudecode": "clawcode"}
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "full")
@@ -74,43 +81,38 @@ def validate_settings(values: Mapping[str, Any], *, current: CLISettings | None 
 def _overlay(values: dict[str, Any], layer: Mapping[str, Any], *, inherit_null_model: bool = False) -> None:
     if inherit_null_model:
         layer = {key: value for key, value in layer.items()
-                 if value is not None or key not in {"model", "model_profile_revision"}}
+                 if (value is not None or key not in {"model", "model_profile_revision"})
+                 and not (key == "model_profile_revision" and "model" in layer and layer["model"] is None)}
     if "model" in layer and "model_profile_revision" not in layer:
         values.pop("model_profile_revision", None)
     values.update(layer)
 
 
-def settings_path(workspace: str | Path, *, scope: str = "user", home: Path | None = None) -> Path:
-    if scope == "user":
-        return Path(home or box_agent_home()) / "config" / "cli-settings.json"
-    if scope == "project":
-        return Path(workspace) / ".box-agent" / "settings.json"
-    raise ValueError("scope must be user or project")
-
-
-def _read(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError(f"Settings must be a JSON object: {path}")
+def _terminal_values(raw: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
+    value = {key: item for key, item in raw.items() if key in SETTING_KEYS}
     validated = validate_settings(value)
     if "agent" in value:
         value["agent"] = validated.agent
+    if scope in {"project", "local"} and value.get("permission_mode") == "full":
+        raise ValueError("Full access can only be saved in user settings or selected explicitly")
     return value
 
 
 def cyclable_permission_modes(session: Any, *, home: Path | None = None) -> list[str]:
     if getattr(session, "_terminal_started_with_full_permissions", False):
         return list(PERMISSION_MODES)
-    user = _read(settings_path(session.agent.workspace_dir, home=home))
+    user = {}
+    for path in (legacy_settings_path(home=home), settings_path(session.agent.workspace_dir, home=home)):
+        _overlay(user, _terminal_values(read_settings_file(path), scope="user"), inherit_null_model=True)
     return list(PERMISSION_MODES if user.get("permission_mode") == "full" else PERMISSION_MODES[:-1])
 
 
-async def switch_permission_mode(session: Any, mode: str) -> dict[str, Any]:
+async def switch_permission_mode(
+    session: Any, mode: str, *, _on_committed: Callable[[dict], None] | None = None,
+) -> dict[str, Any]:
     from .agent_profiles import set_permission_mode
 
-    return await set_permission_mode(session, mode, interactive_terminal=True)
+    return await set_permission_mode(session, mode, interactive_terminal=True, _on_committed=_on_committed)
 
 
 def load_settings(
@@ -120,41 +122,41 @@ def load_settings(
     profile: Mapping[str, Any] | None = None,
     session: Mapping[str, Any] | None = None,
     overrides: Mapping[str, Any] | None = None,
+    _layer_updates: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> CLISettings:
     values = {key: value for key, value in (profile or {}).items() if key in SETTING_KEYS and value is not None}
     if profile and profile.get("name"):
         values["agent"] = profile["name"]
-    user = _read(settings_path(workspace, home=home))
-    _overlay(values, user, inherit_null_model=True)
-    project = _read(settings_path(workspace, scope="project", home=home))
-    if project.get("permission_mode") == "full":
-        raise ValueError("Full access can only be saved in user settings or selected explicitly")
-    higher_agent = any(layer.get("agent") is not None for layer in (session or {}, overrides or {}))
-    explicit_full = any(layer.get("permission_mode") == "full" for layer in (user, session or {}, overrides or {}))
-    if project.get("agent") is not None and not higher_agent and values.get("permission_mode") == "full" and not explicit_full:
+    origins = {key: "profile" for key in values}
+    layers = [(layer.scope, _terminal_values(
+        _updated_values(layer.values, _layer_updates[layer.scope], scope=layer.scope)
+        if _layer_updates and layer.scope in _layer_updates else layer.values, scope=layer.scope,
+    )) for layer in read_settings_layers(workspace, home=home)]
+    layers.extend([
+        ("session", {key: value for key, value in (session or {}).items() if key in SETTING_KEYS}),
+        ("overrides", {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None}),
+    ])
+    for scope, layer in layers:
+        _overlay(values, layer, inherit_null_model=True)
+        origins.update({key: scope for key in layer if key in {"agent", "permission_mode"}})
+    if (origins.get("agent") in {"project", "local"} and values.get("permission_mode") == "full"
+            and origins.get("permission_mode") == "profile"):
         raise ValueError("Project Agent selection cannot enable full access; select the Agent explicitly or save user permissions")
-    _overlay(values, project, inherit_null_model=True)
-    _overlay(values, {key: value for key, value in (session or {}).items() if key in SETTING_KEYS}, inherit_null_model=True)
-    _overlay(values, {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None}, inherit_null_model=True)
     return CLISettings(**values)
 
 
-def _write_bytes(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+def validate_agent_settings_scope(profile: Mapping[str, Any], *, scope: str) -> None:
+    if scope in {"project", "local"} and profile.get("permission_mode") == "full":
+        raise ValueError("Project Agent selection cannot enable full access; select the Agent explicitly or save user settings")
 
 
-def write_json(path: Path, value: Any) -> None:
-    _write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8"))
+def _updated_values(current: dict[str, Any], values: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
+    _terminal_values(current, scope=scope)
+    merged = dict(current)
+    _overlay(merged, values)
+    validated = _terminal_values(merged, scope=scope)
+    merged.update(validated)
+    return merged
 
 
 def prepare_settings(
@@ -163,39 +165,89 @@ def prepare_settings(
 ) -> tuple[Path, dict[str, Any]]:
     validate_settings(values)
     path = settings_path(workspace, scope=scope, home=home)
-    merged = _read(path)
-    _overlay(merged, values)
-    validated = validate_settings(merged)
-    if "agent" in merged:
-        merged["agent"] = validated.agent
-    if scope == "project" and merged.get("permission_mode") == "full":
-        raise ValueError("Full access can only be saved in user settings")
-    return path, merged
+    current = read_settings_file(legacy_settings_path(home=home) if scope == "user" and not path.exists() else path)
+    return path, _updated_values(current, values, scope=scope)
 
 
 def save_settings(
     values: Mapping[str, Any], *, workspace: str | Path,
     scope: str = "user", home: Path | None = None,
 ) -> Path:
-    path, merged = prepare_settings(values, workspace=workspace, scope=scope, home=home)
-    write_json(path, merged)
-    return path
+    return _persist_settings(values, workspace=workspace, scope=scope, home=home).path
+
+
+def _persist_settings(values: Mapping[str, Any], *, workspace: str | Path,
+                      scope: str, home: Path | None):
+    validate_settings(values)
+    _terminal_values(values, scope=scope)
+    return update_settings(lambda current: _updated_values(current, values, scope=scope),
+                           workspace=workspace, scope=scope, home=home)
 
 
 @contextmanager
 def saved_settings(values: Mapping[str, Any], *, workspace: str | Path,
                    scope: str = "user", home: Path | None = None):
     """Persist before activation; restore the original file if activation refuses."""
-    path, merged = prepare_settings(values, workspace=workspace, scope=scope, home=home)
-    previous = path.read_bytes() if path.exists() else None
-    write_json(path, merged)
-    completed = False
+    written = _persist_settings(values, workspace=workspace, scope=scope, home=home)
     try:
-        yield path
-        completed = True
-    finally:
-        if not completed:
-            if previous is None:
-                path.unlink()
-            else:
-                _write_bytes(path, previous)
+        yield written.path
+    except BaseException:
+        written.rollback()
+        raise
+
+
+@dataclass
+class SettingsActivation:
+    written: SettingsWrite | None = None
+    committed: bool = False
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> None:
+        if self.written is not None and not self.committed:
+            self.written.rollback()
+
+
+async def _settle_settings_rollback(rollback: Callable[[], None], error: BaseException) -> None:
+    failure = None
+
+    def restore() -> None:
+        nonlocal failure
+        try:
+            rollback()
+        except BaseException as cleanup_error:
+            failure = cleanup_error
+            raise
+
+    try:
+        await run_session_io(restore)
+    except BaseException as cleanup_error:
+        if isinstance(error, asyncio.CancelledError):
+            raise error from (failure or cleanup_error)
+        raise
+
+
+@asynccontextmanager
+async def asaved_settings(values: Mapping[str, Any], *, workspace: str | Path,
+                          scope: str = "user", home: Path | None = None,
+                          activation: SettingsActivation | None = None):
+    """Settle this write, preserving cancellation and the actual activation boundary."""
+    activation = activation if activation is not None else SettingsActivation()
+
+    def persist():
+        activation.written = _persist_settings(values, workspace=workspace, scope=scope, home=home)
+
+    try:
+        await run_session_io(persist)
+        yield activation.written.path
+    except BaseException as error:
+        if activation.written is not None and not activation.committed:
+            await _settle_settings_rollback(activation.rollback, error)
+        raise
+
+
+async def asave_settings(values: Mapping[str, Any], *, workspace: str | Path,
+                         scope: str = "user", home: Path | None = None) -> Path:
+    async with asaved_settings(values, workspace=workspace, scope=scope, home=home) as path:
+        return path

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from typing import TYPE_CHECKING, Any
@@ -51,6 +52,17 @@ def current_revision(events: list[dict[str, Any]]) -> str:
                  if event["type"] == "history/revise"), "initial")
 
 
+def is_code_restore_fact(event: dict[str, Any], operation_id: str) -> bool:
+    data = event["data"]
+    fact = data.get("code_checkpoint_restore")
+    if not isinstance(fact, dict) or fact.get("operation_id") != operation_id:
+        return False
+    if event["type"] == "history/revise":
+        return fact.get("mode") == "both" and data.get("revision_id") == operation_id
+    return (event["type"] == "user/message" and data.get("source") == "runtime"
+            and data.get("name") == "file_restore" and fact.get("mode") == "code")
+
+
 def revision_request(
     events: list[dict[str, Any]], *, target_turn_id: str, turn_id: str,
     expected_revision_id: str, fingerprint: str,
@@ -86,15 +98,20 @@ def revision_request(
     }
 
 
-async def revise_agent_history(
-    agent: Agent, revision: dict[str, Any], *, cancelled: Callable[[], bool] | None = None,
-) -> None:
-    """Commit a checked prefix and restore the same live Agent from that prefix."""
+@dataclass
+class PreparedHistoryRevision:
+    revision: dict[str, Any]
+    projection: Any
+    repaired: list
+    changed: bool
+
+
+async def prepare_agent_history_revision(agent: Agent, revision: dict[str, Any]) -> PreparedHistoryRevision:
+    """Validate the entire target before a caller starts its file transaction."""
     from .kernel.tool_messages import (
         InvalidToolHistory, _sanitize_dangling_tool_calls, validate_tool_history,
     )
     from .session_log import run_session_write
-    from .session_projection import SessionProjection
     from .skill_runtime import SkillRuntime
 
     log = agent.session_log
@@ -114,25 +131,62 @@ async def revise_agent_history(
         allow_partial_restore=agent.skill_runtime.allow_partial_restore,
     )
     await candidate.arestore_records(projection.skills)
+    return PreparedHistoryRevision(dict(revision), projection, repaired, repaired != original)
+
+
+def commit_history_revision(log, prepared: PreparedHistoryRevision) -> None:
+    revision = prepared.revision
+    existing = any(event["type"] == "history/revise"
+                   and event["data"].get("turn_id") == revision["turn_id"] for event in log.events)
+    if not existing:
+        log.append("history/revise", revision)
+        if prepared.changed:
+            log.replace_surface(prepared.repaired, turn=log.next_turn_number(), step=0)
+        log.flush()
+
+
+def activate_agent_history_revision(agent: Agent, prepared: PreparedHistoryRevision) -> None:
+    from .session_projection import SessionProjection
+    projection = prepared.projection
+    if prepared.changed:
+        projection = SessionProjection(prepared.repaired, projection.goal, projection.plan, projection.todos,
+                                       projection.skills, projection.images, projection.model_round)
+    agent.skill_runtime.clear_references()
+    agent.restore_session_projection(projection)
+
+
+async def revise_agent_history(
+    agent: Agent, revision: dict[str, Any], *, cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Commit a checked prefix and restore the same live Agent from that prefix."""
+    from .session_log import run_session_write
+    prepared = await prepare_agent_history_revision(agent, revision)
 
     def commit_revision():
         if cancelled is not None and cancelled():
             raise ValueError("HISTORY_CANCELLED")
-        existing = any(event["type"] == "history/revise"
-                       and event["data"].get("turn_id") == revision["turn_id"]
-                       for event in log.events)
-        if not existing:
-            log.append("history/revise", revision)
-            if repaired != original:
-                log.replace_surface(repaired, turn=log.next_turn_number(), step=0)
-            log.flush()
-        restored = projection
-        if repaired != original:
-            restored = SessionProjection(
-                repaired, projection.goal, projection.plan, projection.todos,
-                projection.skills, projection.images, projection.model_round,
-            )
-        agent.skill_runtime.clear_references()
-        agent.restore_session_projection(restored)
+        commit_history_revision(agent.session_log, prepared)
+        activate_agent_history_revision(agent, prepared)
 
-    await run_session_write(log, commit_revision)
+    await run_session_write(agent.session_log, commit_revision)
+
+
+def rewind_revision(events: list[dict[str, Any]], turns: int, revision_id: str) -> dict[str, Any]:
+    if type(turns) is not int or turns < 1:
+        raise ValueError("Rewind turns must be positive")
+    active = effective_events(events)
+    starts = [event for event in active if event["type"] == "turn/start"]
+    if turns > len(starts):
+        raise ValueError(f"Only {len(starts)} turns are available to rewind")
+    target = starts[-turns]
+    target_index = active.index(target)
+    previous_end = next((index for index in reversed(range(target_index))
+                         if active[index]["type"] == "turn/end"), -1)
+    target_index = next((index for index in range(previous_end + 1, target_index)
+                         if active[index]["type"] == "turn/binding"
+                         or active[index]["type"] == "user/message"
+                         and active[index]["data"].get("source", "user") == "user"), target_index)
+    cutoff = active[target_index - 1]["seq"] if target_index else -1
+    return {"revision_id": revision_id, "previous_revision_id": current_revision(events),
+            "restore_through_seq": cutoff, "target_turn_id": str(target["data"].get("turn", "")),
+            "turn_id": revision_id, "prompt_fingerprint": "", "reason": "cli-rewind"}

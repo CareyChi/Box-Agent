@@ -785,6 +785,13 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
     # Ensure workspace directory exists
     workspace_dir.mkdir(parents=True, exist_ok=True)
     relative_root = workspace_dir
+    from copy import copy
+    for index, tool in enumerate(tools):
+        if isinstance(tool, McpConfigTool):
+            owned = copy(tool)
+            owned.allow_full_access = allow_full_access
+            owned._perm = permission_engine
+            tools[index] = owned
     # A managed source adds protection only; existing user directories are never moved.
     builtin_skills_dir = managed_builtin_skills_dir(config)
     tools.append(PublishArtifactTool(
@@ -971,6 +978,7 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
             runtime_env=runtime_context.env(),
             process_owner_id=process_owner_id,
             skill_scratch_dir=skill_scratch_dir,
+            allow_full_access=allow_full_access,
         )
         tools.append(sandbox_tool)
         # Also add sandbox status tool

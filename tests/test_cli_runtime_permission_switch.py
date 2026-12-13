@@ -54,6 +54,31 @@ async def _wait_for_condition(predicate, timeout: float = 2.0) -> None:
         await asyncio.sleep(0.02)
 
 
+async def _run_with_driver(application, driver, *, pipe, turn_tasks, release_turn=None) -> int:
+    application_task = asyncio.create_task(application)
+    driver_task = asyncio.create_task(driver)
+    try:
+        done, pending = await asyncio.wait(
+            {application_task, driver_task}, timeout=5, return_when=asyncio.FIRST_EXCEPTION,
+        )
+        for task in (driver_task, application_task):
+            if task in done:
+                task.result()
+        if pending:
+            raise TimeoutError("Timed out waiting for terminal application and driver")
+        return application_task.result()
+    finally:
+        if release_turn is not None:
+            release_turn.set()
+        pipe.close()
+        tasks = (driver_task, application_task, *turn_tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*turn_tasks, return_exceptions=True)
+
+
 @pytest.fixture
 def interactive_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     home = tmp_path / "home"
@@ -108,9 +133,11 @@ def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
     switched_targets: list[str] = []
     real_set_permission_mode = agent_profiles.set_permission_mode
 
-    async def spy_set_permission_mode(sess, mode, *, interactive_terminal=False):
+    async def spy_set_permission_mode(sess, mode, *, interactive_terminal=False, _on_committed=None):
         switched_targets.append(mode)
-        return await real_set_permission_mode(sess, mode, interactive_terminal=interactive_terminal)
+        return await real_set_permission_mode(
+            sess, mode, interactive_terminal=interactive_terminal, _on_committed=_on_committed,
+        )
 
     monkeypatch.setattr(agent_profiles, "set_permission_mode", spy_set_permission_mode)
 
@@ -121,6 +148,7 @@ def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
 
     async def exercise(pipe):
         base_terminal = cli_input.TerminalInput
+        turn_tasks = []
 
         class PipeTerminal(base_terminal):
             def __init__(self, **kwargs):
@@ -139,6 +167,7 @@ def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
         }
 
         async def fake_turn(sess, **kwargs):
+            turn_tasks.append(asyncio.current_task())
             sess.turn_active = True
             try:
                 dialog_started.set()
@@ -172,8 +201,7 @@ def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
         async def _noop_async(*args, **kwargs):
             return None
 
-        driver_task = asyncio.create_task(driver())
-        rc = await asyncio.wait_for(
+        rc = await _run_with_driver(
             cli._run_interactive_terminal(
                 session,
                 workspace_dir=workspace,
@@ -188,9 +216,8 @@ def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
                 mcp_task=None,
                 sandbox_mode=False,
             ),
-            timeout=5,
+            driver(), pipe=pipe, turn_tasks=turn_tasks,
         )
-        await asyncio.wait_for(driver_task, 2)
         assert rc == 0
 
     with create_pipe_input() as pipe:
@@ -209,7 +236,7 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
 ):
     session, workspace, writer, config_path = interactive_runtime
 
-    async def failing_set_permission_mode(sess, mode, *, interactive_terminal=False):
+    async def failing_set_permission_mode(sess, mode, *, interactive_terminal=False, _on_committed=None):
         raise RuntimeError("permission switch rejected")
 
     monkeypatch.setattr(agent_profiles, "set_permission_mode", failing_set_permission_mode)
@@ -221,6 +248,7 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
 
     async def exercise(pipe):
         base_terminal = cli_input.TerminalInput
+        turn_tasks = []
 
         class PipeTerminal(base_terminal):
             def __init__(self, **kwargs):
@@ -239,6 +267,7 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
         }
 
         async def fake_turn(sess, **kwargs):
+            turn_tasks.append(asyncio.current_task())
             sess.turn_active = True
             try:
                 dialog_started.set()
@@ -269,8 +298,7 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
         async def _noop_async(*args, **kwargs):
             return None
 
-        driver_task = asyncio.create_task(driver())
-        rc = await asyncio.wait_for(
+        rc = await _run_with_driver(
             cli._run_interactive_terminal(
                 session,
                 workspace_dir=workspace,
@@ -285,9 +313,8 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
                 mcp_task=None,
                 sandbox_mode=False,
             ),
-            timeout=5,
+            driver(), pipe=pipe, turn_tasks=turn_tasks,
         )
-        await asyncio.wait_for(driver_task, 2)
         assert rc == 0
 
     with create_pipe_input() as pipe:
@@ -303,8 +330,9 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
     assert "● permission switch rejected" in out
 
 
+@pytest.mark.parametrize("driver_failure", [False, True], ids=["success", "driver-failure"])
 def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
-    interactive_runtime, monkeypatch: pytest.MonkeyPatch
+    interactive_runtime, monkeypatch: pytest.MonkeyPatch, driver_failure: bool,
 ):
     session, workspace, writer, config_path = interactive_runtime
     captured_terminals: list[cli_input.TerminalInput] = []
@@ -314,6 +342,7 @@ def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
 
     async def exercise(pipe):
         base_terminal = cli_input.TerminalInput
+        turn_tasks = []
 
         class PipeTerminal(base_terminal):
             def __init__(self, **kwargs):
@@ -323,6 +352,7 @@ def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
         monkeypatch.setattr(cli_input, "TerminalInput", PipeTerminal)
 
         async def fake_turn(sess, **kwargs):
+            turn_tasks.append(asyncio.current_task())
             sess.turn_active = True
             try:
                 turn_started.set()
@@ -337,6 +367,8 @@ def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
             await _wait_for_condition(lambda: bool(captured_terminals) and captured_terminals[0]._prompt_task is not None)
             pipe.send_text("long task\r")
             await asyncio.wait_for(turn_started.wait(), 2)
+            if driver_failure:
+                raise RuntimeError("controlled driver failure")
             terminal = captured_terminals[0]
             await _wait_for_condition(lambda: terminal._busy and terminal._prompt_task is not None)
 
@@ -358,8 +390,7 @@ def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
         async def _noop_async(*args, **kwargs):
             return None
 
-        driver_task = asyncio.create_task(driver())
-        rc = await asyncio.wait_for(
+        rc = await _run_with_driver(
             cli._run_interactive_terminal(
                 session,
                 workspace_dir=workspace,
@@ -374,12 +405,18 @@ def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
                 mcp_task=None,
                 sandbox_mode=False,
             ),
-            timeout=5,
+            driver(), pipe=pipe, turn_tasks=turn_tasks, release_turn=release_turn,
         )
-        await asyncio.wait_for(driver_task, 2)
         assert rc == 0
 
     with create_pipe_input() as pipe:
+        if driver_failure:
+            with pytest.raises(RuntimeError, match="controlled driver failure"):
+                asyncio.run(exercise(pipe))
+            assert release_turn.is_set()
+            assert not session.turn_active
+            assert captured_terminals[0]._prompt_task is None
+            return
         asyncio.run(exercise(pipe))
 
     assert [state[0] for state in observed_states] == ["acceptEdits", "plan", "default"]

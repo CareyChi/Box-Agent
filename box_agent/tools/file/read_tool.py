@@ -207,7 +207,13 @@ class ReadTool(Tool):
     def _validate_readable_file(
         self, file_path: Path, requested_path: str, *, text_only: bool = True,
     ) -> ToolResult | None:
-        if self._perm:
+        from ...mcp_input_resources import input_resource_access
+        resource_access = input_resource_access(file_path, "read")
+        if resource_access is False:
+            return ToolResult(success=False, error="MCP_RESOURCE_READ_ONLY: the attached resource is unavailable or changed")
+        if resource_access is True:
+            pass
+        elif self._perm:
             decision = self._perm.check(
                 capability="filesystem.read",
                 resource={"path": str(file_path)},
@@ -398,6 +404,9 @@ class ReadTool(Tool):
             validation_error = self._validate_readable_file(file_path, path)
             if validation_error:
                 return validation_error
+            from ..instruction_access import instruction_access
+            if error := await instruction_access(file_path):
+                return error
 
             start = offset - 1
             end = start + limit

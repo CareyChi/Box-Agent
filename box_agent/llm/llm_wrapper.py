@@ -274,22 +274,29 @@ class LLMClient:
 
     def for_reasoning_effort(self, effort: ReasoningEffort) -> "LLMClient":
         """Isolate session policy while sharing the owned SDK transport."""
-        validated = parse_reasoning_effort(effort)
-        client = copy(self)
-        client._client = copy(self._client)
-        client.reasoning_effort = validated
-        client._client.reasoning_effort = validated
-        if hasattr(client._client, "_ephemeral_max_output_tokens"):
-            client._client._ephemeral_max_output_tokens = None
-        return client
+        return self.with_reasoning_policy(reasoning_effort=effort)
 
     def for_raccoon_thinking_level(self, level: str) -> "LLMClient":
         """Bind unified preference without mutating defaults or transient caps."""
-        validated = parse_raccoon_thinking_level(level)
+        return self.with_reasoning_policy(raccoon_thinking_level=level)
+
+    def with_reasoning_policy(
+        self, *, reasoning_effort: ReasoningEffort | None = None,
+        raccoon_thinking_level: str | None = None,
+    ) -> "LLMClient":
+        if reasoning_effort is not None and raccoon_thinking_level is not None:
+            raise ValueError("Native reasoning effort and gateway thinking level are mutually exclusive")
+        effort = parse_reasoning_effort(reasoning_effort)
+        level = parse_raccoon_thinking_level(raccoon_thinking_level) if raccoon_thinking_level is not None else None
         client = copy(self)
         client._client = copy(self._client)
-        client.raccoon_thinking_level = validated
-        client._client.raccoon_thinking_level = validated
+        for owner in (client, client._client):
+            for attribute in ("reasoning_effort", "raccoon_thinking_level"):
+                owner.__dict__.pop(attribute, None)
+            if effort is not None:
+                owner.reasoning_effort = effort
+            if level is not None:
+                owner.raccoon_thinking_level = level
         if hasattr(client._client, "_ephemeral_max_output_tokens"):
             client._client._ephemeral_max_output_tokens = None
         return client
@@ -622,6 +629,26 @@ class SessionBoundLLM:
 
     def set_auto_model_candidates(self, candidates: Iterable[dict[str, Any]]) -> None:
         self._auto_model_candidates = tuple(dict(candidate) for candidate in candidates)
+
+    def with_reasoning_policy(
+        self, *, reasoning_effort: ReasoningEffort | None = None,
+        raccoon_thinking_level: str | None = None,
+    ) -> "SessionBoundLLM":
+        delegate = self._delegate.with_reasoning_policy(
+            reasoning_effort=reasoning_effort, raccoon_thinking_level=raccoon_thinking_level,
+        )
+        child = object.__new__(type(self))
+        child.__dict__ = self.__dict__.copy()
+        child._delegate = delegate
+        child._reasoning_effort = parse_reasoning_effort(reasoning_effort)
+        child._raccoon_thinking_level = raccoon_thinking_level
+        return child
+
+    def for_reasoning_effort(self, effort: ReasoningEffort) -> "SessionBoundLLM":
+        return self.with_reasoning_policy(reasoning_effort=effort)
+
+    def for_raccoon_thinking_level(self, level: str) -> "SessionBoundLLM":
+        return self.with_reasoning_policy(raccoon_thinking_level=level)
 
     def for_model(
         self,

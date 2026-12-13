@@ -27,6 +27,7 @@ class SessionOptions:
     token_limit: int | None = None
     utility: bool = False
     resume_session_log: bool = field(default=False, kw_only=True)
+    code_checkpoints: bool = field(default=False, kw_only=True)
     profile: str = "python"
     # 会话级记忆身份覆盖；None 表示继承进程配置，空字符串表示 default。
     memory_tenant_id: str | None = field(default=None, kw_only=True)
@@ -43,6 +44,7 @@ class SessionOptions:
     permission_mode: str | None = None
     extra_allowed_directories: tuple[str, ...] = field(default=(), kw_only=True)
     extra_mcp_sources: tuple[dict[str, dict], ...] = field(default=(), kw_only=True)
+    mcp_config: dict[str, Any] | None = field(default=None, kw_only=True)
     allowed_tool_rules: tuple[ToolRule, ...] = field(default=(), kw_only=True)
     disallowed_tool_rules: tuple[ToolRule, ...] = field(default=(), kw_only=True)
     effective_policy: Any = None

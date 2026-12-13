@@ -78,7 +78,7 @@ from .context_types import (
     CompactionInput, CompactionOutcome, ContextCompactionState, InitialContextTransition,
     RequestInputMeasurement, project_ordered_history,
 )
-from .ports import KernelServices
+from .ports import KernelServices, ToolBudgetStatusPort
 from .tool_messages import ToolMessageCommitter, session_log_messages
 from ..injections import InjectionKind, InjectionManager, MessageInjection, parse_queued_injection
 from ..tools.engine.call_contracts import (
@@ -901,6 +901,7 @@ async def _run_agent_loop_impl(
     api_total_tokens = 0
     api_prompt_tokens = 0
     reactive_compaction_attempts = 0
+    hook_stop_continuations = 0
     # Provider-reported limits stay distinct: a total window also bounds later
     # requests' max_tokens, while an input-only limit never reserves output.
     reactive_window: int | None = None
@@ -1345,6 +1346,13 @@ async def _run_agent_loop_impl(
         # Request-only tool follow-ups and embedded Skill references are priced
         # in the main request, but must not be forwarded to the summary.
         share_prefix = transient_message is None and not getattr(main_projection, "input_tokens", 0)
+
+        async def before_compact_async(payload):
+            return await _services.hook_run_gate.before_compact(replace(
+                _services.hook_context, event="context.before_compact", step=step + 1,
+                payload=payload,
+            ))
+
         inputs = CompactionInput(
             history=tuple(effective_messages), durable_history=tuple(messages), token_limit=history_token_limit,
             llm=llm, api_total_tokens=api_total_tokens,
@@ -1365,6 +1373,8 @@ async def _run_agent_loop_impl(
             summary_tools=tuple(tool_list),
             main_request_history=main_request, summary_request_history=main_request if share_prefix else None,
             rejected_request_input=rejected_request_input,
+            before_compact_async=before_compact_async if _services.hook_run_gate is not None else None,
+            resource_ledger=resource_ledger, resource_store=result_storage,
         )
         try:
             result = await compact_engine.compact_if_needed(inputs)
@@ -1397,6 +1407,22 @@ async def _run_agent_loop_impl(
         event = None
         new_msgs, _skip_next_token_check, est_before = result
         if new_msgs is not None:
+            resource_metrics = result.resource_transform.metrics() if result.resource_transform is not None else None
+            resource_only = result.mode == "resource_shedding"
+            if resource_only:
+                from ..context_resources import resource_shedding_candidates
+
+                candidates = {(item.index, item.source.tool_call_id)
+                              for item in resource_shedding_candidates(messages, resource_ledger)}
+                if (not result.resource_edits or resource_metrics is None or any(
+                    (index, updated.tool_call_id) not in candidates
+                    or updated._surface_seq != messages[index]._surface_seq
+                    for index, updated in result.resource_edits
+                )):
+                    raise SessionLogReplayError("Resource shedding no longer matches live history")
+                new_msgs = list(messages)
+                for index, updated in result.resource_edits:
+                    new_msgs[index] = updated
             # The compacted surface retains the host's original system record;
             # effective rules are projected again for every request.
             new_msgs[0] = messages[0]
@@ -1404,7 +1430,16 @@ async def _run_agent_loop_impl(
                 commit_plan = getattr(session_log, "commit_compaction", None)
                 replay = getattr(session_log, "replay", None)
                 plan = result.plan
-                if callable(commit_plan):
+                if resource_only:
+                    replace_one = getattr(session_log, "replace_surface_message", None)
+                    if callable(replace_one):
+                        offset = int(messages[0].role == "system")
+                        for index, updated in result.resource_edits:
+                            replace_one(index - offset, updated, turn=session_turn, step=step + 1,
+                                        edit={"reason": "resource_shedding"})
+                    else:
+                        session_log.replace_surface(new_msgs[1:], turn=session_turn, step=step + 1)
+                elif callable(commit_plan):
                     if plan is None or tuple(m._surface_seq for m in messages[1:]) != plan.source_seqs:
                         end_failed_compaction("commit", "Compaction plan does not match live history")
                         raise SessionLogReplayError("compaction plan does not match live history")
@@ -1434,10 +1469,11 @@ async def _run_agent_loop_impl(
                     "estimatedBefore": est_before, "estimatedAfter": result.estimated_after,
                     "summaryRetries": result.summary_retries, "summaryPath": result.summary_path,
                     "error": result.error,
+                    **({"resource_shedding": resource_metrics} if resource_metrics is not None else {}),
                 })
                 session_log.flush()
                 compaction_started = False
-                if callable(replay):
+                if callable(replay) and not resource_only:
                     try:
                         messages[:] = [messages[0], *replay().messages]
                     except Exception as exc:
@@ -1451,7 +1487,8 @@ async def _run_agent_loop_impl(
             if resource_ledger is not None:
                 resource_ledger.rotate_epoch()
                 _log.info(
-                    "context_resource/epoch_rotated transform=summary epoch=%d",
+                    "context_resource/epoch_rotated transform=%s epoch=%d",
+                    result.mode,
                     resource_ledger.epoch,
                 )
             event = SummarizationEvent(
@@ -1461,7 +1498,7 @@ async def _run_agent_loop_impl(
                 estimated_after=result.estimated_after,
                 mode=result.mode,
                 summary_calls=result.summary_calls,
-                micro_compacted=0,
+                micro_compacted=resource_metrics["transformed"] if resource_metrics is not None else 0,
                 error=result.error,
                 error_type=result.error_type,
                 trigger_source=result.trigger_source,
@@ -1469,6 +1506,7 @@ async def _run_agent_loop_impl(
                 head_truncated=result.head_truncated,
                 summary_path=result.summary_path,
                 degradation=result.degradation,
+                resource_shedding=resource_metrics,
             )
             # The usage counters belong to the pre-compaction request.  The
             # rebuilt surface has been re-based by the compact engine; until a
@@ -1479,7 +1517,8 @@ async def _run_agent_loop_impl(
         return event
 
     async def publish_compaction(result: CompactionOutcome):
-        snapshot = list(messages) if memory_extractor and result.messages is not None else None
+        snapshot = (list(messages) if memory_extractor and result.messages is not None
+                    and result.mode != "resource_shedding" else None)
         event = await run_session_write(session_log, commit_compaction, result)
         if snapshot is not None and event is not None:
             asyncio.create_task(memory_extractor.maybe_extract(snapshot, "pre_summarize", turn_id=memory_turn_id))
@@ -1858,13 +1897,14 @@ async def _run_agent_loop_impl(
                     "extraInputTokens": extra_tokens, "transientInputTokens": transient_tokens,
                     "skillReferenceTokens": 0,
                 }
-                msg = _COMPACTION_THRASHING_MESSAGE if result.error_code == _COMPACTION_THRASHING_CODE else (
+                msg = result.error if result.mode == "hook_blocked" else (
+                    _COMPACTION_THRASHING_MESSAGE if result.error_code == _COMPACTION_THRASHING_CODE else (
                     "Context remains above the safe context budget after bounded compaction "
                     f"({result.estimated_after} estimated history tokens; history limit {compaction_limit}; "
                     f"total input limit {token_limit}; extra input {extra_tokens}; transient input {transient_tokens}; "
                     "Skill references not yet projected). "
                     "Start a new session or reduce active instructions/tool output before retrying."
-                )
+                ))
                 if hook_mgr.hooks:
                     await hook_mgr.fire_error(message=msg, is_fatal=True, exception=None)
                     await hook_mgr.fire_done(stop_reason=StopReason.ERROR, final_content=msg)
@@ -2010,7 +2050,7 @@ async def _run_agent_loop_impl(
                             "model": request_model,
                             "maxOutputTokens": request_max_output,
                         },
-                        "system": messages[0].content,
+                        "system": provider_request_messages[0].content,
                         "tools": [tool.to_schema() for tool in tool_list],
                     },
                 }
@@ -3172,6 +3212,37 @@ async def _run_agent_loop_impl(
                 yield ErrorEvent(message=message, is_fatal=True, error_code="COMPLETION_GATE_UNSATISFIED")
                 yield DoneEvent(stop_reason=StopReason.ERROR, final_content=message)
                 return
+
+            if (not step_budget_exhausted and response.finish_reason in (None, "stop", "end_turn")
+                    and response.content.strip() and _services.hook_run_gate is not None
+                    and not (isinstance(tool_engine, ToolBudgetStatusPort) and tool_engine.tool_budget_exhausted)):
+                decision = await _services.hook_run_gate.before_finish(replace(
+                    _services.hook_context, event="run.before_finish", step=step + 1,
+                    payload={"final_content": response.content, "continuations": hook_stop_continuations},
+                ))
+                if cancelled():
+                    yield await cancellation_done_event()
+                    return
+                if decision.action != "allow":
+                    elapsed = perf_counter() - step_start
+                    total = perf_counter() - run_start
+                    if hook_mgr.hooks:
+                        await hook_mgr.fire_step_end(step=step + 1, elapsed_seconds=elapsed,
+                                                     total_elapsed_seconds=total)
+                    yield StepEnd(step=step + 1, elapsed_seconds=elapsed, total_elapsed_seconds=total)
+                    if decision.action == "continue" and hook_stop_continuations < 2 and step + 1 < max_steps:
+                        hook_stop_continuations += 1
+                        yield MessageInjection(InjectionKind.TASK_CONTINUATION, decision.reason).apply(messages)
+                        continue
+                    code = "HOOK_STOP_LIMIT" if decision.action == "continue" else decision.code
+                    message = ("Stop Hook continuation limit reached: " + decision.reason
+                               if decision.action == "continue" else decision.reason)
+                    if hook_mgr.hooks:
+                        await hook_mgr.fire_error(message=message, is_fatal=True, exception=None)
+                        await hook_mgr.fire_done(stop_reason=StopReason.ERROR, final_content=message)
+                    yield ErrorEvent(message=message, is_fatal=True, error_code=code)
+                    yield DoneEvent(stop_reason=StopReason.ERROR, final_content=message)
+                    return
 
             elapsed = perf_counter() - step_start
             total = perf_counter() - run_start

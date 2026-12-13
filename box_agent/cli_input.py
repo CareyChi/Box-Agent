@@ -40,6 +40,7 @@ from box_agent.cli_permissions import (
     run_permission_dialog,
 )
 from box_agent.cli_renderer import PLAN_APPROVAL_OPTIONS, PLAN_APPROVAL_QUESTION
+from box_agent.terminal_commands import canonical_command, command_entries
 from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 
 
@@ -111,15 +112,13 @@ _IGNORED_NAMES = {".git", "node_modules", ".venv"}
 
 _FILE_TOKEN = re.compile(r'''(?:^|\s)@("[^"]*"|'[^']*'|"[^"]*|'[^']*|[^\s]*)\Z''')
 
-_ALIAS_MARKER = re.compile(r"\(alias for (/[^\s)]+)\)")
 
-
-def file_reference(path: str | Path, workspace: Path) -> dict[str, Any]:
+def file_reference(path: str | Path, workspace: Path, *, extra_allowed_directories=()) -> dict[str, Any]:
     selected = Path(path).expanduser()
     if not selected.is_absolute():
         selected = workspace / selected
     selected = selected.resolve(strict=True)
-    if not selected.is_relative_to(workspace.resolve()):
+    if not any(selected.is_relative_to(Path(root).resolve()) for root in (workspace, *extra_allowed_directories)):
         raise ValueError("File references must be inside the current workspace")
     if not selected.is_file():
         raise ValueError(f"Not a file: {selected}")
@@ -129,16 +128,20 @@ def file_reference(path: str | Path, workspace: Path) -> dict[str, Any]:
     }
 
 
-def prepare_input(text: str, workspace: Path, attachments: Iterable[str | Path] = ()) -> str | UserInput:
+def prepare_input(text: str, workspace: Path, attachments: Iterable[str | Path] = (),
+                  *, extra_allowed_directories=()) -> str | UserInput:
     """Use the native resource-link path; the session validates permissions and versions."""
+    from .mcp_input_resources import resource_references
+    mcp_ranges = [match.span() for match, _, _ in resource_references(text)]
     paths = [next(value for value in match.groups() if value is not None)
-             for match in _FILE_REF.finditer(text)]
+             for match in _FILE_REF.finditer(text)
+             if not any(start <= match.start() < end for start, end in mcp_ranges)]
     paths.extend(attachments)
     if not paths:
         return text
     links = {}
     for path in paths:
-        link = file_reference(path, workspace)
+        link = file_reference(path, workspace, extra_allowed_directories=extra_allowed_directories)
         links[link["uri"]] = link
     return UserInput(blocks=({"type": "text", "text": text}, *links.values()))
 
@@ -327,13 +330,13 @@ class TerminalCompleter(Completer):
     def get_completions(self, document: Document, complete_event):
         before = document.text_before_cursor
         if before.startswith("/") and " " not in before:
-            for name, description in sorted(self.commands.items()):
-                if name.startswith(before):
-                    yield Completion(name, start_position=-len(before), display_meta=description)
+            for entry in sorted(command_entries(self.commands), key=lambda value: value.name):
+                if any(name.startswith(before) for name in (entry.name, *entry.aliases)):
+                    yield Completion(entry.name, start_position=-len(before), display_meta=entry.description)
             return
         if before.startswith("/"):
             command, _, args = before.partition(" ")
-            for value in self.choices(command):
+            for value in self.choices(canonical_command(command)):
                 if value.startswith(args):
                     yield Completion(value, start_position=-len(args))
         token = _file_token(before)
@@ -394,20 +397,8 @@ def _normalize_command(value: str) -> str:
 def _slash_menu_items(commands: dict[str, str]) -> list[SlashMenuItem]:
     """从命令表生成菜单项；别名归到目标命令，同一命令只出现一次。"""
 
-    aliases: dict[str, str] = {}
-    for name, description in commands.items():
-        match = _ALIAS_MARKER.search(description)
-        if match and match.group(1) in commands:
-            aliases[name] = match.group(1)
-    keys: dict[str, list[str]] = {name: [name] for name in commands}
-    for alias, target in aliases.items():
-        keys[target].append(alias)
-    items = []
-    for name, description in commands.items():
-        if name in aliases:
-            continue
-        items.append(SlashMenuItem(name, description, tuple(keys[name])))
-    return items
+    return [SlashMenuItem(entry.name, entry.description, (entry.name, *entry.aliases))
+            for entry in command_entries(commands)]
 
 
 class SlashMenu:
@@ -441,7 +432,8 @@ class SlashMenu:
             self.matches = self._filter(query)
             self.open = bool(self.matches)
             if query != previous[1] or not self.matches:
-                self.index = 0
+                self.index = next((index for index, item in enumerate(self.matches)
+                                   if any(key.lstrip("/").casefold() == query.casefold() for key in item.keys)), 0)
         current = (self.open, self.query, [item.name for item in self.matches])
         return previous != current
 
@@ -1058,8 +1050,61 @@ async def apply_plan_approval_choice(choice: str | None, controller: Any) -> Any
     return await controller.dispatch("/deny")
 
 
+class LegacyCommandInput:
+    """Command selectors using the legacy host's existing prompt owner."""
+
+    input_mode = "legacy"
+
+    def __init__(self, session: PromptSession) -> None:
+        self.session = session
+        self._draft = ""
+
+    async def read(self, prompt):
+        draft, self._draft = self._draft, ""
+        try:
+            return await self.session.prompt_async(
+                prompt, default=draft, multiline=False, enable_history_search=True,
+            )
+        except asyncio.CancelledError:
+            self._draft = self.session.default_buffer.text
+            raise
+
+    def take_draft(self) -> str:
+        draft, self._draft = self._draft, ""
+        return draft
+
+    def restore_draft(self, draft: str) -> None:
+        self._draft = draft
+
+    async def choose(self, title, values, current=None):
+        if not values:
+            return None
+        print(title)
+        for value, label in values:
+            print(f"  {value}: {label}")
+        selected = (await self.session.prompt_async("Selection (blank to cancel): ")).strip()
+        if not selected:
+            return None
+        if selected not in {value for value, _ in values}:
+            raise ValueError(f"Unknown selection: {selected}")
+        return selected
+
+    async def choose_model(self, title, values, *, current=None, effort_options=None, current_effort=None):
+        selected = await self.choose(title, values, current)
+        return ModelSelection(selected, current_effort, False) if selected is not None else None
+
+    @asynccontextmanager
+    async def pause(self):
+        yield
+
+    def set_theme(self, theme: str) -> None:
+        self.session.style = cli_theme.resolve_theme(theme).style()
+
+
 class TerminalInput:
     """One prompt owns stdin; legacy approval prompts temporarily borrow it."""
+
+    input_mode = "modern"
 
     def __init__(self, *, workspace: Path, history_path: Path,
                  commands: dict[str, str], choices=None, status=None,

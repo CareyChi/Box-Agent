@@ -14,18 +14,20 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import uuid
 from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial, wraps
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterator
+from weakref import WeakValueDictionary
 
 from .llm.model_routing import resolve_model_client
 from .llm.task_budgets import (
@@ -569,6 +571,52 @@ def _serialized_context(method):
     return wrapped
 
 
+class MemoryPromotionConflictError(ValueError):
+    """The approved core or candidate snapshot no longer matches stored memory."""
+
+    code = "promotion_plan_stale"
+    status = "stale"
+    user_message = "记忆提升方案已过期；记忆未修改，请重新取得提议。"
+
+
+class MemoryTransactionBusyError(TimeoutError):
+    """Another process did not release the shared memory transaction in time."""
+
+    code = "memory_transaction_busy"
+    status = "busy"
+    user_message = "记忆正在更新，本次提升未应用；请稍后重新取得提议。"
+
+
+class _MemoryTransaction:
+    def __init__(self, directory: Path):
+        self.path = directory / ".memory.lock"
+        self.lock = threading.RLock()
+        self.depth = 0
+
+
+_memory_transactions: WeakValueDictionary[str, _MemoryTransaction] = WeakValueDictionary()
+_memory_transactions_lock = threading.Lock()
+
+
+def _memory_transaction(directory: Path) -> _MemoryTransaction:
+    directory = directory.resolve()
+    key = os.path.normcase(str(directory))
+    with _memory_transactions_lock:
+        transaction = _memory_transactions.get(key)
+        if transaction is None:
+            transaction = _MemoryTransaction(directory)
+            _memory_transactions[key] = transaction
+        return transaction
+
+
+def _promotion_candidate_revision(entry: ContextEntry) -> str:
+    fields = asdict(entry)
+    for name in ("hits", "last_used", "last_proposed"):
+        fields.pop(name)
+    payload = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 class MemoryManager:
     """Two-tier memory: MEMORY.md (core) + topic-sharded searchable context.
 
@@ -598,7 +646,8 @@ class MemoryManager:
         )
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         self.dedup_jaccard_threshold = dedup_jaccard_threshold
-        self._context_transaction_lock = threading.RLock()
+        self._transaction_state = _memory_transaction(self.memory_dir)
+        self._context_transaction_lock = self._transaction_state.lock
         self._recall_cache: tuple[tuple[int, int, int, int, int] | None, str, str] = (None, "", "")
 
         # v2 is an overlay, not a migration.  New context/experience writes go
@@ -611,21 +660,37 @@ class MemoryManager:
         self._topic_store = TopicStore(self._context_dir)
         self._legacy_topic_store = TopicStore(self._legacy_context_dir)
 
-        self._ensure_v2_state()
-        self._topic_store.ensure_index()
-        self.recall()
+        with self.context_transaction():
+            self._ensure_v2_state()
+            self._topic_store.ensure_index()
+            self.recall()
         self._correction_curator = None
 
     @contextmanager
     def context_transaction(self) -> Iterator[None]:
-        """Serialize one manager's context-memory transaction.
-
-        This lock is instance-local; coordinating multiple managers or processes
-        that share ``memory_dir`` requires a separate file-locking boundary.
-        """
+        """Serialize cooperating memory writers across managers and processes."""
+        from .session_log import SessionLogInUseError, _acquire_writer_lock, _release_writer_lock
 
         with self._context_transaction_lock:
-            yield
+            state = self._transaction_state
+            handle = None
+            if state.depth == 0:
+                deadline = monotonic() + 10.0
+                while True:
+                    try:
+                        handle = _acquire_writer_lock(state.path)
+                        break
+                    except SessionLogInUseError as exc:
+                        if monotonic() >= deadline:
+                            raise MemoryTransactionBusyError("Memory is being updated; try again later.") from exc
+                        sleep(0.01)
+            state.depth += 1
+            try:
+                yield
+            finally:
+                state.depth -= 1
+                if handle is not None:
+                    _release_writer_lock(handle)
 
     # ── File paths ──────────────────────────────────────────────
 
@@ -701,10 +766,12 @@ class MemoryManager:
             return ""
         return self.memory_file.read_text(encoding="utf-8").strip()
 
+    @_serialized_context
     def write_core(self, content: str) -> None:
         """Overwrite MEMORY.md with *content*."""
         self.memory_file.write_text(content.strip() + "\n", encoding="utf-8")
 
+    @_serialized_context
     def append_core(self, content: str) -> None:
         """Append to MEMORY.md."""
         existing = self.read_core()
@@ -713,6 +780,7 @@ class MemoryManager:
         else:
             self.write_core(content)
 
+    @_serialized_context
     def append_core_dedup(self, content: str) -> bool:
         """Append non-duplicate lines to MEMORY.md. Returns True if changed."""
         core = self.read_core()
@@ -2072,7 +2140,7 @@ class MemoryManager:
                 type(raw_ids).__name__,
             )
             return None
-        consumed_ids = tuple(str(x) for x in raw_ids if str(x) in candidate_ids)
+        consumed_ids = tuple(dict.fromkeys(str(x) for x in raw_ids if str(x) in candidate_ids))
         if not consumed_ids or not new_core:
             logger.warning(
                 "plan_promotion: empty plan rejected "
@@ -2100,17 +2168,41 @@ class MemoryManager:
             new_core=new_core,
             consumed_entry_ids=consumed_ids,
             rationale=rationale,
+            candidate_revisions=tuple(
+                (entry_id, _promotion_candidate_revision(context_by_id[entry_id]))
+                for entry_id in consumed_ids
+            ),
         )
+
+    def _validate_promotion_plan(
+        self, plan: "MemoryPromotionPlan", *, check_core: bool,
+    ) -> list[ContextEntry]:
+        revisions = dict(plan.candidate_revisions)
+        consumed = set(plan.consumed_entry_ids)
+        if not consumed or revisions.keys() != consumed:
+            raise MemoryPromotionConflictError("Memory promotion plan is stale; request a new proposal.")
+        if check_core and self.read_core() != plan.current_core:
+            raise MemoryPromotionConflictError("Memory promotion plan is stale; request a new proposal.")
+        entries = self._read_context_entries()
+        current = {entry.id: entry for entry in entries}
+        if any(
+            entry_id not in current
+            or _promotion_candidate_revision(current[entry_id]) != revision
+            for entry_id, revision in revisions.items()
+        ):
+            raise MemoryPromotionConflictError("Memory promotion plan is stale; request a new proposal.")
+        return entries
 
     @_serialized_context
     def apply_promotion_plan(self, plan: "MemoryPromotionPlan") -> dict[str, int]:
         """Apply *plan*: overwrite MEMORY.md, drop consumed CONTEXT entries.
 
-        Returns ``{"applied": 1, "consumed": N}``.
+        Returns ``{"applied": 1, "consumed": N}``. A changed or missing snapshot
+        raises ``MemoryPromotionConflictError`` before either store is written.
         """
+        entries = self._validate_promotion_plan(plan, check_core=True)
         self.write_core(plan.new_core)
         consumed_set = set(plan.consumed_entry_ids)
-        entries = self._read_context_entries()
         keep = [e for e in entries if e.id not in consumed_set]
         removed = len(entries) - len(keep)
         if removed:
@@ -2121,7 +2213,7 @@ class MemoryManager:
     def reject_promotion_plan(self, plan: "MemoryPromotionPlan") -> dict[str, int]:
         """Mark every consumed candidate ``core_status="rejected"`` (no core change)."""
         consumed_set = set(plan.consumed_entry_ids)
-        entries = self._read_context_entries()
+        entries = self._validate_promotion_plan(plan, check_core=False)
         rejected = 0
         for e in entries:
             if e.id in consumed_set and e.core_status != "rejected":

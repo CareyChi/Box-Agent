@@ -568,6 +568,7 @@ def test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice(tmp
         _cli_renderer=renderer,
         _permission_negotiator=None,
         _proposal_negotiator=None,
+        _input_allowed_directories=(),
         session_log=log,
         tools={},
         messages=[],
@@ -604,10 +605,13 @@ def test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice(tmp
         sess._terminal_plan_response = None
         return "executed plan"
 
-    async def fake_switch_mode(sess, mode):
+    async def fake_switch_mode(sess, mode, *, _on_committed=None):
         switched_modes.append(mode)
         sess.permission_mode = mode
-        return {"permission_mode": mode}
+        receipt = {"permission_mode": mode}
+        if _on_committed is not None:
+            _on_committed(receipt)
+        return receipt
 
     monkeypatch.setattr(cli, "_run_session_turn", fake_turn)
     monkeypatch.setattr("box_agent.cli_commands.switch_permission_mode", fake_switch_mode)

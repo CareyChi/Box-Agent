@@ -34,7 +34,6 @@ from uuid import uuid4
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
-from prompt_toolkit.completion import WordCompleter
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
@@ -46,7 +45,6 @@ from box_agent.agent_session import AgentSession
 from box_agent.agent_service import AgentService
 from box_agent.api import RunRequest, UserInput
 from box_agent.session_context import HostBindings, SessionOptions
-from box_agent.tools.engine.execution import InvocationToolRules, invocation_tool_rules
 from box_agent.tools.tool_rules import parse_tool_rules, tool_is_hidden
 from box_agent.cli_renderer import render_agent_events
 from box_agent.agent_runtime import (
@@ -744,20 +742,12 @@ def print_banner():
 
 def print_help():
     """Print help information"""
+    from box_agent.terminal_commands import command_entries
+    commands = "\n".join(f"  {Colors.BRIGHT_GREEN}{entry.name:18}{Colors.RESET} {entry.description}"
+                         for entry in command_entries())
     help_text = f"""
 {Colors.BOLD}{Colors.BRIGHT_YELLOW}Available Commands:{Colors.RESET}
-  {Colors.BRIGHT_GREEN}/help{Colors.RESET}      - Show this help message
-  {Colors.BRIGHT_GREEN}/clear{Colors.RESET}     - Clear session history (keep system prompt, sandbox intact)
-  {Colors.BRIGHT_GREEN}/clear_all{Colors.RESET}  - Clear session history AND shutdown sandbox kernel
-  {Colors.BRIGHT_GREEN}/history{Colors.RESET}   - Show current session message count
-  {Colors.BRIGHT_GREEN}/stats{Colors.RESET}     - Show session statistics
-  {Colors.BRIGHT_GREEN}/sandbox_status{Colors.RESET} - Show sandbox session status
-  {Colors.BRIGHT_GREEN}/log{Colors.RESET}       - Show log directory and recent files
-  {Colors.BRIGHT_GREEN}/log <file>{Colors.RESET} - Read a specific log file
-  {Colors.BRIGHT_GREEN}/goal <objective>{Colors.RESET} - Set a durable session goal
-  {Colors.BRIGHT_GREEN}/goal{Colors.RESET}      - Show current goal (also: set, pause, resume, progress, block, complete, clear)
-  {Colors.BRIGHT_GREEN}/memory review{Colors.RESET} - 审阅可升级到核心记忆的候选条目
-  {Colors.BRIGHT_GREEN}/exit{Colors.RESET}      - Exit program (also: exit, quit, q)
+{commands}
 
 {Colors.BOLD}{Colors.BRIGHT_YELLOW}Keyboard Shortcuts:{Colors.RESET}
   {Colors.BRIGHT_CYAN}Esc{Colors.RESET}        - Cancel current agent execution
@@ -1302,6 +1292,7 @@ Examples:
     for name, help_text in (
         ("agents", "Manage main-session agent profiles"),
         ("settings", "Manage terminal defaults without connecting to an API"),
+        ("mcp", "Manage scoped MCP configuration without starting a server"),
         ("sessions", "Manage durable sessions and their recycle directory"),
         ("plugins", "Install and manage native Python plugin packages"),
         ("skills", "Install and manage local or project skills"),
@@ -2159,6 +2150,8 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     run_id = f"run-{uuid4().hex}"
     turn_id = overrides.pop("turn_id", run_id)
     synthetic_continuation = overrides.pop("synthetic_continuation", False)
+    command_invocation = overrides.pop("command_invocation", None)
+    explicit_skill_invocation = overrides.pop("explicit_skill_invocation", False)
     on_result = overrides.pop("on_result", None)
     terminal_enabled = getattr(session, "_terminal_settings", None) is not None
     plan_response = getattr(session, "_terminal_plan_response", None)
@@ -2174,7 +2167,9 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     prepared = {"user_input": user_message} if isinstance(user_message, UserInput) else {"user_message": user_message}
     handle = await AgentService().start(
         RunRequest(run_id, session_id, **prepared,
-                   metadata={"synthetic_continuation": True} if synthetic_continuation else {}),
+                   command_invocation=command_invocation,
+                   metadata={**({"synthetic_continuation": True} if synthetic_continuation else {}),
+                             **({"explicit_skill_invocation": True} if explicit_skill_invocation else {})}),
         session=session,
         options=options,
     )
@@ -2248,6 +2243,7 @@ async def run_agent(
     attachments: tuple[str, ...] = (),
     config_file: str | Path | None = None,
     pending_input: "PendingTerminalState | None" = None,
+    settings_reopen=None,
     stream_input: bool = False,
     replay_history: bool = True,
     transcript: cli_transcript.Transcript | None = None,
@@ -2313,30 +2309,45 @@ async def run_agent(
 
     terminal_settings = None
     terminal_profile = None
-    if cli_options is not None:
+    from box_agent.session_control import SessionService
+    from box_agent.terminal_directories import normalize_directories
+
+    metadata = {}
+    session_service = SessionService()
+    if session_id and session_service.exists(session_id):
+        previous_log = session_service.open(session_id, cwd=workspace_dir)
+        try:
+            metadata = session_service.metadata(previous_log)
+        finally:
+            previous_log.close()
+    try:
+        requested_directories = normalize_directories(
+            (cli_options or {}).get("extra_allowed_directories", ()), workspace_dir,
+        )
+    except ValueError as exc:
+        print(f"Invalid session directories: {exc}", file=sys.stderr)
+        return 1
+    terminal_options = cli_options
+    if terminal_options is None and task is None and not stream_input:
+        terminal_options = {}
+        if "agent" not in metadata:
+            terminal_options["agent"] = "original"
+        if "permission_mode" not in metadata:
+            terminal_options["permission_mode"] = "full" if config.tools.allow_full_access else "default"
+    if terminal_options is not None:
         from dataclasses import replace
         from box_agent.agent_profiles import AgentProfile, AgentRegistry
         from box_agent.cli_settings import load_settings
-        from box_agent.session_control import SessionService
-
-        metadata = {}
-        session_service = SessionService()
-        if session_id and session_service.exists(session_id):
-            previous_log = session_service.open(session_id, cwd=workspace_dir)
-            try:
-                metadata = session_service.metadata(previous_log)
-            finally:
-                previous_log.close()
-        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=cli_options)
+        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=terminal_options)
         saved_profile = metadata.get("agent_profile")
         terminal_profile = (AgentProfile(**saved_profile)
-                            if saved_profile is not None and not cli_options.get("agent")
+                            if saved_profile is not None and not terminal_options.get("agent")
                             else AgentRegistry(workspace_dir).get(terminal_settings.agent))
-        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=cli_options,
+        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=terminal_options,
                                           profile=terminal_profile.to_dict())
         terminal_settings = replace(terminal_settings, agent=terminal_profile.name)
         inherited = load_settings(workspace_dir, session=metadata, profile=terminal_profile.to_dict(),
-                                  overrides={key: value for key, value in cli_options.items()
+                                  overrides={key: value for key, value in terminal_options.items()
                                              if key not in {"model", "model_profile_revision", "effort"}})
         inherited_model_selection = {
             "model": inherited.model if inherited.model is not None else config.llm.model,
@@ -2536,6 +2547,17 @@ async def run_agent(
             cwd=workspace_dir, origin="cli", prepare_resume=False,
         )
         session_log = session_open.log
+        if settings_reopen is not None:
+            settings_reopen.check_metadata(session_log)
+        try:
+            latest_metadata = session_service.metadata(session_log)
+            extra_allowed_directories = normalize_directories(
+                [*normalize_directories(latest_metadata.get("extra_allowed_directories", []), workspace_dir),
+                 *requested_directories], workspace_dir,
+            )
+        except ValueError as exc:
+            print(f"Invalid session directories: {exc}", file=sys.stderr)
+            return 1
         if terminal_settings is not None:
             from box_agent.terminal_extensions import ExtensionRegistry
             extensions = ExtensionRegistry(workspace_dir)
@@ -2548,23 +2570,20 @@ async def run_agent(
         session_options = SessionOptions(
             profile="cli", workspace_dir=workspace_dir, sandbox_mode=sandbox_mode,
             resume_session_log=session_open.resumed,
+            code_checkpoints=not non_interactive,
             non_interactive=non_interactive,
             auto_resolve_decisions=non_interactive,
             session_mode="code_agent" if code_workspace else None,
             shell_python_path=resolve_cli_shell_python(),
-            extra_allowed_directories=tuple((cli_options or {}).get("extra_allowed_directories", ())),
+            extra_allowed_directories=extra_allowed_directories,
             extra_mcp_sources=tuple((cli_options or {}).get("extra_mcp_sources", ())),
             allowed_tool_rules=tuple((cli_options or {}).get("allowed_tool_rules", ())),
             disallowed_tool_rules=tuple((cli_options or {}).get("disallowed_tool_rules", ())),
             permission_mode={"full": "full_access", "acceptEdits": "default"}.get(
                 terminal_settings.permission_mode, terminal_settings.permission_mode,
             ) if terminal_settings else None,
+            state={"project_service_snapshot": (cli_options or {}).get("project_service_snapshot")},
         )
-        if session_options.allowed_tool_rules or session_options.disallowed_tool_rules:
-            rules = InvocationToolRules(
-                workspace_dir, session_options.allowed_tool_rules, session_options.disallowed_tool_rules,
-            )
-            memory_log_scope.callback(invocation_tool_rules.reset, invocation_tool_rules.set(rules))
         agent_session = await AgentSession.open(
             config=config, agent_factory=Agent,
             **({"runtime": terminal_runtime} if terminal_runtime is not None else {}),
@@ -2580,6 +2599,10 @@ async def run_agent(
             force_plan_start=force_plan_start,
         )
         try:
+            from box_agent.session_log import run_session_write
+            await run_session_write(session_log, session_service.record_metadata, session_log,
+                                    {"extra_allowed_directories": list(extra_allowed_directories)})
+            agent_session.permission_mode = "full" if allow_full_access else "default"
             manager = agent_session.agent.mcp_tool_exposure
             if manager is not None and session_options.disallowed_tool_rules:
                 base_filter = manager.model_tool_filter
@@ -2602,11 +2625,12 @@ async def run_agent(
 
                 await extensions.bind_skills(agent_session)
                 agent_session.session_llm = llm_client
+                agent_session._terminal_base_client = llm_client._delegate
                 agent_session._terminal_settings = terminal_settings
-                agent_session._terminal_started_with_full_permissions = cli_options.get("permission_mode") == "full"
+                agent_session._terminal_started_with_full_permissions = terminal_options.get("permission_mode") == "full"
                 agent_session._terminal_output = output
                 agent_session.pending_plan_approval = metadata.get("pending_plan_approval")
-                if cli_options.get("approve_plan"):
+                if terminal_options.get("approve_plan"):
                     if agent_session.pending_plan_approval is None:
                         raise ValueError("--approve-plan requires a resumed session with a pending plan")
                     agent_session._terminal_plan_response = {
@@ -2616,9 +2640,9 @@ async def run_agent(
                     }
                 validate_permission_mode(agent_session, terminal_settings.permission_mode)
                 model_reset = bool(metadata.get("model_reset_pending"))
-                explicit_effort = cli_options.get("effort") is not None
-                model_selector = cli_options.get("model") is not None
-                profile_selector = cli_options.get("model_profile_revision") is not None
+                explicit_effort = terminal_options.get("effort") is not None
+                model_selector = terminal_options.get("model") is not None
+                profile_selector = terminal_options.get("model_profile_revision") is not None
                 saved_effort = terminal_settings.effort
                 effort_applied = False
                 effort_fallback = False
@@ -2626,7 +2650,7 @@ async def run_agent(
                     prepared = await prepare_model_selection(
                         agent_session, None if profile_selector and not model_selector else terminal_settings.model,
                         profile_revision=terminal_settings.model_profile_revision,
-                        effort=cli_options.get("effort") if explicit_effort else "default",
+                        effort=terminal_options.get("effort") if explicit_effort else "default",
                         effort_explicit=explicit_effort,
                         previous_selection=inherited_model_selection,
                     )
@@ -2639,7 +2663,7 @@ async def run_agent(
                     effort_applied = explicit_effort
                 if explicit_effort and not effort_applied:
                     # 命令行显式传入的档位：当前模型不支持时照旧报错退出。
-                    set_effort(agent_session, cli_options["effort"])
+                    set_effort(agent_session, terminal_options["effort"])
                     effort_applied = True
                 if saved_effort and not effort_applied:
                     # 保存的默认：当前模型不支持该档位时回落为模型默认并提示一行。
@@ -2655,7 +2679,7 @@ async def run_agent(
                 await set_permission_mode(agent_session, terminal_settings.permission_mode,
                                           interactive_terminal=not non_interactive)
                 agent_session.force_plan_start = agent_session.force_plan_start or force_plan_start
-                agent_session._profile_additional_instructions = cli_options.get("append_system_prompt") or ""
+                agent_session._profile_additional_instructions = terminal_options.get("append_system_prompt") or ""
                 await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
                 set_execution_profile(agent_session, terminal_settings.execution_profile)
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
@@ -2667,7 +2691,10 @@ async def run_agent(
                 if effort_fallback and not model_reset:
                     # 回落不改写会话元数据：已保存的用户默认原样保留，换回支持该档位的模型后继续生效。
                     resolved_metadata.pop("effort", None)
-                session_service.record_metadata(session_log, resolved_metadata)
+                if settings_reopen is None:
+                    session_service.record_metadata(session_log, resolved_metadata)
+                else:
+                    settings_reopen.record_metadata(session_log, resolved_metadata)
                 agent_session._terminal_settings = terminal_settings
                 agent_session.agent._cli_renderer = TerminalRenderer(
                     verbose=terminal_settings.verbose,
@@ -2822,7 +2849,7 @@ async def run_agent(
 
             # 8. Display welcome information
             if not task and not stream_input and output is None:
-                if terminal_settings is not None:
+                if cli_options is not None:
                     _print_terminal_header(agent_session, terminal_settings, workspace_dir, logical_session_id)
                     if session_open.resumed and replay_history:
                         _replay_resumed_session(agent, agent._cli_renderer)
@@ -2900,7 +2927,8 @@ async def run_agent(
                             ):
                                 if terminal_settings is not None:
                                     from box_agent.cli_input import prepare_input
-                                    task_input = prepare_input(task, workspace_dir, attachments)
+                                    task_input = prepare_input(task, workspace_dir, attachments,
+                                        extra_allowed_directories=agent_session.agent._input_allowed_directories)
                                 else:
                                     task_input = task
                                 final_content = await _run_session_turn(
@@ -3039,7 +3067,7 @@ async def run_agent(
                         return exit_code
                     output.finish_turn(exit_code=exit_code)
 
-            if terminal_settings is not None:
+            if cli_options is not None:
                 return await _run_interactive_terminal(
                     agent_session, workspace_dir=workspace_dir, config_path=config_path,
                     settings=terminal_settings, session_id=logical_session_id,
@@ -3047,34 +3075,16 @@ async def run_agent(
                     select_skills=_select_cli_skills, filter_skills=_apply_skill_filter,
                     save_goal=_save_cli_goal, mcp_task=mcp_task,
                     sandbox_mode=sandbox_mode, pending_input=pending_input,
-                    attachments=attachments,
+                    settings_reopen=settings_reopen, attachments=attachments,
                     usage_accumulators=usage_accumulators,
                 )
 
             # 9. Setup prompt_toolkit session
-            # Command completer
-            command_completer = WordCompleter(
-                [
-                    "/help",
-                    "/clear",
-                    "/clear_all",
-                    "/history",
-                    "/stats",
-                    "/sandbox_status",
-                    "/log",
-                    "/goal",
-                    "/goal pause",
-                    "/goal resume",
-                    "/goal clear",
-                    "/goal complete",
-                    "/memory",
-                    "/exit",
-                    "/quit",
-                    "/q",
-                ],
-                ignore_case=True,
-                sentence=True,
-            )
+            from box_agent.cli_commands import CommandController, SessionSwitch
+            from box_agent.cli_input import LegacyCommandInput, TerminalCompleter, prepare_input
+            from box_agent.terminal_commands import COMMANDS, split_command
+
+            command_completer = TerminalCompleter(workspace_dir, COMMANDS)
 
             # Custom style for prompt
             prompt_style = Style.from_dict(
@@ -3113,6 +3123,17 @@ async def run_agent(
                 style=prompt_style,
                 key_bindings=kb,
             )
+            command_controller = CommandController(
+                session=agent_session, workspace=workspace_dir,
+                settings=terminal_settings,
+                terminal=LegacyCommandInput(session), renderer=agent_session.agent._cli_renderer,
+                config_path=config_path, session_id=logical_session_id, pending_input=pending_input,
+            )
+            command_completer.choices = command_controller.choices
+            for path in attachments:
+                await command_controller.dispatch(f"/attach {shlex.quote(path)}")
+            if settings_reopen is not None:
+                settings_reopen.commit()
 
             # 10. Interactive loop
             while True:
@@ -3142,19 +3163,37 @@ async def run_agent(
                         ]
 
                     # Get user input using prompt_toolkit
-                    user_input = await session.prompt_async(
-                        prompt_parts,
-                        multiline=False,
-                        enable_history_search=True,
-                    )
-                    user_input = user_input.strip()
-
-                    if not user_input:
+                    if command_controller.queued:
+                        user_input = command_controller.queued.pop(0)
+                    else:
+                        user_input = await command_controller.terminal.read(prompt_parts)
+                    if not user_input.strip():
                         continue
+                    raw_user_input = user_input
+                    command_invocation = None
+                    explicit_skill_invocation = False
 
                     # Handle commands
-                    if user_input.startswith("/"):
-                        command = user_input.lower()
+                    if user_input.lstrip().startswith("/"):
+                        head, tail = split_command(user_input)
+                        command = head + (f" {tail}" if tail else "")
+                        user_input = command
+                        if (head not in {"/help", "/clear", "/clear_all", "/history", "/stats", "/sandbox",
+                                         "/log", "/goal", "/memory", "/exit"}
+                                or head == "/memory" and (tail == "instructions" or tail.startswith("instructions "))):
+                            outcome = await command_controller.dispatch(raw_user_input)
+                            if outcome.resume:
+                                raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
+                                                    previous_session=agent_session,
+                                                    settings_reopen=outcome.settings_reopen)
+                            if outcome.exit:
+                                break
+                            if outcome.prompt is not None:
+                                user_input, command = outcome.prompt, ""
+                                command_invocation = outcome.command_invocation
+                                explicit_skill_invocation = outcome.explicit_skill_invocation
+                            elif outcome.handled:
+                                continue
 
                         if command in ["/exit", "/quit", "/q"]:
                             print(f"\n{Colors.BRIGHT_YELLOW}👋 Goodbye! Thanks for using Box Agent{Colors.RESET}\n")
@@ -3194,7 +3233,7 @@ async def run_agent(
                             print_stats(agent, session_start)
                             continue
 
-                        elif command == "/sandbox_status":
+                        elif command == "/sandbox":
                             if sandbox_mode:
                                 # Find the sandbox status tool and execute it
                                 for tool in tools:
@@ -3262,7 +3301,7 @@ async def run_agent(
                                 print(f"{Colors.DIM}用法: /memory review — 审阅可升级到核心记忆的候选条目{Colors.RESET}\n")
                             continue
 
-                        elif resolve_explicit_skill_invocation(agent_session.skill_loader, user_input) is None:
+                        elif command and resolve_explicit_skill_invocation(agent_session.skill_loader, user_input) is None:
                             print(f"{Colors.RED}❌ Unknown command: {user_input}{Colors.RESET}")
                             print(f"{Colors.DIM}Type /help to see available commands{Colors.RESET}\n")
                             continue
@@ -3283,11 +3322,18 @@ async def run_agent(
                         f"\n{Colors.BRIGHT_BLUE}Agent{Colors.RESET} {Colors.DIM}›{Colors.RESET} "
                         f"{Colors.DIM}Thinking... (Esc to cancel){Colors.RESET}\n"
                     )
-                    await _select_cli_skills(user_input)
-                    _apply_skill_filter(user_input)
+                    selection_text = ("\n".join(block["text"] for block in command_invocation["expandedInput"]["blocks"]
+                                               if block["type"] == "text") if command_invocation else user_input)
+                    await _select_cli_skills(selection_text)
+                    _apply_skill_filter(selection_text)
                     agent_session.source_text = bind_user_source_text(
                         agent.tools, agent_session.source_text, user_input
                     )
+                    prepared_input = prepare_input(user_input, workspace_dir, command_controller.attachments,
+                        extra_allowed_directories=agent_session.agent._input_allowed_directories)
+                    command_controller.last_prompt = user_input
+                    command_controller.last_attachments = tuple(command_controller.attachments)
+                    command_controller.attachments.clear()
 
                     # Reset the shared session cancellation flag for this user turn.
                     agent_session.cancelled = False
@@ -3348,7 +3394,9 @@ async def run_agent(
                             agent_task = asyncio.create_task(
                                 _run_session_turn(
                                     agent_session,
-                                    user_message=user_input,
+                                    user_message=prepared_input,
+                                    command_invocation=command_invocation,
+                                    explicit_skill_invocation=explicit_skill_invocation,
                                     session_id=logical_session_id,
                                     turn_id=traced_turn.turn_id,
                                     force_plan_start=agent_session.force_plan_start,
@@ -3404,6 +3452,12 @@ async def run_agent(
                     print(f"\n\n{Colors.BRIGHT_YELLOW}👋 Interrupt signal detected, exiting...{Colors.RESET}\n")
                     print_stats(agent, session_start)
                     break
+
+                except SessionSwitch as switch:
+                    switch.pending_input = command_controller.take_pending_input()
+                    if switch.settings_reopen is not None:
+                        switch.settings_reopen.pending_input = switch.pending_input
+                    raise
 
                 except Exception as e:
                     print(f"\n{Colors.RED}❌ Error: {e}{Colors.RESET}")
@@ -3568,6 +3622,9 @@ def _replay_resumed_session(agent, renderer) -> None:
 def _read_compaction_summary(session, compaction) -> str | None:
     """读取压缩摘要全文：优先读取有效文件路径，否则从会话压缩锚点消息取 summary_body。"""
 
+    if compaction.mode == "resource_shedding":
+        # 仅卸载正文的压缩没有摘要，锚点消息里的旧摘要不属于本次事件（ui.md §5.4）。
+        return None
     summary_path = getattr(compaction, "summary_path", None)
     if summary_path and summary_path not in {"shared", "independent", "deterministic"}:
         candidate = Path(summary_path)
@@ -3711,11 +3768,12 @@ async def _run_interactive_terminal(
     session, *, workspace_dir: Path, config_path: Path, settings, session_id: str,
     trace_writer, session_start, select_skills, filter_skills, save_goal,
     mcp_task, sandbox_mode: bool, pending_input: "PendingTerminalState | None" = None,
-    attachments: tuple[str, ...] = (),
+    settings_reopen=None, attachments: tuple[str, ...] = (),
     usage_accumulators: dict[str, UsageAccumulator] | None = None,
 ) -> int:
     from prompt_toolkit.patch_stdout import patch_stdout
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
+    from box_agent.terminal_commands import split_command
     from box_agent.cli_input import (
         PausingNegotiator,
         TerminalInput,
@@ -3793,6 +3851,8 @@ async def _run_interactive_terminal(
                 await controller.dispatch(f"/attach {shlex.quote(path)}")
             except (ValueError, KeyError, OSError, RuntimeError) as exc:
                 print(f"Error: {exc}")
+        if settings_reopen is not None:
+            settings_reopen.commit()
         while True:
             try:
                 if controller.queued:
@@ -3802,20 +3862,26 @@ async def _run_interactive_terminal(
                     user_text = await pending
                 else:
                     user_text = await terminal.read()
-                user_text = user_text.strip()
-                if not user_text:
+                if not user_text.strip():
                     continue
+                command_invocation = None
+                explicit_skill_invocation = False
                 submitted_text = user_text
                 if user_text.lower() in {"exit", "quit", "q", "/exit", "/quit", "/q"}:
                     break
-                if user_text.startswith("/"):
-                    outcome = await controller.dispatch(user_text)
+                if user_text.lstrip().startswith("/"):
+                    command, arguments = split_command(user_text)
+                    user_text = command + (f" {arguments}" if arguments else "")
+                    outcome = await controller.dispatch(submitted_text)
                     if outcome.resume:
-                        raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace)
+                        raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
+                                            previous_session=session, settings_reopen=outcome.settings_reopen)
                     if outcome.exit:
                         break
                     if outcome.prompt is not None:
                         user_text = outcome.prompt
+                        command_invocation = outcome.command_invocation
+                        explicit_skill_invocation = outcome.explicit_skill_invocation
                     elif outcome.handled:
                         continue
                     elif user_text in {"/clear", "/clear_all"}:
@@ -3880,9 +3946,12 @@ async def _run_interactive_terminal(
 
                 await _complete_cli_mcp_loading(session, mcp_task)
                 mcp_task = None
-                await select_skills(user_text)
-                filter_skills(user_text)
-                prepared = prepare_input(user_text, workspace_dir, controller.attachments)
+                selection_text = ("\n".join(block["text"] for block in command_invocation["expandedInput"]["blocks"]
+                                           if block["type"] == "text") if command_invocation else user_text)
+                await select_skills(selection_text)
+                filter_skills(selection_text)
+                prepared = prepare_input(user_text, workspace_dir, controller.attachments,
+                    extra_allowed_directories=session.agent._input_allowed_directories)
                 session.source_text = bind_user_source_text(agent.tools, session.source_text, user_text)
                 controller.last_prompt = user_text
                 controller.last_attachments = tuple(controller.attachments)
@@ -3899,6 +3968,8 @@ async def _run_interactive_terminal(
                                                     turn_id=traced_turn.turn_id):
                             agent_task = asyncio.create_task(_run_session_turn(
                                 session, user_message=prepared, session_id=session_id,
+                                command_invocation=command_invocation,
+                                explicit_skill_invocation=explicit_skill_invocation,
                                 turn_id=traced_turn.turn_id, force_plan_start=session.force_plan_start,
                                 current_turn_text=user_text,
                             ))
@@ -3966,14 +4037,23 @@ async def _run_interactive_terminal(
                         controller.queued.insert(0, outcome.prompt)
             except SessionSwitch as switch:
                 try:
-                    submitted = await terminal.finish_read(idle_input_task)
-                except (EOFError, KeyboardInterrupt):
-                    controller.queued.append("/exit")
-                else:
-                    if submitted is not None and submitted.strip():
-                        controller.queued.append(submitted)
+                    try:
+                        submitted = await terminal.finish_read(idle_input_task)
+                    except (EOFError, KeyboardInterrupt):
+                        controller.queued.append("/exit")
+                    else:
+                        if submitted is not None and submitted.strip():
+                            controller.queued.append(submitted)
+                except BaseException as error:
+                    if switch.settings_reopen is not None:
+                        switch.settings_reopen.pending_input = controller.take_pending_input()
+                        error.settings_reopen = switch.settings_reopen
+                        await switch.settings_reopen.arollback(error, log=controller.log)
+                    raise
                 switch.pending_input = controller.take_pending_input()
                 switch.permission_mode = controller.settings.permission_mode
+                if switch.settings_reopen is not None:
+                    switch.settings_reopen.pending_input = switch.pending_input
                 raise
             except (EOFError, KeyboardInterrupt):
                 break
@@ -3986,13 +4066,19 @@ async def _run_interactive_terminal(
 def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | None:
     from dataclasses import asdict
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
-    from box_agent.cli_settings import load_settings, save_settings
-    from box_agent.cli_commands import auth_command, initialize_project, parse_setting, print_value
+    from box_agent.cli_settings import load_settings, save_settings, validate_agent_settings_scope, validate_settings
+    from box_agent.cli_commands import auth_command, initialize_project, parse_settings_assignment, print_value
     from box_agent.session_control import SessionService
 
-    if args.command not in {"agents", "settings", "sessions", "login", "logout", "auth", "init", "plugins", "skills"}:
+    if args.command not in {"agents", "settings", "sessions", "login", "logout", "auth", "init", "plugins", "skills", "mcp"}:
         return None
     values = list(args.arguments)
+    if args.command == "mcp":
+        from box_agent.mcp_configuration import manage_mcp_configuration, parse_mcp_cli_arguments
+        from box_agent.project_mcp import ProjectMCPRuntime
+        arguments = parse_mcp_cli_arguments(values, workspace=workspace)
+        print_value(manage_mcp_configuration(workspace, protected_names=ProjectMCPRuntime.protected_names(), **arguments))
+        return 0
     if args.command in {"plugins", "skills"}:
         from box_agent.cli_commands import manage_extension
         with redirect_stdout(sys.stderr):
@@ -4034,19 +4120,21 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
         else:
             raise ValueError("agents: list | show NAME | default NAME | create NAME FILE | import FILE | export NAME FILE")
     elif args.command == "settings":
-        if action in {"list", "show"}:
-            print_value(asdict(load_settings(workspace)))
+        if action in {"list", "show"} and not values:
+            selected = load_settings(workspace)
+            print_value(asdict(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict())))
         elif action == "get" and len(values) == 1:
-            print_value(asdict(load_settings(workspace))[values[0]])
+            selected = load_settings(workspace)
+            print_value(asdict(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict()))[values[0]])
         elif action == "set" and len(values) >= 2:
-            scope = "project" if values[-1] == "--project" else "user"
-            rest = values[1:-1] if scope == "project" else values[1:]
-            key, value = values[0], parse_setting(" ".join(rest))
+            key, value, scope = parse_settings_assignment(values)
+            validate_settings({key: value})
             if key == "agent":
-                AgentRegistry(workspace).get(value)
+                profile = AgentRegistry(workspace).get(value)
+                validate_agent_settings_scope(profile.to_dict(), scope=scope)
             print(save_settings({key: value}, workspace=workspace, scope=scope))
         else:
-            raise ValueError("settings: show | get KEY | set KEY VALUE [--project]")
+            raise ValueError("settings: show | get KEY | set KEY VALUE [--project|--local]")
     else:
         service = SessionService()
         if action == "list":
@@ -4121,12 +4209,8 @@ def main() -> int:
             if not isinstance(payload, dict) or "mcpServers" not in payload:
                 raise ValueError("MCP config must contain an mcpServers object")
             extra_mcp_sources.append(_copy_servers(payload["mcpServers"], "--mcp-config"))
-        extra_allowed_directories = []
-        for value in args.add_dir:
-            path = Path(value).expanduser().resolve()
-            if not path.is_dir():
-                raise ValueError(f"Not an existing directory: {value}")
-            extra_allowed_directories.append(str(path))
+        from box_agent.terminal_directories import normalize_directories
+        extra_allowed_directories = normalize_directories(args.add_dir, Path.cwd())
     except (OSError, ValueError, UnicodeError) as exc:
         print(f"Invalid session option: {str(exc).splitlines()[0]}", file=sys.stderr)
         return 1
@@ -4433,35 +4517,38 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     force_plan_start = args.force_plan_start
     attachments = tuple(getattr(args, "attach", ()))
     pending_input = None
+    settings_reopen = None
+    failed_reopen = None
     replay_history = True
     transcript = cli_transcript.Transcript()
     # 会话累计器按会话 ID 保留：同一会话重开沿用旧累计，切到别的会话重新计数。
     usage_accumulators: dict[str, UsageAccumulator] = {}
     while True:
         try:
-            return asyncio.run(
-            run_agent(
-                workspace_dir,
-                task=task,
-                initial_goal=initial_goal,
-                session_id=session_id,
-                sandbox_mode=not args.no_sandbox,
-                verify_api=not args.no_verify_api,
-                json_summary=args.json,
-                deep_think=args.deep_think,
-                force_plan_start=force_plan_start,
-                goal_autopilot_enabled=not args.no_goal_autopilot,
-                cli_options=options,
-                output=output,
-                attachments=attachments,
-                config_file=config_path,
-                pending_input=pending_input,
-                stream_input=args.input_format == "stream-json",
-                replay_history=replay_history,
-                transcript=transcript,
-                usage_accumulators=usage_accumulators,
+            status = asyncio.run(
+                run_agent(
+                    workspace_dir,
+                    task=task,
+                    initial_goal=initial_goal,
+                    session_id=session_id,
+                    sandbox_mode=not args.no_sandbox,
+                    verify_api=not args.no_verify_api,
+                    json_summary=args.json,
+                    deep_think=args.deep_think,
+                    force_plan_start=force_plan_start,
+                    goal_autopilot_enabled=not args.no_goal_autopilot,
+                    cli_options=options,
+                    output=output,
+                    attachments=attachments,
+                    config_file=config_path,
+                    pending_input=pending_input,
+                    settings_reopen=settings_reopen,
+                    stream_input=args.input_format == "stream-json",
+                    replay_history=replay_history,
+                    transcript=transcript,
+                    usage_accumulators=usage_accumulators,
+                )
             )
-        )
         except SessionSwitch as switch:
             replay_history = False
             if switch.session_id != session_id:
@@ -4472,7 +4559,8 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             if switch.workspace is not None:
                 workspace_dir = switch.workspace
             options = {"extra_mcp_sources": args.extra_mcp_sources,
-                       "extra_allowed_directories": args.extra_allowed_directories,
+                       "extra_allowed_directories": switch.extra_allowed_directories,
+                       "project_service_snapshot": switch.project_services,
                        "allowed_tool_rules": args.allowed_tool_rules,
                        "disallowed_tool_rules": args.disallowed_tool_rules,
                        "max_turns": args.max_turns,
@@ -4482,6 +4570,34 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             force_plan_start = False
             attachments = ()
             pending_input = switch.pending_input
+            settings_reopen = switch.settings_reopen
+            failed_reopen = None
+            continue
+        except BaseException as error:
+            if settings_reopen is None or settings_reopen.settled:
+                if failed_reopen is not None:
+                    error.settings_reopen = failed_reopen
+                raise
+            failure = error
+        else:
+            if settings_reopen is None or settings_reopen.settled:
+                return status
+            failure = RuntimeError(f"Session initialization failed with exit status {status}")
+        from box_agent.settings_store import SettingsConflictError
+
+        failed_reopen, settings_reopen = settings_reopen, None
+        pending_input = failed_reopen.pending_input
+        try:
+            asyncio.run(failed_reopen.arollback(failure))
+        except SettingsConflictError as conflict:
+            print(f"Model reset rollback: {conflict}", file=sys.stderr)
+        except BaseException as cleanup_error:
+            cleanup_error.settings_reopen = failed_reopen
+            raise
+        if not isinstance(failure, Exception):
+            failure.settings_reopen = failed_reopen
+            raise failure
+        print(f"Model reset could not reopen the session: {failure}. Restoring the previous session.", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,10 @@ from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 
-from .hook_types import HookContext, BeforeToolResolution, ResultText, ResultTextResolution
+from .hook_types import (
+    HookContext, BeforeToolResolution, ResultText, ResultTextResolution,
+    BeforeFinishDecision, BeforeCompactDecision,
+)
 from ..schema import LLMResponse, Message, StreamEvent
 from ..tools.base import Tool, ToolResult
 
@@ -229,6 +232,15 @@ class HookDispatchPort(Protocol):
 
 
 @runtime_checkable
+class HookRunGatePort(Protocol):
+    """Optional gates; existing observer and tool-dispatch contracts stay intact."""
+
+    async def before_finish(self, context: HookContext) -> BeforeFinishDecision: ...
+
+    async def before_compact(self, context: HookContext) -> BeforeCompactDecision: ...
+
+
+@runtime_checkable
 class ToolCatalogPort(Protocol):
     """Stable collection operations used with existing ``Tool`` objects."""
 
@@ -312,6 +324,14 @@ class ToolResultBudgetOutcomePort(Protocol):
     fresh_count: int
     original_chars: int
     remaining_chars: int
+
+
+@runtime_checkable
+class ToolBudgetStatusPort(Protocol):
+    """Optional total-budget status for run completion gates."""
+
+    @property
+    def tool_budget_exhausted(self) -> bool: ...
 
 
 @runtime_checkable
@@ -457,6 +477,7 @@ class KernelServices:
     skill_engine: SkillEnginePort | None = None
     context_engine: ContextEnginePort | None = None
     compact_engine: CompactEnginePort | None = None
+    hook_run_gate: HookRunGatePort | None = None
 
 
 __all__ = [
@@ -466,6 +487,7 @@ __all__ = [
     "SkillEnginePort",
     "HookBusPort",
     "HookDispatchPort",
+    "HookRunGatePort",
     "KernelServices",
     "LLMPort",
     "MemoryExtractionPort",
@@ -478,6 +500,7 @@ __all__ = [
     "ToolExposureResultPort",
     "ToolExposurePort",
     "ToolEnginePort",
+    "ToolBudgetStatusPort",
     "ToolResultBudgetOutcomePort",
     "ToolResultStorePort",
 ]

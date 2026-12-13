@@ -273,7 +273,6 @@ async def prepare_tools(resources: SessionResources) -> None:
             config, output=host.output,
             memory_manager=resources.memory_manager, llm=resources.llm_client,
             defer_skills=options.profile == "acp", mcp_start_gate=host.mcp_start_gate,
-            **({"runtime_mcp_sources": options.extra_mcp_sources} if options.extra_mcp_sources else {}),
         )
         for task in (resources.mcp_task, resources.skill_task):
             if task is not None:
@@ -515,6 +514,95 @@ async def prepare_hooks(resources: SessionResources) -> None:
 
         configured = resources.context.config.hooks.hooks
         resources.hooks = load_hooks(configured) if configured else None
+
+
+async def prepare_project_services(session: Any, resources: SessionResources) -> None:
+    from .permission_rules import PermissionRulesRuntime
+    from .project_approvals import ProjectApprovalStore
+    from .command_hooks import CommandHookRuntime
+    from .project_instructions import ProjectInstructionRuntime
+    from .project_mcp import ProjectMCPRuntime
+
+    options = resources.context.options
+    agent = session.agent
+    instruction_directories = tuple(dict.fromkeys((*options.extra_allowed_directories,
+        *(options.effective_policy.allowed_directories if options.effective_policy is not None else ()))))
+    inherited = options.state.get("project_service_snapshot")
+    session.project_service_snapshot = None
+    if inherited is not None and inherited["workspace"] == str(agent.workspace_dir.resolve()):
+        session.project_approvals = inherited["approvals"].rebind()
+        session.permission_rules = inherited["permissions"].rebind(session.project_approvals)
+        session.command_hooks = inherited["hooks"].rebind(agent.session_id)
+        session.command_hooks.approvals = session.project_approvals
+        session.project_instructions = inherited["instructions"].rebind()
+        await session.project_instructions.set_extra_allowed_directories(instruction_directories)
+        if inherited.get("mcp") is not None:
+            session.project_mcp = inherited["mcp"].rebind(agent.session_id, session.project_approvals)
+            await session.project_mcp.start()
+        reason = "reconfigure"
+    else:
+        session.project_approvals = await ProjectApprovalStore.open(agent.workspace_dir)
+        session.permission_rules = await PermissionRulesRuntime.load(
+            agent.workspace_dir, approvals=session.project_approvals,
+            allowed=options.allowed_tool_rules, denied=options.disallowed_tool_rules,
+        )
+        session.command_hooks = await CommandHookRuntime.load(
+            agent.workspace_dir, agent.session_id, approvals=session.project_approvals,
+        )
+        session.project_instructions = ProjectInstructionRuntime(
+            agent.workspace_dir, extra_allowed_directories=instruction_directories,
+        )
+        await session.project_instructions.refresh()
+        reason = "resume" if options.resume_session_log else "startup"
+    if session.project_mcp is None:
+        sources = options.extra_mcp_sources
+        if options.mcp_config is not None:
+            if not isinstance(options.mcp_config, dict) or not isinstance(options.mcp_config.get("mcpServers"), dict):
+                raise ValueError("SessionOptions.mcp_config must contain an mcpServers object")
+            sources = (*sources, options.mcp_config["mcpServers"])
+        session.project_mcp = await ProjectMCPRuntime.load(
+            agent.workspace_dir, agent.session_id, approvals=session.project_approvals, explicit_sources=sources,
+            base_catalog=agent.mcp_tool_exposure._catalog if agent.mcp_tool_exposure is not None else None,
+        )
+    agent.project_mcp = session.project_mcp
+    agent._bind_project_mcp()
+    resources.cleanup.push_async_callback(session.project_mcp.close)
+    agent.permission_rules = session.permission_rules
+    agent.command_hooks = session.command_hooks
+    agent.project_instructions = session.project_instructions
+    from copy import copy
+    from .tools.mcp_config_tool import McpConfigTool
+    if isinstance(agent.tools.get("mcp_config"), McpConfigTool):
+        tool = copy(agent.tools["mcp_config"])
+        tool.allow_full_access = agent._input_allow_full_access
+        tool._perm = session.permission_engine
+        agent.tools["mcp_config"] = tool
+        resources.tools[:] = [tool if item.name == "mcp_config" else item for item in resources.tools]
+        if "_profile_base_tools" in session.__dict__:
+            session._profile_base_tools["mcp_config"] = tool
+    session.permission_rules.notify_permission = lambda request: session.command_hooks.dispatch(
+        "Notification", {"type": "permission_request", "request": request},
+    )
+    agent._bind_project_hook_options()
+    subagent = agent.tools.get("sub_agent")
+    if setter := getattr(subagent, "set_command_hook_runtime", None):
+        setter(session.command_hooks)
+    from .agent_profiles import AgentRegistry
+    from .agent_types import ChildParentPolicy
+    if setter := getattr(subagent, "set_agent_type_provider", None):
+        setter(AgentRegistry(agent.workspace_dir).resolve_type)
+    if setter := getattr(subagent, "set_parent_policy_provider", None):
+        setter(lambda: ChildParentPolicy(
+            thinking_enabled=session.thinking_enabled,
+            default_thinking_enabled=agent.default_thinking_enabled,
+            execution_profile=session.execution_profile,
+            auto_compact=getattr(session, "auto_compact", True),
+            compact_threshold=getattr(session, "compact_threshold", None),
+        ))
+    agent._agent_type_provider_bound = True
+    resources.cleanup.push_async_callback(session.command_hooks.close)
+    await session.command_hooks.require("SessionStart", {"reason": reason})
+    session._command_session_started = True
 
 
 async def finish_session(session: Any, resources: SessionResources) -> None:

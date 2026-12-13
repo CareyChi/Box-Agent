@@ -23,6 +23,14 @@ def prepare_tools(
     """Freeze offered definitions and bind calls to their actual tool objects."""
 
     offered = list(candidates)
+    from ...invocation_capabilities import current_invocation_capabilities
+    ceiling = current_invocation_capabilities()
+    available_targets = [*offered, *(entry.tool for entry in tool_exposure._catalog.snapshot())] if tool_exposure else offered
+    from ..mcp_tool_search import _permission_rule_allows
+    available_targets = [tool for tool in available_targets if _permission_rule_allows(tool)
+                         and (is_tool_visible is None or is_tool_visible(tool))]
+    def permitted(tool):
+        return ceiling.allows_tool(tool) or ceiling.allows_transport(tool, available_targets)
     if tool_exposure is not None and getattr(tool_exposure, "stable_prefix", False):
         from ..local_tool_exposure import V2_DISCOVERABLE_LOCAL_NAMES
         from ..browser_intent import _BROWSER_CONTEXT_TOOLS
@@ -33,7 +41,8 @@ def prepare_tools(
             candidates_by_name.pop("bash_output", None)
             candidates_by_name.pop("bash_kill", None)
         tool_exposure._stable_candidates = candidates_by_name
-        if not tool_exposure._deferred_mcp and tool_exposure._scope_parent is None:
+        if (not tool_exposure._deferred_mcp and tool_exposure._scope_parent is None
+                and not getattr(tool_exposure._catalog, "read_only", False)):
             groups = {}
             for tool in offered:
                 if getattr(tool, "mcp_tool_id", None) is not None:
@@ -66,7 +75,7 @@ def prepare_tools(
                 and tool.name not in _BROWSER_CONTEXT_TOOLS
             }
         direct = {name: pair for name, pair in tool_exposure._stable_direct.items()
-                  if tool_exposure.is_model_tool_allowed(pair[0])}
+                  if permitted(pair[0]) and tool_exposure.is_model_tool_allowed(pair[0])}
         valid_refs = set(tool_exposure._search_refs)
         for text in tool_exposure._bootstrap_acked:
             try:
@@ -77,7 +86,7 @@ def prepare_tools(
         generations = dict(tool_exposure._direct_generations)
         for ref in valid_refs:
             tool, definition, generation = tool_exposure._stable_refs[ref]
-            if (tool.name in direct or not tool_exposure.is_model_tool_allowed(tool)
+            if (tool.name in direct or not ceiling.allows_tool(tool) or not tool_exposure.is_model_tool_allowed(tool)
                     or not tool_exposure.is_current_target(tool.name, tool)
                     or definition.description != tool.description or not definition.matches_target(tool)
                     or (getattr(tool, "mcp_tool_id", None) is not None
@@ -114,6 +123,7 @@ def prepare_tools(
         }
     if is_tool_visible is not None:
         offered = [tool for tool in offered if is_tool_visible(tool)]
+    offered = [tool for tool in offered if permitted(tool)]
     name_index = build_tool_name_index(offered)
     targets = {tool.name: tool for tool in offered}
     available = [*registered, *offered]

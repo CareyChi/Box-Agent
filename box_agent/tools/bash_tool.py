@@ -6,6 +6,7 @@ Supports both bash (Unix/Linux/macOS) and PowerShell (Windows).
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import math
 import ntpath
@@ -21,6 +22,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +42,7 @@ from .pptx_safety import (
 from .runtime import bundled_win_bash, managed_python_shell_command
 from .shell_inspection import inspect_shell_command
 from .owned_file_cleanup import OwnedFileCleanup
+from .model_tool_context import current_tool_turn_context
 from .skill_scratch import (
     SKILL_SCRATCH_ENV,
     SessionSkillScratch,
@@ -79,6 +82,16 @@ _BASH_LIFETIMES = frozenset({BASH_LIFETIME_TURN, BASH_LIFETIME_RUNTIME})
 _FOREGROUND_PROCESS_TREE_MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 _FOREGROUND_RESOURCE_POLL_SECONDS = 0.5
 _PROCESS_CLEANUP_TIMEOUT = 5.0
+_BACKGROUND_NO_PROGRESS_GUIDANCE = (
+    "Three consecutive checks found no new bytes or process-state change. "
+    "Wait before checking this bash_id again, or continue independent work. "
+    "Every bash_output call still checks the real output and status. "
+    "filter_str consumes unread lines, including nonmatching lines; changing it cannot recover old output. "
+    "Use bash_kill only when you intend to stop the process."
+)
+_BACKGROUND_NO_PROGRESS_RECEIPT = (
+    "No new output; the shell is still running. Wait before calling bash_output again."
+)
 
 
 def _truncate_bash_output(text: str, label: str, limit: int = MAX_BASH_OUTPUT_CHARS) -> tuple[str, int]:
@@ -568,6 +581,8 @@ class _BackgroundOutputBuffer:
         self._stream = None
         self.size = 0
         self._readable = 0
+        self.received_bytes = 0
+        self.consumed_bytes = 0
 
     def append(self, data: bytes) -> None:
         if not data:
@@ -580,6 +595,7 @@ class _BackgroundOutputBuffer:
         if last_newline >= 0:
             self._readable = self.size + last_newline + 1
         self.size += len(data)
+        self.received_bytes += len(data)
 
     def finish(self) -> None:
         """Expose the final unterminated line once reading has stopped."""
@@ -607,6 +623,7 @@ class _BackgroundOutputBuffer:
         stream.close()
         self._stream = replacement
         self.size = remaining
+        self.consumed_bytes += len(data)
         self._readable = 0
         text = data.decode("utf-8", errors="replace")
         if text.endswith("\n"):
@@ -1137,8 +1154,68 @@ class _ShellProcessRunner:
                 "bash/spawn shell=powershell cmd=%r cwd=%s merge_stderr=%s",
                 redact_diagnostic_text(command)[:500], self.workspace_dir, merge_stderr,
             )
+            # A top-level pipeline retains the script's final $?; invoking a
+            # nested ScriptBlock would turn an implicit failure into success.
+            encoded_command = base64.b64encode(command.encode("utf-8")).decode("ascii")
+            encoded_cwd = base64.b64encode(
+                os.path.abspath(self.workspace_dir or os.curdir).encode("utf-8")
+            ).decode("ascii")
+            powershell_command = (
+                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n"
+                "$boxCommand = [System.Text.Encoding]::UTF8.GetString("
+                f"[Convert]::FromBase64String('{encoded_command}'));\n"
+                "$boxDirectory = [System.Text.Encoding]::UTF8.GetString("
+                f"[Convert]::FromBase64String('{encoded_cwd}'));\n"
+                "$boxRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($Host);\n"
+                "$boxRunner = [System.Management.Automation.PowerShell]::Create();\n"
+                "$boxInput = [System.Management.Automation.PSDataCollection[System.Management.Automation.PSObject]]::new();\n"
+                "$boxInput.EnumeratorNeverBlocks = $true;\n"
+                "$boxOutput = [System.Management.Automation.PSDataCollection[System.Management.Automation.PSObject]]::new();\n"
+                "$boxExitCode = 1; $boxFailure = $null;\n"
+                "try {\n"
+                "  $boxRunspace.ApartmentState = [System.Threading.Thread]::CurrentThread.GetApartmentState();\n"
+                "  $boxRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::UseCurrentThread;\n"
+                "  $boxRunspace.Open();\n"
+                "  $boxRunspace.SessionStateProxy.LanguageMode = $ExecutionContext.SessionState.LanguageMode;\n"
+                "  [void]$boxRunspace.SessionStateProxy.Path.SetLocation("
+                "[System.Management.Automation.WildcardPattern]::Escape($boxDirectory));\n"
+                "  $boxRunspace.SessionStateProxy.PSVariable.Set("
+                "$ExecutionContext.SessionState.PSVariable.Get('PROFILE'));\n"
+                "  $boxRunner.Runspace = $boxRunspace;\n"
+                "  [void]$boxRunner.AddScript($boxCommand, $false);\n"
+                "  $boxRunner.Commands.Commands[0].MergeMyResults("
+                "[System.Management.Automation.Runspaces.PipelineResultTypes]::Error, "
+                "[System.Management.Automation.Runspaces.PipelineResultTypes]::Output);\n"
+                "  [void]$boxRunner.AddCommand('Out-Default', $true);\n"
+                "  $boxSettings = [System.Management.Automation.PSInvocationSettings]::new();\n"
+                "  $boxSettings.AddToHistory = $true;\n"
+                "  $boxSettings.ExposeFlowControlExceptions = $true;\n"
+                "  try {\n"
+                "    [void]$boxRunner.Invoke($boxInput, $boxOutput, $boxSettings);\n"
+                "    $boxExitCode = [int](-not $boxRunspace.SessionStateProxy.GetVariable('?'));\n"
+                "  } catch {\n"
+                "    $boxReason = $boxRunner.InvocationStateInfo.Reason;\n"
+                "    if ($boxReason -is [System.Management.Automation.ExitException]) {\n"
+                "      $boxExitCode = [int]$boxReason.Argument;\n"
+                "    } elseif ($boxReason -is [System.Management.Automation.FlowControlException]) {\n"
+                "      $boxExitCode = [int](-not $boxRunspace.SessionStateProxy.GetVariable('?'));\n"
+                "    } elseif ($boxReason -is [System.Management.Automation.IContainsErrorRecord]) {\n"
+                "      $boxFailure = $boxReason.ErrorRecord;\n"
+                "    } else { $boxFailure = $_; }\n"
+                "  }\n"
+                "} finally {\n"
+                "  $boxRunner.Dispose(); $boxInput.Dispose(); $boxOutput.Dispose(); $boxRunspace.Dispose();\n"
+                "}\n"
+                "if ($null -ne $boxFailure) {\n"
+                "  $boxDisplayedError = [System.Management.Automation.PSObject]::new($boxFailure);\n"
+                "  $boxDisplayedError.PSObject.Properties.Add("
+                "[System.Management.Automation.PSNoteProperty]::new('writeErrorStream', $true));\n"
+                "  $boxDisplayedError | Out-Default;\n"
+                "}\n"
+                "exit $boxExitCode"
+            )
             return await create_owned_windows_subprocess(
-                self._powershell_executable, "-NoProfile", "-Command", command,
+                self._powershell_executable, "-NoProfile", "-Command", powershell_command,
                 stdin=asyncio.subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdout=asyncio.subprocess.PIPE,
@@ -1549,7 +1626,17 @@ class BashTool(_ShellProcessRunner, Tool):
         if isinstance(command, str) and isinstance(risk, str):
             self._approved_safety_commands.add(_safety_approval_key(command, risk))
 
+    supports_rule_bash_approval = True
+
+    def _has_rule_approval(self, command: str, risk: str) -> bool:
+        from .engine.execution import rule_bash_approval
+        approval = rule_bash_approval.get()
+        return (approval is not None and approval[0] is self
+                and approval[1].get("command") == command and approval[1].get("risk") == risk)
+
     def _consume_safety_approval(self, command: str, risk: str) -> bool:
+        if self._has_rule_approval(command, risk):
+            return True
         key = _safety_approval_key(command, risk)
         if key not in self._approved_safety_commands:
             return False
@@ -1557,7 +1644,7 @@ class BashTool(_ShellProcessRunner, Tool):
         return True
 
     def _has_safety_approval(self, command: str, risk: str) -> bool:
-        return _safety_approval_key(command, risk) in self._approved_safety_commands
+        return self._has_rule_approval(command, risk) or _safety_approval_key(command, risk) in self._approved_safety_commands
 
     @property
     def name(self) -> str:
@@ -1844,6 +1931,13 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
 
             # 1. Only an explicitly trusted full-access session may bypass the
             # approval prompt. Hard product blocks above and deletion backups remain.
+            if not allow_full_access:
+                from .control_paths import command_control_write_error
+                control_error = command_control_write_error(
+                    command, Path(self.workspace_dir or "."), environment=self._subprocess_env, posix=posix,
+                )
+                if control_error:
+                    return BashOutputResult(success=False, error=control_error, stdout="", stderr=control_error, exit_code=1)
             danger_reason = detect_dangerous_command(
                 command,
                 trusted_executable_references=trusted_runtime_executable_references(
@@ -2306,6 +2400,15 @@ async def run_foreground_command(
     return (None if timed_out else process.returncode, b"".join(chunks).decode("utf-8", errors="replace"), timed_out)
 
 
+@dataclass(frozen=True, slots=True)
+class _BackgroundPollState:
+    key: tuple[Any, ...]
+    cursor: tuple[int, int]
+    status: tuple[str, int | None, str | None]
+    filter_str: str | None
+    empty_count: int
+
+
 class BashOutputTool(Tool):
     """Retrieve output from background bash shells."""
 
@@ -2313,6 +2416,25 @@ class BashOutputTool(Tool):
 
     def __init__(self, process_owner_id: str | None = None):
         self.process_owner_id = process_owner_id
+        self._poll_state: _BackgroundPollState | None = None
+
+    def _record_poll(self, shell: BackgroundShell, filter_str: str | None, *, had_unread_bytes: bool) -> int:
+        context = current_tool_turn_context()
+        key = (self.process_owner_id, context.session_id if context else "",
+               context.turn_id if context else "", shell.bash_id, id(shell))
+        cursor = (shell._output.received_bytes, shell._output.consumed_bytes)
+        status = (shell.status, shell.exit_code, shell.output_error)
+        previous = self._poll_state
+        if shell.status != "running" or shell.output_error is not None:
+            count = 0
+        elif previous is None or previous.key != key or previous.filter_str != filter_str:
+            count = 0 if had_unread_bytes else 1
+        elif cursor != previous.cursor or status != previous.status:
+            count = 0
+        else:
+            count = previous.empty_count + 1
+        self._poll_state = _BackgroundPollState(key, cursor, status, filter_str, count)
+        return count
 
     @property
     def name(self) -> str:
@@ -2374,6 +2496,8 @@ class BashOutputTool(Tool):
         """
 
         try:
+            # Let the existing reader publish bytes/status; never wait for new output.
+            await asyncio.sleep(0)
             # Get background shell from manager
             bg_shell = BackgroundShellManager.get(bash_id, self.process_owner_id)
             if not bg_shell:
@@ -2388,8 +2512,14 @@ class BashOutputTool(Tool):
                     exit_code=-1,
                 )
 
+            had_unread_bytes = bg_shell._output.size > 0
             new_lines = bg_shell.get_new_output(filter_pattern=filter_str)
             result = _background_output_result(bg_shell, "\n".join(new_lines))
+            empty_count = self._record_poll(bg_shell, filter_str, had_unread_bytes=had_unread_bytes)
+            if empty_count == 3:
+                result.content = _BACKGROUND_NO_PROGRESS_GUIDANCE
+            elif empty_count > 3:
+                result.content = _BACKGROUND_NO_PROGRESS_RECEIPT
             BackgroundShellManager._prune_completed()
             return result
 

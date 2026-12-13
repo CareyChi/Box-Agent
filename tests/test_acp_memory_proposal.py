@@ -20,6 +20,7 @@ from box_agent.memory import MemoryManager, is_memory_history_message, write_con
 from box_agent.schema import Message
 from box_agent.tools.engine.preparation import prepare_tools
 from tests.test_memory_promotion import _entry  # reuse helper
+from tests.test_memory import _make_planner_llm
 
 
 class DummyConn:
@@ -238,6 +239,7 @@ async def test_memory_proposal_list_include_plan_attaches_plan(
             new_core="- promote me",
             consumed_entry_ids=ids,
             rationale="hot enough",
+            candidate_revisions=tuple((entry_id, "a" * 64) for entry_id in ids),
         )
 
     monkeypatch.setattr(mgr, "plan_promotion", fake_plan_promotion)
@@ -252,6 +254,7 @@ async def test_memory_proposal_list_include_plan_attaches_plan(
     assert plan["rationale"] == "hot enough"
     assert isinstance(plan["consumedEntryIds"], list)
     assert plan["consumedEntryIds"] == [result["candidates"][0]["id"]]
+    assert plan["candidateRevisions"] == {result["candidates"][0]["id"]: "a" * 64}
     assert isinstance(captured_llm, SessionBoundLLM)
     assert captured_llm._session_id.startswith("local-agent-memory-review-")
     assert captured_llm._turn_id == captured_llm._session_id
@@ -416,6 +419,11 @@ async def test_memory_proposal_apply_plan_apply_overwrites_core(tmp_path: Path):
     b = _entry("- B", hits=10)
     write_context_file(mgr.context_file, [a, b])
     mgr.write_core("- old core")
+    plan = await mgr.plan_promotion([a, b], _make_planner_llm({
+        "new_core": "- new core\n- A folded\n- B folded",
+        "consumed_entry_ids": [a.id, b.id], "rationale": "fold both",
+    }))
+    assert plan is not None
 
     result = await agent.ext_method(
         "memory_proposal_apply",
@@ -426,6 +434,7 @@ async def test_memory_proposal_apply_plan_apply_overwrites_core(tmp_path: Path):
                 "newCore": "- new core\n- A folded\n- B folded",
                 "consumedEntryIds": [a.id, b.id],
                 "rationale": "fold both",
+                "candidateRevisions": dict(plan.candidate_revisions),
             },
             "decision": "apply",
         },
@@ -445,6 +454,10 @@ async def test_memory_proposal_apply_plan_reject_marks_candidates(tmp_path: Path
     b = _entry("- B", hits=10)
     write_context_file(mgr.context_file, [a, b])
     mgr.write_core("- untouched core")
+    plan = await mgr.plan_promotion([a], _make_planner_llm({
+        "new_core": "- ignored", "consumed_entry_ids": [a.id], "rationale": "user says no",
+    }))
+    assert plan is not None
 
     result = await agent.ext_method(
         "memory_proposal_apply",
@@ -455,6 +468,7 @@ async def test_memory_proposal_apply_plan_reject_marks_candidates(tmp_path: Path
                 "newCore": "- ignored",
                 "consumedEntryIds": [a.id],
                 "rationale": "user says no",
+                "candidateRevisions": dict(plan.candidate_revisions),
             },
             "decision": "reject",
         },

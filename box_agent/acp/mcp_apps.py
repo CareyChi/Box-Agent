@@ -250,7 +250,8 @@ class McpAppsACP:
             return result
         if action == "query":
             from box_agent.tools.mcp_loader import current_mcp_app_binding
-            binding = current_mcp_app_binding(saved["serverName"], lambda: self._allowed_connectors(state, {}))
+            binding = current_mcp_app_binding(saved["serverName"], lambda: self._allowed_connectors(state, {}),
+                                              owner=getattr(state, "project_mcp", None))
             return await self._followup_query(session_id, state, saved, binding, watch, params, context)
         raise ValueError("MCP_APP_INVALID_FOLLOWUP_ACTION")
 
@@ -271,6 +272,7 @@ class McpAppsACP:
             raise ValueError("MCP_APP_INVALID_QUERY")
         target = resolve_mcp_app_tool(saved["serverName"], name, server_identity=binding.server_identity,
                                       generation=binding.generation, actor="model",
+                                      owner=getattr(state, "project_mcp", None),
                                       allowed_connector_ids=lambda: self._allowed_connectors(state, {}))
         annotations = target.mcp_descriptor.get("annotations")
         if not isinstance(annotations, dict) or annotations.get("readOnlyHint") is not True:
@@ -317,6 +319,7 @@ class McpAppsACP:
                     result = await call_mcp_app_tool(
                         saved["serverName"], name, arguments, server_identity=binding.server_identity,
                         generation=binding.generation, actor="model",
+                        owner=getattr(state, "project_mcp", None),
                         allowed_connector_ids=lambda: self._allowed_connectors(state, {}), invocation_context=context,
                         is_cancelled=lambda: revoked() or not authorized(),
                     )
@@ -417,6 +420,7 @@ class McpAppsACP:
         try:
             binding = current_mcp_app_binding(
                 snapshot["serverName"], lambda: self._allowed_connectors(state, params), completed_call=completed_call,
+                owner=getattr(state, "project_mcp", None),
             )
         except McpAppError as exc:
             # A credential update may revoke the old epoch just before its
@@ -466,6 +470,7 @@ class McpAppsACP:
                 if not used_connection_retry:
                     used_connection_retry = await prepare_mcp_app_connection(
                         saved["serverName"], selected_connectors, self._on_reconnect, retry_connection=manual_retry,
+                        owner=getattr(state, "project_mcp", None),
                     )
                 self._assert_current(session_id, state)
             session_id, state, snapshot, binding = self._resolve(params, opening=method == "mcp/apps/snapshot")
@@ -491,6 +496,7 @@ class McpAppsACP:
                         return await read_mcp_app_resource(
                             snapshot["serverName"], resource_uri, server_identity=binding.server_identity,
                             generation=binding.generation, allowed_connector_ids=allowed_connectors,
+                            owner=getattr(state, "project_mcp", None),
                             require_ui=initial_ui,
                             # Only the original, persisted call authorizes a historical entry point.
                             saved_ui_uri=snapshot["resourceUri"] if initial_ui else None,
@@ -522,6 +528,7 @@ class McpAppsACP:
                         tool = resolve_mcp_app_tool(
                             snapshot["serverName"], snapshot["tool"]["name"], server_identity=binding.server_identity,
                             generation=binding.generation, allowed_connector_ids=allowed_connectors, actor="model",
+                            owner=getattr(state, "project_mcp", None),
                         )
                     except McpAppError as lookup_error:
                         if lookup_error.code in {"APP_TOOL_UNAVAILABLE", "APP_TOOL_NOT_ALLOWED"}:
@@ -582,6 +589,7 @@ class McpAppsACP:
         target = resolve_mcp_app_tool(
             snapshot["serverName"], name, server_identity=binding.server_identity,
             generation=binding.generation,
+            owner=getattr(state, "project_mcp", None),
             allowed_connector_ids=lambda: self._allowed_connectors(state, params), actor="app",
         )
         signature = sha256(json.dumps([snapshot["toolCallId"], name, arguments],
@@ -734,6 +742,7 @@ class McpAppsACP:
                 result = await call_mcp_app_tool(
                     snapshot["serverName"], name, arguments,
                     server_identity=binding.server_identity, generation=binding.generation,
+                    owner=getattr(state, "project_mcp", None),
                     allowed_connector_ids=allowed_connectors, invocation_context=context,
                     is_cancelled=lambda: revoked() or not still_authorized(),
                 )

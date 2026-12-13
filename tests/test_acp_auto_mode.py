@@ -30,6 +30,7 @@ class _TrackingLLM:
     def __init__(self, mode_label: str = "general"):
         self.generate_calls = 0
         self.main_calls = 0
+        self.request_messages = []
         self._mode_label = mode_label
 
     async def generate(self, messages, tools=None):
@@ -38,6 +39,7 @@ class _TrackingLLM:
 
     async def generate_stream(self, messages, tools=None, **_):
         self.main_calls += 1
+        self.request_messages.append(list(messages))
         from box_agent.schema import StreamEvent
         yield StreamEvent(type="text", delta="ok")
         yield StreamEvent(type="finish", finish_reason="stop")
@@ -167,7 +169,7 @@ def test_code_agent_prompt_includes_software_engineering_contract(tmp_path):
     assert "工作目录内相对位置即可" in code_prompt
 
 
-def test_code_agent_prompt_reads_workspace_agents_md(tmp_path):
+async def test_code_agent_prompt_reads_workspace_agents_md(tmp_path):
     (tmp_path / "AGENTS.md").write_text(
         "# Project Rules\n\n- Run focused tests before reporting done.\n",
         encoding="utf-8",
@@ -177,19 +179,20 @@ def test_code_agent_prompt_reads_workspace_agents_md(tmp_path):
     agent._system_prompt = Path("box_agent/config/system_prompt.md").read_text(encoding="utf-8")
 
     general_prompt = agent._build_session_prompt("general", workspace=tmp_path)
-    code_prompt = agent._build_session_prompt(
-        "code_agent",
-        workspace=tmp_path,
-    )
+    try:
+        session = await agent.new_session(str(tmp_path), session_mode="code_agent")
+        await agent.prompt(session.session_id, [{"type": "text", "text": "State the project rules."}])
+        code_prompt = llm.request_messages[-1][0].content
+        assert "Project Startup Context" not in general_prompt
+        assert "Project Instructions" in code_prompt
+        assert "AGENTS.md" in code_prompt
+        assert "Run focused tests before reporting done." in code_prompt
+        assert "within the existing system, runtime, and permission boundaries" in code_prompt
+    finally:
+        await agent.aclose()
 
-    assert "Project Startup Context" not in general_prompt
-    assert "Project Instructions" in code_prompt
-    assert "AGENTS.md" in code_prompt
-    assert "Run focused tests before reporting done." in code_prompt
-    assert "project instructions apply only when they do not conflict" in code_prompt
 
-
-def test_code_agent_prompt_skips_git_processes_and_keeps_project_instructions(monkeypatch, tmp_path):
+async def test_code_agent_prompt_skips_git_processes_and_keeps_project_instructions(monkeypatch, tmp_path):
     (tmp_path / "AGENTS.md").write_text("Preserve unrelated changes.\n", encoding="utf-8")
 
     llm = _TrackingLLM(mode_label="general")
@@ -201,11 +204,12 @@ def test_code_agent_prompt_skips_git_processes_and_keeps_project_instructions(mo
 
     monkeypatch.setattr("box_agent.project_context.subprocess.run", unexpected_subprocess)
 
-    code_prompt = agent._build_session_prompt(
-        "code_agent",
-        workspace=tmp_path,
-    )
-
-    assert "Git state was not checked at session start." in code_prompt
-    assert "Preserve unrelated changes." in code_prompt
-    assert "Status: clean" not in code_prompt
+    try:
+        session = await agent.new_session(str(tmp_path), session_mode="code_agent")
+        await agent.prompt(session.session_id, [{"type": "text", "text": "State the project rules."}])
+        code_prompt = llm.request_messages[-1][0].content
+        assert "Git state was not checked at session start." in code_prompt
+        assert "Preserve unrelated changes." in code_prompt
+        assert "Status: clean" not in code_prompt
+    finally:
+        await agent.aclose()

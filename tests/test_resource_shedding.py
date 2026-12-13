@@ -1,0 +1,319 @@
+"""Pressure-driven read-body unloading preserves recoverable evidence and history."""
+
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from hashlib import sha256
+
+import pytest
+
+from box_agent.agent import Agent
+from box_agent.agent_session import AgentSession
+from box_agent.context_control import compact_session
+from box_agent.context_resources import (
+    ContextResourceLedger, ResourceClass, ResourceDescriptor, resource_shedding_candidates,
+)
+from box_agent.events import DoneEvent, ErrorEvent, StopReason, SummarizationEvent, ToolCallResult
+from box_agent.kernel.compact_engine import DefaultCompactEngine
+from box_agent.kernel.context_engine import _calibrated_context_estimate
+from box_agent.kernel.context_types import CompactionInput
+from box_agent.kernel.hook_types import BeforeCompactDecision
+from box_agent.kernel.tool_messages import validate_tool_history
+from box_agent.plugins.hooks import HookSpec
+from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions
+from box_agent.schema import FunctionCall, Message, StreamEvent, ToolCall
+from box_agent.session_log import SessionLog
+from box_agent.tool_result_storage import ToolResultStorage
+from box_agent.tools.file_tools import ReadTool
+
+
+@pytest.fixture(autouse=True)
+def private_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+
+
+class Gate:
+    def __init__(self):
+        self.allowed = True
+        self.calls = []
+        self.log = None
+
+    async def before_compact(self, payload):
+        if self.log is not None:
+            assert not self.log._write_lock.locked()
+        self.calls.append(dict(payload))
+        return (BeforeCompactDecision() if self.allowed else
+                BeforeCompactDecision(False, "fixture retains original history", "FIXTURE_COMPACT_BLOCKED"))
+
+    async def handle(self, context):
+        return await self.before_compact(context.payload)
+
+    def get_hooks(self):
+        return (HookSpec("fixture-precompact", ("context.before_compact",), "before_compact", self.handle),)
+
+
+class ReadingModel:
+    model = "offline-resource-model"
+    context_window = 200_000
+    max_output_tokens = 1_000
+
+    def __init__(self):
+        self.requests = []
+        self.summary_requests = []
+        self.reads = 0
+        self.reject_once = False
+
+    @staticmethod
+    def estimate_text_tokens(text):
+        return (len(text.encode("utf-8")) + 3) // 4
+
+    async def generate_stream(self, messages, **kwargs):
+        if kwargs.get("call_kind") == "context_summary":
+            self.summary_requests.append(deepcopy(messages))
+            yield StreamEvent(type="text", delta="<summary>The resource was read; continue with the original task.</summary>")
+            yield StreamEvent(type="finish", finish_reason="stop")
+            return
+        self.requests.append(deepcopy(messages))
+        if self.reject_once:
+            self.reject_once = False
+            raise RuntimeError("This model's maximum context length is 4096 tokens.")
+        if messages[-1].role == "user" and str(messages[-1].content).startswith("Read fixture"):
+            self.reads += 1
+            call = ToolCall(id=f"fixture-read-{self.reads}", type="function", function=FunctionCall(
+                name="read_file", arguments={"path": "report.txt", "limit": 300},
+            ))
+            yield StreamEvent(type="finish", finish_reason="tool_calls", tool_calls=[call])
+        else:
+            yield StreamEvent(type="text", delta="The requested evidence is ready.")
+            yield StreamEvent(type="finish", finish_reason="stop")
+
+
+@asynccontextmanager
+async def read_session(tmp_path, *, durable=True):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    path = workspace / "report.txt"
+    original = "".join(f"EVIDENCE_{index:03d} " + "0123456789abcdef " * 8 + "\n" for index in range(240))
+    path.write_bytes(original.encode("utf-8"))
+    log = SessionLog.create(tmp_path / "sessions", session_id="resource-fixture", cwd=workspace) if durable else None
+    gate, model = Gate(), ReadingModel()
+    gate.log = log
+    agent = Agent(model, system_prompt="Preserve the original task and cite inspected evidence.",
+                  tools=[ReadTool(workspace_dir=str(workspace), allow_full_access=False)],
+                  enable_builtin_tools=False, deferred_mcp_loading_enabled=False, tool_interface_version=1,
+                  hooks=[gate], token_limit=60_000, max_steps=4, workspace_dir=str(workspace), session_log=log)
+    try:
+        agent.add_user_message("Read fixture report.")
+        events = [event async for event in agent.run_events()]
+        assert next(event for event in reversed(events) if isinstance(event, DoneEvent)).stop_reason == StopReason.END_TURN
+        full, = [message for message in agent.messages if message.role == "tool" and message.name == "read_file"]
+        assert "EVIDENCE_000" in full.content and "EVIDENCE_239" in full.content
+        assert agent.context_resource_ledger.source_ids == (full.tool_call_id,)
+        assert not gate.calls and not model.summary_requests
+        yield agent, model, gate, path, original, full, log
+    finally:
+        await agent.aclose()
+        if log is not None:
+            log.close()
+
+
+@pytest.mark.parametrize("durable", [True, False])
+async def test_agent_sheds_read_body_without_summary_and_old_version_remains_recoverable(tmp_path, durable):
+    async with read_session(tmp_path, durable=durable) as (agent, model, gate, path, original, full, log):
+        original_system = agent.messages[0]
+        old_user = next(message for message in agent.messages if message.is_user_request)
+        old_version = agent.context_resource_ledger.source(full.tool_call_id).descriptor.content_version
+        path.write_bytes(b"CURRENT_SOURCE_HAS_CHANGED\n")
+        agent.token_limit = 3_500
+        agent.add_user_message("Continue from the inspected evidence.")
+        events = [event async for event in agent.run_events()]
+        event, = [event for event in events if isinstance(event, SummarizationEvent)]
+        assert event.mode == "resource_shedding" and event.summary_calls == 0 and event.micro_compacted == 1
+        metrics = event.resource_shedding
+        assert metrics["tokens_before"] > metrics["tokens_after"] > 0
+        assert metrics["tokens_saved"] == metrics["tokens_before"] - metrics["tokens_after"] > 7_000
+        assert metrics["transformed"] == 1
+        assert len(gate.calls) == 1 and gate.calls[0]["cutIndex"] == 0
+        assert not model.summary_requests
+        replacement = next(message for message in agent.messages if message.tool_call_id == full.tool_call_id)
+        assert replacement is not full and len(replacement.content) <= 300
+        assert replacement.content.startswith("[read_file body unloaded]")
+        assert "restore exact content" not in replacement.content
+        assert agent.messages[0] is original_system and any(message is old_user for message in agent.messages)
+        validate_tool_history(agent.messages)
+        assert agent.context_resource_ledger.source_ids == ()
+        if log is not None:
+            assert f"session log seq {full._surface_seq}" in replacement.content
+            stored = next(message for _, message, _ in log.history_messages() if message.tool_call_id == full.tool_call_id)
+            assert stored.content == full.content and "CURRENT_SOURCE_HAS_CHANGED" not in stored.content
+            replayed = log.replay().messages
+            differences = [{key: (getattr(live, key), getattr(saved, key)) for key in Message.model_fields
+                            if getattr(live, key) != getattr(saved, key)}
+                           for live, saved in zip(agent.messages[1:], replayed, strict=True)]
+            assert not any(differences), differences
+            assert [message._surface_seq for message in agent.messages[1:]] == [message._surface_seq for message in replayed]
+            ending = [item for item in log.events if item["type"] == "compaction/end"][-1]["data"]
+            assert ending["resource_shedding"] == metrics and ending["mode"] == "resource_shedding"
+        else:
+            from pathlib import Path
+
+            stored = Path(replacement.content.split("Original result: ", 1)[1])
+            assert stored.read_text(encoding="utf-8") == full.content
+        path.write_bytes(original.encode("utf-8"))
+        assert sha256(path.read_bytes()).hexdigest() == old_version
+        agent.token_limit = 60_000
+        agent.add_user_message("Read fixture again after unloading.")
+        reread = [event async for event in agent.run_events()]
+        delivered, = [event for event in reread if isinstance(event, ToolCallResult) and event.tool_name == "read_file"]
+        assert "EVIDENCE_000" in delivered.content and "EVIDENCE_239" in delivered.content
+        current = next(message for message in agent.messages if message.tool_call_id == delivered.tool_call_id)
+        assert "EVIDENCE_000" in current.content and "already available" not in current.content
+        assert agent.context_resource_ledger.source_ids == (delivered.tool_call_id,)
+
+
+@pytest.mark.parametrize("stage", ["append", "fsync"])
+async def test_resource_surface_write_failure_keeps_full_live_body(tmp_path, monkeypatch, stage):
+    async with read_session(tmp_path) as (agent, model, gate, path, original, full, log):
+        agent.token_limit = 3_500
+        agent.add_user_message("Continue after preserving the original result.")
+        before = [message.model_dump() for message in agent.messages]
+        requests = len(model.requests)
+        replace_one = log.replace_surface_message
+
+        def refused(index, message, *, edit, **kwargs):
+            if edit["reason"] == "resource_shedding":
+                raise OSError("fixture surface persistence failed")
+            return replace_one(index, message, edit=edit, **kwargs)
+
+        if stage == "append":
+            monkeypatch.setattr(log, "replace_surface_message", refused)
+        else:
+            from box_agent import session_log
+
+            fsync = session_log._timed_fsync
+
+            def fail_barrier(fd):
+                if log.events[-1]["data"].get("mode") == "resource_shedding":
+                    raise OSError("fixture durability barrier failed")
+                return fsync(fd)
+
+            monkeypatch.setattr(session_log, "_timed_fsync", fail_barrier)
+        emitted = []
+        failure = "fixture surface persistence failed" if stage == "append" else "session log flush failed"
+        with pytest.raises(OSError, match=failure):
+            async for event in agent.run_events():
+                emitted.append(event)
+        assert [message.model_dump() for message in agent.messages] == before
+        assert len(model.requests) == requests and not model.summary_requests
+        assert agent.context_resource_ledger.source_ids == (full.tool_call_id,)
+        assert not any(isinstance(event, SummarizationEvent) for event in emitted)
+        if stage == "append":
+            assert not any(item["type"] == "compaction/end" and item["data"].get("mode") == "resource_shedding"
+                           for item in log.events)
+        else:
+            assert log.failed and log._durable_event_count < len(log.events)
+
+
+@pytest.mark.parametrize("entry", ["automatic", "reactive", "manual"])
+async def test_precompact_denial_blocks_shedding_summary_and_retry(tmp_path, entry):
+    async with read_session(tmp_path) as (agent, model, gate, path, original, full, log):
+        gate.allowed = False
+        agent.add_user_message("Continue while retaining the existing evidence.")
+        before = [message.model_dump() for message in agent.messages]
+        requests = len(model.requests)
+        if entry == "manual":
+            session = AgentSession(agent)
+            session.command_hooks = gate
+            with pytest.raises(RuntimeError, match="fixture retains original history"):
+                await compact_session(session)
+        else:
+            agent.token_limit = 3_500 if entry == "automatic" else 60_000
+            model.reject_once = entry == "reactive"
+            events = [event async for event in agent.run_events()]
+            error, = [event for event in events if isinstance(event, ErrorEvent)]
+            assert error.error_code == "FIXTURE_COMPACT_BLOCKED"
+            assert not any(isinstance(event, SummarizationEvent) for event in events)
+        assert len(gate.calls) == 1 and gate.calls[0]["cutIndex"] == 0
+        assert len(model.requests) == requests + (entry == "reactive") and not model.summary_requests
+        assert [message.model_dump() for message in agent.messages] == before
+        assert log.history_messages()[-1][1].content == before[-1]["content"]
+        assert agent.context_resource_ledger.source_ids == (full.tool_call_id,)
+
+
+async def test_manual_compaction_still_summarizes_and_commits_resource_rewrites_once(tmp_path):
+    async with read_session(tmp_path) as (agent, model, gate, path, original, full, log):
+        session = AgentSession(agent)
+        session.command_hooks = gate
+        original_system = agent.messages[0]
+        result = await compact_session(session)
+        assert result["mode"] == "summary" and result["summary_calls"] == 1
+        assert len(model.summary_requests) == len(gate.calls) == 1
+        assert agent.messages[0] is original_system
+        assert any(message.tool_call_id == full.tool_call_id and "body unloaded" in message.content
+                   for message in agent.messages)
+        assert next(message for _, message, _ in log.history_messages()
+                    if message.tool_call_id == full.tool_call_id).content == full.content
+        assert agent.messages[1:] == log.replay().messages
+        validate_tool_history(agent.messages)
+
+
+def register_source(ledger, path, message, *, kind=ResourceClass.RECONSTRUCTABLE):
+    ledger.register_full_source(message.tool_call_id, ResourceDescriptor(
+        str(path.resolve()), sha256(message.content.encode()).hexdigest(), 1, 100, 100, kind,
+    ), message.content)
+
+
+async def test_shedding_candidates_keep_pins_user_system_and_changed_bodies(tmp_path):
+    ledger = ContextResourceLedger()
+    history = [Message(role="system", content="S" * 10_000), Message(role="user", content="U" * 10_000)]
+    for name, kind in (("ordinary", ResourceClass.RECONSTRUCTABLE),
+                       ("pinned", ResourceClass.INSTRUCTION_PINNED),
+                       ("unknown", ResourceClass.NON_RECONSTRUCTABLE),
+                       ("later-import", ResourceClass.RECONSTRUCTABLE)):
+        message = Message(role="tool", name="read_file", tool_call_id=name, content=name * 1_000)
+        history.append(message)
+        register_source(ledger, tmp_path / f"{name}.txt", message, kind=kind)
+    (tmp_path / "later-import.txt").write_text("Effective imported project instructions.", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("@later-import.txt\n", encoding="utf-8")
+    runtime = ProjectInstructionRuntime(tmp_path, home=tmp_path / "instruction-home")
+    await runtime.snapshot_for_request()
+    before = [message.model_dump() for message in history]
+    with bind_project_instructions(runtime):
+        selected = resource_shedding_candidates(history, ledger)
+    assert [item.source.tool_call_id for item in selected] == ["ordinary"]
+    assert [message.model_dump() for message in history] == before
+    history[2] = history[2].model_copy(update={"content": "a changed or externally compacted message"})
+    with bind_project_instructions(runtime):
+        assert not resource_shedding_candidates(history, ledger)
+    ledger.register_receipt("receipt", ["later-import"])
+    assert ledger.claim_refresh_reload(ledger.source("later-import").descriptor)
+    assert ledger.invalidate_paths([tmp_path / "later-import.txt"]) == ("later-import",)
+    assert "receipt" not in ledger.receipt_ids and "pinned" in ledger.source_ids
+
+
+async def test_insufficient_shedding_continues_summary_with_one_gate_and_paired_metrics(tmp_path):
+    model, ledger, gate = ReadingModel(), ContextResourceLedger(), Gate()
+    history = [Message(role="system", content="System policy.")]
+    for index in range(12):
+        history.extend([Message(role="user", content=f"Original request {index}"),
+                        Message(role="assistant", content="retained evidence " * 400)])
+    call = ToolCall(id="last-read", type="function", function=FunctionCall(name="read_file", arguments={"path": "source.txt"}))
+    history.extend([Message(role="assistant", content="", tool_calls=[call]),
+                    Message(role="tool", name="read_file", tool_call_id=call.id, content="resource body\n" * 2_000),
+                    Message(role="user", content="Finish the task")])
+    register_source(ledger, tmp_path / "source.txt", history[-2])
+    before = _calibrated_context_estimate(history, {}, llm=model, calibration=None)
+    result = await DefaultCompactEngine().compact_if_needed(CompactionInput(
+        tuple(history), 18_000, model, tools={}, summary_input_token_limit=60_000,
+        before_compact_async=gate.before_compact, resource_ledger=ledger,
+        resource_store=ToolResultStorage(tmp_path / "storage"),
+    ))
+    assert result.mode == "summary" and result.summary_calls == 1 and len(gate.calls) == 1
+    assert result.resource_transform.estimated_before == before
+    candidate = list(history)
+    for index, updated in result.resource_edits:
+        candidate[index] = updated
+    assert result.resource_transform.estimated_after == _calibrated_context_estimate(candidate, {}, llm=model, calibration=None)
+    assert result.resource_transform.metrics()["tokens_saved"] > 0
+    assert "resource body\n" * 2_000 == history[-2].content
+    assert any(message.tool_call_id == call.id and "body unloaded" in message.content for message in result.messages)
+    validate_tool_history(result.messages)

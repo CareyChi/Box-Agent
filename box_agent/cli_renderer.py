@@ -119,7 +119,11 @@ class CliRenderer:
                 print("\n" + self._style(
                     f"📊 Token usage - Local estimate: {est}, "
                     f"API reported: {api}, Limit: {limit}", "warning"))
-                if event.mode == "fallback":
+                if event.mode == "resource_shedding":
+                    print(self._style(
+                        "🔄 Unloaded reconstructable resource text; "
+                        f"context is approximately {event.estimated_after} tokens. No summary model call.", "warning"))
+                elif event.mode == "fallback":
                     print(self._style(
                         "⚠️ Summary provider failed; "
                         "using a bounded deterministic history record.", "warning"))
@@ -1750,6 +1754,12 @@ class TerminalRenderer:
         if self._last_detail_kind == "compaction" and self._last_compaction is not None:
             compaction = self._last_compaction
             details = [f"mode: {compaction.mode}"]
+            if compaction.resource_shedding is not None:
+                details.extend((
+                    f"resource bodies unloaded: {compaction.resource_shedding['transformed']}",
+                    f"resource tokens saved: {compaction.resource_shedding['tokens_saved']}",
+                    f"summary calls: {compaction.summary_calls}",
+                ))
             if compaction.summary_path:
                 details.append(f"summary: {compaction.summary_path}")
             self._emit_result_lines(details, token="inactive", expanded=True)
@@ -1899,11 +1909,13 @@ class TerminalRenderer:
                     self._render_error_lines(message)
                 else:
                     before_tokens = before if before > 0 else api_tokens
-                    self._print(self._style("● Compacted conversation", "text"))
+                    shedding = mode == "resource_shedding"
+                    self._print(self._style("● Unloaded resource text" if shedding else "● Compacted conversation", "text"))
                     self._print(
                         self._style(
                             f"{_RESULT_PREFIX}{_format_token_count(before_tokens)} → "
-                            f"{_format_token_count(after)} tokens (ctrl+o to see full summary)",
+                            f"{_format_token_count(after)} tokens "
+                            + ("(no summary model call)" if shedding else "(ctrl+o to see full summary)"),
                             "inactive",
                         )
                     )

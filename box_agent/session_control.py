@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+import asyncio
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
@@ -20,6 +21,90 @@ from .session_log import (
     default_session_root, run_session_write,
 )
 from .session_projection import SessionProjection
+
+
+class SessionConfigurationBusyError(RuntimeError):
+    code = "SESSION_BUSY"
+
+
+def session_configuration_idle(session) -> bool:
+    return not (session.turn_active or session.run_handle.is_active
+                or getattr(session, "_preparing_input", False)
+                or getattr(session, "_prompt_in_progress", False)
+                or getattr(session, "_history_edit_in_progress", False)
+                or getattr(session, "_closed", False) or getattr(session, "_closing", False))
+
+
+@asynccontextmanager
+async def session_configuration_change(session):
+    if not hasattr(session, "_host_configuration_lock"):
+        session._host_configuration_lock = asyncio.Lock()
+    async with session._host_configuration_lock:
+        if not session_configuration_idle(session):
+            raise SessionConfigurationBusyError("Change session configuration after the active turn has finished")
+        session._host_configuration_busy = True
+        try:
+            yield
+        finally:
+            session._host_configuration_busy = False
+
+
+async def manage_session_rules(session, namespace: str, action="list", *,
+                               entry_id=None, expected_fingerprint=None):
+    if namespace not in {"permissions", "hooks"}:
+        raise ValueError("Unknown project configuration component")
+    runtime = session.permission_rules if namespace == "permissions" else session.command_hooks
+    if action == "list":
+        return runtime.list()
+    async with session_configuration_change(session):
+        result = await runtime.manage(action, entry_id=entry_id, expected_fingerprint=expected_fingerprint,
+                                      is_idle=lambda: session_configuration_idle(session))
+        if namespace == "hooks":
+            session.agent._bind_project_hook_options()
+        return result
+
+
+def project_service_snapshot(session):
+    approvals = session.project_approvals.rebind()
+    hooks = session.command_hooks.rebind(session.agent.session_id)
+    hooks.approvals = approvals
+    return {"workspace": str(session.agent.workspace_dir.resolve()), "approvals": approvals,
+            "permissions": session.permission_rules.rebind(approvals), "hooks": hooks,
+            "instructions": session.project_instructions.rebind(),
+            "mcp": session.project_mcp.rebind(session.agent.session_id, approvals) if session.project_mcp else None}
+
+
+async def manage_project_instructions(session, action="list", *, source_id=None, content=None,
+                                      expected_revision=None):
+    runtime = session.project_instructions
+    if action == "list":
+        return await runtime.list_sources()
+    if action == "read":
+        return await runtime.read_source(source_id)
+    if action != "write":
+        raise ValueError("Unknown project instruction operation")
+    async with session_configuration_change(session):
+        return await runtime.write_source(source_id, content, expected_revision=expected_revision)
+
+
+async def manage_session_mcp_project(session, action="status", *, name=None, expected_fingerprint=None):
+    if action == "status":
+        return session.project_mcp.list()
+    async with session_configuration_change(session):
+        result = await session.project_mcp.manage(action, name=name, expected_fingerprint=expected_fingerprint,
+                                                is_idle=lambda: session_configuration_idle(session))
+        session.agent._bind_project_mcp()
+        return result
+
+
+async def manage_session_mcp_config(session, action="list", *, scope="user", name=None, config=None):
+    from .mcp_configuration import amanage_mcp_configuration
+    arguments = {"scope": scope, "name": name, "config": config,
+                 "protected_names": session.project_mcp.protected_names()}
+    if action in {"list", "get"}:
+        return await amanage_mcp_configuration(session.agent.workspace_dir, action, **arguments)
+    async with session_configuration_change(session):
+        return await amanage_mcp_configuration(session.agent.workspace_dir, action, **arguments)
 
 
 @dataclass(frozen=True)
@@ -441,6 +526,8 @@ class SessionService:
                 parent_session=source.header["id"], origin="cli-fork",
             )
             try:
+                from .mcp_input_resources import copy_session_resources
+                events = copy_session_resources(source, target, events)
                 for event in events:
                     target.append(
                         event["type"], event["data"], surface_op=event.get("surfaceOp"),
@@ -452,7 +539,7 @@ class SessionService:
                     if original.is_dir():
                         shutil.copytree(original, target.path.parent / directory)
                 target.replay()
-                self.record_metadata(target, {"forked_from": source.header["id"]})
+                self.record_metadata(target, {"forked_from": source.header["id"], "extra_allowed_directories": []})
                 target.flush()
             finally:
                 target.close()
@@ -500,6 +587,48 @@ class SessionService:
                 await run_session_write(log, commit)
             projection = log.replay()
         return projection
+
+    async def checkpoints(self, log_or_session: Any, action="list", *, mode="code", turns=1) -> dict[str, Any]:
+        from .file_checkpoints import FileCheckpointStore, CheckpointError
+
+        if action not in {"list", "restore"} or mode not in {"code", "conversation", "both"}:
+            raise ValueError("Invalid checkpoint action or mode")
+        session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
+        if action == "restore" and mode == "conversation":
+            projection = await self.rewind(log_or_session, turns)
+            value = session.agent.session_log if session is not None else log_or_session
+            with self._opened(value) as log:
+                return {"session_id": log.header["id"], "mode": mode, "state": "restored",
+                        "revision_id": log.current_revision(), "checkpoint_ids": [], "target_turn": None,
+                        "files": [], "conflicts": [], "warnings": []}
+        value = session.agent.session_log if session is not None else log_or_session
+
+        async def operate(log):
+            store = getattr(session, "code_checkpoints", None) if session is not None else None
+            if store is None:
+                store = FileCheckpointStore(log, log.header["cwd"])
+                await store.load(agent=session.agent if session is not None else None)
+            if action == "list":
+                return await store.list()
+            try:
+                plan = await store.prepare_restore(mode=mode, turns=turns,
+                                                   agent=session.agent if session is not None else None)
+                return await store.restore(plan, agent=session.agent if session is not None else None)
+            except CheckpointError as error:
+                state = "conflicted" if error.paths or error.code == "HISTORY_CONFLICT" else "unavailable"
+                return {"session_id": log.header["id"], "mode": mode,
+                        "state": "recovery_required" if error.code == "RECOVERY_REQUIRED" else state,
+                        "code": error.code, "checkpoint_ids": [], "target_turn": None,
+                        "revision_id": log.current_revision(), "files": [],
+                        "conflicts": [{"path": path, "code": error.code} for path in error.paths],
+                        "warnings": [str(error)]}
+
+        if session is not None and action == "restore":
+            async with session_configuration_change(session):
+                with self._opened(value) as log:
+                    return await operate(log)
+        with self._opened(value) as log:
+            return await operate(log)
 
     def export(
         self, session_id: str | SessionLog, destination: str | Path, *, format: str = "markdown",

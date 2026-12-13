@@ -2,104 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-import inspect
+from dataclasses import replace
 import json
 from typing import Any
 
 from .agent import AgentRunOptions
 from .cli_settings import CLISettings
 from .context_input import DefaultContextEngine
-from .kernel.compact_engine import DefaultCompactEngine
+from .compact_policy import ControlledCompactEngine, ThresholdState as _ThresholdState
 from .kernel.context_engine import _local_message_tokens, context_text_counter, request_input_tokens
 from .kernel.context_types import CompactionInput, CompactionOutcome, project_ordered_history
-from .kernel.ports import CompactEnginePort
 from .llm.capabilities import bound_context_token_limit, model_context_window
 from .schema import Message
 from .session_log import SessionLogReplayError, run_session_write
 from .tools.engine.preparation import prepare_tools
 
-
-@dataclass
-class _ThresholdState:
-    suspended: bool = False
-
-
-class ControlledCompactEngine:
-    def __init__(
-        self, *, auto_compact: bool = True, compact_threshold: float | None = None,
-        delegate: CompactEnginePort | None = None,
-        policy_messages: tuple[Message, ...] | None = None,
-        threshold_state: _ThresholdState | None = None,
-    ) -> None:
-        CLISettings(auto_compact=auto_compact, compact_threshold=compact_threshold)
-        self.auto_compact = auto_compact
-        self.compact_threshold = compact_threshold
-        self.delegate = delegate or DefaultCompactEngine()
-        self.policy_messages = policy_messages
-        self.threshold_state = threshold_state or _ThresholdState()
-
-    async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
-        if self.auto_compact:
-            from .agent_profiles import restore_policy_context
-
-            selected = self.policy_messages
-            if selected is None:
-                selected = tuple({message.name: message for message in inputs.history
-                                  if message.source == "runtime" and message.name in {
-                                      "agent_profile", "execution_profile",
-                                  }}.values())
-            original_projector = inputs.required_history_projector
-            can_retain_original = (
-                original_projector is None
-                and len(restore_policy_context(list(inputs.history), selected)) == len(inputs.history)
-            )
-            if selected:
-                async def preserve_profile(history: list[Message]) -> list[Message]:
-                    if original_projector is not None:
-                        projected = original_projector(history)
-                        history = await projected if inspect.isawaitable(projected) else projected
-                    return restore_policy_context(history, selected, compacted=True)
-
-                inputs = replace(inputs, required_history_projector=preserve_profile)
-            early = False
-            if self.compact_threshold is not None:
-                estimate = request_input_tokens(
-                    list(inputs.main_request_history or inputs.history),
-                    inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
-                    llm=inputs.llm, calibration=inputs.calibration,
-                )
-                trigger = max(1, int(inputs.token_limit * self.compact_threshold))
-                if estimate < trigger:
-                    self.threshold_state.suspended = False
-                early = (not inputs.force and (inputs.skip_check or estimate < inputs.token_limit)
-                         and estimate >= trigger and not self.threshold_state.suspended
-                         and any(message.is_model_response for message in inputs.history))
-                if early:
-                    inputs = replace(inputs, force=True, skip_check=False)
-            result = await self.delegate.compact_if_needed(inputs)
-            if early:
-                self.threshold_state.suspended = result.messages is None or result.estimated_after >= trigger
-                if (can_retain_original and result.messages is not None
-                        and (result.blocked or result.estimated_after >= result.estimated_before)):
-                    self.threshold_state.suspended = True
-                    return replace(
-                        result, messages=None, plan=None, mode="none", still_over_limit=None,
-                        error="Early compaction did not reduce context; the original request still fits its budget.",
-                    )
-            return result
-        estimate = request_input_tokens(
-            list(inputs.main_request_history or inputs.history),
-            inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
-            llm=inputs.llm, calibration=inputs.calibration,
-        )
-        if inputs.force or estimate >= inputs.token_limit:
-            return CompactionOutcome(
-                None, estimate, estimate, mode="blocked", error_code="AUTO_COMPACT_DISABLED",
-                error="Automatic compaction is disabled. Run /compact or enable /compact auto on before continuing.",
-                trigger_source="user_policy",
-            )
-        return CompactionOutcome(None, estimate, estimate)
 
 
 def refresh_context_limit(session: Any, native_limit: int | None = None) -> int:
@@ -233,8 +150,22 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
         raise RuntimeError("Finish the active turn before compacting")
     if not isinstance(instructions, str):
         raise ValueError("Compaction instructions must be text")
-    agent, log = session.agent, session.agent.session_log
     session.turn_active = True
+    try:
+        from .project_instructions import bind_project_instructions
+
+        runtime = getattr(session, "project_instructions", None)
+        if runtime is None:
+            return await _compact_session(session, instructions=instructions)
+        await runtime.snapshot_for_request()
+        with bind_project_instructions(runtime):
+            return await _compact_session(session, instructions=instructions)
+    finally:
+        session.turn_active = False
+
+
+async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]:
+    agent, log = session.agent, session.agent.session_log
     started = False
     turn = log.next_turn_number() if log is not None else 1
     original_system = agent.messages[0]
@@ -287,6 +218,11 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
 
         from .agent_profiles import current_policy_messages
 
+        command_hooks = getattr(session, "command_hooks", None)
+
+        async def before_compact_async(payload):
+            return await command_hooks.before_compact({**payload, "reason": "manual"})
+
         result = await ControlledCompactEngine(policy_messages=current_policy_messages(session)).compact_if_needed(CompactionInput(
             history=tuple(effective), durable_history=tuple(agent.messages), token_limit=agent.token_limit,
             llm=llm, summary_llm=session.summary_llm, tools=agent.tools, force=True,
@@ -299,6 +235,9 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
             summary_input_token_limit=agent.token_limit, summary_projector=summary_projector,
             compacted_history_projector=compacted_projector,
             compaction_source_projector=context.compaction_source, calibration=agent._context_token_calibration,
+            before_compact_async=before_compact_async if command_hooks is not None else None,
+            resource_ledger=agent.context_resource_ledger, resource_store=agent.tool_result_storage,
+            require_summary=True,
         ))
         if result.messages is None or result.blocked:
             await run_session_write(log, finish_failed, result.error or "No valid compaction cut")
@@ -319,6 +258,8 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
                     "summaryRetries": result.summary_retries, "summaryPath": result.summary_path,
                     "summaryCalls": result.summary_calls,
                     "headTruncated": result.head_truncated, "degradation": result.degradation, "trigger": "manual",
+                    **({"resource_shedding": result.resource_transform.metrics()}
+                       if result.resource_transform is not None else {}),
                 })
                 log.flush()
                 agent.messages[:] = [original_system, *log.replay().messages]
@@ -338,5 +279,3 @@ async def compact_session(session: Any, *, instructions: str = "") -> dict[str, 
         if started:
             await run_session_write(log, finish_failed, str(error) or "Compaction cancelled")
         raise
-    finally:
-        session.turn_active = False

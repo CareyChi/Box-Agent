@@ -9,9 +9,7 @@ from pathlib import Path
 
 from box_agent.project_context import (
     _GIT_TIMEOUT_SECONDS,
-    _MAX_AGENTS_CHARS,
     _MAX_STATUS_LINES,
-    _read_agents_md,
     _run_git,
     _truncate_text,
     append_prompt_segment,

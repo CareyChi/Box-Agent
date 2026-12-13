@@ -533,6 +533,9 @@ class SearchFilesTool(EventEmittingTool):
             denied = self._permission_error(search_path)
             if denied:
                 return denied
+            from .instruction_access import instruction_access
+            if denied := await instruction_access(search_path, is_directory=search_path.is_dir()):
+                return denied
             if not search_path.exists():
                 candidates = (
                     home_relative_path_candidates(
@@ -897,6 +900,9 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
         ).resolve(strict=False)
 
     def _permission_error(self, target: Path) -> ToolResult | None:
+        from .control_paths import control_write_error
+        if not self.allow_full_access and (error := control_write_error(target)):
+            return ToolResult(success=False, error=error)
         if error := builtin_skill_write_error(target, self._builtin_skills_dir):
             return ToolResult(success=False, error=error)
         if self._perm:
@@ -1369,6 +1375,9 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             state = self._pending.get(target)
             if error := self._permission_error(target):
                 return self._active_result(state, error) if state is not None else error
+            from .instruction_access import instruction_access
+            if not cancel and (error := await instruction_access(target, for_write=True)):
+                return self._active_result(state, error) if state is not None else error
             if cancel:
                 if content != "":
                     err = ToolResult(
@@ -1618,6 +1627,10 @@ class AppendTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
                 relative_root_dir=self.relative_root_dir,
             )
 
+            from .control_paths import control_write_error
+            if not self.allow_full_access and (error := control_write_error(file_path)):
+                return ToolResult(success=False, error=error)
+
             if error := builtin_skill_write_error(file_path, self._builtin_skills_dir):
                 return ToolResult(success=False, error=error)
 
@@ -1638,6 +1651,9 @@ class AppendTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
                 if error:
                     return ToolResult(success=False, content="", error=error)
 
+            from .instruction_access import instruction_access
+            if error := await instruction_access(file_path, for_write=True):
+                return error
             placeholder_error = _model_history_placeholder_error(content)
             if placeholder_error:
                 return ToolResult(success=False, content="", error=placeholder_error)
@@ -1773,6 +1789,9 @@ class EditTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
                     file_path = workspace_candidate
 
             # Path validation
+            from .control_paths import control_write_error
+            if not self.allow_full_access and (error := control_write_error(file_path)):
+                return ToolResult(success=False, error=error)
             if error := builtin_skill_write_error(file_path, self._builtin_skills_dir):
                 return ToolResult(success=False, error=error)
             if self._perm:
@@ -1792,6 +1811,9 @@ class EditTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
                 if error:
                     return ToolResult(success=False, content="", error=error)
 
+            from .instruction_access import instruction_access
+            if error := await instruction_access(file_path, for_write=True):
+                return error
             if not file_path.exists():
                 return ToolResult(
                     success=False,

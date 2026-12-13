@@ -12,6 +12,65 @@ from box_agent.cli_commands import COMMANDS
 from box_agent.cli_input import TerminalInput
 
 
+async def test_legacy_adapter_hands_off_actual_unsubmitted_draft_once():
+    from prompt_toolkit import PromptSession
+    from box_agent.cli_input import LegacyCommandInput
+
+    with create_pipe_input() as pipe:
+        old = LegacyCommandInput(PromptSession(input=pipe, output=DummyOutput()))
+        reading = asyncio.create_task(old.read("legacy> "))
+        await wait_until(lambda: old.session.app.is_running)
+        pipe.send_text("unsent 草稿")
+        await wait_until(lambda: old.session.default_buffer.text == "unsent 草稿")
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+        draft = old.take_draft()
+        assert draft == "unsent 草稿"
+        assert old.take_draft() == ""
+        new = LegacyCommandInput(PromptSession(input=pipe, output=DummyOutput()))
+        new.restore_draft(draft)
+        resumed = asyncio.create_task(new.read("legacy> "))
+        await wait_until(lambda: new.session.app.is_running)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(resumed, 2) == "unsent 草稿"
+        assert new.take_draft() == ""
+
+
+def test_aliases_use_explicit_metadata_in_menu_and_completion(tmp_path):
+    from prompt_toolkit.document import Document
+    from box_agent.cli_input import SlashMenu, TerminalCompleter
+
+    commands = {"/tasks": "Current work", "/todos": "Translated description",
+                "/pretend": "Description containing (alias for /tasks)"}
+    menu = SlashMenu(commands)
+    menu.update("/todo")
+    assert [item.name for item in menu.matches] == ["/tasks"]
+    menu.update("/pre")
+    assert [item.name for item in menu.matches] == ["/pretend"]
+    completer = TerminalCompleter(tmp_path, commands)
+    assert [entry.text for entry in completer.get_completions(Document("/todo"), None)] == ["/tasks"]
+    arguments = []
+    completer.choices = lambda command: arguments.append(command) or ["list"]
+    assert [entry.text for entry in completer.get_completions(Document("/todos l"), None)] == ["list"]
+    assert arguments == ["/tasks"]
+
+
+def test_explicit_exit_alias_is_not_replaced_by_queue_prefix(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("/q")
+        await wait_until(lambda: terminal._menu.query == "q")
+        assert terminal._menu.selected.name == "/exit"
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == "/exit"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 class FixedSizeOutput(DummyOutput):
     """固定列数的终端输出，用于窄终端断言。"""
 
@@ -448,15 +507,18 @@ def test_moving_the_cursor_updates_the_menu(tmp_path):
         asyncio.run(exercise(pipe))
 
 
-def test_todos_command_follows_help_in_the_slash_menu(tmp_path):
+def test_todos_alias_is_listed_as_tasks_in_the_slash_menu(tmp_path):
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe)
         pending = asyncio.create_task(terminal.read())
         await asyncio.sleep(0.05)
         pipe.send_text("/")
         await wait_until(lambda: terminal._menu.open)
-        names = [item.name for item in terminal._menu.matches]
-        assert names[:2] == ["/help", "/todos"]
+        # 菜单只列规范名称；输入别名时显示目标命令（ui.md §3.2、§6.3）
+        assert "/todos" not in [item.name for item in terminal._menu.matches]
+        pipe.send_text("todos")
+        await wait_until(lambda: terminal._menu.query == "todos")
+        assert [item.name for item in terminal._menu.matches] == ["/tasks"]
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
@@ -472,7 +534,7 @@ def test_todos_is_listed_when_filtered_by_its_prefix(tmp_path):
         names = [item.name for item in terminal._menu.matches]
         # 筛选先前缀匹配、再包含匹配（ui.md §3.2）
         assert names == expected_matches("to")
-        assert "/todos" in names
+        assert "/tasks" in names
         assert "/stop" in names
 
     with create_pipe_input() as pipe:
