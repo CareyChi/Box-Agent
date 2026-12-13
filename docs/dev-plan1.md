@@ -253,3 +253,16 @@ Windows focused保留原72个selector顺序；新增7函数共25参数，连同�
 D66源码已发布`dda75e044e96e2f9fb8b2930ddd7f09a143104b6`，tree `a883d57dd22c5890066eeddda3130caddc7e6a0c`，对应[CI49128402724](https://github.com/CareyChi/Box-Agent/actions/runs/49128402724)。Windows focused job151127228243为1失败/286通过/6跳过/1警告（106.66秒）：唯一失败是native receipt的`unverifiable`参数没有可靠固定“无可验证路径”的前提，真实Windows根路径进入了具体scope拒绝。零进程和零执行回执断言已通过；产品权限检查正确，产品代码不改。
 
 本次只在该测试参数固定两种路径提取结果为空，保留原错误分类、零批准请求、零进程/回执和私有标记不序列化断言。native完整模块与两个managed_soffice函数的六参数共37通过（1.81秒），8个依赖SHA前后稳定；Linux定向通过不代替Windows执行。新测试blob为`2b62092937d37fbeca0d192580aef31192cbd192`，无新增skip、选择器或时限变化。后续门禁按新提交记录，4a尚未恢复。
+
+### dda75e 全量终态与后续提交
+
+移动main前已取得以下四个作业的完整终态日志，均核实checkout为dda75e：
+
+| 对应作业 | 原主集结果 | 后续独立ACP |
+| --- | --- | --- |
+| Linux Python3.10，151127149257 | 17595通过/532跳过/2警告，827.02秒 | 247通过/1跳过，10.29秒 |
+| Linux Python3.12，151127149373 | 17598通过/529跳过/3警告，871.98秒 | 247通过/1跳过，10.98秒 |
+| Ubuntu terminal，151127228361 | 2484通过/34跳过/44警告，757.83秒 | 不适用 |
+| macOS terminal，151127228313 | 2481通过/37跳过/44警告，873.28秒 | 不适用 |
+
+构建、三平台ripgrep及三平台render作业亦成功；Windows focused原失败保持，完整Windows terminal当时仍在运行，未记通过。上述Windows夹具与两份进度文档随后正常推送`0cd5cb7930fb6371d26cdf808f7a7c90e33e3464`，tree `a5c37780dc74878145d2560b09be4cdca2255517`，对应[CI49130671055](https://github.com/CareyChi/Box-Agent/actions/runs/49130671055)。42条4a主责路径与dda75e相比仅本进度文档变化，既有阅读记录保留；当前完整门禁仍按新源实际结果验收。
