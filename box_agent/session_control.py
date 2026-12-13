@@ -107,6 +107,32 @@ async def manage_session_mcp_config(session, action="list", *, scope="user", nam
         return await amanage_mcp_configuration(session.agent.workspace_dir, action, **arguments)
 
 
+def _restored_user_source_text(log: SessionLog) -> str:
+    from .input_context import original_request
+    from .tools.skill_execution_env import bind_user_source_text
+
+    source = ""
+    for _, message, _ in log.history_messages():
+        if message.role != "user" or message.source != "user":
+            continue
+        facts = message.input_facts
+        if facts and isinstance(facts.get("policy", {}).get("local_reply"), str):
+            continue
+        if facts:
+            original = facts.get("commandInvocation", {}).get("originalInput", facts)
+            if ("mcpResources" in facts and original is facts
+                    and "input_context" not in facts.get("context", {})):
+                continue
+            text = "\n".join(block["text"] for block in original["blocks"] if block["type"] == "text")
+            text = original_request(text, original.get("context", {}))
+        else:
+            text = message.content or ""
+            if isinstance(text, list):
+                text = "\n".join(block["text"] for block in text if block["type"] == "text")
+        source = bind_user_source_text({}, source, text)
+    return source
+
+
 @dataclass(frozen=True)
 class SessionInfo:
     session_id: str
@@ -435,16 +461,21 @@ class SessionService:
         return target_id
 
     async def rewind(self, log_or_session: Any, turns: int = 1) -> SessionProjection:
-        session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
-        if session is not None:
-            async with session_configuration_change(session):
-                return await self._rewind(log_or_session, turns)
-        return await self._rewind(log_or_session, turns)
+        if isinstance(log_or_session, (str, SessionLog)):
+            return await self._rewind(log_or_session, turns)
+        if type(turns) is not int or turns < 1:
+            raise ValueError("Rewind turns must be positive")
+        if log_or_session.turn_active or log_or_session.run_handle.is_active:
+            raise RuntimeError("Finish the active turn before rewinding")
+        await self.checkpoints(log_or_session, action="restore", mode="conversation", turns=turns)
+        return log_or_session.agent.session_log.replay()
 
-    async def _rewind(self, log_or_session: Any, turns: int) -> SessionProjection:
+    async def _rewind(self, log_or_session: Any, turns: int, *, on_activated=None) -> SessionProjection:
         if type(turns) is not int or turns < 1:
             raise ValueError("Rewind turns must be positive")
         session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
+        if session is not None and (session.turn_active or session.run_handle.is_active):
+            raise RuntimeError("Finish the active turn before rewinding")
         value = session.agent.session_log if session is not None else log_or_session
         with self._opened(value) as log:
             active = effective_events(list(log.events))
@@ -467,7 +498,7 @@ class SessionService:
                 "turn_id": revision_id, "prompt_fingerprint": "", "reason": "cli-rewind",
             }
             if session is not None:
-                await revise_agent_history(session.agent, revision, on_activated=session._restore_user_source_text)
+                await revise_agent_history(session.agent, revision, on_activated=on_activated)
             else:
                 from .kernel.tool_messages import validate_tool_history
 
@@ -488,16 +519,21 @@ class SessionService:
         if action not in {"list", "restore"} or mode not in {"code", "conversation", "both"}:
             raise ValueError("Invalid checkpoint action or mode")
         session = None if isinstance(log_or_session, (str, SessionLog)) else log_or_session
-        if action == "restore" and mode == "conversation":
-            projection = await self.rewind(log_or_session, turns)
-            value = session.agent.session_log if session is not None else log_or_session
-            with self._opened(value) as log:
+        value = session.agent.session_log if session is not None else log_or_session
+        source_attempted_revision = None
+
+        def restore_sources():
+            nonlocal source_attempted_revision
+            source_attempted_revision = session.agent.session_log.current_revision()
+            session._restore_user_source_text()
+
+        async def operate(log):
+            if action == "restore" and mode == "conversation":
+                await self._rewind(session if session is not None else log, turns,
+                                   on_activated=restore_sources if session is not None else None)
                 return {"session_id": log.header["id"], "mode": mode, "state": "restored",
                         "revision_id": log.current_revision(), "checkpoint_ids": [], "target_turn": None,
                         "files": [], "conflicts": [], "warnings": []}
-        value = session.agent.session_log if session is not None else log_or_session
-
-        async def operate(log):
             store = getattr(session, "code_checkpoints", None) if session is not None else None
             if store is None:
                 store = FileCheckpointStore(log, log.header["cwd"])
@@ -508,7 +544,7 @@ class SessionService:
                 plan = await store.prepare_restore(mode=mode, turns=turns,
                                                    agent=session.agent if session is not None else None)
                 if session is not None and plan.prepared_history is not None:
-                    plan.prepared_history.on_activated = session._restore_user_source_text
+                    plan.prepared_history.on_activated = restore_sources
                 return await store.restore(plan, agent=session.agent if session is not None else None)
             except CheckpointError as error:
                 state = "conflicted" if error.paths or error.code == "HISTORY_CONFLICT" else "unavailable"
@@ -522,7 +558,13 @@ class SessionService:
         if session is not None and action == "restore":
             async with session_configuration_change(session):
                 with self._opened(value) as log:
-                    return await operate(log)
+                    previous_revision = log.current_revision()
+                    try:
+                        return await operate(log)
+                    finally:
+                        if (mode != "code" and not log.failed and log.current_revision() != previous_revision
+                                and source_attempted_revision != log.current_revision()):
+                            restore_sources()
         with self._opened(value) as log:
             return await operate(log)
 

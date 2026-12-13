@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing
 from copy import deepcopy
+import errno
 from pathlib import Path
 import json
 import threading
@@ -738,3 +739,203 @@ async def test_legacy_checkpoint_identity_migration_resumes_before_journal_recov
         assert json.loads(migrated.manifest.read_text())["log_identity"] == migrated.log_identity
         assert (await migrated.restore(await migrated.prepare_restore()))["state"] == "restored"
         assert (workspace / "a.txt").read_text() == "old"
+
+
+@pytest.mark.parametrize("phase", ["prepare", "commit"])
+@pytest.mark.parametrize("cancel", [False, True], ids=["ordinary-error", "cancelled"])
+async def test_checkpoint_io_failure_preserves_cancellation_and_diagnostics(
+    checkpoint_env, monkeypatch, phase, cancel,
+):
+    workspace, log, store = checkpoint_env
+    await recorded_change(checkpoint_env)
+    entered, release = threading.Event(), threading.Event()
+    io_error = OSError(errno.ENOSPC, "checkpoint fixture write failed")
+    io_cause, io_context = ValueError("IO cause"), RuntimeError("IO context")
+    io_error.__cause__, io_error.__context__ = io_cause, io_context
+    cancel_cause, cancel_context = ValueError("cancel cause"), RuntimeError("cancel context")
+    cancellations = []
+    task = None
+    original_shield, original_wait = asyncio.shield, asyncio.wait
+
+    async def observed_shield(awaitable):
+        try:
+            return await original_shield(awaitable)
+        except asyncio.CancelledError as error:
+            if asyncio.current_task() is task:
+                error.__cause__, error.__context__ = cancel_cause, cancel_context
+                cancellations.append(error)
+            raise
+
+    async def observed_wait(awaitables):
+        try:
+            return await original_wait(awaitables)
+        except asyncio.CancelledError as error:
+            if asyncio.current_task() is task and not cancellations:
+                error.__cause__, error.__context__ = cancel_cause, cancel_context
+                cancellations.append(error)
+            raise
+
+    def fail_write(*args):
+        entered.set()
+        assert release.wait(5)
+        raise io_error
+
+    if phase == "prepare":
+        monkeypatch.setattr(store, "_put_blob", fail_write)
+        operation = store.prepare_restore()
+    else:
+        plan = await store.prepare_restore()
+        monkeypatch.setattr(store, "_save_journal", fail_write)
+        operation = store.restore(plan)
+    monkeypatch.setattr(asyncio, "shield", observed_shield)
+    monkeypatch.setattr(asyncio, "wait", observed_wait)
+    count = log.event_count
+    task = asyncio.create_task(operation)
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        if cancel:
+            assert task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError if cancel else OSError) as caught:
+            await task
+        assert task.cancelled() is cancel
+        if cancel:
+            pending, reachable = [caught.value], {}
+            while pending:
+                error = pending.pop()
+                if id(error) in reachable:
+                    continue
+                reachable[id(error)] = error
+                pending.extend(link for link in (error.__cause__, error.__context__) if link is not None)
+            assert cancellations
+            assert all(id(error) in reachable for error in (
+                *cancellations, cancel_cause, cancel_context, io_error, io_cause, io_context,
+            ))
+        else:
+            assert caught.value is io_error
+            assert caught.value.__cause__ is io_cause and caught.value.__context__ is io_context
+        assert (workspace / "a.txt").read_text() == "new"
+        assert log.event_count == count
+        assert store.journals == {}
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["bound", "legacy"])
+async def test_rebuilt_log_cannot_borrow_old_checkpoints_and_new_generation_reopens(checkpoint_env, monkeypatch, legacy):
+    workspace, log, store = checkpoint_env
+    old = await recorded_change(checkpoint_env)
+    old_root = _legacy_checkpoint_layout(store) if legacy else store.root
+    old_bytes = _checkpoint_evidence(old_root)
+    with closing(_rebuild_log(log, workspace, monkeypatch)) as recovered:
+        current = FileCheckpointStore(recovered, workspace)
+        assert (await current.load())["state"] == "ready"
+        assert current.root != old_root and not current.rows and not current.journals
+        if legacy:
+            old_root, = log.path.parent.glob("code-checkpoints.isolated-*")
+        fresh = await begin(recovered, current, 1)
+        row = await finish(recovered, current, fresh)
+        assert old.row["start_seq"] == fresh.row["start_seq"]
+        assert row["files"] == [] and row["state"] == "ready"
+        assert [item["id"] for item in (await current.list())["checkpoints"] if item["active"]] == [fresh.row["id"]]
+        plan = await current.prepare_restore()
+        assert plan.checkpoint_ids == [fresh.row["id"]] and plan.files == []
+        assert (await current.restore(plan))["state"] == "restored"
+        assert (workspace / "a.txt").read_text() == "new"
+        await recorded_change((workspace, recovered, current), turn=2, path="fresh.txt", before="fresh old", after="fresh new")
+        result = await current.restore(await current.prepare_restore())
+        assert result["state"] == "restored"
+        assert (workspace / "fresh.txt").read_text() == "fresh old"
+        current_root, current_identity = current.root, current.log_identity
+        assert _checkpoint_evidence(old_root) == old_bytes
+    with closing(SessionLog.open(log.path.parent.parent, session_id=log.header["id"], cwd=workspace)) as reopened:
+        current = FileCheckpointStore(reopened, workspace)
+        assert (await current.load())["state"] == "ready"
+        assert current.root == current_root and current.log_identity == current_identity
+        assert old.row["id"] not in {row["id"] for row in current.rows}
+        assert (await current.restore(await current.prepare_restore()))["operation_id"] == result["operation_id"]
+        assert _checkpoint_evidence(old_root) == old_bytes
+
+
+@pytest.mark.parametrize("state", ["ready", "restoring", "restored"])
+async def test_legacy_checkpoint_namespace_migrates_only_on_unrebuilt_log(checkpoint_env, monkeypatch, state):
+    workspace, log, store = checkpoint_env
+    await recorded_change(checkpoint_env)
+    operation_id = None
+    if state == "restoring":
+        operation_id = (await _interrupt_checkpoint_restore(store, monkeypatch)).operation_id
+    elif state == "restored":
+        operation_id = (await store.restore(await store.prepare_restore()))["operation_id"]
+    legacy = _legacy_checkpoint_layout(store)
+    log.close()
+    with closing(SessionLog.open(log.path.parent.parent, session_id=log.header["id"], cwd=workspace)) as reopened:
+        assert not reopened.header.get("recoverySource")
+        current = FileCheckpointStore(reopened, workspace)
+        listed = await current.load()
+        assert listed["state"] == "ready" and not listed["warnings"]
+        assert current.root == legacy and legacy.exists()
+        assert json.loads(current.manifest.read_text())["log_identity"] == current.log_identity
+        if operation_id is not None:
+            journal = json.loads((current.root / "journals" / (operation_id + ".json")).read_text())
+            assert journal["log_identity"] == current.log_identity
+            assert journal["state"] == ("aborted" if state == "restoring" else "restored")
+        assert all("log_identity" not in operation for operation in listed["operations"])
+        result = await current.restore(await current.prepare_restore())
+        assert result["state"] == "restored"
+        assert (workspace / "a.txt").read_text() == "old"
+        if state == "restored":
+            assert result["operation_id"] == operation_id
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["bound", "legacy"])
+async def test_rebuilt_log_preserves_old_pending_journal_without_compensation(checkpoint_env, monkeypatch, legacy):
+    workspace, log, store = checkpoint_env
+    await recorded_change(checkpoint_env)
+    operation_id = (await _interrupt_checkpoint_restore(store, monkeypatch)).operation_id
+    assert (workspace / "a.txt").read_text() == "old"
+    assert store.journals[operation_id]["state"] == "restoring"
+    old_root = _legacy_checkpoint_layout(store) if legacy else store.root
+    old_bytes = _checkpoint_evidence(old_root)
+    with closing(_rebuild_log(log, workspace, monkeypatch)) as recovered:
+        current = FileCheckpointStore(recovered, workspace)
+        listed = await current.load()
+        assert listed["state"] == "ready" and not current.rows and not current.journals
+        if legacy:
+            old_root, = log.path.parent.glob("code-checkpoints.isolated-*")
+        assert (workspace / "a.txt").read_text() == "old"
+        assert _checkpoint_evidence(old_root) == old_bytes
+        await recorded_change((workspace, recovered, current), before=None, after="current generation")
+        assert (await current.restore(await current.prepare_restore()))["state"] == "restored"
+        assert (workspace / "a.txt").read_text() == "old"
+        assert _checkpoint_evidence(old_root) == old_bytes
+
+
+@pytest.mark.parametrize("target", ["manifest", "journal"])
+@pytest.mark.parametrize("same_store", [False, True], ids=["new-store", "same-store"])
+async def test_explicit_log_identity_mismatch_isolates_before_journal_recovery(
+    checkpoint_env, monkeypatch, target, same_store,
+):
+    workspace, log, store = checkpoint_env
+    await recorded_change(checkpoint_env)
+    operation_id = (await _interrupt_checkpoint_restore(store, monkeypatch)).operation_id
+    path = store.manifest if target == "manifest" else store.root / "journals" / (operation_id + ".json")
+    value = json.loads(path.read_text())
+    value["log_identity"] = "foreign-log-identity"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    old_bytes = _checkpoint_evidence(store.root)
+    current = store if same_store else FileCheckpointStore(log, workspace)
+    listed = await current.load()
+    assert listed["state"] == "ready" and listed["warnings"]
+    assert not current.rows and not current.journals
+    isolated, = store.root.parent.glob(store.root.name + ".isolated-*")
+    assert _checkpoint_evidence(isolated) == old_bytes
+    assert (workspace / "a.txt").read_text() == "old"
+    await recorded_change((workspace, log, current), turn=2, before=None, after="current generation")
+    assert (await current.restore(await current.prepare_restore()))["state"] == "restored"
+    assert (workspace / "a.txt").read_text() == "old"
+    assert _checkpoint_evidence(isolated) == old_bytes

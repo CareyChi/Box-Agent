@@ -74,12 +74,16 @@ SCOPES["windows_acp"].extend([
     "tests/test_project_instruction_review.py",
     "tests/test_project_instruction_tools.py",
     "tests/test_file_change_receipts.py",
-    "tests/test_resource_shedding.py",
+    "box_agent/file_checkpoints.py",
     "box_agent/session_control.py",
+    "tests/test_file_checkpoints.py",
+    "tests/test_file_checkpoints_recovery.py",
+    "tests/test_checkpoint_session.py",
+    "tests/test_resource_shedding.py",
+    "box_agent/mcp_input_resources.py",
+    "tests/test_mcp_input_resources.py",
     "box_agent/session_history.py",
     "tests/test_checkpoint_session_restore.py",
-    "box_agent/file_checkpoints.py",
-    "tests/test_file_checkpoints_recovery.py",
 ])
 
 

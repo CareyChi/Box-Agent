@@ -1,24 +1,29 @@
 """File checkpoint ownership through managed Session and terminal entry points."""
 
 import asyncio
+import base64
 from dataclasses import fields
 import json
+import shlex
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from box_agent.agent_session import AgentSession
 from box_agent.agent import Agent
-from box_agent.api import RunRequest
+from box_agent.api import RunRequest, UserInput
 from box_agent.agent_service import AgentService
 from box_agent.cli_commands import CommandController
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
 from box_agent.events import DoneEvent, ErrorEvent, StopReason, ToolCallResult
-from box_agent.schema import FunctionCall, StreamEvent, ToolCall
+from box_agent.schema import FunctionCall, Message, StreamEvent, ToolCall
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_control import SessionService
-from box_agent.session_log import SessionLog
+from box_agent.session_log import SessionLog, SessionLogDurabilityError
+from box_agent.tools.bash_tool import BashTool
 from box_agent.tools.file_tools import WriteTool
+from box_agent.tools.skill_execution_env import bind_user_source_text
 from tests.test_bash_background_output import make_shell, manager
 
 
@@ -311,6 +316,307 @@ async def test_rewind_modes_route_to_shared_service_without_session_reopen(tmp_p
     assert calls == ([{"action": "list"}] if mode == "list" else
                      [{"action": "restore", "mode": mode, "turns": 2}])
     assert json.loads(capsys.readouterr().out)["mode"] == mode
+
+
+@pytest.mark.parametrize("mode", ["default", "conversation", "both"])
+async def test_history_restore_owns_input_admission_through_commit(tmp_path, monkeypatch, mode):
+    from box_agent import session_history
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="restore-admission", cwd=workspace)
+    session = await open_session(workspace, log, ScriptedModel(["old answer"]))
+    reached, release = asyncio.Event(), asyncio.Event()
+    original = session_history.prepare_agent_history_revision
+    task = None
+
+    async def prepare(agent, revision):
+        result = await original(agent, revision)
+        reached.set()
+        await release.wait()
+        return result
+
+    try:
+        await complete(session, "old input")
+        monkeypatch.setattr(session_history, "prepare_agent_history_revision", prepare)
+        service = SessionService(tmp_path / "sessions")
+        restore = (service.rewind(session) if mode == "default" else
+                   service.checkpoints(session, action="restore", mode=mode))
+        task = asyncio.create_task(restore)
+        await asyncio.wait_for(reached.wait(), 5)
+        assert session._host_configuration_busy and not session.turn_active
+        value = UserInput.text("new input", input_id="concurrent-input")
+        with pytest.raises(RuntimeError, match="session is not available for input"):
+            await session.add_user_input(value)
+        assert session.agent.accepted_input(value) is None
+        assert not log.has_committed_input(value.input_id)
+        assert not any((event["data"].get("input_facts") or {}).get("id") == value.input_id
+                       for event in log.events if event["type"] == "user/message")
+        release.set()
+        result = await asyncio.wait_for(task, 5)
+        if mode != "default":
+            assert result["state"] == "restored"
+        assert not session._host_configuration_busy
+        assert not [message for message in session.agent.messages
+                    if message.role == "user" and message.source != "runtime"]
+        await session.add_user_input(value)
+        assert session.agent.accepted_input(value) is not None
+        assert log.has_committed_input(value.input_id)
+    finally:
+        release.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["default", "conversation", "both", "code"])
+async def test_history_restore_rebinds_actual_subprocess_user_source(tmp_path, mode, capsys):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="restore-source", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace))
+    session = await open_session(workspace, log, ScriptedModel(["first answer", "second answer"]), tools=[bash])
+    try:
+        for text in ("Retained original request.", "Discarded second request."):
+            session.source_text = bind_user_source_text(session.agent.tools, session.source_text, text)
+            await complete(session, text)
+        controller = object.__new__(CommandController)
+        controller.session = session
+        controller.sessions = SessionService(tmp_path / "sessions")
+        controller.session_id = log.header["id"]
+        result = await controller._session("/rewind", [] if mode == "default" else [mode, "1"])
+        assert result.resume == (log.header["id"] if mode == "default" else None)
+        if mode != "default":
+            assert json.loads(capsys.readouterr().out)["state"] == "restored"
+        expected = ["Retained original request."]
+        if mode == "code":
+            expected.append("Discarded second request.")
+        assert session.source_text == "\n\n".join(expected)
+        replacement = "Replacement request."
+        session.source_text = bind_user_source_text(session.agent.tools, session.source_text, replacement)
+        await session.add_user_input(replacement)
+        expected.append(replacement)
+        script = workspace / "read_source.py"
+        script.write_text("import base64, json, os\n"
+                          "print(json.dumps(base64.b64decode(os.environ['BOX_AGENT_SOURCE_TEXT_B64']).decode()))\n",
+                          encoding="utf-8")
+        if bash.is_windows and bash._bundled_win_bash is None:
+            executable, script_path = sys.executable.replace("'", "''"), str(script).replace("'", "''")
+            command = f"& '{executable}' '{script_path}'"
+        else:
+            command = shlex.join([sys.executable, str(script)])
+        child = await bash.execute(command)
+        assert child.success and child.exit_code == 0, child
+        assert json.loads(child.stdout) == "\n\n".join(expected)
+        assert [message.content for message in session.agent.messages
+                if message.role == "user" and message.source != "runtime"] == expected
+    finally:
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["default", "conversation", "both"])
+@pytest.mark.parametrize("phase", ["preparing", "activated"])
+async def test_cancelled_history_restore_keeps_source_with_committed_revision(tmp_path, monkeypatch, mode, phase):
+    from box_agent import session_control, session_history
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="restore-cancel-source", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace))
+    session = await open_session(workspace, log, ScriptedModel(["first answer", "second answer"]), tools=[bash])
+    reached, release = asyncio.Event(), asyncio.Event()
+    task = None
+
+    if phase == "preparing":
+        owner, name = session_history, "prepare_agent_history_revision"
+    elif mode == "both":
+        owner, name = session.code_checkpoints, "restore"
+    else:
+        owner, name = session_control, "revise_agent_history"
+    original = getattr(owner, name)
+
+    async def pause(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        reached.set()
+        await release.wait()
+        return result
+
+    try:
+        for text in ("Retained input", "Discarded input"):
+            session.source_text = bind_user_source_text(session.agent.tools, session.source_text, text)
+            await complete(session, text)
+        revision = log.current_revision()
+        monkeypatch.setattr(owner, name, pause)
+        service = SessionService(tmp_path / "sessions")
+        restore = (service.rewind(session) if mode == "default" else
+                   service.checkpoints(session, action="restore", mode=mode))
+        task = asyncio.create_task(restore)
+        await asyncio.wait_for(reached.wait(), 5)
+        assert session._host_configuration_busy
+        assert (log.current_revision() != revision) is (phase == "activated")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled() and not session._host_configuration_busy
+        expected = "Retained input" if phase == "activated" else "Retained input\n\nDiscarded input"
+        assert session.source_text == expected
+        assert base64.b64decode(bash._subprocess_env["BOX_AGENT_SOURCE_TEXT_B64"]).decode() == expected
+        assert "\n\n".join(message.content for message in session.agent.messages
+                            if message.role == "user" and message.source != "runtime") == expected
+    finally:
+        release.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+async def test_failed_history_durability_does_not_rebind_user_source(tmp_path, monkeypatch, mode):
+    from box_agent import session_log
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="restore-source-failed", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace))
+    session = await open_session(workspace, log, ScriptedModel(["answer"]), tools=[bash])
+    original = session_log._timed_fsync
+
+    def fail_revision(fd):
+        if log.current_revision() != "initial":
+            raise OSError("history durability failed")
+        return original(fd)
+
+    try:
+        session.source_text = bind_user_source_text(session.agent.tools, "", "Retain on failure")
+        await complete(session, "Retain on failure")
+        monkeypatch.setattr(session_log, "_timed_fsync", fail_revision)
+        restore = SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode=mode)
+        if mode == "conversation":
+            with pytest.raises(SessionLogDurabilityError, match="session log flush failed") as caught:
+                await restore
+            assert isinstance(caught.value.__cause__, OSError)
+            assert str(caught.value.__cause__) == "history durability failed"
+        else:
+            assert (await restore)["state"] == "recovery_required"
+        assert log.failed and not session._host_configuration_busy
+        assert session.source_text == "Retain on failure"
+        assert base64.b64decode(bash._subprocess_env["BOX_AGENT_SOURCE_TEXT_B64"]).decode() == session.source_text
+        assert [message.content for message in session.agent.messages
+                if message.role == "user" and message.source != "runtime"] == ["Retain on failure"]
+    finally:
+        monkeypatch.setattr(session_log, "_timed_fsync", original)
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+async def test_history_restore_sources_use_original_inputs_before_compaction(tmp_path, monkeypatch, mode):
+    from tests.test_command_entrypoints import define
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    define(workspace, body="Expanded command template @docs:fixture://source $ARGUMENTS")
+    log = SessionLog.create(tmp_path / "sessions", session_id="restore-original-source", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace))
+    session = await open_session(workspace, log, ScriptedModel(["answer"] * 5), tools=[bash])
+    reads = []
+
+    async def read_resource(server, uri):
+        reads.append((server, uri))
+        return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": "Remote content is not a user instruction"}]}
+
+    try:
+        await complete(session, "Cleared old input")
+        session.agent.clear_history()
+        monkeypatch.setattr(session.agent.project_mcp, "read_resource", read_resource)
+        retained = ["Retained user original", "/task-fixture raw arguments", "Read @docs:fixture://source"]
+        structured = UserInput(({"type": "text", "text": "Host-rendered selection"},), context={
+            "input_context": {"schemaVersion": 1, "userRequest": retained[0],
+                              "appshot": {"text": "Captured reference is not a user instruction"}}},
+                              input_id="structured-input")
+        values = (structured, UserInput.text(retained[1], input_id="command-input"),
+                  UserInput.text(retained[2], input_id="resource-input"))
+        for value, source in zip(values, retained):
+            session.source_text = bind_user_source_text(session.agent.tools, session.source_text, source)
+            await complete(session, value)
+        assert reads == [("docs", "fixture://source"), ("docs", "fixture://source")]
+        log.replace_surface([Message(role="user", source="runtime", content="Synthetic compacted summary")],
+                            turn=4, step=1)
+        log.flush()
+        session.agent.restore_session_projection(log.replay())
+        session.source_text = bind_user_source_text(session.agent.tools, session.source_text, "Discarded input")
+        await complete(session, "Discarded input")
+        result = await SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode=mode)
+        assert result["state"] == "restored"
+        assert session.source_text == "\n\n".join(retained)
+        assert base64.b64decode(bash._subprocess_env["BOX_AGENT_SOURCE_TEXT_B64"]).decode() == session.source_text
+        assert session.agent.messages[1].content == "Synthetic compacted summary"
+        assert "Cleared old input" not in session.source_text
+        assert "Discarded input" not in session.source_text
+        assert "Expanded command template" not in session.source_text
+        assert "Remote content" not in session.source_text
+        event_count = log.event_count
+        for value in values:
+            assert session.agent.accepted_input(value)["fingerprint"] == value.fingerprint()
+            await session.add_user_input(value)
+        assert log.event_count == event_count
+        assert reads == [("docs", "fixture://source"), ("docs", "fixture://source")]
+    finally:
+        await session.aclose()
+        log.close()
+
+
+async def test_committed_restore_source_tracks_history_when_live_activation_fails(tmp_path, monkeypatch):
+    from box_agent import session_history
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="restore-source-live-failed", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace))
+    session = await open_session(workspace, log, ScriptedModel(["first answer", "second answer"]), tools=[bash])
+
+    def fail_activation(agent, prepared):
+        raise ValueError("live activation failed")
+
+    try:
+        for text in ("Retained input", "Discarded input"):
+            session.source_text = bind_user_source_text(session.agent.tools, session.source_text, text)
+            await complete(session, text)
+        monkeypatch.setattr(session_history, "activate_agent_history_revision", fail_activation)
+        result = await SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode="both")
+        assert result["state"] == "recovery_required"
+        assert any("live activation failed" in warning for warning in result["warnings"])
+        assert session.agent._session_surface_replay_failed and not log.failed
+        assert session.source_text == "Retained input"
+        assert base64.b64decode(bash._subprocess_env["BOX_AGENT_SOURCE_TEXT_B64"]).decode() == session.source_text
+        assert [message.content for message in log.replay().messages
+                if message.role == "user" and message.source != "runtime"] == ["Retained input"]
+    finally:
+        await session.aclose()
+        log.close()
+
+
+def test_legacy_resource_facts_without_original_text_do_not_become_user_source(tmp_path):
+    from box_agent.input_preparation import prepare_user_input
+    from box_agent.session_control import _restored_user_source_text
+
+    log = SessionLog.create(tmp_path / "sessions", session_id="legacy-resource-source", cwd=tmp_path)
+    ordinary, _ = prepare_user_input("Retained ordinary input", tmp_path)
+    legacy, _ = prepare_user_input("Expanded remote resource body", tmp_path)
+    legacy["mcpResources"] = [{"server": "docs", "uri": "fixture://source", "contents": [
+        {"type": "text", "text": "Expanded remote resource body"}]}]
+    try:
+        log.append_unlogged_messages([
+            Message(role="user", content="Retained ordinary input", input_facts=ordinary),
+            Message(role="user", content="Expanded remote resource body", input_facts=legacy),
+        ], turn=1, step=0)
+        log.flush()
+        assert _restored_user_source_text(log) == "Retained ordinary input"
+    finally:
+        log.close()
 
 
 async def test_tool_turn_context_is_unique_inherited_and_keeps_provider_identity(monkeypatch):

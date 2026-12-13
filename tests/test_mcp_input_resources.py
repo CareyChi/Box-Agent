@@ -125,6 +125,45 @@ async def test_ordered_blocks_and_original_fingerprint_are_preserved(resources):
     await batch.discard()
 
 
+@pytest.mark.parametrize("provided_context", [False, True])
+async def test_resource_expansion_preserves_user_source_without_changing_input_identity(resources, provided_context):
+    from box_agent.input_context import project_user_message
+    from box_agent.session_control import _restored_user_source_text
+
+    workspace, log, _, store, _ = resources
+    context = {"input_context": {"schemaVersion": 1, "userRequest": "Original host request",
+                                 "appshot": {"text": "Captured reference data"}}} if provided_context else {}
+    value = UserInput(({"type": "text", "text": "Read @docs:fixture://source then explain."},),
+                      context=context, input_id="source-input")
+    record, images = prepared(value, workspace)
+    expected = context["input_context"]["userRequest"] if provided_context else value.user_text
+    original_context = record["context"].get("input_context")
+    runtime = ResourceRuntime({("docs", "fixture://source"): {
+        "contents": [text_resource("Remote resource body is reference data")]}})
+    batch = await freeze_mcp_resources(record, images, runtime=runtime, store=store)
+    try:
+        assert record["fingerprint"] == value.fingerprint() and record["id"] == value.input_id
+        assert record["context"]["input_context"]["userRequest"] == expected
+        if provided_context:
+            assert record["context"]["input_context"] is original_context
+            assert record["context"] == context
+        message = Message(role="user", content="provider surface", input_facts=record)
+        projected = project_user_message(message)
+        assert projected.content.count("Remote resource body is reference data") == 1
+        assert projected.content.count("Original host request") == 0
+        log.append_unlogged_messages([message], turn=1, step=0)
+        log.flush()
+        assert log.has_committed_input(value.input_id)
+        replayed, = log.replay().messages
+        assert replayed.input_facts == record
+        assert project_user_message(replayed).content == projected.content
+        assert _restored_user_source_text(log) == expected
+        users = [event for event in log.events if event["type"] == "user/message"]
+        assert len(users) == 1
+    finally:
+        await batch.discard()
+
+
 async def test_sixteen_references_are_deduplicated_but_seventeenth_is_rejected(resources):
     workspace, _, _, store, _ = resources
     runtime = ResourceRuntime({("docs", "fixture://same"): {"contents": [text_resource("same")]}})

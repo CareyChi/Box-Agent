@@ -346,6 +346,11 @@ async def freeze_mcp_resources(record, images, *, runtime, store):
                 offset = match.end()
             if offset < len(block["text"]):
                 ordered.append({"type": "text", "text": block["text"][offset:]})
+        original = record.get("commandInvocation", {}).get("originalInput", record)
+        record["context"].setdefault("input_context", {
+            "schemaVersion": 1,
+            "userRequest": "\n".join(block["text"] for block in original["blocks"] if block["type"] == "text"),
+        })
         record["blocks"] = ordered
         record["mcpResources"] = list(values.values())
         if staged_images:

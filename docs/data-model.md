@@ -175,6 +175,8 @@ D68迁移：当前generation目录不存在时，未重建日志可以采用原 
 
 隔离目录和其他世代属于诊断证据，不参与当前活动存储的恢复、引用GC和配额；当前世代仍受100个未过期回合、512MiB正文、单文件50MiB、每回合2048路径的原限制。保留证据不会耗尽新世代的捕获额度，也不自动删除旧证据或新增全局配置。prepare/commit取消先等待实际工作收束，再交付同一原取消；原取消与后到I/O错误的cause/context诊断全部保持可达，没有取消时保留普通错误类型。会话用户来源属于当前有效用户事实的宿主投影，conversation/both激活及提交后取消收束时同步，不能保留撤回分支的工具环境正文。
 
+D70来源投影沿SessionLog.history_messages的有效原始事实，保留source=user的同回合补充与旧块状文本，排除runtime、工具和local_reply；命令使用originalInput。MCP成功展开前在既有context.input_context中保留schemaVersion=1与userRequest，已有对象和值不覆盖；不改变输入ID、冻结指纹或重放正文。旧MCP没有可证明原文时不加入来源投影，对话重放仍保持。历史无独立标识的source=user合成文本不能靠位置或内容猜测剔除。成功激活回调同步来源；已提交但激活未走到回调时在同一配置门内补一次，回调自身失败不重试，code-only及未提交/日志失败路径保持。
+
 ### 4.2 资源卸载
 
 T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存储。仅有出处且可恢复的完整read_file正文可替换为短占位；原全文仍可取回，系统/用户/指令pin与工具配对保持。持久成功后才发布live并失效旧资源覆盖标记。节约指标使用同一估算器，不能混合API usage与本地估算口径；SummarizationEvent及compaction/end可带resource_shedding四项诊断（tokens_before/after/saved/transformed），只在实际持久变换后报告成功。细则见interfaces§19。
@@ -223,7 +225,7 @@ D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后�
 
 | 扩展 | 字段与边界 | 源码位置 |
 | --- | --- | --- |
-| `cli/metadata` | 组件提交的增量对象；title、终端选择与extra_allowed_directories等同名键按后写合并，不覆盖整份旧metadata | `SessionService.record_metadata`（`box_agent/session_control.py:374`）、`_metadata`（`box_agent/session_control.py:126`） |
+| `cli/metadata` | 组件提交的增量对象；title、终端选择与extra_allowed_directories等同名键按后写合并，不覆盖整份旧metadata | `SessionService.record_metadata`（`box_agent/session_control.py:400`）、`_metadata`（`box_agent/session_control.py:152`） |
 | `input/context` | turn_id及当次通过校验的输入上下文；与Message.input_facts的冻结事实分别保存 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`） |
 | `connectors/discovery-contract` | version:1，标记原生连接器发现契约 | `bind_discovery_mode`（`box_agent/tools/connector_discovery.py:105`） |
 | `memory/system-snapshot`、`memory/session-preload`、`memory/desktop-attempt` | 前两项见§5.8；桌面attempt为turn_key/timestamp，记录尝试归属，不含凭据 | `MemoryHistory`（`box_agent/memory.py:3120`）、`DesktopMemoryRuntime._prepare_attempt`（`box_agent/desktop_memory/runtime.py:205`） |

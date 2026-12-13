@@ -1434,6 +1434,35 @@ def _shed_request_history(
                  and message.tool_call_id in replacements else message for message in history)
 
 
+def _retained_resource_shedding(
+    original: list[Message], edits: tuple[tuple[int, Message], ...],
+    plan: CompactionPlan, published: list[Message], *,
+    tools: dict[str, Any] | None, llm: Any, calibration: ContextTokenCalibration | None,
+) -> tuple[HistoryTransformResult | None, tuple[tuple[int, Message], ...]]:
+    """Measure only resource replacements carried by the final compaction surface."""
+    retained = []
+    for index, proposed in edits:
+        if index < plan.cut_index:
+            continue
+        message = published[2 + index - plan.cut_index]
+        if message.content != proposed.content:
+            continue
+        if message._surface_seq is not None and plan.rewrites.get(message._surface_seq) is not message:
+            continue
+        retained.append((index, message))
+    if not retained:
+        return None, ()
+    changed = list(original)
+    for index, message in retained:
+        changed[index] = original[index].model_copy(update={"content": message.content})
+    before = _calibrated_context_estimate(original, tools, llm=llm, calibration=calibration)
+    after = _calibrated_context_estimate(changed, tools, llm=llm, calibration=calibration)
+    transform = (HistoryTransformResult(
+        len(retained), tuple(message.tool_call_id for _, message in retained), before, after,
+    ) if after < before else None)
+    return transform, tuple(retained)
+
+
 async def _maybe_summarize(
     llm,
     messages: list[Message],
@@ -1728,22 +1757,11 @@ async def _maybe_summarize(
                                  summary_calls=summary_calls, summary_retries=summary_retries,
                                  summary_path=summary_path, error="No prefix before the protected assistant round")
     plan, new_messages = _compaction_plan(original_effective, durable_history, cut, new_messages)
-    if resource_transform is not None:
-        resource_edits = tuple(
-            (index, updated) for index, updated in resource_edits
-            if index >= cut and (retained := new_messages[2 + index - cut]).content == updated.content
-            and (not isinstance(session_log, SessionLog) or plan.rewrites.get(retained._surface_seq) is retained)
+    if resource_edits:
+        resource_transform, resource_edits = _retained_resource_shedding(
+            original_effective, resource_edits, plan, new_messages,
+            tools=budget_tools, llm=llm, calibration=calibration,
         )
-        resource_transform = None
-        if resource_edits:
-            shed = list(original_effective)
-            for index, updated in resource_edits:
-                shed[index] = updated
-            resource_transform = HistoryTransformResult(
-                len(resource_edits), tuple(updated.tool_call_id for _, updated in resource_edits),
-                _calibrated_context_estimate(original_effective, budget_tools, llm=llm, calibration=calibration),
-                _calibrated_context_estimate(shed, budget_tools, llm=llm, calibration=calibration),
-            )
     if estimated_after > token_limit:
         mode = "blocked"
     _log.info(

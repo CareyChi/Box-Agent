@@ -15,7 +15,7 @@ from box_agent.context_resources import (
 )
 from box_agent.events import DoneEvent, ErrorEvent, StopReason, SummarizationEvent, ToolCallResult
 from box_agent.kernel.compact_engine import DefaultCompactEngine
-from box_agent.kernel.context_engine import _calibrated_context_estimate
+from box_agent.kernel.context_engine import ContextTokenCalibration, _calibrated_context_estimate
 from box_agent.kernel.context_types import CompactionInput
 from box_agent.kernel.hook_types import BeforeCompactDecision
 from box_agent.kernel.tool_messages import validate_tool_history
@@ -238,8 +238,9 @@ async def test_precompact_denial_blocks_shedding_summary_and_retry(tmp_path, ent
         assert agent.context_resource_ledger.source_ids == (full.tool_call_id,)
 
 
-async def test_manual_compaction_still_summarizes_and_commits_resource_rewrites_once(tmp_path):
-    async with read_session(tmp_path) as (agent, model, gate, path, original, full, log):
+@pytest.mark.parametrize("durable", [True, False], ids=["durable", "external"])
+async def test_manual_compaction_still_summarizes_and_commits_resource_rewrites_once(tmp_path, durable):
+    async with read_session(tmp_path, durable=durable) as (agent, model, gate, path, original, full, log):
         session = AgentSession(agent)
         session.command_hooks = gate
         original_system = agent.messages[0]
@@ -247,8 +248,41 @@ async def test_manual_compaction_still_summarizes_and_commits_resource_rewrites_
         assert result["mode"] == "summary" and result["summary_calls"] == 1
         assert len(model.summary_requests) == len(gate.calls) == 1
         assert agent.messages[0] is original_system
-        assert any(message.tool_call_id == full.tool_call_id and "body unloaded" in message.content
-                   for message in agent.messages)
+        replacement = next(message for message in agent.messages if message.tool_call_id == full.tool_call_id)
+        assert "body unloaded" in replacement.content
+        if log is not None:
+            assert next(message for _, message, _ in log.history_messages()
+                        if message.tool_call_id == full.tool_call_id).content == full.content
+            assert agent.messages[1:] == log.replay().messages
+            metrics = [event for event in log.events if event["type"] == "compaction/end"][-1]["data"]["resource_shedding"]
+            assert metrics["transformed"] == 1 and metrics["tokens_saved"] > 0
+        else:
+            stored = Path(replacement.content.split("Original result: ", 1)[1])
+            assert stored.read_text(encoding="utf-8") == full.content
+            assert replacement._surface_seq is None
+        validate_tool_history(agent.messages)
+
+
+async def test_manual_compaction_does_not_report_shedding_of_summarized_prefix(tmp_path):
+    async with read_session(tmp_path) as (agent, model, gate, path, original, full, log):
+        for index in range(8):
+            agent.add_user_message(f"Continue discussion {index}.")
+            events = [event async for event in agent.run_events()]
+            assert next(event for event in reversed(events) if isinstance(event, DoneEvent)).stop_reason == StopReason.END_TURN
+        session = AgentSession(agent)
+        session.command_hooks = gate
+        before = len(log.events)
+        result = await compact_session(session)
+        added = log.events[before:]
+        ending = [event for event in added if event["type"] == "compaction/end"][-1]["data"]
+        assert result["mode"] == "summary" and result["summary_calls"] == 1
+        assert len(model.summary_requests) == len(gate.calls) == 1
+        assert ending["cutSeq"] > full._surface_seq
+        assert "resource_shedding" not in ending
+        assert not any(event["type"] == "tool/result" and event["data"].get("surfaceDerived") for event in added)
+        assert not any(message.tool_call_id == full.tool_call_id for message in agent.messages)
+        assert any(message.tool_call_id == full.tool_call_id and "body unloaded" in str(message.content)
+                   for message in model.summary_requests[0])
         assert next(message for _, message, _ in log.history_messages()
                     if message.tool_call_id == full.tool_call_id).content == full.content
         assert agent.messages[1:] == log.replay().messages
@@ -424,3 +458,105 @@ async def test_insufficient_shedding_continues_summary_with_one_gate_and_paired_
     assert "resource body\n" * 2_000 == history[-2].content
     assert any(message.tool_call_id == call.id and "body unloaded" in message.content for message in result.messages)
     validate_tool_history(result.messages)
+
+
+@pytest.mark.parametrize("durable", [True, False], ids=["durable", "external"])
+@pytest.mark.parametrize("layout", ["prefix_only", "mixed", "suffix_only"])
+async def test_summary_resource_metrics_follow_published_suffix(tmp_path, durable, layout):
+    model, ledger, gate = ReadingModel(), ContextResourceLedger(), Gate()
+    tools = {"read_file": ReadTool(workspace_dir=str(tmp_path))}
+    history = [Message(role="system", content="Keep the original instructions."),
+               Message(role="user", content="Inspect evidence and retain the current task.")]
+    sources = {}
+
+    def add_read(call_id):
+        call = ToolCall(id=call_id, type="function", function=FunctionCall(
+            name="read_file", arguments={"path": f"{call_id}.txt"},
+        ))
+        message = Message(role="tool", name="read_file", tool_call_id=call_id,
+                          content=f"{call_id} evidence\n" * 2_000)
+        history.extend([Message(role="assistant", content="", tool_calls=[call]), message])
+        register_source(ledger, tmp_path / f"{call_id}.txt", message)
+        sources[call_id] = message
+
+    if layout != "suffix_only":
+        add_read("prefix-read")
+    for index in range(12):
+        history.extend([Message(role="user", content=f"Continue investigation {index}."),
+                        Message(role="assistant", content="retained evidence " * 400)])
+    if layout != "prefix_only":
+        add_read("suffix-read")
+    history.append(Message(role="user", content="Finish the original task."))
+    before = [message.model_dump() for message in history]
+    calibration = ContextTokenCalibration()
+    calibration.record(model, actual_input_tokens=3, local_input_tokens=2)
+    log = SessionLog.create(tmp_path / "sessions", session_id="metrics-fixture", cwd=tmp_path) if durable else None
+    gate.log = log
+
+    def start(estimated):
+        if log is not None:
+            log.append("compaction/start", {"format": 2, "turn": 1, "step": 1,
+                                           "estimatedBefore": estimated, "tokenLimit": 18_000})
+            log.flush()
+
+    try:
+        if log is not None:
+            log.append_unlogged_messages(history[1:], turn=1, step=0)
+            log.flush()
+        effective = [message.model_copy(update={"thinking": "Projected read context"})
+                     if message.tool_call_id == "suffix-read" else message for message in history]
+        result = await DefaultCompactEngine().compact_if_needed(CompactionInput(
+            tuple(effective), 18_000, model, tools=tools, durable_history=tuple(history),
+            summary_input_token_limit=60_000, calibration=calibration,
+            before_compact_async=gate.before_compact, before_summary=start, session_log=log,
+            resource_ledger=ledger, resource_store=ToolResultStorage(tmp_path / "storage"),
+        ))
+        assert result.mode == "summary" and result.summary_calls == len(model.summary_requests) == 1
+        assert len(gate.calls) == 1 and gate.calls[0]["cutIndex"] == 0
+        assert [message.model_dump() for message in history] == before
+        validate_tool_history(result.messages)
+        expected = [] if layout == "prefix_only" else ["suffix-read"]
+        published = {message.tool_call_id: message for message in result.messages
+                     if message.role == "tool" and message.tool_call_id in sources}
+        assert list(published) == expected
+        assert [message.tool_call_id for _, message in result.resource_edits] == expected
+        if expected:
+            metrics = result.resource_transform.metrics()
+            assert metrics["transformed"] == 1 and metrics["tokens_saved"] > 0
+            assert result.resource_transform.replaced_source_tool_call_ids == tuple(expected)
+            assert published["suffix-read"].thinking is None
+            changed = [message.model_copy(update={"content": published[message.tool_call_id].content})
+                       if message.tool_call_id in published else message for message in effective]
+            assert metrics["tokens_before"] == _calibrated_context_estimate(effective, tools, llm=model, calibration=calibration)
+            assert metrics["tokens_after"] == _calibrated_context_estimate(changed, tools, llm=model, calibration=calibration)
+            assert metrics["tokens_saved"] == metrics["tokens_before"] - metrics["tokens_after"]
+        else:
+            assert result.resource_transform is None
+        temporary = {message.tool_call_id: message for message in model.summary_requests[0]
+                     if message.role == "tool" and message.tool_call_id in sources}
+        assert set(temporary) == set(sources)
+        assert all("body unloaded" in message.content for message in temporary.values())
+        if layout == "mixed":
+            all_candidates = [temporary.get(message.tool_call_id, message) for message in effective]
+            assert metrics["tokens_after"] > _calibrated_context_estimate(all_candidates, tools, llm=model, calibration=calibration)
+        if log is not None:
+            assert {message.tool_call_id for message in result.plan.rewrites.values()} == set(expected)
+            start_index = len(log.events)
+            log.commit_compaction(result.plan, turn=1, step=1)
+            log.flush()
+            assert result.messages[1:] == log.replay().messages
+            rewritten = [event["data"]["message"]["tool_call_id"] for event in log.events[start_index:]
+                         if event["type"] == "tool/result" and event["data"].get("surfaceDerived")]
+            assert rewritten == expected
+            originals = {message.tool_call_id: message.content for _, message, _ in log.history_messages()
+                         if message.tool_call_id in sources}
+            assert originals == {call_id: message.content for call_id, message in sources.items()}
+        else:
+            assert result.plan.rewrites == {}
+            assert all(message._surface_seq is None for message in result.messages)
+            for call_id, message in temporary.items():
+                stored = Path(message.content.split("Original result: ", 1)[1])
+                assert stored.read_text(encoding="utf-8") == sources[call_id].content
+    finally:
+        if log is not None:
+            log.close()

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repository": "CareyChi/Box-Agent",
   "batch": "4a",
-  "status": "read_only_review_complete_fix_pending",
+  "status": "review_and_single_fix_complete",
   "source_head": "b824e6034e8123b2f5ee32570ca75cdbca46d3c2",
   "source_tree": "bbe0c24265b7cafd56cc51377b350a131d0c83a1",
   "historical_commit": "41bf5f8dc4cc33966de12fcf795e11f5c6b6fd34",
@@ -504,5 +504,37 @@
       "complete": true,
       "report_sha256": "11583478d8ae5e49b0bed1a11c1c60f4ddcee900ac8e5afdb8d28e8c1dbf7741"
     }
-  }
+  },
+  "fix_complete": true,
+  "review_commit": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+  "fix_evidence": "docs/review/dev-plan1-4a-integration-evidence.json",
+  "fixed_findings": [
+    "4A-CORE-02",
+    "4A-SESSION-01",
+    "4A-CORE-01",
+    "4A-SESSION-02",
+    "4A-EFF-01"
+  ],
+  "fix_verification": {
+    "combined": "209 passed in 11.01s",
+    "ci_wiring": "106 passed in 6.78s",
+    "windows_collection": "517 tests collected in 5.60s",
+    "selectors": 96,
+    "native_exact_source_ci": "pending"
+  },
+  "next_phase": "5a after exact-source complete gates; push 5a before global review",
+  "fix_parent": "089b1f64e8d7db6a1ada39d0c56c9eaa713dc477",
+  "historical_unpublished_fix_evidence": "docs/review/dev-plan1-4a-fix-evidence.json",
+  "gate_terminal_update": {
+    "run": 49131488693,
+    "status": "completed",
+    "conclusion": "cancelled",
+    "success_jobs": 13,
+    "cancelled_jobs": 1,
+    "skipped_jobs": 2,
+    "windows_full_job": 151135516320,
+    "windows_full_conclusion": "cancelled",
+    "not_counted_as_passed": true
+  },
+  "read_checkpoints_interpretation": "Historical partial progress at partial_reading_source; completed coverage is recorded in the published complete review and original audit evidence."
 }

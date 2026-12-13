@@ -282,3 +282,107 @@ async def test_committed_restore_cancellation_activates_source_before_releasing_
             await asyncio.gather(restoring, return_exceptions=True)
         await session.aclose()
         log.close()
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+async def test_bound_turn_restore_keeps_real_supplement_and_excludes_runtime_continuation(tmp_path, mode):
+    from box_agent.agent_service import AgentService
+    from box_agent.api import ControlCommand, RunRequest
+    from box_agent.injections import InjectionKind, MessageInjection
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class PausedModel(ScriptedModel):
+        async def generate_stream(self, messages, **kwargs):
+            if not self.requests:
+                entered.set()
+                await release.wait()
+            async for event in super().generate_stream(messages, **kwargs):
+                yield event
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="bound-supplement", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace), allow_full_access=True,
+                    runtime_env={"BOX_AGENT_BUNDLED_BASH": ""})
+    model = PausedModel(["first answer", "supplement answer", "discarded answer"])
+    session = await open_session(workspace, log, model, tools=[bash])
+    running = None
+    try:
+        value = UserInput.text("Retained bound request.", input_id="retained-turn")
+        # ACP persists its outer binding before entering the shared run service.
+        log.append("turn/binding", {"turn_id": value.input_id, "input_fingerprint": value.fingerprint()})
+        log.flush()
+        handle = await AgentService().start(
+            RunRequest("retained-turn", log.header["id"], user_input=value), session=session,
+        )
+        running = asyncio.create_task(handle.result())
+        await asyncio.wait_for(entered.wait(), 5)
+        await handle.send(ControlCommand.inject_message("Retained real supplement.", injection_id="real-supplement"))
+        session.inject_queue.put_nowait(MessageInjection(InjectionKind.TASK_CONTINUATION, "Synthetic task continuation"))
+        release.set()
+        assert (await asyncio.wait_for(running, 5)).status == "completed"
+        assert len(model.requests) == 2
+        assert log.has_turn_binding("retained-turn")
+        assert log.has_committed_input("real-supplement")
+        supplement, = [message for _, message, _ in log.history_messages()
+                       if (message.input_facts or {}).get("id") == "real-supplement"]
+        assert supplement.source == "user" and supplement.input_facts["kind"] == "user_supplement"
+        synthetic, = [message for _, message, _ in log.history_messages()
+                      if message.content == "Synthetic task continuation"]
+        assert synthetic.source == "runtime"
+        for text in ("Retained bound request.", "Retained real supplement.", "Discarded request."):
+            bind_source(session, text)
+        await complete(session, "Discarded request.")
+        result = await SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode=mode)
+        assert result["state"] == "restored"
+        assert session.source_text == "Retained bound request.\n\nRetained real supplement."
+        assert decoded_source(bash) == session.source_text
+        assert "Synthetic task continuation" not in session.source_text
+        assert log.has_committed_input("real-supplement")
+    finally:
+        release.set()
+        if running is not None:
+            await asyncio.gather(running, return_exceptions=True)
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+async def test_source_activation_callback_failure_is_not_retried_by_restore_finalizer(tmp_path, monkeypatch, mode):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="source-callback-failure", cwd=workspace)
+    bash = BashTool(workspace_dir=str(workspace), allow_full_access=True,
+                    runtime_env={"BOX_AGENT_BUNDLED_BASH": ""})
+    session = await open_session(workspace, log, ScriptedModel(["first answer", "second answer"]), tools=[bash])
+    calls = []
+    failure = ValueError("source activation callback failed")
+
+    def fail_source_update():
+        calls.append(log.current_revision())
+        raise failure
+
+    try:
+        for text in ("Retained request.", "Discarded request."):
+            bind_source(session, text)
+            await complete(session, text)
+        monkeypatch.setattr(session, "_restore_user_source_text", fail_source_update)
+        restoring = SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode=mode)
+        if mode == "conversation":
+            with pytest.raises(ValueError) as caught:
+                await restoring
+            assert caught.value is failure
+        else:
+            result = await restoring
+            assert result["state"] == "recovery_required"
+            assert any("source activation callback failed" in warning for warning in result["warnings"])
+            assert session.agent._session_surface_replay_failed
+        assert calls == [log.current_revision()] and calls[0] != "initial"
+        assert not log.failed and not session._host_configuration_busy
+        assert [message.content for message in log.replay().messages
+                if message.role == "user" and message.source == "user"] == ["Retained request."]
+        assert session.source_text == "Retained request.\n\nDiscarded request."
+    finally:
+        await session.aclose()
+        log.close()
