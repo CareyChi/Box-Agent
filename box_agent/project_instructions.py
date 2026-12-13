@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .session_log import run_session_io
-from .settings_store import SettingsConflictError, SettingsWrite, _settings_lock, _write_bytes
+from .settings_store import SettingsConflictError, SettingsWrite, _link_cleanup_diagnostics, _settings_lock, _write_bytes
 from .user_paths import box_agent_home
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 INSTRUCTION_FILENAMES = ("AGENTS.md", "CLAUDE.md")
 MAX_IMPORT_DEPTH = 8
+MAX_ACTIVE_DIRECTORIES = 1024
 MAX_INSTRUCTION_FILES = 64
 MAX_INSTRUCTION_FILE_BYTES = 64 * 1024
 MAX_INSTRUCTION_TOTAL_BYTES = 512 * 1024
@@ -213,7 +214,7 @@ class _InstructionLoader:
 
     def _load(self, path: Path, *, scope: str, required: bool, depth: int = 0,
               stack: tuple[tuple[int, int] | str, ...] = (), parent: InstructionSource | None = None,
-              line: int | None = None) -> str:
+              line: int | None = None, target_text: str | None = None) -> str:
         if self.exhausted:
             return ""
         path = Path(os.path.abspath(path))
@@ -233,7 +234,8 @@ class _InstructionLoader:
         try:
             canonical = path.resolve(strict=False)
         except (OSError, RuntimeError, ValueError) as error:
-            self._error(source, "PROJECT_INSTRUCTION_PATH_ERROR", f"Cannot resolve instruction source: {error}")
+            self._error(parent or source, "PROJECT_INSTRUCTION_PATH_ERROR",
+                        f"Cannot resolve instruction source: {error}", line=line, target=target_text)
             return ""
         allowed = (_within(canonical, self.user_root) if scope == "user" else
                    any(_within(canonical, root) for root in self.roots))
@@ -317,11 +319,17 @@ class _InstructionLoader:
             if number not in imports:
                 body.append(text)
                 continue
-            target = Path(imports[number]).expanduser()
-            if not target.is_absolute():
-                target = canonical.parent / target
+            target_text = imports[number]
+            try:
+                target = Path(target_text).expanduser()
+                if not target.is_absolute():
+                    target = canonical.parent / target
+            except (OSError, RuntimeError, ValueError) as error:
+                self._error(source, "PROJECT_INSTRUCTION_PATH_ERROR",
+                            f"Cannot expand instruction import: {error}", line=number, target=target_text)
+                continue
             body.append(self._load(target, scope=scope, required=True, depth=depth + 1,
-                                   stack=(*stack, identity), parent=source, line=number))
+                                   stack=(*stack, identity), parent=source, line=number, target_text=target_text))
         rendered = "\n".join(body)
         if not rendered.strip():
             return ""
@@ -447,15 +455,22 @@ class ProjectInstructionRuntime:
             if not roots:
                 snapshot = await self._refresh_locked() if self._dirty else self._snapshot
                 return InstructionActivation(snapshot.require_valid(), False, False)
-            root = max(roots, key=lambda candidate: len(candidate.parts))
+            root = min(roots, key=lambda candidate: len(candidate.parts))
             directory = actual if is_directory else actual.parent
-            previous = self._snapshot
-            delivered = _REQUEST_INSTRUCTIONS.get()
+            active = set(self._active_directories)
             while _within(directory, root):
-                self._active_directories.add(directory)
+                active.add(directory)
                 if directory == root:
                     break
                 directory = directory.parent
+            if len(active) > MAX_ACTIVE_DIRECTORIES:
+                message = (f"Instruction activation requires {len(active)} directories; "
+                           f"the limit is {MAX_ACTIVE_DIRECTORIES}")
+                diagnostic = InstructionDiagnostic("PROJECT_INSTRUCTION_DIRECTORY_LIMIT", message, "", actual)
+                raise ProjectInstructionError(diagnostic.code, message, (diagnostic,))
+            previous = self._snapshot
+            delivered = _REQUEST_INSTRUCTIONS.get()
+            self._active_directories = active
             self._dirty = True
             snapshot = (await self._refresh_locked()).require_valid()
             prior_prompt = delivered[1] if delivered is not None and delivered[0] is self else previous.prompt
@@ -528,18 +543,30 @@ class ProjectInstructionRuntime:
             self._dirty = True
             try:
                 await run_session_io(persist)
+            except asyncio.CancelledError as error:
+                cancellation = error
+                previous_links = (error.__cause__, error.__context__)
             except BaseException as error:
                 if written is not None:
                     try:
                         await run_session_io(written.rollback)
-                    except SettingsConflictError as conflict:
-                        raise ProjectInstructionConflict(str(conflict)) from conflict
+                    except SettingsConflictError as cleanup_error:
+                        raise ProjectInstructionConflict(str(cleanup_error)) from cleanup_error
                 if isinstance(error, SettingsConflictError):
                     raise ProjectInstructionConflict(str(error)) from error
                 if isinstance(error, OSError):
                     raise ProjectInstructionError("PROJECT_INSTRUCTION_WRITE_FAILED", str(error)) from error
                 raise
-            return replace(source, revision=_digest(raw), active=True, content=content).to_dict(include_content=True)
+            else:
+                return replace(source, revision=_digest(raw), active=True, content=content).to_dict(include_content=True)
+
+            if written is not None:
+                try:
+                    await run_session_io(written.rollback)
+                except BaseException as cleanup_error:
+                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
+                    raise cancellation from cleanup_error
+            raise cancellation
 
 
 _CURRENT_INSTRUCTIONS: ContextVar[ProjectInstructionRuntime | None] = ContextVar("project_instructions", default=None)
@@ -571,18 +598,24 @@ async def activate_project_instructions(path: str | Path, *, is_directory: bool 
 
 async def project_request_messages(messages: Sequence[Message], *,
                                    runtime: ProjectInstructionRuntime | None = None) -> list[Message]:
-    from .project_context import PROJECT_INSTRUCTIONS_START, replace_project_instruction_block
-    from .schema import Message
-
     runtime = runtime or current_project_instructions()
     if runtime is None:
         return list(messages)
     snapshot = await runtime.snapshot_for_request()
+    return project_instruction_messages(messages, snapshot.prompt)
+
+
+def project_instruction_messages(messages: Sequence[Message], prompt: str, *,
+                                 preserve_positions: bool = False) -> list[Message]:
+    """Project one instruction block across the complete system-message group."""
+    from .project_context import PROJECT_INSTRUCTIONS_START, replace_project_instruction_block
+    from .schema import Message
+
     result = list(messages)
     system_indices = [index for index, message in enumerate(result) if message.role == "system"]
     if not system_indices:
-        return ([Message(role="system", content=replace_project_instruction_block("", snapshot.prompt)), *result]
-                if snapshot.prompt else result)
+        return ([Message(role="system", content=replace_project_instruction_block("", prompt)), *result]
+                if prompt and not preserve_positions else result)
 
     def texts(message: Message) -> list[str]:
         if isinstance(message.content, str):
@@ -596,7 +629,7 @@ async def project_request_messages(messages: Sequence[Message], *,
     for index in system_indices:
         message = result[index]
         if isinstance(message.content, str):
-            content = replace_project_instruction_block(message.content, snapshot.prompt if index == target else None)
+            content = replace_project_instruction_block(message.content, prompt if index == target else None)
         else:
             content = list(message.content)
             text_indices = [position for position, block in enumerate(content)
@@ -604,18 +637,20 @@ async def project_request_messages(messages: Sequence[Message], *,
             block_target = next((position for position in text_indices
                                  if PROJECT_INSTRUCTIONS_START in content[position]["text"]),
                                 text_indices[0] if text_indices else None)
-            if block_target is None and index == target:
-                content.append({"type": "text", "text": replace_project_instruction_block("", snapshot.prompt)})
+            if block_target is None and index == target and prompt:
+                content.append({"type": "text", "text": replace_project_instruction_block("", prompt)})
             for position in text_indices:
                 content[position] = {**content[position], "text": replace_project_instruction_block(
-                    content[position]["text"], snapshot.prompt if index == target and position == block_target else None,
+                    content[position]["text"], prompt if index == target and position == block_target else None,
                 )}
-            if not snapshot.prompt:
+            if not prompt:
                 content = [projected for original, projected in zip(message.content, content)
                            if not (original.get("type") == "text"
                                    and PROJECT_INSTRUCTIONS_START in original.get("text", "")
                                    and projected.get("text") == "")]
-        if not content and any(PROJECT_INSTRUCTIONS_START in text for text in texts(message)):
+        if not preserve_positions and not content and any(
+            PROJECT_INSTRUCTIONS_START in text for text in texts(message)
+        ):
             removed.add(index)
             continue
         if content != message.content:

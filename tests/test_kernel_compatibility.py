@@ -224,7 +224,10 @@ INVOKE_TOOL_SIGNATURE = (
     ("is_cancelled", inspect.Parameter.KEYWORD_ONLY, None),
 )
 
-OPTIONAL_INVOKE_EXTENSIONS = (("on_invoke", inspect.Parameter.KEYWORD_ONLY, None),)
+OPTIONAL_INVOKE_EXTENSIONS = (
+    ("on_invoke", inspect.Parameter.KEYWORD_ONLY, None),
+    ("notify_permission", inspect.Parameter.KEYWORD_ONLY, None),
+)
 
 
 def test_stable_public_execution_signatures_and_defaults() -> None:

@@ -322,6 +322,37 @@ def test_windows_console_gate_collects_terminal_platform_modules(source_path, te
     test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(test_path)
 
 
+def test_windows_console_gate_collects_gate_fix_regressions_once():
+    from general_review.ci.changed_scopes import SCOPES, matches
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    console = jobs["windows-acp"]
+    assert console["name"] == "console-and-pipes"
+    assert console["runs-on"] == "windows-2022"
+    assert console["timeout-minutes"] == 15
+    command = next(step["run"] for step in console["steps"]
+                   if step.get("name") == "Verify console interrupts, tool failure and host shutdown")
+    arguments = shlex.split(command)
+    for node in (
+        "tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks",
+        "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners",
+        "tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view",
+        "tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call",
+        "tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge",
+        "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes",
+        "tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope",
+        "tests/test_file_checkpoints.py",
+        "tests/test_file_checkpoints_recovery.py",
+        "tests/test_checkpoint_session.py",
+        "tests/test_resource_shedding.py",
+        "tests/test_mcp_input_resources.py",
+        "tests/test_checkpoint_session_restore.py",
+    ):
+        assert arguments.count(node) == 1
+    for path in {argument.split("::", 1)[0] for argument in arguments if argument.startswith("tests/")}:
+        assert any(matches(pattern, path) for pattern in SCOPES["windows_acp"]), path
+
+
 @pytest.mark.parametrize(("path", "expected"), [
     ("box_agent/command_hooks.py", True),
     ("box_agent/cli_settings.py", True),
@@ -337,6 +368,26 @@ def test_windows_console_gate_collects_terminal_platform_modules(source_path, te
     ("tests/test_settings_cli_process.py", True),
     ("tests/test_cli_experience_process.py", True),
     ("tests/test_permission_rules_runtime.py", True),
+    ("box_agent/project_mcp.py", True),
+    ("box_agent/tools/delegated_budget.py", True),
+    ("tests/test_safety.py", True),
+    ("tests/test_project_mcp.py", True),
+    ("tests/test_context_input.py", True),
+    ("tests/test_acp_request_state.py", True),
+    ("tests/test_delegated_budget.py", True),
+    ("tests/test_managed_soffice_permissions.py", True),
+    ("box_agent/file_checkpoints.py", True),
+    ("box_agent/session_control.py", True),
+    ("tests/test_file_checkpoints.py", True),
+    ("tests/test_file_checkpoints_recovery.py", True),
+    ("tests/test_checkpoint_session.py", True),
+    ("tests/test_resource_shedding.py", True),
+    ("box_agent/mcp_input_resources.py", True),
+    ("tests/test_mcp_input_resources.py", True),
+    ("box_agent/kernel/context_engine.py", True),
+    ("box_agent/agent_session.py", True),
+    ("box_agent/session_history.py", True),
+    ("tests/test_checkpoint_session_restore.py", True),
     ("docs/settings.md", False),
     ("docs/command-hooks.md", False),
     ("README.md", False),
@@ -363,6 +414,7 @@ def test_windows_console_gate_scopes_each_changed_path(path, expected, monkeypat
     "tests/test_mcp_configuration.py",
     "tests/test_file_checkpoints.py", "tests/test_file_checkpoints_recovery.py",
     "tests/test_checkpoint_session.py", "tests/test_checkpoint_process.py",
+    "tests/test_checkpoint_session_restore.py",
     "tests/test_file_change_receipts.py", "tests/test_resource_shedding.py", "tests/test_bash_output_polling.py",
     "tests/test_memory_promotion_consistency.py", "tests/test_acp_memory_proposal.py",
     "tests/test_mcp_app_followup.py", "tests/test_acp_mcp_app_followup.py",

@@ -361,9 +361,7 @@ class PermissionBroker:
                 return False
             if grant_scope == "rule":
                 from .tools.engine.execution import approve_permission_rule
-                if not await approve_permission_rule(request):
-                    return False
-                grant_scope = "prompt"
+                return await approve_permission_rule(request)
             if self._grant_store is not None:
                 return self._grant_store.apply_permission_grant(request, grant_scope)
             # Safety retries need a one-shot decision, not a durable grant.

@@ -1,0 +1,3153 @@
+{
+  "schema_version": 1,
+  "review_commit": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+  "phase": "historical_unpublished_local_fix_candidate",
+  "owned_git_blobs": {
+    "box_agent/file_checkpoints.py": "cb312b79ae0d2ea59ed62b8e17360c7f0994e49f",
+    "box_agent/kernel/context_engine.py": "d98bc54c2aec183923c98564c9fa0754e82c1057",
+    "box_agent/session_control.py": "59186c8c90e16c15c9c3cf64d52359380d8d6303",
+    "box_agent/mcp_input_resources.py": "111a25ada6588a482db459785aa9c7716ca9d096",
+    "tests/test_file_checkpoints_recovery.py": "1c6e5bef8a42cbb731b977594af3c0f98516c2cf",
+    "tests/test_resource_shedding.py": "03ba838e5b55b2902fb54fd1a7e29c42584aee4e",
+    "tests/test_checkpoint_session.py": "e7029ebced24d23446deeff173cc92f3dec2262a",
+    "tests/test_mcp_input_resources.py": "731d085ec20d172e1ba621dae8beba8229c0cd1c"
+  },
+  "test_groups": {
+    "core": {
+      "filename": "4a-core-fix-tests-final.log",
+      "sha256": "afe4b5ff81a7c7f5fa5730734bd909008b2f1571c01697b734924931f70935e5",
+      "text": "......................................................                   [100%]\n54 passed in 2.68s\n",
+      "summary": "54 passed in 2.68s",
+      "exit_code": 0
+    },
+    "session": {
+      "filename": "4a-session-fix-tests-final.log",
+      "sha256": "819b5cd9ee3c259be9539ab72b8161f681192f924cab139f43d165484d734370",
+      "text": "........................................................................ [ 82%]\n...............                                                          [100%]\n87 passed in 6.13s\n",
+      "summary": "87 passed in 6.13s",
+      "exit_code": 0
+    },
+    "efficiency": {
+      "filename": "4a-efficiency-fix-final-tests.log",
+      "sha256": "f46bf601238f01bc1e5092641d0d8b756634ccd81535b07b63a179438e4497bd",
+      "text": "..............................\nCONTEXT_BENCHMARK={\"after_tokens\": 9655, \"before_tokens\": 25604, \"counter\": \"ceil(character_count / 4), native Box-Agent request estimator\", \"cumulative_input_and_output_tokens\": [{\"continuations\": 1, \"native_total\": 25633, \"selected_total\": 36274}, {\"continuations\": 2, \"native_total\": 51299, \"selected_total\": 45991}, {\"continuations\": 3, \"native_total\": 76998, \"selected_total\": 55741}, {\"continuations\": 4, \"native_total\": 102730, \"selected_total\": 65524}], \"fixture\": \"14 inspection rounds, 100 evidence lines per round; offline fixed summary\", \"native_summary_calls\": 0, \"native_threshold\": 80000, \"native_total_requests\": 4, \"original_history_prefix_bytes\": 101932, \"original_user_instructions\": 15, \"preserved_summary_prefix_bytes\": 101932, \"preserved_user_instructions\": 15, \"provider_cache_hits\": null, \"selected_summary_calls\": 1, \"selected_threshold\": 20000, \"selected_total_requests\": 5, \"summary_input_tokens\": 26561, \"summary_output_tokens\": 29}\n.                                          [100%]\n31 passed in 2.65s\n",
+      "summary": "31 passed in 2.65s",
+      "exit_code": 0
+    },
+    "ci_wiring": {
+      "filename": "4a-preflight-final.log",
+      "sha256": "aa7864021776f46717652b65f8cc67af158ef9dfe92258fdb69d5d8fa605e09a",
+      "text": "........................................................................ [ 71%]\n.............................                                            [100%]\n101 passed in 6.51s\n",
+      "summary": "101 passed in 6.51s",
+      "exit_code": 0
+    },
+    "windows_collection": {
+      "filename": "4a-windows-focused-collect-final.log",
+      "sha256": "8a7c07b56a097b57ade60c93e5b88710cdf3636672eba3577012f9c79115f800",
+      "summary": "480 tests collected in 4.26s",
+      "exit_code": 0,
+      "node_count": 480,
+      "full_log_sha256": "8a7c07b56a097b57ade60c93e5b88710cdf3636672eba3577012f9c79115f800",
+      "node_ids_sha256": "fb167fa27736e1a4a19915d6440069d6ec34f28dd64f113bf1afaffb2bf24977",
+      "note": "Complete selector list, exact source hashes and collection summary retained; long parameter payloads use bounded previews and complete per-node SHA-256, not duplicated raw binary parameter text.",
+      "node_manifest": [
+        {
+          "preview": "tests/test_desktop_runtime_fixture.py::test_console_interrupt_and_tool_exit_preserve_peer_session_and_host_shutdown",
+          "characters": 115,
+          "sha256": "697530684ea2fecffc4ede5e0d46abe1c5b5590549fb6f0ff73197b85c72f0c9"
+        },
+        {
+          "preview": "tests/test_acp_stdio.py::test_only_pipe_hosted_windows_acp_ignores_console_interrupts[win32-stdin0-True]",
+          "characters": 104,
+          "sha256": "c98fa41e5764be96057f1312fdb7c6ec7891b7c9253c9363176e21beaf9f5c0b"
+        },
+        {
+          "preview": "tests/test_acp_stdio.py::test_only_pipe_hosted_windows_acp_ignores_console_interrupts[win32-None-True]",
+          "characters": 102,
+          "sha256": "1a84225cb39cdf93af50881286bb37b05eb503a9fc7cad48921fce3d7e356bea"
+        },
+        {
+          "preview": "tests/test_acp_stdio.py::test_only_pipe_hosted_windows_acp_ignores_console_interrupts[win32-stdin2-False]",
+          "characters": 105,
+          "sha256": "c1aeca08dae1f5e31563791964b08adee92d8af291387ed24eeafc952a18ea84"
+        },
+        {
+          "preview": "tests/test_acp_stdio.py::test_only_pipe_hosted_windows_acp_ignores_console_interrupts[darwin-stdin3-False]",
+          "characters": 106,
+          "sha256": "bfcee4e7a594e8336c0ec00436d5ce16d73cf0db9a089601416715cc7c1b0596"
+        },
+        {
+          "preview": "tests/test_acp_stdio.py::test_windows_pipe_hosted_acp_in_worker_uses_only_native_console_handler[native-registered]",
+          "characters": 115,
+          "sha256": "0934926d4766e61365d9c0d6874f4b848507b48c4d9523c43a47ebb82a247bd8"
+        },
+        {
+          "preview": "tests/test_acp_stdio.py::test_windows_pipe_hosted_acp_in_worker_uses_only_native_console_handler[native-rejected]",
+          "characters": 113,
+          "sha256": "656ba52ed17394014846e87ccc17842b397e6e911cd52164329fcd063f33a0d3"
+        },
+        {
+          "preview": "tests/test_acp_stdio.py::test_windows_console_ctrl_handler_swallows_only_ctrl_c_and_break",
+          "characters": 89,
+          "sha256": "b3dd66b5d56178fc6c7b826cd798218e36aea479c01d75e4a1e2b4605ae9e670"
+        },
+        {
+          "preview": "tests/test_bash_tool.py::test_windows_spawn_logs_filter_command_before_the_preview_cut[False]",
+          "characters": 93,
+          "sha256": "30899ab2a06c5b325d787e8a418d493f671000952378073d45eabe50612b5cf1"
+        },
+        {
+          "preview": "tests/test_bash_tool.py::test_windows_spawn_logs_filter_command_before_the_preview_cut[True]",
+          "characters": 92,
+          "sha256": "f20988c0367f48da4ec787ab00b850ad12d24657c81e54fceba6b2a8d3b213de"
+        },
+        {
+          "preview": "tests/test_jupyter_runtime_python.py::test_windows_kernel_launch_isolates_console_and_keeps_parent_lifetime[True]",
+          "characters": 113,
+          "sha256": "b1bdafe48d654f2375717b0d5b382c3af686f7ee352f075c7b5c38991a8abc8c"
+        },
+        {
+          "preview": "tests/test_jupyter_runtime_python.py::test_windows_kernel_launch_isolates_console_and_keeps_parent_lifetime[False]",
+          "characters": 114,
+          "sha256": "a63236746609998d978c514107e456ef6a05a9eadb79115f50816ebae048e6b2"
+        },
+        {
+          "preview": "tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt",
+          "characters": 91,
+          "sha256": "54f9d621fa37d7af074b059530097a68bdd4db745497ff60886084d08e5b5751"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[exit 0-0-foreground]",
+          "characters": 135,
+          "sha256": "5e07de693dc867ba1515953f749a17e3a550d763342e40811aaf20ed0ad842f3"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[exit 0-0-background]",
+          "characters": 135,
+          "sha256": "3abd4a72257c86121b23885c140f5b264f43f9521b3b5e566dc81af7210c212f"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[exit 0-0-host_foreground]",
+          "characters": 140,
+          "sha256": "9657ee74764a97302a7df203f9cb19fc40695838a7d778f10d3d6e60ca0179f4"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[exit 7-7-foreground]",
+          "characters": 135,
+          "sha256": "0d78cb0712065331d279157788f6351865f3d9becacd827751391aaa417f92ac"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[exit 7-7-background]",
+          "characters": 135,
+          "sha256": "63484472c1e9e9f45ee9a2d82bea33d2dcdec3c07571b2af4e6578aba7fab430"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[exit 7-7-host_foreground]",
+          "characters": 140,
+          "sha256": "f966258ea9a65b844ebf8c5196e0b45b65ae6c7a78bba0af5559c1d247cd425b"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[throw 'fixture failure'-1-foreground]",
+          "characters": 152,
+          "sha256": "8d4148a989085548d475871abf993bfadbc02e314352b7b2335cf6749dddfb4e"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[throw 'fixture failure'-1-background]",
+          "characters": 152,
+          "sha256": "9a138efa8b9dfe6bf4dfa58e2e4c214e291278a5d1a8fbe25966ba36be5e0958"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary[throw 'fixture failure'-1-host_foreground]",
+          "characters": 157,
+          "sha256": "f4136ee8805ec41b35e412a8d9b8cc3918b55b4342eb873818bce7dc1afcb591"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_keeps_implicit_last_command_failure[native_failure-foreground]",
+          "characters": 125,
+          "sha256": "dd809b92e7d1aa536d0ecc4159b5eb63688fc387c6629bfd9c66208973f747a9"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_keeps_implicit_last_command_failure[native_failure-background]",
+          "characters": 125,
+          "sha256": "34f52361688ca88643ce6426378a12f339b658463914318d024e8467a5a5d70f"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_keeps_implicit_last_command_failure[native_failure-host_foreground]",
+          "characters": 130,
+          "sha256": "0720648f2793a3d443ef160ee1187c6a2e05235c0f2647a2cd717146aec28055"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_keeps_implicit_last_command_failure[nonterminating_error-foreground]",
+          "characters": 131,
+          "sha256": "a4c9c1b2d9af39b4b831f0066130fd44e82fadb576e7ef4df3899f88d784293a"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_keeps_implicit_last_command_failure[nonterminating_error-background]",
+          "characters": 131,
+          "sha256": "684e051062af09f8ca3093a931c2027d3755f312a07b0d812eafd7598141508f"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_keeps_implicit_last_command_failure[nonterminating_error-host_foreground]",
+          "characters": 136,
+          "sha256": "92041fd41915c4755b94d36c44212ddafdd7547dab8b73984b8b7332b756f2a2"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_preserves_complete_script_control_flow[Write-Output 'first'; return 'returned'; throw 'unreachable'-0-lines0]",
+          "characters": 172,
+          "sha256": "26d96c9718a454c173db29f1552b0249a6b933f2ed81ef33ba0b2528491b5b93"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_preserves_complete_script_control_flow[begin { 'begin' } process { 'process' } end { Write-Error 'fixture failure' }-",
+          "characters": 189,
+          "sha256": "414bdffec5b43a5e36ea18fed940de7fd37127bd61f66896b584c7edb8c13500"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_preserves_complete_script_control_flow[Write-Output 'before break'; break; throw 'unreachable'-0-lines2]",
+          "characters": 167,
+          "sha256": "1efe19282419b51b89c32dc3f540735abd4f30c556e77254e7e9bcce883675af"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_retains_native_host_location_environment_and_apartment",
+          "characters": 117,
+          "sha256": "93f0a0871e01d9ce8c3f96b9b3e8df620b8734b64a247b57c71b160b6ca7820b"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_streams_objects_before_the_command_finishes",
+          "characters": 106,
+          "sha256": "386b2bf31dd9c6fe0f3eede6a447a4cd08ec97f7b1d9ce608efb3dc27cdc9f58"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_cancellation_reaps_its_job[foreground]",
+          "characters": 107,
+          "sha256": "5446c9feb3491abb172ad73f8f094c4277392a49ce0bb83fd588ace117ed495f"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_cancellation_reaps_its_job[background]",
+          "characters": 107,
+          "sha256": "bd8367c71dd488c0ff3d4d1d8c49494c69e2e61d2bfc160276db558b9f7254b0"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_using_cancellation_reaps_its_job[host_foreground]",
+          "characters": 112,
+          "sha256": "ed9cf96ec0a20ede530f663217fb1d2b38a4fa9f8d4ed37ddc306d362e0007a0"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_unicode_streams_preserve_exit_status[exit 0-0]",
+          "characters": 109,
+          "sha256": "19b9216c5ef6776931cd0935809138f6e70fcc07205ec213349f1724039b9f3b"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_unicode_streams_preserve_exit_status[exit 7-7]",
+          "characters": 109,
+          "sha256": "c0ae4f88061568aa96f0b52a622fd8d77a3ff4de7be3b9f510f92390afc08e90"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_unicode_streams_preserve_exit_status[throw 'fixture failure'-1]",
+          "characters": 126,
+          "sha256": "f0cae232c9fbb4012caada198b5a82ab9abf6979742cd5b384bd28f243bb19d9"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_combined_output_uses_utf8[background]",
+          "characters": 100,
+          "sha256": "6f831d5d5e9240b3509a9593a7ac41d8907827172b1f0e7755352fbee87e452f"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_combined_output_uses_utf8[host_foreground]",
+          "characters": 105,
+          "sha256": "47e4df7f10115a96eea4921ee28578253590a42f1f0194d819d51b0c4adf57f8"
+        },
+        {
+          "preview": "tests/test_terminal_shell_encoding.py::test_windows_powershell_keeps_default_file_decoding",
+          "characters": 90,
+          "sha256": "26d2f28699d2e48d7535ca2aa4a37cf86a518d4e1f9d3d6fda014b877f073bf4"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_clipboard_provider_selection[win32-environment0-installed0-expected0-utf-16-le]",
+          "characters": 118,
+          "sha256": "fc4b1af22ec601a7f047c52b170024e3c620e94439f52cc440fc99dd0437ed28"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_clipboard_provider_selection[darwin-environment1-installed1-expected1-utf-8]",
+          "characters": 115,
+          "sha256": "fd9bbc2ef9eef2ae153beeaf5eae6d4f1d3a92399cc52c4b0bd46e879581c51b"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_clipboard_provider_selection[linux-environment2-installed2-expected2-utf-8]",
+          "characters": 114,
+          "sha256": "0047477d1e28c20a3a2d941a3ba7a723992b82a3ad50261808ecb1bcfbe5ba8d"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_clipboard_provider_selection[linux-environment3-installed3-expected3-utf-8]",
+          "characters": 114,
+          "sha256": "3c99833f6aa1b96bd87cca3af7e0020488ee7c711d9c8df1c9b7da19bd7b9b05"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_clipboard_provider_selection[linux-environment4-installed4-expected4-utf-8]",
+          "characters": 114,
+          "sha256": "39eaea745213f56238bafd0ce39e7650c727f6f86423b3d9c9d4a3b353ea13ad"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_clipboard_provider_selection[linux-environment5-installed5-expected5-utf-16-le]",
+          "characters": 118,
+          "sha256": "84609eaa7236def5b4419010f0d040561098946270c5e3dbda13154e5063a364"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_clipboard_provider_selection[freebsd-environment6-installed6-expected6-utf-8]",
+          "characters": 116,
+          "sha256": "4665f08afd1f26c28f2219a313d6292b8ec1dbe3072eebdd50541c079f7b1ebb"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_missing_provider_is_explicit[win32-environment0]",
+          "characters": 87,
+          "sha256": "6af9d67dc8f00f4b77daf02fe359b6cce119c51fee1a5cce29a64b8caadc79d0"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_missing_provider_is_explicit[darwin-environment1]",
+          "characters": 88,
+          "sha256": "619f74c63b2f07c84f565f9c65e47f613c348d460b05780fe8e59944fbe9a715"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_missing_provider_is_explicit[linux-environment2]",
+          "characters": 87,
+          "sha256": "91902b753c81a7148786d72cded7bdf8626ac0518ed49b3610e9a5110c2f00c9"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_missing_provider_is_explicit[linux-environment3]",
+          "characters": 87,
+          "sha256": "e33aa6d05268e9cfdd7f34d3e1d78b9fc0d255afd1cba9d977f268e51e401354"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_headless_linux_does_not_use_installed_x11_or_wayland_tools",
+          "characters": 97,
+          "sha256": "3ab5ce582a806bec18f132782217fb82c14501ae6f2f03841d1112f31238e235"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_copy_uses_stdin_and_preserves_visible_unicode_and_multiline[utf-8]",
+          "characters": 105,
+          "sha256": "0f8fca9066bf955f1caa35e2f65f833de88259a50438ee602f16e9c461aeb0e8"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_copy_uses_stdin_and_preserves_visible_unicode_and_multiline[utf-16-le]",
+          "characters": 109,
+          "sha256": "1f6dfbcb7baf07864b51f981697ff7ae5fb00b5e9c7c34a0d88e1bb900cce8d2"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_pbcopy_receives_utf8_locale_without_modifying_host",
+          "characters": 89,
+          "sha256": "09e006b8e1fcebda6cf84ca21523d4ecc3796b06e8472e06fde7d502f7bc2909"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_copy_uses_original_active_history_after_compaction",
+          "characters": 89,
+          "sha256": "6d684362150933a3b780e7a9ad43be6a0c083ad35f938fdeebb6c412b5b82bab"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_text_blocks_exclude_thinking_tool_and_image_blocks",
+          "characters": 89,
+          "sha256": "771df6d2d6b479c7a993f147fb25d5258abb83b5059229f09724150304a4914c"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_no_visible_response_does_not_start_a_provider[messages0]",
+          "characters": 95,
+          "sha256": "f9903cb18ea00700ca11b10576c0a6a7d62621c962d88dee447f3d2de6f20973"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_no_visible_response_does_not_start_a_provider[messages1]",
+          "characters": 95,
+          "sha256": "f18971079a00f63a8a42eeb574a6ffde2a1c83413f474cff4ebc5ce1b5d55ecf"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_no_visible_response_does_not_start_a_provider[messages2]",
+          "characters": 95,
+          "sha256": "e6f40b1d882171827ba5470c5b3645bdcd99371a4d093b0e01c88e60992e8320"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_no_visible_response_does_not_start_a_provider[messages3]",
+          "characters": 95,
+          "sha256": "2608f62e459ac6c925f54ba671d515f68a25a78a8e110e86866dc927381abd98"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_copy_propagates_provider_unavailability",
+          "characters": 78,
+          "sha256": "1d9046117cf9bdaef70afdeafd14a5dd7c5c971173e94c632a75c9e9d92a695f"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_provider_nonzero_never_reports_success",
+          "characters": 77,
+          "sha256": "e2b8611b393dc1b20954302a8a770a9b2ed50f358923325501cdde8f17544569"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_provider_launch_error_is_explicit",
+          "characters": 72,
+          "sha256": "0a8ee4f8a9b1f8f11a58cebdcd194e0548c1fb78a638eebef45666b73b2debbb"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_timeout_kills_and_reaps_provider",
+          "characters": 71,
+          "sha256": "2ca2795191e80cea584ed6b86138e79852487e98f906b404ef27b3d694b7e062"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_cancellation_kills_and_reaps_provider",
+          "characters": 76,
+          "sha256": "52c02259d8f7890d780909d28047684c38d919acaafde577dca7c1b8fd440f7b"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_failed_copy_reclaims_owned_descendants_without_late_writes[timeout]",
+          "characters": 106,
+          "sha256": "0087a340ff3891dc54299decb15c30d2be6ac59f4aba14decc93f1fb080f91c9"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_failed_copy_reclaims_owned_descendants_without_late_writes[nonzero]",
+          "characters": 106,
+          "sha256": "356df35d40a141739bb7318dce3094d020c0adab2a761e40612f6c8dea0cc34f"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_failed_copy_reclaims_owned_descendants_without_late_writes[cancel]",
+          "characters": 105,
+          "sha256": "077dcc93bf5ff71c8c13ac153e2470131c239ac3269d4b8b5da07987d26ea19e"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_failed_copy_reclaims_owned_descendants_without_late_writes[repeat_cancel]",
+          "characters": 112,
+          "sha256": "faada24cdf59ca1297d6236a3c90ac7f34b81796e2d1046d7ad603af19f25231"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_failed_copy_reclaims_owned_descendants_without_late_writes[backpressure]",
+          "characters": 111,
+          "sha256": "43586953fb976b4534902adf5c25e36bb40a6a2274af385c31800ee0caceda4d"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_failed_copy_reclaims_owned_descendants_without_late_writes[io_error]",
+          "characters": 107,
+          "sha256": "e53a996c930d69613ada97ff59ea626d039bc681bd857b37c14dcd97e902d2f2"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_failed_copy_reclaims_owned_descendants_without_late_writes[release_error]",
+          "characters": 112,
+          "sha256": "6eda1e9224e0dcf4177f322a82268c508514f34b78ea57ad34442118b059f569"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_successful_copy_hands_off_service_child",
+          "characters": 78,
+          "sha256": "04df47fc15382ca674ce55ee64d8d5ba75d65836d0065c5c9a6c7279ed4e9497"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_copy_cancel_during_spawn_keeps_the_owned_handle[1]",
+          "characters": 89,
+          "sha256": "8b264bc29a254ae4d17babba9665e69937e8b2a06cc2e54d8be87b05058ee623"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_copy_cancel_during_spawn_keeps_the_owned_handle[3]",
+          "characters": 89,
+          "sha256": "3b4c25085d2b7c268d941b6c3d3942d6013c7d125eba63e953bd37db0950d178"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_identifies_known_environment_without_claiming_setup[environment0-iTerm2]",
+          "characters": 127,
+          "sha256": "9bd788807b0101cf6cc5c38eb92c1be492f03db969ea8079673f29a6f3feaacd"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_identifies_known_environment_without_claiming_setup[environment1-Apple Terminal]",
+          "characters": 135,
+          "sha256": "961b81bf18134719a9f8279b7776743a053684d1f1a0edcf131d5ab27862384d"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_identifies_known_environment_without_claiming_setup[environment2-Visual Studio Code]",
+          "characters": 139,
+          "sha256": "b987cc95db7183ab959d144c8f20c17b6238d0b8267689a9e8ca645c0e73d2be"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_identifies_known_environment_without_claiming_setup[environment3-WezTerm]",
+          "characters": 128,
+          "sha256": "ff214a797676173b1c179f3d74b754eaa877f8db6f68b585cac257163fd0c766"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_identifies_known_environment_without_claiming_setup[environment4-Windows Terminal]",
+          "characters": 137,
+          "sha256": "ce5e9a4cfee9904a18e5f503f204cc9b4898edd04aea07eab92deb89a6e09887"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_identifies_known_environment_without_claiming_setup[environment5-kitty]",
+          "characters": 126,
+          "sha256": "d3bbb0295fd809a51aa7ea8f882dfad42abf59e1bc998e48507655a9063de740"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_identifies_known_environment_without_claiming_setup[environment6-kitty]",
+          "characters": 126,
+          "sha256": "e62cd68cac90975db3c041b7482225197618d6095f1ef5d068375fbf2fc2570f"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_unknown_terminal_information_remains_unknown[environment0]",
+          "characters": 97,
+          "sha256": "f2ceea13f97f2e7544afdaf8000a29d7814cf16bcac828adaa01d5ea0a96bb98"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_unknown_terminal_information_remains_unknown[environment1]",
+          "characters": 97,
+          "sha256": "c117bcacd2a3607a3ba20a686259b2f0e98ce2ddefbcc9691ca49d23b04c59df"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_unknown_terminal_information_remains_unknown[environment2]",
+          "characters": 97,
+          "sha256": "19ca23cb849eec2478d8d217709c169a44e17a3ef4127efe342f40cf477c6f05"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_uses_the_active_input_adapter[modern-application_keys0]",
+          "characters": 110,
+          "sha256": "a06f5c1ae6708264096a1a0686c9c6d35039e33ab5ca06c0f1a50b26c1585478"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_uses_the_active_input_adapter[legacy-application_keys1]",
+          "characters": 110,
+          "sha256": "ad646990dac5783edecf49658484afcd0a1423fda292f9c03f3a0fd14dc3900f"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_rejects_an_unknown_input_adapter[]",
+          "characters": 89,
+          "sha256": "f6c4198f23ff8298e573ebdc29175b4387eb36b1493729a1788096cab7b3effa"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_rejects_an_unknown_input_adapter[unknown]",
+          "characters": 96,
+          "sha256": "c49a39950a14434b42b68a8b071474fd3f2ddf78d883b62cda253d516a435f79"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_rejects_an_unknown_input_adapter[Modern]",
+          "characters": 95,
+          "sha256": "761d55ff7e4dc912066345de74867dad4e0e8b354efcdebf081e7e21f0be7d0e"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_terminal_report_rejects_an_unknown_input_adapter[None]",
+          "characters": 93,
+          "sha256": "860619911ac4f8369f33b9e2f4cedea8a1edbec5619af60237f07bb5232a8f38"
+        },
+        {
+          "preview": "tests/test_terminal_utilities.py::test_control_sequences_are_removed_without_changing_hyperlink_text_or_line_endings",
+          "characters": 116,
+          "sha256": "9b0936d42884ad74437faa4c32c70d552069a125bdfec1ff9eace8ac84cd41c4"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_first_user_save_keeps_one_legacy_session_start",
+          "characters": 83,
+          "sha256": "959eb50f74b87666454035ebd608c4e10beb04a2f91235e05b19ddb283a29611"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_user_hook_fallback_and_empty_override_keep_session_snapshot",
+          "characters": 93,
+          "sha256": "d8163d3bfc70488ab1c9f1431e4731e699edad0f93f312b5cb14f0a29fcf865d"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected[null-legacy_user]",
+          "characters": 98,
+          "sha256": "cf3884cdf4fd63463582468a9fbc44fb043e7a34d6816c241ab333a5a739664e"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected[null-user]",
+          "characters": 91,
+          "sha256": "1737c4a3c221f1477f1edbdba442a1d15bda2fa1dd58aac53cc17f9667b362bf"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected[array-legacy_user]",
+          "characters": 99,
+          "sha256": "bf7e5105ce47252c8b8e6d3273d968fae99ecad5f9bed72b2d2723747c1efc66"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected[array-user]",
+          "characters": 92,
+          "sha256": "84837036aeaaf8ecabf26f29345e1eee9c0b53abbfd6efddece4e9915dba10c4"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_user_project_and_local_hooks_keep_explicit_order_and_duplicates",
+          "characters": 97,
+          "sha256": "1f74f4ddee4d551a0c16278ca71850cdff6a39d609d944ece6eef5703bd5e210"
+        },
+        {
+          "preview": "tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation[different-bytes]",
+          "characters": 100,
+          "sha256": "4921f57bdd760996796b7798381a7649be54b104b5b4efd6ee7763c081ab8c93"
+        },
+        {
+          "preview": "tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation[same-bytes]",
+          "characters": 95,
+          "sha256": "e92993f0552cfa046b50fcccafa8e7e5840ed63cf76caefa3ab1c7195808fe38"
+        },
+        {
+          "preview": "tests/test_cli_settings.py::test_async_activation_error_keeps_conflict_as_primary",
+          "characters": 81,
+          "sha256": "9685e4556aa540ef95cdef1868c5a1d602ed3616df305a9da84cd472e6efec78"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller[none-permissions]",
+          "characters": 116,
+          "sha256": "1a5d3e23bfa2470b35c4fe05d95a50e0aed1ba3d31ad56f400bc35a20f48617d"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller[none-settings]",
+          "characters": 113,
+          "sha256": "a78141161687f72e8802780d84029e3a7a5d93e6a8c498cc680a8fb6fd72ed98"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller[same-bytes-permissions]",
+          "characters": 122,
+          "sha256": "68652b9b781f8d3e9686a455d5c56bc45104688be14d24430a908f89357bf7e4"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller[same-bytes-settings]",
+          "characters": 119,
+          "sha256": "7f2d81037b21e6d7d3337bdc3029e2040f1b35878a38dd31a1d27f437b25e4c3"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller[different-bytes-permissions]",
+          "characters": 127,
+          "sha256": "666897e9acbe8a9c6481d0c71be6b57a8237299a08862dea9fedc35be531f71a"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller[different-bytes-settings]",
+          "characters": 124,
+          "sha256": "1288da97d07019e0c91668015dd2dc94418c844d27b3bae68085352ba9a818c9"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_cancelled_permission_before_native_commit_restores_saved_default",
+          "characters": 97,
+          "sha256": "4601145f3026c26a41aaad635a60e4cb1b9ae59433b1986da6cdd589ba92c3f9"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_saved_permission_commit_publishes_consistent_native_state[permissions]",
+          "characters": 103,
+          "sha256": "4cfe04fa7079b7b9cff71e7fabb922946124e10baba36316e80c4c3bf0001659"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_saved_permission_commit_publishes_consistent_native_state[settings]",
+          "characters": 100,
+          "sha256": "5f3c947cfcb6eaa004d3e5774958ec90adf9201d97fa0f4d203c3d9b648ac88d"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_model_reset_rollback_preserves_later_file_and_metadata_owners[different-bytes]",
+          "characters": 111,
+          "sha256": "48becf0ac01c5643a6851b76984e0ad7dc01de7f0a82e44c11a8f22ae0e63919"
+        },
+        {
+          "preview": "tests/test_cli_commands.py::test_model_reset_rollback_preserves_later_file_and_metadata_owners[same-bytes]",
+          "characters": 106,
+          "sha256": "d388849eea5f6b4344f93ada8fb1da937a1976d603f2b74e5dbf423639590fb2"
+        },
+        {
+          "preview": "tests/test_settings_cli_process.py::test_offline_agent_container_is_a_usage_error_without_writing[list]",
+          "characters": 103,
+          "sha256": "a218da14f9a4ea98fb9f0d79c67e7a7aeb0a58e71e17f715474c3a485ba3c02a"
+        },
+        {
+          "preview": "tests/test_settings_cli_process.py::test_offline_agent_container_is_a_usage_error_without_writing[object]",
+          "characters": 105,
+          "sha256": "e766303e70bfd8eccabfb3edeca482fd2fac9021f098ca84d42bae93d39f0639"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts[different-bytes-modern]",
+          "characters": 122,
+          "sha256": "e091d4d26a1aa4ebba98b8dc89c08c87a9507a5a0f6eeb421142a78714706818"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts[different-bytes-legacy]",
+          "characters": 122,
+          "sha256": "a60ee5f5120ed20fca054ff770560c9b1e8081f3a5c555d90240df6a690626db"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts[same-bytes-modern]",
+          "characters": 117,
+          "sha256": "8fa1467f1fa69978a7638613668c08e714610a174b73af495dd686faa10fa066"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts[same-bytes-legacy]",
+          "characters": 117,
+          "sha256": "4cc4b700734802d617ae84b8e9e3141dfec528d265229371e2912c4f95ee63b0"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write[modern]",
+          "characters": 111,
+          "sha256": "3d3afcfcfa155e40fdd4e0a9c8dfa3f4330b13e6447e34c78cd26e5dfbab9893"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write[legacy]",
+          "characters": 111,
+          "sha256": "9d25ebad47e716228934ec21480cdd96b6425de46124905a60ba341dbe51121f"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input[probe-modern]",
+          "characters": 123,
+          "sha256": "977aa4397754916225869b6afd4b185433a2e71ae4b684de4d463e9c13becef3"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input[probe-legacy]",
+          "characters": 123,
+          "sha256": "db2bffebcc730baf293030924607b996a3e95f4d6d7089ea2d06877b47fa2e42"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input[cancel-modern]",
+          "characters": 124,
+          "sha256": "59c864adad7703ed0be7a01a369bf0725908677065e3f743eb9f63f1fbd58575"
+        },
+        {
+          "preview": "tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input[cancel-legacy]",
+          "characters": 124,
+          "sha256": "8e3b3acd0e6440bd24b5a485905fdc0c83ef8fc0e9fffa1bec558e69669a8a47"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[leaf]",
+          "characters": 111,
+          "sha256": "063c36fec00d0e53f623ffdb83baad521ad4c954d2b1216d73a723e0203dfe98"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[settings]",
+          "characters": 115,
+          "sha256": "6851ce77ea467fd357a0fe1fab8817fd382c0d32707bb50231051fd332b5cb54"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[both]",
+          "characters": 111,
+          "sha256": "f159fa9446af9885052976781fd3fe9b16eb9f2c2d0b8d9d4b0bd5bdee64f9c6"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_windows_nul_is_not_an_ordinary_file[rb]",
+          "characters": 75,
+          "sha256": "eecea708b29990bec539d33c6927b50042f064c15b0ab35862d9cd4050848b86"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_windows_nul_is_not_an_ordinary_file[ab]",
+          "characters": 75,
+          "sha256": "bc97564d559057b1847dca4a148965bff57417fd21afa107fa5aa13a47b97209"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_windows_nul_is_not_an_ordinary_file[r+b]",
+          "characters": 76,
+          "sha256": "4c088cd68c9dcd075e5c0beb59dd44bc6713e8c94019310bb36e5b677be4576f"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_windows_nul_settings_are_not_empty_configuration",
+          "characters": 84,
+          "sha256": "802900fcdc2eecec95e0353b7d4c8fa007f2759647c51ca938a80265dd5a6748"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_actual_descriptor_type_is_checked_even_when_named_path_is_regular[rb]",
+          "characters": 105,
+          "sha256": "021ba56d6544778d810f84aea399b6eb88bf66d1b67c74b78275438aeb262830"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_actual_descriptor_type_is_checked_even_when_named_path_is_regular[ab]",
+          "characters": 105,
+          "sha256": "2dbf707a84859d124f333d51c44b437d83aa7b3f52a31147ea5f836d2f15979e"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_actual_descriptor_type_is_checked_even_when_named_path_is_regular[r+b]",
+          "characters": 106,
+          "sha256": "d22de6c169905428c47262d4ef48d0c775fe969948654d278974f29e002d0415"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_open_time_directory_replacement_is_rejected_without_truncation[rb]",
+          "characters": 102,
+          "sha256": "34a2a1b91d9035ea28db6bae3936119b95da662f3bfc02eb24acec3ac5fc32db"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_open_time_directory_replacement_is_rejected_without_truncation[ab]",
+          "characters": 102,
+          "sha256": "d7660dbd304b08061748c51cf88f2436edc16d1980d689c75e1ed3c272070707"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_open_time_directory_replacement_is_rejected_without_truncation[r+b]",
+          "characters": 103,
+          "sha256": "08c601d8a1e38d9ea51c5ccf91e4d6010ea1a4e87099def200dfbc3f8b5b0893"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_cli_instruction_input_retains_existing_size_limit[65536]",
+          "characters": 92,
+          "sha256": "1a211b7abc3ff7b613d6f5cc643faa238dc7fe04021feeaa095eb33ec22df472"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_cli_instruction_input_retains_existing_size_limit[65537]",
+          "characters": 92,
+          "sha256": "766e091153d6212800322d32e1953784cda127e5d02ba48dc8cb3fc5d01811cd"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_native_file_permission_refusal_is_private[read]",
+          "characters": 83,
+          "sha256": "d24c8584d9c084d1812c69aae2e5d09b0e364ff71242680c6651e09250b15c27"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_native_file_permission_refusal_is_private[search]",
+          "characters": 85,
+          "sha256": "6121d679dd014711875a4215ef2da9360a0b64f9f8799f7fd0ac2e80d47add07"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_native_file_permission_refusal_is_private[write]",
+          "characters": 84,
+          "sha256": "debef3cb71fca7371c4593a10ff55b93bb618cd1f57b6a23698043866a08517a"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_native_file_permission_refusal_is_private[append]",
+          "characters": 85,
+          "sha256": "75f1c016f91b2e24515a1083187c3c7b9f0c78e967029de490831b82fc1a554d"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_native_file_permission_refusal_is_private[edit]",
+          "characters": 83,
+          "sha256": "deda71ea829390282d07e9e1eb307ba19adb947d261e67fd8123125213716601"
+        },
+        {
+          "preview": "tests/test_special_file_io.py::test_retained_write_transaction_preserves_permission_refusal_marker",
+          "characters": 98,
+          "sha256": "04001270baa1dad5bf68c63af3f7b410b72bbaba0ca2104ed94622d1ed006d30"
+        },
+        {
+          "preview": "tests/test_settings_store.py::test_rollback_open_error_is_conflict_only_with_changed_target[False]",
+          "characters": 98,
+          "sha256": "4b065b59b0947cfa7675645f38d8f4ca9bdd6103971d3e71c0199505ed49f3c4"
+        },
+        {
+          "preview": "tests/test_settings_store.py::test_rollback_open_error_is_conflict_only_with_changed_target[True]",
+          "characters": 97,
+          "sha256": "f68d52c7ee3e7468bdecda6560b7d97a5995ad7b00c64266674fdd7afe3cec9a"
+        },
+        {
+          "preview": "tests/test_settings_store.py::test_rollback_descriptor_identity_is_rechecked_before_reading",
+          "characters": 91,
+          "sha256": "0c26bf96c3740a8d15d1f813c1b78243f200b2251b3560c6d7dc6daf4170e94a"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_checks_complete_mixed_quote_operands[ sibling/secret.txt-]",
+          "characters": 91,
+          "sha256": "57772f863b41f203cff0847e5c0026b6b76059939156aa01d9bb7466cbfa02d1"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_checks_complete_mixed_quote_operands[ sibling/secret.txt-/dev/null ]",
+          "characters": 101,
+          "sha256": "6f97216c5fe4a1858ff430183286a71199eba12997e93066b7cc8474f44b0f58"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_checks_complete_mixed_quote_operands[-sibling/secret.txt-]",
+          "characters": 91,
+          "sha256": "46b2d4ff0b2b1aca8562f7ea63411dbc87801d52dee57431e43189b10aa6ceb4"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_checks_complete_mixed_quote_operands[-sibling/secret.txt-/dev/null ]",
+          "characters": 101,
+          "sha256": "cbdc153339a1bab328037fcb817375812f3a251dc64319822c34a6ea8b7c7b79"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_keeps_safe_joined_quoted_operand[]",
+          "characters": 67,
+          "sha256": "c7e3adf42746bcead10debff5a6b61fe02bfbf31a09d9df1cccf75950aa67c46"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_keeps_safe_joined_quoted_operand[/dev/null ]",
+          "characters": 77,
+          "sha256": "9e42f11074b408184ec8c7591eed6f5cfb3bdf2cb157d23c4f8ab2f5d7fbda18"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_checks_variable_expansion_with_adjacent_literal_suffix",
+          "characters": 87,
+          "sha256": "c7001d1a0e97e70cd6be4326544c617c7c5dd45c579e48a7a38c25b90998013a"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_checks_complete_mixed_quote_redirection",
+          "characters": 72,
+          "sha256": "48eece15eebdf82badd1f0e6c7005726bd3541376b3933bec4a7993db07a5076"
+        },
+        {
+          "preview": "tests/test_invocation_permission_receipts.py::test_one_call_approval_does_not_leak_to_another_request",
+          "characters": 101,
+          "sha256": "b2d5f59a06b4d38a7b4aad425286e8d9f2c9923896a92509b305211fd218e633"
+        },
+        {
+          "preview": "tests/test_invocation_permission_receipts.py::test_one_call_accumulates_distinct_exact_permission_gates[False]",
+          "characters": 110,
+          "sha256": "f1690a75d2d15cb7d928935f53d2916ca46f6912803fb9968b3f8eb1007d026f"
+        },
+        {
+          "preview": "tests/test_invocation_permission_receipts.py::test_one_call_accumulates_distinct_exact_permission_gates[True]",
+          "characters": 109,
+          "sha256": "6cfab6663c14d678133d64f538b6fb75da9d98ad2c5e04d9995dd0063380ae2a"
+        },
+        {
+          "preview": "tests/test_invocation_permission_receipts.py::test_nested_and_parallel_calls_do_not_inherit_a_continuation",
+          "characters": 106,
+          "sha256": "8ba5b935d950dcba8156511494fb086199b330c23a152f46dd227842b9f09e83"
+        },
+        {
+          "preview": "tests/test_invocation_permission_receipts.py::test_callback_failure_cannot_repeat_execution_or_replace_a_tool_exception",
+          "characters": 119,
+          "sha256": "bcfd7e68f6c6325f6bd2fd6f35949022b21a0eb76531ba2478c3e272192c7a44"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks[no_negotiator]",
+          "characters": 120,
+          "sha256": "caf56146cf07bbb5f28bbba0acbbadc48f41c2dcad7acc8a6a04630c7602a9fb"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks[reject]",
+          "characters": 113,
+          "sha256": "ca878f7c209ec9f945877b7520ad7a75bbc2fb77d719d73869e7b40fe9c32e7e"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks[approve]",
+          "characters": 114,
+          "sha256": "b65ac9af6ba89eba8322aaeeb2a90200d9ffc4e30877476dd5ee2cd370aa9bf1"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks[hard_denial]",
+          "characters": 118,
+          "sha256": "9494cdb5a233790b38b82844866cd83fac205a584146ee8df9b94b0d7d28c0be"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks[execution_failure]",
+          "characters": 124,
+          "sha256": "2da977b02036d6b8afe487f85da62b53158ae71444d795ca5f5611578ea1cf03"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_parent_and_parallel_children_keep_permission_notification_identity",
+          "characters": 113,
+          "sha256": "d83c9c5b322b90f50ffff370e2ea283091990788bb1ee0f44805e35b01fe9c9b"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer[False-none]",
+          "characters": 113,
+          "sha256": "ed8950c6700315d1d33ee897c7c4715c64cad68eb78b9e041a366fea6d3da630"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer[False-same_bytes]",
+          "characters": 119,
+          "sha256": "f349a01fb257a4595ec410bff8f4288bc6b55e47915cc70e4c2ba3e94526a4ca"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer[False-different_bytes]",
+          "characters": 124,
+          "sha256": "f92dbf3c350be5cabe581f3e49837f9519e43e5b091651ea5f088a07e5817c6d"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer[True-none]",
+          "characters": 112,
+          "sha256": "8d08d8b987af1dfa0d7eef7fadabd0db3a9e6102d672b35cd27ec1ddf44b5644"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer[True-same_bytes]",
+          "characters": 118,
+          "sha256": "31965190da1ef0dac70d8f735a051b37fb2b386903e19a74034a444931df0f37"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer[True-different_bytes]",
+          "characters": 123,
+          "sha256": "0a7772d895573b1ddb9c84f355bff06605a3994f89469ad4d0a5e9f4e41381b3"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[False-False-direct]",
+          "characters": 100,
+          "sha256": "7edca28a15bf7a8835682406a5868af7a5e2397a5f5a1891ad86c674bedb07c1"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[False-False-service]",
+          "characters": 101,
+          "sha256": "ea50fbd192a3efcfa30256068d6a28df7cdddeb68bdc31f8f24602831e26fc0d"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[False-True-direct]",
+          "characters": 99,
+          "sha256": "bf41299f49d800c03ad21fe5a527e7f2d8c6b01bc4c0325e444cc32c16f0bf79"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[False-True-service]",
+          "characters": 100,
+          "sha256": "80996c6e10b06fb62e9d27807c73a20199369c29a379e741fc74d52aabc03b39"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[True-False-direct]",
+          "characters": 99,
+          "sha256": "980a94fb061b77b7ae4f07953a6ff945ec06e60f21332563382dd75cd176e236"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[True-False-service]",
+          "characters": 100,
+          "sha256": "725b7adfa6b890b3776365a4e36a06a0f98bcd65ca2476ffab45c2ec460c0580"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[True-True-direct]",
+          "characters": 98,
+          "sha256": "768fdbd3532748f6e3edcdb1857ac44edc684b88b526f291521670ea573682f8"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end[True-True-service]",
+          "characters": 99,
+          "sha256": "56790aef34b157a3e92c349fb87239bfeb83a9899bd9647f63c779da39c0093f"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_close_retains_committed_input_without_publishing_a_run[direct]",
+          "characters": 95,
+          "sha256": "9fe9bed2c73a59cfe90a6e29c782549af182f3d39a6dd017284c171906da9609"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_close_retains_committed_input_without_publishing_a_run[service]",
+          "characters": 96,
+          "sha256": "404078be26d5f829f62d8030420911cb0d0b7a32f55ebcd9dddb3404f02dc2f9"
+        },
+        {
+          "preview": "tests/test_run_lifetime.py::test_close_releases_project_services_created_before_binding",
+          "characters": 87,
+          "sha256": "858b4d2a7e244db47821316e8bb5eee4ede95ec1231d6d0f68fd2f58cbd9c329"
+        },
+        {
+          "preview": "tests/test_acp_project_lifecycle.py::test_acp_failed_reopen_retains_snapshot_until_retry_or_explicit_close[False-failure]",
+          "characters": 121,
+          "sha256": "de73dd138de80ede26d1e63c307e720dd045d70a0421756a43d46cd899977fae"
+        },
+        {
+          "preview": "tests/test_acp_project_lifecycle.py::test_acp_failed_reopen_retains_snapshot_until_retry_or_explicit_close[False-cancel]",
+          "characters": 120,
+          "sha256": "e90607d48c1e1348caa40fdf8d6d0393b998cf567f41481d176a2de85c904cd5"
+        },
+        {
+          "preview": "tests/test_acp_project_lifecycle.py::test_acp_failed_reopen_retains_snapshot_until_retry_or_explicit_close[True-failure]",
+          "characters": 120,
+          "sha256": "9baa7d5a988256ef0984936f71465229b908d60dcbc02fbb76f9ae4200bf488e"
+        },
+        {
+          "preview": "tests/test_acp_project_lifecycle.py::test_acp_failed_reopen_retains_snapshot_until_retry_or_explicit_close[True-cancel]",
+          "characters": 119,
+          "sha256": "50ae9526aab3ee6b81c85744608bd6e2515d4b613a09148405ccf6831dbbd8f4"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_sync_sdk_file_input_requires_async_admission_before_project_projection",
+          "characters": 107,
+          "sha256": "2a253f5c68eb79e81f79aa1c193b14a93df76b884cfdf1f4d757433ce50ca87b"
+        },
+        {
+          "preview": "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_concurrent_calls_only_reuse_explicit_session_approval[approve-2]",
+          "characters": 144,
+          "sha256": "88fe88c6f59d07d7c37f9975d78a794fc6c623f85c0da90849506b4e56df2353"
+        },
+        {
+          "preview": "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_concurrent_calls_only_reuse_explicit_session_approval[approve_session-1]",
+          "characters": 152,
+          "sha256": "e7596714a85f4e54931aee1c7aa302ebd193cead8ad4c7fc41e1023ef589398c"
+        },
+        {
+          "preview": "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_cancelling_one_permission_call_does_not_cancel_another[active]",
+          "characters": 142,
+          "sha256": "911fce7273108a923e35c641dc65c9baffd3b2836d325d73739c5c9e3afe8a23"
+        },
+        {
+          "preview": "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_cancelling_one_permission_call_does_not_cancel_another[queued]",
+          "characters": 142,
+          "sha256": "6e99eeb58e78e0d3b62ddfb95ecae2362ab48fcc4261ea93ba2e53db1da309f7"
+        },
+        {
+          "preview": "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_saved_exact_rule_does_not_authorize_another_workspace_write",
+          "characters": 139,
+          "sha256": "e1c6488ce867f37959574c83ae6fb9312c6d38b990b4ce4eea52779e5dc1a6e5"
+        },
+        {
+          "preview": "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run[False-sdk]",
+          "characters": 89,
+          "sha256": "51cd1340d64c58743f74c5bf1d1935a71707c4b93e4bd9324d88cf6bb88e7786"
+        },
+        {
+          "preview": "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run[False-cli]",
+          "characters": 89,
+          "sha256": "3de573109a930696e4b8ee6eda8bf80e4c5996c1a903af280b5fd2ab16e987c0"
+        },
+        {
+          "preview": "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run[False-local_reply]",
+          "characters": 97,
+          "sha256": "a5b525f53e7955b3eee22c17457306cc0e6d5233515d345dcde46b0a1ac6084f"
+        },
+        {
+          "preview": "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run[True-sdk]",
+          "characters": 88,
+          "sha256": "807432c2b6c9c85a9a1c299370263795297cea655e21fa429d08976101738714"
+        },
+        {
+          "preview": "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run[True-cli]",
+          "characters": 88,
+          "sha256": "845f8f9d3f012bb9dca309753cd698c6b63b4e1802ecb1c5219a08d54d7bb5e5"
+        },
+        {
+          "preview": "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run[True-local_reply]",
+          "characters": 96,
+          "sha256": "161f32980e86bb86fa4881dbcc0c2505a05e93f05f0dd540e025c06cdc21297c"
+        },
+        {
+          "preview": "tests/test_acp_project_lifecycle.py::test_acp_stop_wait_consumes_only_live_run_injections[False]",
+          "characters": 96,
+          "sha256": "1deba5dfef4e990d02538fee51c99b0a58bef87e56294e3f189902a6f0a80da8"
+        },
+        {
+          "preview": "tests/test_acp_project_lifecycle.py::test_acp_stop_wait_consumes_only_live_run_injections[True]",
+          "characters": 95,
+          "sha256": "f24a7f1f5824bdad4335b835946a0889e7235e0018e0599c43f4a865fdf607a5"
+        },
+        {
+          "preview": "tests/test_project_services_process.py::test_project_controls_and_hooks_use_real_acp_stdio_and_session_scope",
+          "characters": 108,
+          "sha256": "5d52e02f4737aa16af917426d7aeaa51e619d32e9ef0db4f29751b966444ef3b"
+        },
+        {
+          "preview": "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor[False-workspace]",
+          "characters": 106,
+          "sha256": "ea629429a9ac9bef24623b9cfda05592aeecb30d433b768d54b0006f1cd8d0f9"
+        },
+        {
+          "preview": "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor[False-external]",
+          "characters": 105,
+          "sha256": "bf1f1dbcaae4a4f1fcfedb384ac8b8f67a1a87d3a726bc3a02307822794fd03f"
+        },
+        {
+          "preview": "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor[False-enclosing]",
+          "characters": 106,
+          "sha256": "5967dd263acd5e5376fd1e74bf7220434648b5d24373ad0eeeff22bff7a22271"
+        },
+        {
+          "preview": "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor[True-workspace]",
+          "characters": 105,
+          "sha256": "304f4e903acec8649b734628b1b222d51565eb4252252a18deedfe7ed9dcdbd6"
+        },
+        {
+          "preview": "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor[True-external]",
+          "characters": 104,
+          "sha256": "771cfe467ca91beee3a3492707b71b9837bc2ddb80de51f78e1290e98c8b1033"
+        },
+        {
+          "preview": "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor[True-enclosing]",
+          "characters": 105,
+          "sha256": "eda1ca783ec6a71ed25c6488f746600d2401e81e1f9ac5c25fc8c89ca81975eb"
+        },
+        {
+          "preview": "tests/test_project_instruction_edits.py::test_cancelled_write_never_rolls_back_an_external_edit[different-bytes]",
+          "characters": 112,
+          "sha256": "17631758d75a8121e701896ca1df47e2cd3f515817fcfd8c24a62b8475448b98"
+        },
+        {
+          "preview": "tests/test_project_instruction_edits.py::test_cancelled_write_never_rolls_back_an_external_edit[same-bytes]",
+          "characters": 107,
+          "sha256": "3801e74d3415ae1c19d384723b8afbbc53b6163ca37f085f3718ba248fbacca8"
+        },
+        {
+          "preview": "tests/test_email_tool.py::test_nonfull_attachment_protects_host_controls_without_permission_engine[settings.json]",
+          "characters": 113,
+          "sha256": "53e6e21422e8c07e7fef38282c671da3f21af55fa7e19fc81bc09d2be4b56034"
+        },
+        {
+          "preview": "tests/test_email_tool.py::test_nonfull_attachment_protects_host_controls_without_permission_engine[config/cli-settings.json]",
+          "characters": 124,
+          "sha256": "7915da33deccc52232c4fcde9b0d2bd64df23828e43680fa91602ae6a5c9df39"
+        },
+        {
+          "preview": "tests/test_email_tool.py::test_nonfull_attachment_protects_host_controls_without_permission_engine[host-control/project-approvals.json]",
+          "characters": 135,
+          "sha256": "1ed52cede0f4510f9b1aacab408cd921cffebfb714daaeab53f201a6bd29e3f1"
+        },
+        {
+          "preview": "tests/test_email_tool.py::test_nonfull_attachment_protects_host_controls_without_permission_engine[config/mcp.json]",
+          "characters": 115,
+          "sha256": "e87a81aee8cfc3e6a8d729fbd307f1573c4b1cf2a3cd16c9532b0f74b72eb2b7"
+        },
+        {
+          "preview": "tests/test_email_tool.py::test_full_attachment_keeps_existing_host_control_exception",
+          "characters": 84,
+          "sha256": "77e0c68b45268a42c40882d8f47505264b2f20b5d5cabe0ef773bd2f23b3ee9a"
+        },
+        {
+          "preview": "tests/test_email_tool.py::test_attachment_discovers_destination_rules_before_creating_directories",
+          "characters": 97,
+          "sha256": "1c05236ddad0e78d34e56d62ffa53c704e049f0fd2019c203b3052e077075055"
+        },
+        {
+          "preview": "tests/test_control_paths.py::test_windows_jupyter_audit_rejects_missing_control_case_alias[settings.json]",
+          "characters": 105,
+          "sha256": "8a4612a691a6c3365b924e5b589aacadd1057b19d8c1d728f232c2582bf2c3b5"
+        },
+        {
+          "preview": "tests/test_control_paths.py::test_windows_jupyter_audit_rejects_missing_control_case_alias[config/cli-settings.json]",
+          "characters": 116,
+          "sha256": "0a8ed78fa8f3615318bc99b4eb35e5401e097e2f01ab07a8577f6dd45150c0fd"
+        },
+        {
+          "preview": "tests/test_control_paths.py::test_windows_jupyter_audit_rejects_missing_control_case_alias[config/mcp.json]",
+          "characters": 107,
+          "sha256": "5b72991424534bb56bbc2bba6d45b63e8dc219fd7626b57e4947e7bdbe865959"
+        },
+        {
+          "preview": "tests/test_control_paths.py::test_windows_jupyter_audit_rejects_missing_control_case_alias[host-control]",
+          "characters": 104,
+          "sha256": "7347b50b74ce179a4f5526ce392c6697d357c2144125a318726f1fab56129b84"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_cancelled_hook_management_retains_diagnostics_and_newer_writer[different-bytes]",
+          "characters": 113,
+          "sha256": "2649ee96788a79fb74ac46a5306e6190d590d7faaee01341021c5f4105d89646"
+        },
+        {
+          "preview": "tests/test_command_hooks.py::test_cancelled_hook_management_retains_diagnostics_and_newer_writer[same-bytes]",
+          "characters": 108,
+          "sha256": "e4a22db52c0c28cfbe9f0f1b4b54e8f53c7aeb75a9fa5768a288c12dbcc49b0b"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[control]",
+          "characters": 106,
+          "sha256": "5d25542194bd559b3da1073eef7439ce69c486d5694d6184ba49c66bf1c28bc4"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[builtin]",
+          "characters": 106,
+          "sha256": "d8b3d8c7df8b465dbd46090839a103d08b615ad830588750ec0f79c914675ec6"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[permission]",
+          "characters": 109,
+          "sha256": "c537871aa271497f9ab7ef6e363345e349c7c097524325cb280da83577450765"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[home-escalation]",
+          "characters": 114,
+          "sha256": "6ae9913d9232fed05c3ccc733d9a1a0ab0eb4ea957fc23e066d9073e90287389"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[legacy]",
+          "characters": 105,
+          "sha256": "438075304bd2f157ec87b0d6a2c7939e50f73d94242fdd6d09bf44fe90887b8c"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[unverifiable]",
+          "characters": 111,
+          "sha256": "1b496f988b21bac1da75eb4f6d65b49b45bca1a96ba4a82a43e20a44197d71ef"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[drive-root]",
+          "characters": 109,
+          "sha256": "dda99aa40e52d058677ef16626c9068968d844a7751c4e716b5c4dab05b000fa"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process[cleanup]",
+          "characters": 106,
+          "sha256": "f28c5e04e1226f3ce4697ac18c50cf3d30f04026e71cd8d0f51c3b51d244850d"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_real_execution_result_gets_exactly_one_receipt[0]",
+          "characters": 101,
+          "sha256": "e41717dd3f78372928fabe2993afb78a2105f02412f5be783bd59d471387ffb3"
+        },
+        {
+          "preview": "tests/test_native_permission_receipts.py::test_bash_real_execution_result_gets_exactly_one_receipt[7]",
+          "characters": 101,
+          "sha256": "f747c1d347b0c21170ce4c79fd7eb25c8c71d8785b472c9116451e5710137117"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_approval_rollback_preserves_later_live_publication[False-False]",
+          "characters": 108,
+          "sha256": "08d91c0555019c21ae369e65e6b6da224fa7f78860136ac054990a6025160b75"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_approval_rollback_preserves_later_live_publication[False-True]",
+          "characters": 107,
+          "sha256": "3b6e73600e77876be2c4640cc43527f6df0675125a7764e09b71cc8c67cb869d"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_approval_rollback_preserves_later_live_publication[True-False]",
+          "characters": 107,
+          "sha256": "85c1d0d35820713184308b00b02bd91c91ea2ecf4114fbe6158468e9d99fbc81"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_approval_rollback_preserves_later_live_publication[True-True]",
+          "characters": 106,
+          "sha256": "2c1dd2faa72c98ece773fbf312f3e546ae04a67dd62c9484b05591b11bb5300f"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_repeated_approval_rollback_preserves_new_empty_publication",
+          "characters": 103,
+          "sha256": "adff77dfba03c81fc389f7be5d7f2660e175997d51563ace35f93848668c2fe4"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_cancelled_approval_write_retains_both_diagnostic_branches[different-bytes]",
+          "characters": 119,
+          "sha256": "fb27a62fe408073810e73f422e8c11e5d4a7b8c51d27cdfa6090168dcb0357e7"
+        },
+        {
+          "preview": "tests/test_permission_rules_runtime.py::test_cancelled_approval_write_retains_both_diagnostic_branches[same-bytes]",
+          "characters": 114,
+          "sha256": "3d6568ed9053d11d7c3927ba854b567f03682d93b10973f5e15850b195fc9ba4"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_parallel_batch_invocations_keep_context_without_event_queues",
+          "characters": 107,
+          "sha256": "d0c72746ed333b3ce5ac76bd324772660952556c44322292fc248436fe859bb0"
+        },
+        {
+          "preview": "tests/test_shell_path_arguments.py::test_python_source_recognition_keeps_real_shell_arguments[python -c \"print('/literal/body/text')\" /work/argument.txt]",
+          "characters": 153,
+          "sha256": "13a9668f85f2e970b7e98fd95700346f0791f62e4d66152191f59338d0b1c576"
+        },
+        {
+          "preview": "tests/test_shell_path_arguments.py::test_python_source_recognition_keeps_real_shell_arguments[python script.py -c /work/argument.txt]",
+          "characters": 133,
+          "sha256": "b2a38f47052d27246c865e417293828a5e080fa2bced744cc509e336583b6dc4"
+        },
+        {
+          "preview": "tests/test_shell_path_arguments.py::test_python_source_recognition_keeps_real_shell_arguments[python -m package -c /work/argument.txt]",
+          "characters": 134,
+          "sha256": "e3cbba7772d6eee1312f544cbe145e7e345271a3c8630cddd4eaecba20d218af"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback[empty-permissions]",
+          "characters": 130,
+          "sha256": "9a30add559da7dae8169bfae4551c02384f8ad909925560c661f12bd854885bb"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback[empty-hooks]",
+          "characters": 124,
+          "sha256": "6569e9203a318758bb38dac3da72f60a9a3563a9d229fb7de5062ffe486a10ff"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback[empty-mcp]",
+          "characters": 122,
+          "sha256": "3073b0bc87144cfa6eb5d43fa6bb3b4d0e65a666300d79833f1f8497642c7bbf"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback[approved-permissions]",
+          "characters": 133,
+          "sha256": "4d797ffc788eaeb686c7a253eedff2a3531923da42bdb98b24b8c0698e7fc8a6"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback[approved-hooks]",
+          "characters": 127,
+          "sha256": "891dabd824d20d6cb067707d8c32e0115ebd6330060b418c821d1296e8118a70"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback[approved-mcp]",
+          "characters": 125,
+          "sha256": "f9551493e1f52b878bccca26ef1e28dde97b2cebc55c5d3e58ccb4b2fab71ba4"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[approval_json-permissions]",
+          "characters": 121,
+          "sha256": "0b54bdfa0ccee8748f24e6175bdb0c72812117d59a645bcb68cf8cd894fdcfca"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[approval_json-hooks]",
+          "characters": 115,
+          "sha256": "42206b772daed6504b6d481d6c4586796d3e082bb5e6a6f170a983482c050e5d"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[approval_json-mcp]",
+          "characters": 113,
+          "sha256": "e36680541ff3e89798b09bec61324a9e2c09313d920da76ad23694dfd08ef21d"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[approval_io-permissions]",
+          "characters": 119,
+          "sha256": "d8c4e6073d841650873a6fd915c1b5f31dd4a91eb89e9a6ea4bc375e399badfe"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[approval_io-hooks]",
+          "characters": 113,
+          "sha256": "a5d57bdde476a35bc8e5e9b4a84cc3fbfbca9b9820a3b6edf95ce2afed62a810"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[approval_io-mcp]",
+          "characters": 111,
+          "sha256": "f29e55d603ca4d4cff8acd19f43f825b6198a6493ffeb0de0a57ea9a4fb917bb"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[configuration-permissions]",
+          "characters": 121,
+          "sha256": "243b762ffe2defb3432e07e513124ba55932810e01af02d9ee3b651339ed7c35"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[configuration-hooks]",
+          "characters": 115,
+          "sha256": "44d261b09eab3ab2703ada87b8d2ac26f2c443f087191185e960c80a9b82ddca"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots[configuration-mcp]",
+          "characters": 113,
+          "sha256": "ade3551cde069055f9971978000fa7650223cfba307425ad2b2683ffd587caa0"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh[read-permissions]",
+          "characters": 112,
+          "sha256": "5ab085dc84d9d35070f4211d7725b8e25d6704f476851ca0cc6f3d550457c26f"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh[read-hooks]",
+          "characters": 106,
+          "sha256": "c3f050b120980da99a966a7727f70a024b90b030456a576bf4ae3d901ed22e4f"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh[read-mcp]",
+          "characters": 104,
+          "sha256": "1457a15bbf78830dbe4a67f4f1692870d713eea706bbd775f635be6bcf4352ee"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh[candidate-permissions]",
+          "characters": 117,
+          "sha256": "4c5a8e9edca2ac5a736b892e4c92bc5af32264321ccd621eef2849a591c51fdf"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh[candidate-hooks]",
+          "characters": 111,
+          "sha256": "e59d63e7fc721cde673c9d4ced9cbfef81754e90c7ab3918873f9c7ee7929dad"
+        },
+        {
+          "preview": "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh[candidate-mcp]",
+          "characters": 109,
+          "sha256": "7286abd48c9cafef777f972d79ad278460a867cdde389a932270ffd630841984"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks[python_file-True]",
+          "characters": 112,
+          "sha256": "dbff4f195c8ae7d30badb06ae3bc2f404e1d6806c589f7735ba89fa3d0a12cc2"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks[sed_file-True]",
+          "characters": 109,
+          "sha256": "95da7bcff7b961abeff30989b9d064f4cf2d49e568c0a797ec79c3ee8b330375"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks[option_path-True]",
+          "characters": 112,
+          "sha256": "c63d5c9c2f7247020fb61a0b39bfd24192990e0cf8cd1fa9e3db708cb7560e99"
+        },
+        {
+          "preview": "tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks[awk_program-False]",
+          "characters": 113,
+          "sha256": "ba12946b1b92c950b83b5947889067d1234c6a6071b503bf6f982dd5c7d568f7"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[False-none]",
+          "characters": 102,
+          "sha256": "45b85f411f6e3245647e8c62f7c8d7d922d21245371262a73ea5f90bd5988c92"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[False-different_bytes]",
+          "characters": 113,
+          "sha256": "9c3d787aeff947abbaccdf4b621212bfcdb3ee36328e6d7f09ce1bd735970b62"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[False-same_bytes]",
+          "characters": 108,
+          "sha256": "47539ebcbac17641caae8e8d991b242eae3a33e18c63033bd393131649063c90"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[False-same_store_owner]",
+          "characters": 114,
+          "sha256": "5d73c64803c4d1900e6bb3b79c144b5e67eda5193cefad7f9898c05e3e1d78f6"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[True-none]",
+          "characters": 101,
+          "sha256": "b3da816e82c3daff04b21056a22b02d36f5326c0f48105ae3da3dc4d1c4dae75"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[True-different_bytes]",
+          "characters": 112,
+          "sha256": "257fac03f208986fb3fbe043cdccc9b5ed61d8c5dfdb3f61487c067a2ddecdd3"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[True-same_bytes]",
+          "characters": 107,
+          "sha256": "29eb5e940700083fa879dbfce7ff0a87e67a433c25398bc009de4e7e952c01bf"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners[True-same_store_owner]",
+          "characters": 113,
+          "sha256": "e2512e60cfaf08bdad6e5df37ce5361fba36288372add6b8765ec1db20862ddb"
+        },
+        {
+          "preview": "tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view[False]",
+          "characters": 94,
+          "sha256": "766690f724b75f71881b4430bbd5cfe0c4053df10db52862a66fa432f39de97f"
+        },
+        {
+          "preview": "tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view[True]",
+          "characters": 93,
+          "sha256": "63cdb2ed119237300364d15a6e223d282bcaf3a7b0b642fce94fce3a245fdd45"
+        },
+        {
+          "preview": "tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call[reply]",
+          "characters": 112,
+          "sha256": "dd2350bdd63ec81d2087f3e84f28a008826b7dd2e9c0e836ddb89194b7b3d260"
+        },
+        {
+          "preview": "tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call[reply_session]",
+          "characters": 120,
+          "sha256": "2c42814dc18820dadb9911b278d417d2beff779e98c1dbe34e45919e3c82b909"
+        },
+        {
+          "preview": "tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call[cancel_last]",
+          "characters": 118,
+          "sha256": "e0b0d876b45c31d3ce97b8f030c3b9345fb50b17a3297f88e32a4d2a12e44615"
+        },
+        {
+          "preview": "tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge[RuntimeError]",
+          "characters": 101,
+          "sha256": "c1e8ae0d405081647787e9fa1001aee122560e69523979e07e4bd59cd10ca1e0"
+        },
+        {
+          "preview": "tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge[CancelledError]",
+          "characters": 103,
+          "sha256": "2c8ab869697ec8da386d6cf3298b46e8a9b3ff5e024200c12406c020b9f2d74e"
+        },
+        {
+          "preview": "tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge[SessionLogDurabilityError]",
+          "characters": 114,
+          "sha256": "51c123a6cdd4ff6ff21a44fb76441c629cda631ec5e7b22953913b92b1d82758"
+        },
+        {
+          "preview": "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes[printf changed > \"$BOX_AGENT_SOFFICE\"]",
+          "characters": 149,
+          "sha256": "1cbe2caa0bfda82a8da6505325c5cd539d3832fe56586f9de24034d5ef618c4f"
+        },
+        {
+          "preview": "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes[printf changed >> \"${BOX_AGENT_SOFFICE}\"]",
+          "characters": 152,
+          "sha256": "a63aad6a763e9b776b0997bff100865825f22dedbbe9418e067a44dc2870fa9b"
+        },
+        {
+          "preview": "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes[cp legacy-deck.ppt \"$BOX_AGENT_SOFFICE\"]",
+          "characters": 151,
+          "sha256": "63569f8f37979911006c471157c13d2956238c25ba160dd070690d6e14adf79d"
+        },
+        {
+          "preview": "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes[cp legacy-deck.ppt \"${BOX_AGENT_SOFFICE:-soffice}\"]",
+          "characters": 162,
+          "sha256": "151ad63613ed86b2cc6b15c296c9b71449db4015a9a7d0e346db2cd792267216"
+        },
+        {
+          "preview": "tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope[False]",
+          "characters": 106,
+          "sha256": "e2527c9fff98e2ffc6fbd0cac19c220113642403a643583a059adbdad904623a"
+        },
+        {
+          "preview": "tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope[True]",
+          "characters": 105,
+          "sha256": "e761014d91bbe775e40619534c5f96c10680b69c894c57b5ba3425682c12e420"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_sync_prompt_namespace_selection_does_not_read_approvals[user-True]",
+          "characters": 103,
+          "sha256": "50d505eeea8c3eae6a8eb454d40a25a7304d08dfb55afe323bd7b7844814b940"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_sync_prompt_namespace_selection_does_not_read_approvals[legacy-True]",
+          "characters": 105,
+          "sha256": "ecfe28bb82be12140c036e80f5b1434a1c8770940027c5a3746fe5889189bc7e"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_sync_prompt_namespace_selection_does_not_read_approvals[masked_legacy-False]",
+          "characters": 113,
+          "sha256": "162e7018781ab482911506df6f8752d4006af6430c06948982ec43a5f9ce44dc"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_sync_prompt_namespace_selection_does_not_read_approvals[other_user_event-False]",
+          "characters": 116,
+          "sha256": "f22abdda9994081bd9711e6f7ad34c5302247e4eb1f4c2fe76801b7e46caf60c"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_lazy_sync_prompt_guard_uses_project_approval[project-False]",
+          "characters": 96,
+          "sha256": "3172e9caca80a3df65a5a310c8a4d38631f9e08f422ac93bc2b038b1224efe83"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_lazy_sync_prompt_guard_uses_project_approval[project-True]",
+          "characters": 95,
+          "sha256": "2806ce1fbf5e69776d3a485dfee982b2db10626500076af1da34ff132c0279b0"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_lazy_sync_prompt_guard_uses_project_approval[local-False]",
+          "characters": 94,
+          "sha256": "b27221b49367a732a8378fc854553b43c7efed39be4d010c1a268b8550bb7903"
+        },
+        {
+          "preview": "tests/test_project_services.py::test_lazy_sync_prompt_guard_uses_project_approval[local-True]",
+          "characters": 93,
+          "sha256": "a052722b55da32aa410242f8ade05afe62abb3069c0524a89471a78bf396e3a4"
+        },
+        {
+          "preview": "tests/test_project_instruction_tools.py::test_staged_commit_delivers_new_instructions_before_publication_and_keeps_transaction[False]",
+          "characters": 133,
+          "sha256": "273820e9b6740d8e6d175be1d656e5ac9d60667026fa02e67dfa582e83746252"
+        },
+        {
+          "preview": "tests/test_project_instruction_tools.py::test_staged_commit_delivers_new_instructions_before_publication_and_keeps_transaction[True]",
+          "characters": 132,
+          "sha256": "6c97c46954f188da76b6e091dd5a812cc5d9f8616c8e2fe4849b5bee7a485ff6"
+        },
+        {
+          "preview": "tests/test_project_instruction_tools.py::test_staged_append_file_activates_source_instructions_before_copying_chunk[False]",
+          "characters": 122,
+          "sha256": "b4289e9412c6932e5a3bcf560dc2f1618b3334b3f617f82a897b88c346d75621"
+        },
+        {
+          "preview": "tests/test_project_instruction_tools.py::test_staged_append_file_activates_source_instructions_before_copying_chunk[True]",
+          "characters": 121,
+          "sha256": "50baf7dfa139f93fb45be9a5b6eaffcbcac1d99b7e28d200f96595fe8cb5fec5"
+        },
+        {
+          "preview": "tests/test_context_input.py::test_context_projects_one_instruction_block_for_requests_budget_and_compaction[False]",
+          "characters": 114,
+          "sha256": "ac82275651ea7df8a88a4ee8ab4602e82068222ff69055125ff73f660577537e"
+        },
+        {
+          "preview": "tests/test_context_input.py::test_context_projects_one_instruction_block_for_requests_budget_and_compaction[True]",
+          "characters": 113,
+          "sha256": "c83772664387252edaa5f3848134e6b8fa12b8b8ba1bfc75352041088619917a"
+        },
+        {
+          "preview": "tests/test_context_input.py::test_final_request_removes_only_revoked_instruction_slots[False]",
+          "characters": 93,
+          "sha256": "3b4fb5f69821d05e7861eeb7de1663b6306f60e68fc08c3e903c23d69316c554"
+        },
+        {
+          "preview": "tests/test_context_input.py::test_final_request_removes_only_revoked_instruction_slots[True]",
+          "characters": 92,
+          "sha256": "5b58bbe80ede825e7a1d33999231ee46615382fb371567ffadf36cd7694935a1"
+        },
+        {
+          "preview": "tests/test_context_input.py::test_reference_read_uses_final_instruction_projection",
+          "characters": 82,
+          "sha256": "cbe1ee1a582726baf2eb5b658c45156c936e075a9cda8e1e1eebe3e3dbf5b9c0"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_cancelled_approval_keeps_all_diagnostics_and_newer_writer[different-bytes]",
+          "characters": 106,
+          "sha256": "3f7d580f83554679cfd988da8ddf395973be88e8c49aebc8ad0786bb29c52120"
+        },
+        {
+          "preview": "tests/test_project_mcp.py::test_cancelled_approval_keeps_all_diagnostics_and_newer_writer[same-bytes]",
+          "characters": 101,
+          "sha256": "be92bc5b3ec4e25370475b1a7285da399e3525596ada20a6080cad577c875ef0"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts[type]",
+          "characters": 113,
+          "sha256": "c1a67012f1ee5418d241f126b5fcd24821b4afc84bd71eda3841eba2f28d4790"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts[request]",
+          "characters": 116,
+          "sha256": "15565ddf0e28326244da7c13eb63df1b92eb9bc950b9ffd2f56b3d8d05537976"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts[invocation]",
+          "characters": 119,
+          "sha256": "d27a527aeae83b2db60cbb8310f59525c9987b5b1780c27c6be02df5467bede5"
+        },
+        {
+          "preview": "tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts[execution_failure]",
+          "characters": 126,
+          "sha256": "e0448f67861b5a2fd5e6c9529ffcf6f06c01c3bd70b9936b54d22c66566549ec"
+        },
+        {
+          "preview": "tests/test_delegated_budget.py::test_unexecuted_call_releases_reservation_without_confirming[cancel_before_invoke]",
+          "characters": 114,
+          "sha256": "64b91e093289aa4b9f16900aac5ff601abef5d5ae680a67e1e875a196b098e66"
+        },
+        {
+          "preview": "tests/test_delegated_budget.py::test_unexecuted_call_releases_reservation_without_confirming[typed_preflight]",
+          "characters": 109,
+          "sha256": "445b5b564e7c09d953a6a5e87cb786bafeee07d9cce2665f2c286655261c16e9"
+        },
+        {
+          "preview": "tests/test_file_change_receipts.py::test_append_keeps_legacy_semantics_but_does_not_claim_a_scripts_intervening_bytes",
+          "characters": 117,
+          "sha256": "c78646679b963699878f514a6376aeb2a6f8138f05af90a375b679d4d7456dde"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_code_restore_captures_existing_created_and_empty_files",
+          "characters": 91,
+          "sha256": "cb710e8b2a512d8bb084c02dca0172578356b919b69b44346ed7415c922a5cac"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_both_restore_continuous_writes_across_turns",
+          "characters": 80,
+          "sha256": "57341f8cb9ebdececc70c7d706f3ccd5eb65ae6c73fe2fcee065139e6a3cb36f"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_empty_recorded_turn_can_rewind_both_without_claiming_shell_coverage",
+          "characters": 104,
+          "sha256": "b08c65942c2f23995b15c811b2c547e97e3b0ddd122752191e3b7072f3a07854"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_complete_preflight_rejects_conflicts_before_any_file_changes[edit]",
+          "characters": 103,
+          "sha256": "d1d7e83aec4cb952e6180aa213b57a417a3fcbc4070f7314c19b209a161013dd"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_complete_preflight_rejects_conflicts_before_any_file_changes[delete]",
+          "characters": 105,
+          "sha256": "7415ea3fe0f139446aa213d4fa5162e5a9371c847f988dc2201747e5d32c8f4b"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_complete_preflight_rejects_conflicts_before_any_file_changes[snapshot]",
+          "characters": 107,
+          "sha256": "ccd0d4134f52c5a11cc6b27a06b924f5b9a4071aae271b6de0ac5405d9dece48"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_complete_preflight_rejects_conflicts_before_any_file_changes[symlink]",
+          "characters": 106,
+          "sha256": "557338de9f22cefa44351d2a0270d1165898a583bcd5847e19c9a6c3dd510f0e"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_unknown_before_and_unconfirmed_completion_are_unavailable",
+          "characters": 94,
+          "sha256": "1e3d2f87b12cb9e20e220bd83d771da7d80828a83a86c36c9a749f92e5b3cec8"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_child_tasks_and_thread_writes_keep_the_capturing_turn_owner",
+          "characters": 96,
+          "sha256": "92dd4ae7e8f1a7a1acd6f9b2c6803115e8fbee78604e1fdacfe5967032820a51"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_existing_host_checkpoint_owner_is_preserved",
+          "characters": 80,
+          "sha256": "76020b4a58597a69cf4c13f679fc4c301eb902869a542e04bee2d882f6a83841"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_file_failure_compensates_owned_changes_before_reporting",
+          "characters": 92,
+          "sha256": "af35e5e0fbbda8912d12c89c995e59d520c6517273db0879260b2061c5a8ee1a"
+        },
+        {
+          "preview": "tests/test_file_checkpoints.py::test_legacy_and_fork_history_do_not_borrow_code_snapshots",
+          "characters": 89,
+          "sha256": "20448f741320dc8a75840c5202e39a530aea5cce7e3ef37122509ad2e52c1135"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_reopen_does_not_turn_incomplete_capture_into_empty_ready",
+          "characters": 102,
+          "sha256": "9ed64c7568e88b09966c52126d2edb62a2bf4491e6bb4439d10803905426e6dc"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_cancel_prepare_interrupts_long_read_without_changing_files_or_history",
+          "characters": 115,
+          "sha256": "eb6b428dac59d38f2a3f21673cd5066d2e1db0ceea3f833ee86c7df631c5ff91"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_cancel_commit_waits_for_file_history_and_live_ownership",
+          "characters": 101,
+          "sha256": "9db3904a57461ff957082eac5a3e09c2b5bbf2cc9ebfcd45d24a8f48ac67de50"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_cancel_begin_closes_its_capture_before_the_next_turn",
+          "characters": 98,
+          "sha256": "37863bd005b25011f33cdb7742d8ac6bc5948673ca59b84515789b5b091410b8"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_compensation_preserves_an_external_edit_and_reports_recovery",
+          "characters": 106,
+          "sha256": "b52d4b6cb8f4ee01f58b59911787d37b5944921b1a25043f1a7c6d68abee7187"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_history_flush_failure_does_not_undo_an_already_committed_revision[False]",
+          "characters": 118,
+          "sha256": "edeff1eb994e28755e516a5573eb6f562528f5173b288876d698b505c099f3c2"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_history_flush_failure_does_not_undo_an_already_committed_revision[True]",
+          "characters": 117,
+          "sha256": "8bd04e69850eee6b9a2c61b2851673b1dba453d97910393fa71bdc56a35a2227"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_reopen_finishes_journal_after_durable_history_without_repeating_fact",
+          "characters": 114,
+          "sha256": "11d3a36a24652e6589b40abccc9866c5409f09e82d892274ef75c21cba171872"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_reopen_compensates_interrupted_file_commit_without_history",
+          "characters": 104,
+          "sha256": "aaeaf039068504067ff552766b6e62234f827847e5d44041792ffc80a360ed64"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_complete_code_group_can_finish_both_with_a_distinct_operation",
+          "characters": 107,
+          "sha256": "b4ab3ad5479ae8a382a0fd5e2d0b7eb7d5b476ab363aa6e0e61819327c39b40d"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_restored_group_and_later_writes_require_actual_continuity",
+          "characters": 103,
+          "sha256": "d26024ec3b9cb087e6d5c5840a877fba0b83038609c616548aa0808b5a05f53c"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_retention_keeps_shared_blob_references",
+          "characters": 84,
+          "sha256": "bb042d732615c6dfcf198e78b3d78752e248191ba1fd08da3b5d717c8716be04"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_retention_keeps_recovery_evidence_within_the_turn_limit",
+          "characters": 101,
+          "sha256": "45687a5a934b419ee79dc226a2c0df2746975a0e68e1b0f3508a5082a281e1b8"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_capture_limits_do_not_change_file_writer_results[paths]",
+          "characters": 101,
+          "sha256": "7fa3603ccb1fda83c8b97652bb2c5c722985d5ddcb6334de2727306770a62e15"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_capture_limits_do_not_change_file_writer_results[bytes]",
+          "characters": 101,
+          "sha256": "0d761ab8f94061779043bd72a4e121c3552716c37ad1945e2f0419f9e4d25a20"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_restore_plans_cannot_cross_store_ownership",
+          "characters": 88,
+          "sha256": "a6133b7e6465c4959ef7cf87133183bbbaf2e3c73863b852157f971d19eb579f"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_restore_rechecks_all_snapshots_before_committing_any_file",
+          "characters": 103,
+          "sha256": "c37f74df82319b65fcc5bbf40dbec00639575730151f7dd286147bea9967a5a1"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_restore_retry_rechecks_external_edits_after_preparation",
+          "characters": 101,
+          "sha256": "b75a9ac5e08fe7842df7ae3ebbd2e726a7d8c32a0c480d1d48296d3127d5d055"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_history_change_during_files_is_compensated_before_history_commit",
+          "characters": 110,
+          "sha256": "af17ba96df3ccc651c2eef300fd50e3e7e84e4cbc68cf6060085924a54137cf6"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_capture_storage_error_never_changes_the_successful_tool_result",
+          "characters": 108,
+          "sha256": "0f3e0c270edffdbb2b5d047bb71148b0325ded56c32c08e59426b14c2b42f7d2"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_missing_commit_receipt_is_not_a_zero_file_ready_checkpoint",
+          "characters": 104,
+          "sha256": "0d8c37842e13c3d6f7a1ad35c51348298f9415e02d4ce1106d8d05a1abb73e10"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_case_insensitive_destination_aliases_share_lock_keys",
+          "characters": 98,
+          "sha256": "bac2eb240aedcacc9c343852c99b94632775e5dd3092c5f1e206d05c8265e260"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_reopened_code_retry_does_not_require_discarded_compensation_blob",
+          "characters": 110,
+          "sha256": "be2e45b4d59c8960b944ca2fe6f40eb38a6a2c20e99cb242f195b884666aebbc"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_invalid_journal_is_diagnosed_without_touching_workspace[identity]",
+          "characters": 111,
+          "sha256": "ecde3ac46760ae2e3e92ad64177003be3a65851fa18fc51549c336282e1e51e8"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_invalid_journal_is_diagnosed_without_touching_workspace[digest]",
+          "characters": 109,
+          "sha256": "aa41396f0219c949dd7ea4b2aa63ff9a94e36b79c4a3921ab842861adfd07be2"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_invalid_journal_is_diagnosed_without_touching_workspace[owner]",
+          "characters": 108,
+          "sha256": "1cd27c6864258730b1ff9daf81b7ec444d86cc95e86e007edb1bf4efaca28bc1"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_restore_fact_requires_runtime_origin_and_the_matching_revision",
+          "characters": 108,
+          "sha256": "b5ff8cdca093ca7dc0973f39f77409d3456555d9b0cfe20ee3ab6c8605c9ecdf"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_checkpoint_io_failure_preserves_cancellation_and_diagnostics[ordinary-error-prepare]",
+          "characters": 130,
+          "sha256": "dd4bd6b776003d69a028c74d717a8820f034a77286e5510c9b91c006c2e136f2"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_checkpoint_io_failure_preserves_cancellation_and_diagnostics[ordinary-error-commit]",
+          "characters": 129,
+          "sha256": "e57da9e15219d0e53b655b893868f3a8f298a6ef7b1709df1ced265aa9d8b2cf"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_checkpoint_io_failure_preserves_cancellation_and_diagnostics[cancelled-prepare]",
+          "characters": 125,
+          "sha256": "1e939a13e88ec160bb58c2eb04404d9c4e7e0d6f0443e1771339c759ada2800f"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_checkpoint_io_failure_preserves_cancellation_and_diagnostics[cancelled-commit]",
+          "characters": 124,
+          "sha256": "a82b2b6d5fa5a0e1632cd47e9d006d8f9d809fecda9795b57592be749f1551d2"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_rebuilt_log_cannot_borrow_old_checkpoints_and_new_generation_reopens[bound]",
+          "characters": 121,
+          "sha256": "c08352fba4e27053c08e54e0c0f72e3848468e9c13be82fc2f9d5e9ed9cec8d8"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_rebuilt_log_cannot_borrow_old_checkpoints_and_new_generation_reopens[legacy]",
+          "characters": 122,
+          "sha256": "fb4bd22c28e5a309dfd4b4f00e4385a4f93fdd6494ad55850daa08ec923d220b"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_legacy_checkpoint_namespace_migrates_only_on_unrebuilt_log[ready]",
+          "characters": 111,
+          "sha256": "2c93810542d84ee174936ef638528ff3df1166b713299da26c5fbb7b3c5f0046"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_legacy_checkpoint_namespace_migrates_only_on_unrebuilt_log[restoring]",
+          "characters": 115,
+          "sha256": "bcb6bf28a25c339b54a98e41082ca3f4de05eabd57dd44462e7327efa07f80b9"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_legacy_checkpoint_namespace_migrates_only_on_unrebuilt_log[restored]",
+          "characters": 114,
+          "sha256": "3d12e42991b421852761c2b335c337dce9f7aac8c9f26747d7db4681a29d9e58"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_rebuilt_log_preserves_old_pending_journal_without_compensation[bound]",
+          "characters": 115,
+          "sha256": "1a6d53a57f3c00917e3949634c582978211bf5f4f607bdfcb432bf35f71fe5d4"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_rebuilt_log_preserves_old_pending_journal_without_compensation[legacy]",
+          "characters": 116,
+          "sha256": "5f879b36a3e3e0e515c619cb26585f4f500821cd95a981a219b154642739919e"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_explicit_log_identity_mismatch_isolates_before_journal_recovery[new-store-manifest]",
+          "characters": 129,
+          "sha256": "8c43f1a8a7e5a1891cc563ba663ba4b9f0f7ef4f32ed84df0fe8c045780656fc"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_explicit_log_identity_mismatch_isolates_before_journal_recovery[new-store-journal]",
+          "characters": 128,
+          "sha256": "3341a03d3f7cd75fe644e150f84a55afe4a9f51eb6540e236510e903095cae5f"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_explicit_log_identity_mismatch_isolates_before_journal_recovery[same-store-manifest]",
+          "characters": 130,
+          "sha256": "fafd1ae9bcefd21eb4371dcaa2ef3f40896aa467ce927a4ac9778b4aad485f33"
+        },
+        {
+          "preview": "tests/test_file_checkpoints_recovery.py::test_explicit_log_identity_mismatch_isolates_before_journal_recovery[same-store-journal]",
+          "characters": 129,
+          "sha256": "17923b9a16f25f03906e8afc58f64123ab007fbe18e12489fb324fb106a5837d"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_checkpoint_option_is_opt_in_and_keyword_only",
+          "characters": 83,
+          "sha256": "67ba48e51d642f215c1ebc191673ff54797ad32f484ad321c4be8d28c29bd29a"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_enabled_checkpoint_requires_durable_log_before_model_setup",
+          "characters": 97,
+          "sha256": "93eb32d1fcbc78a867a1031b896917efc77a71383b7158ed863e1f986a584eda"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_managed_turn_capture_and_code_restore_preserve_conversation[False]",
+          "characters": 105,
+          "sha256": "9cac15c208731f2b602439d04d86761506c0b3f68260ec550fde053c85faa22a"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_managed_turn_capture_and_code_restore_preserve_conversation[True]",
+          "characters": 104,
+          "sha256": "6c28e9cf2fba63c7c07e63ac7d263ca4832e26ec8fd90f23b8fbcfdca1810fe0"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_reopen_loads_capture_and_fork_has_no_parent_code_history",
+          "characters": 95,
+          "sha256": "2c2e4408f36bd4da323290ca3d528da528e68ff9ac5e3bbbf0103136c98cf6ba"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_child_writes_share_parent_checkpoint_and_restore_without_child_history",
+          "characters": 109,
+          "sha256": "9a0d2048fc6387c7a32fe0b9957f314beedc4ad450dd2ffa9075f44c2d8eaa65"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_cancellation_settles_capture_before_next_turn",
+          "characters": 84,
+          "sha256": "b1b4bfe77d8e9017ae50b1c03ceb8542f1424ab9c2479427ae3b27fabbba8265"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_external_checkpoint_owner_keeps_receipts_and_marks_local_capture_unavailable",
+          "characters": 115,
+          "sha256": "b82ffcdc850a3e109cecc70594b059397a4c71d81d21ea92d6f24a850c0f7a53"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_conversation_rewind_leaves_captured_workspace_change[arguments0]",
+          "characters": 103,
+          "sha256": "204567c0a87f546e952345797c06de25a2314fafa13c5fd3123c6e0c5a2e35b2"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_conversation_rewind_leaves_captured_workspace_change[arguments1]",
+          "characters": 103,
+          "sha256": "c02cbeaa3c60cd7f8adb20122bfcdc8d6bf4819aab53e80348a926f42a0352f6"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_rewind_modes_route_to_shared_service_without_session_reopen[list]",
+          "characters": 104,
+          "sha256": "f169172d0171c7025e2c05e7bcf6667f2fabec0bb5672396afbaf0da1af8b9b2"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_rewind_modes_route_to_shared_service_without_session_reopen[code]",
+          "characters": 104,
+          "sha256": "056e2db6f099987e480243303b16b07a386c8f6027ca7856fb4d27240248e4fa"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_rewind_modes_route_to_shared_service_without_session_reopen[conversation]",
+          "characters": 112,
+          "sha256": "666d3284742af4c2d8d40e5735dd67b374e2088b3db8824c9bb47106dc690afc"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_rewind_modes_route_to_shared_service_without_session_reopen[both]",
+          "characters": 104,
+          "sha256": "6e9cf197743ada5eddd86d612541e74e528de22904a988869020f1b07ae9a54d"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_owns_input_admission_through_commit[default]",
+          "characters": 99,
+          "sha256": "cb0f256281e7c46a2c5cf38082c4f72d9b3df277f18414898641dcd0d61bc2a3"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_owns_input_admission_through_commit[conversation]",
+          "characters": 104,
+          "sha256": "03699b2c043c547657795f954e1f606cbfa5f667dd5987d224a08b34f95dcbf0"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_owns_input_admission_through_commit[both]",
+          "characters": 96,
+          "sha256": "7273c15c041991f67dd14631c0e0342ae6298b7053c05d62b3a708fdbe2e8df1"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_rebinds_actual_subprocess_user_source[default]",
+          "characters": 101,
+          "sha256": "4bacb77989210083e212e845af94c3921652fb141d206f411d06fae709560010"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_rebinds_actual_subprocess_user_source[conversation]",
+          "characters": 106,
+          "sha256": "e333be811091f03ad2ade113dc383e71a599ec69149fe6763fa90755539a92c0"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_rebinds_actual_subprocess_user_source[both]",
+          "characters": 98,
+          "sha256": "63028dd42fc7b1d54607c39e33dbafcd5f3986bf4625b649836d13e6b48319ab"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_rebinds_actual_subprocess_user_source[code]",
+          "characters": 98,
+          "sha256": "1c3d4653f74322bc83992f897707cb470de3d48cf343cf876dce9694049a91cb"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_cancelled_history_restore_keeps_source_with_committed_revision[preparing-default]",
+          "characters": 120,
+          "sha256": "17ea7aabc81ea7c7dc76e13ed39c775859f85d5d913fdca89ba75daf274c362f"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_cancelled_history_restore_keeps_source_with_committed_revision[preparing-conversation]",
+          "characters": 125,
+          "sha256": "28bba7ec7f4629b4ff849ce7a36899b634ae4a7039b61aacc32b3bc8928ac7e2"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_cancelled_history_restore_keeps_source_with_committed_revision[preparing-both]",
+          "characters": 117,
+          "sha256": "788a479950b1467349adaa3a6650c7557a575748fcaec3877fd1ed2522aba537"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_cancelled_history_restore_keeps_source_with_committed_revision[activated-default]",
+          "characters": 120,
+          "sha256": "62cf3514142d25f6c9f20e6abf2e4bd423313354a5156b13de909f5745d81e8f"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_cancelled_history_restore_keeps_source_with_committed_revision[activated-conversation]",
+          "characters": 125,
+          "sha256": "ef364b157d7cf82b5816cc466761434e03f422c2db09b2fb665eebc96f502529"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_cancelled_history_restore_keeps_source_with_committed_revision[activated-both]",
+          "characters": 117,
+          "sha256": "62ba3f4e638b41f9875ed2a9750ce4085dfd7f50d7dbf31377415507fde0249f"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_failed_history_durability_does_not_rebind_user_source[conversation]",
+          "characters": 106,
+          "sha256": "2c49718a1ad69e36e7ab7c04df07cd622260be3abb02f34056bd1aa6a2c34110"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_failed_history_durability_does_not_rebind_user_source[both]",
+          "characters": 98,
+          "sha256": "b202254836e9665b4288973c732657a936eedda78f4d7c4cb70f4464d631a116"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_sources_use_original_inputs_before_compaction[conversation]",
+          "characters": 114,
+          "sha256": "9d8623ba1bc3908da5c750414ae275537cbde7329d8e2bdd9f31deaf778bebe1"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_history_restore_sources_use_original_inputs_before_compaction[both]",
+          "characters": 106,
+          "sha256": "339742e26cecad2b35cc105abfd105e8e6c09a2e30c06b3f4b166accb9fe21c1"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_committed_restore_source_tracks_history_when_live_activation_fails",
+          "characters": 105,
+          "sha256": "8bb84cdcfd61fa2aad476609ee7dd2cddc4891cf2eb1f059bd5666cd28e9bf50"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_legacy_resource_facts_without_original_text_do_not_become_user_source",
+          "characters": 108,
+          "sha256": "e637ac586f0d0e5b10b5a02cda87cf9614f0787bcfc0ca82e4dc5f7709339070"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_tool_turn_context_is_unique_inherited_and_keeps_provider_identity",
+          "characters": 104,
+          "sha256": "6b746def8efcc8752ee43a4a5d878bebfb5fba501e4b08bc1a0773671ee88030"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_sdk_without_model_metadata_resets_polling_for_each_actual_turn",
+          "characters": 101,
+          "sha256": "1aba23698ee9daca7c4f3479a2381bfe4ef0123fcc810d7346e5fc17e0de9c9d"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_missing_model_metadata_scope_is_released_on_all_exit_paths[close]",
+          "characters": 104,
+          "sha256": "3a461229697ba25dff15a031c164c25d1cec44a337618afa443aae8c6d7a02fc"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_missing_model_metadata_scope_is_released_on_all_exit_paths[cancel]",
+          "characters": 105,
+          "sha256": "a9e54b7c0b5429fe49907c057f880623d2fdcd621189ecd7806e80ddbd98e6fc"
+        },
+        {
+          "preview": "tests/test_checkpoint_session.py::test_missing_model_metadata_scope_is_released_on_all_exit_paths[error]",
+          "characters": 104,
+          "sha256": "6999abbaae086a07c790410dedfd170d5193caa43a484d4ab1a4258f0a9ab575"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_agent_sheds_read_body_without_summary_and_old_version_remains_recoverable[True]",
+          "characters": 117,
+          "sha256": "e2b5b0ab36cf5606dfd12ec2f33c4de0f766bf99e2cc0cc78ed7458dd9bbc12b"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_agent_sheds_read_body_without_summary_and_old_version_remains_recoverable[False]",
+          "characters": 118,
+          "sha256": "0ffaf4a6407a96b8eedd2373f3d1d50d703967cf8e103253e7b5c02a523e3f28"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_resource_surface_write_failure_keeps_full_live_body[append]",
+          "characters": 97,
+          "sha256": "790a286a01340fe03695d352f90502db6957957c5a94f93610836b567bcd08df"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_resource_surface_write_failure_keeps_full_live_body[fsync]",
+          "characters": 96,
+          "sha256": "672cd4ceaddf09fc95f65f329551d71905f6890b39dae56e5f3d36fecc305b95"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_precompact_denial_blocks_shedding_summary_and_retry[automatic]",
+          "characters": 100,
+          "sha256": "99b3268d7174f485bd3a0c677bba5c25e223ad0c74fb4cfc7499f3f554244e24"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_precompact_denial_blocks_shedding_summary_and_retry[reactive]",
+          "characters": 99,
+          "sha256": "69cac68cf9fff76b4d85abd1deacd18ecdc1b39afc21a8daa5ecd4a0a095ef61"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_precompact_denial_blocks_shedding_summary_and_retry[manual]",
+          "characters": 97,
+          "sha256": "b7c10fc669672da9c5aa8c7d7235dfc937292a53020f88e7e5a7fb574c5d7c9e"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_manual_compaction_still_summarizes_and_commits_resource_rewrites_once[durable]",
+          "characters": 116,
+          "sha256": "e8478395a5d21b6736d4622245e0bc7b9d75bfec23c6ad30a7d9c48cdb722e17"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_manual_compaction_still_summarizes_and_commits_resource_rewrites_once[external]",
+          "characters": 117,
+          "sha256": "a097067807bf6a4e93a77450290b80be120093c1af0ca17a3238390a0cea75ac"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_manual_compaction_does_not_report_shedding_of_summarized_prefix",
+          "characters": 101,
+          "sha256": "91fdbb430c1c8c7aa3ade6b389b564d81cb36f2b409ae29c2bd766dae6706d42"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_shedding_candidates_keep_pins_user_system_and_changed_bodies",
+          "characters": 98,
+          "sha256": "40b8f4a7aaae66653f64fdfa46489212c663c7cc4a299a79250317c655526b7d"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_insufficient_shedding_continues_summary_with_one_gate_and_paired_metrics",
+          "characters": 110,
+          "sha256": "c3f7e4a45aafff3d4843e1c90782371ecbd54b0956b3c7483f8c8f006a062395"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_summary_resource_metrics_follow_published_suffix[prefix_only-durable]",
+          "characters": 107,
+          "sha256": "2e07f3181eae8d5f9e4aea281cd2320d684b59eabf670b6e37d82661a9da990e"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_summary_resource_metrics_follow_published_suffix[prefix_only-external]",
+          "characters": 108,
+          "sha256": "9f9292b4d38ba3fcc4861a8bbab62c21d383d4754ac8073e2ef2b66f0d259286"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_summary_resource_metrics_follow_published_suffix[mixed-durable]",
+          "characters": 101,
+          "sha256": "7657f2cd6b8516c168426a71783608f2d1a26d9f86ed4e7f0217118d2c3622f8"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_summary_resource_metrics_follow_published_suffix[mixed-external]",
+          "characters": 102,
+          "sha256": "a6e10f2b42640ac88a5ae64814f13347710a0ec964374985af88f9513fd65458"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_summary_resource_metrics_follow_published_suffix[suffix_only-durable]",
+          "characters": 107,
+          "sha256": "a3187efd09c1bcf920bbbe8f7e5fd95d51369246f4a7dccf0902bafc3e42b518"
+        },
+        {
+          "preview": "tests/test_resource_shedding.py::test_summary_resource_metrics_follow_published_suffix[suffix_only-external]",
+          "characters": 108,
+          "sha256": "cf96b55af75aa23e24470c6a9c96fa36a7bfa8240cad30748e37a652ed7100a2"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[read @docs:fixture://one-expected0]",
+          "characters": 120,
+          "sha256": "05795ebef7936919ca33aa6dc273571d29a09fcbcc1f8e00ad7c6195a24e61db"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[read @\"docs:fixture://one with spaces\" next-expected1]",
+          "characters": 139,
+          "sha256": "048d4ca5a66677497a88154130262ae6f1f93068b9ccd50c38461a31781e426e"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[@docs:fixture://one\\n@other:fixture://two-expected2]",
+          "characters": 137,
+          "sha256": "51c6d214622d24b2d2766098f684b1269d04395b485fed70a94b0870025ea5c8"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[@C:/folder/file.txt-expected3]",
+          "characters": 115,
+          "sha256": "6f2f10a9a539cdbd3a4f0666f7cada562a81ec710381cd1e5f365fbd409916d4"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[@C:\\\\folder\\\\file.txt-expected4]",
+          "characters": 117,
+          "sha256": "7e66533798dd18a68d3e358c5519a753604a71364698775b886313c78a959c39"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[@\"C:/folder with space/file.txt\"-expected5]",
+          "characters": 128,
+          "sha256": "a540feb3646f0c9060c695cea6c6c3bac19ff658a02d9185de131e560ee046cc"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[person@example.test:443-expected6]",
+          "characters": 119,
+          "sha256": "9bec91d91d59bf10af73eac26bfa0ffff1470d6d1927295b3810cbd46557e305"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[word@docs:fixture://one-expected7]",
+          "characters": 119,
+          "sha256": "75673d5a2ed32eecf3c9a6a63563f26f5728ad29999de2a6230201aa4119a8b2"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_reference_boundaries_and_quoted_uri[@ordinary-file.txt-expected8]",
+          "characters": 114,
+          "sha256": "491665effa740665fe1c62b1352bf0af04cdce4980739f114a8e1630bffe67e4"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_ordered_blocks_and_original_fingerprint_are_preserved",
+          "characters": 93,
+          "sha256": "a4bb1ed3097c8572026af9f2104dce0a4f4779af09d016c50dc1bd145d2df920"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_expansion_preserves_user_source_without_changing_input_identity[False]",
+          "characters": 119,
+          "sha256": "fa3db30ae1141f377fd456ecc27637cd02ed2052ddd873122ee87b9c43f9bbb5"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_resource_expansion_preserves_user_source_without_changing_input_identity[True]",
+          "characters": 118,
+          "sha256": "5eb9ffb4c27360025a9485dfaea0b6db6e77a2cb0bf1c549ac5edb2f657d5fe3"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_sixteen_references_are_deduplicated_but_seventeenth_is_rejected",
+          "characters": 103,
+          "sha256": "c32632c1283736d4ffe6d4315ba7b18124a3691227e5a45eed427ddbaf19ece9"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_single_text_limit_uses_utf8_bytes[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "characters": 1048652,
+          "sha256": "f6c3ab2951bdeab6b4aeb6d097adf6380a7cd9004d7d45936936e0368ca02dd0"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_single_text_limit_uses_utf8_bytes[\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e2d\\u4e",
+          "characters": 2097231,
+          "sha256": "ea8a2885336a2e99071d9f7b9b44ff02631227bf9aa90c74f7703dbe859045ca"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_multicontent_text_total_limit_is_not_a_per_uri_limit",
+          "characters": 92,
+          "sha256": "1c222441f36e20c18d1d3d10f7267f5dd9e310f5befb9194098f5f15b8e89f0d"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_repeated_text_is_read_once_but_counted_at_every_projected_occurrence",
+          "characters": 108,
+          "sha256": "32199a628bf2f08f20ca45fe3b70ccd6d5a683e750aef5c3ed07d39038823b5b"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_blob_length_is_checked_before_base64_decoding",
+          "characters": 85,
+          "sha256": "361b9800ce03ad48390af1ad03aa9192c045d0c33293e3d3dd5199127257f17a"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_malformed_base64_is_explicitly_rejected[not base64!]",
+          "characters": 92,
+          "sha256": "7db06f22bb3b4d0ff63afe520b2223c1977e29aeddeaad8bf29db39bc0115df5"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_malformed_base64_is_explicitly_rejected[AAAA\\n]",
+          "characters": 87,
+          "sha256": "79100755e3c34018b6aac937288455e925c617d6183b428d8d5674c464744d93"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_malformed_base64_is_explicitly_rejected[\\u4e2d\\u6587]",
+          "characters": 93,
+          "sha256": "786cc948c173d0e0c8241b0509a0a75edd91aaf059dcfca809d15c219c9be666"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_malformed_base64_is_explicitly_rejected[A]",
+          "characters": 82,
+          "sha256": "ac7a905082892a56aa5c5a2e8dfe22ee5a9924eec439242059b326c5f0ddff7b"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_decoded_blob_and_aggregate_limits",
+          "characters": 73,
+          "sha256": "a80da2b936dd6c1fbff9c2dc82bbcbda0e09c356a97d541f4aa72ac06956164c"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_text_and_blobs_share_the_decoded_payload_limit[16-MiB-False]",
+          "characters": 100,
+          "sha256": "fb72096a55370032dea14381edf67819e0cf0a5c6f39d9cdb035e0527ca105bc"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_text_and_blobs_share_the_decoded_payload_limit[16-MiB-True]",
+          "characters": 99,
+          "sha256": "a22bc6218c86a63a75258a4a4996127af309069afce72e1ab388f019387c26f2"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_text_and_blobs_share_the_decoded_payload_limit[17-MiB-False]",
+          "characters": 100,
+          "sha256": "a3879554f3dde9e1f95fac9a8045e03393e03d315456893737b877248553d4ef"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_text_and_blobs_share_the_decoded_payload_limit[17-MiB-True]",
+          "characters": 99,
+          "sha256": "74e686161cf9b6b705b9e89d86b8ac69c730a2b4e73b5c672e1661909e249d43"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_repeated_blob_uri_is_counted_once_but_distinct_uris_do_not_get_hash_discount",
+          "characters": 116,
+          "sha256": "4e2d83f53c44a311ce15401b3121279362dc373beb4dbc347a42a8dbce146057"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_invalid_content_shapes_are_rejected_without_partial_input[content0]",
+          "characters": 107,
+          "sha256": "65ecfbc873b9039524c5b5295be869eb3626b9fc921e4d6e0e2535afcf0f28f7"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_invalid_content_shapes_are_rejected_without_partial_input[content1]",
+          "characters": 107,
+          "sha256": "91d5ed79504b42a6e61c8888de1c0cd688a0373485cce948591615fd57b54e0f"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_invalid_content_shapes_are_rejected_without_partial_input[content2]",
+          "characters": 107,
+          "sha256": "7ae72ba305293b1fc5786cf68dfed185835a2a5e53564663290a5c0710dd4269"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_invalid_content_shapes_are_rejected_without_partial_input[content3]",
+          "characters": 107,
+          "sha256": "cd34d71bcd0529dfa26dda7dd3f8a9c761b654de4b0f3e8411eb3efc132482d1"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_binary_snapshot_uses_hash_path_and_only_exact_read_permission",
+          "characters": 101,
+          "sha256": "f6b378afeb3fa66d68d980e24460d59368dc1baba14f37dc3054a328ad7ee9c9"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_reopened_store_restores_only_hash_verified_references",
+          "characters": 93,
+          "sha256": "5a99036729684eee3240200a0714b766f6e2c4ac4fa0ba9441dde6d19b34ea7a"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_direct_sdk_temporary_store_is_released_on_close",
+          "characters": 87,
+          "sha256": "c51888b0ec4cd44948f6c094ed79374dc2682ff511ef8744b1a23fd5d25e73c4"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_shared_blob_reservations_keep_other_preparation_and_accepted_data",
+          "characters": 105,
+          "sha256": "dd6f1cea8e2d011dee389a2ccfb6a67e6811bfc2a43e2fb3ac77d23e3a47ac63"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_valid_images_keep_exact_bytes_and_inline_indices[PNG-image/png]",
+          "characters": 103,
+          "sha256": "5a19a96b8fd190b227cf436be7941ae105f6acef64d1fa1821d353289cf72b69"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_valid_images_keep_exact_bytes_and_inline_indices[JPEG-image/jpeg]",
+          "characters": 105,
+          "sha256": "eeece1773c6048b158e352e62b9cd9ecc207cf03526177182f3468098ca12911"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_mixed_inline_file_and_mcp_images_keep_their_projected_occurrences",
+          "characters": 105,
+          "sha256": "a91c0a1b1a02978b866c9df1748429744f9979ef4002294cb3d2ba66ee2e9bc1"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_invalid_image_content_and_mime_are_rejected[not an image-image/png]",
+          "characters": 107,
+          "sha256": "34ec2ab6a581365e1927db2ba2ea45b5ec3515a065fe69b0f1bfa22774c1dae1"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_invalid_image_content_and_mime_are_rejected[\\x89PNG\\r\\n\\x1a\\n\\x00\\x00\\x00\\rIHDR\\x00\\x00\\x00\\x03\\x00\\x00\\x00\\x02\\x08\\x02\\x00\\x00\\x00\\x12\\x16\\",
+          "characters": 334,
+          "sha256": "ac3ef991f0853e275ae518b589c54eac99f9666f4f822e78501e930795bd035b"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_invalid_image_content_and_mime_are_rejected[\\x89PNG\\r\\n\\x1a\\n\\x00\\x00\\x00\\rIHDR\\x00\\x00\\x00\\x03\\x00\\x00\\x00\\x02\\x08\\x02\\x00\\x00\\x00\\x12\\x16\\",
+          "characters": 334,
+          "sha256": "ccd80ce54c8f35a30c2365548443e19517aa2465c263597a1414fb4ee1320825"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_image_occurrence_limit_includes_duplicates_and_existing_images",
+          "characters": 102,
+          "sha256": "674fd80b5d77a9b89588f201d412020c63c7f8223075e75aa87c4a4c3a255ff7"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_failure_after_an_image_leaves_no_partial_input_or_files",
+          "characters": 95,
+          "sha256": "866e78422736548968618632d1cbe7c0f7ebeca1606141a7c25e96d57119ac29"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_cancellation_stops_current_read_and_discards_unaccepted_blobs",
+          "characters": 101,
+          "sha256": "75f7c72d82468d074067f2dd6bad83092e5b02d249fbd73b78b2feae66cba500"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_overall_timeout_uses_sixty_second_contract_and_cleans_preparation",
+          "characters": 105,
+          "sha256": "ae6d044ecb4e1e38a4730fffa674e8072f0c7fd9e93a200b725ce00015392e0d"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_cancelled_publication_settles_writer_then_discard_cleans_owned_file",
+          "characters": 107,
+          "sha256": "d1ed7c68816ddb1bf740b32ef315535b8fbc1b2e47aad6dcc600bdc357a2c41e"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_failed_acceptance_does_not_partially_publish_read_grants",
+          "characters": 96,
+          "sha256": "fc88eb83dc0d54994c9dfbccbd97d33cdc71d79211713ccaf91678fb1f70f794"
+        },
+        {
+          "preview": "tests/test_mcp_input_resources.py::test_user_context_cannot_self_authorize_owned_resource_path",
+          "characters": 94,
+          "sha256": "ffc188ea3dbe6d3778b9ac99edab99e7835c535158c9911164de0d03c194c552"
+        }
+      ]
+    }
+  },
+  "handoffs": {
+    "4a-core-fix-handoff.md": {
+      "filename": "4a-core-fix-handoff.md",
+      "sha256": "69b5c8f4e7482de168888349ee755541e74c52c464ddc2339ac0dd93a0487a19",
+      "text": "# 4a CORE-01/CORE-02 集中修复交付\n\n基线：`adc1b32df274e112e8b56d56506042b48b18f7b6`。完整只读报告已由 root 先行推送，本交付属于获准的同一轮集中修复，不是第二轮审查。只修改本组独占的产品/测试文件，没有改文档、CI、其他产品文件或 Git 索引，没有提交或推送。\n\n## 修改及最终源码身份\n\n| 路径 | 实际变化 | 最终 Git blob |\n| --- | --- | --- |\n| `box_agent/file_checkpoints.py` | 修复取消收束、稳定日志身份、独立存储命名空间、旧格式迁移及不匹配隔离 | `cb312b79ae0d2ea59ed62b8e17360c7f0994e49f` |\n| `tests/test_file_checkpoints_recovery.py` | 新增 5 个回归函数、15 个参数场景；原 23 个测试函数的 AST 完整保留 | `1c6e5bef8a42cbb731b977594af3c0f98516c2cf` |\n| `tests/test_file_checkpoints.py` | 未修改；纳入完整验证 | `085c2707193a386c41de0f7200f225d4c3997437` |\n\n准确文件 SHA-256、旧/新 blob、字节数、旧断言保留结果见 `4a-core-fix-final-manifest.json`。产品改动统计为 95 行增加/31 行删除，恢复测试增加 229 行，没有删除原测试内容。\n\n## CORE-01：先收束 IO，再以原取消交付\n\n`_settle()` 在原有屏蔽等待中保留第一份取消，等待实际工作结束后，在原异常处理区之外读取任务结果；后到的 IO 故障及额外取消使用既有 `settings_store._link_cleanup_diagnostics` 连接诊断，保留原取消的 cause/context。普通未取消错误继续交付原异常对象及原有因果信息。\n\n`_prepare_io()` 捕获的取消显式交给同一 `_settle()`，先设置原取消标志，再在原 except 之外等待已启动线程。既有 prepare/commit Task 数量和提交/补偿过程保持，不新增执行框架。\n\n新增回归使用实际线程 barrier，分别在 prepare rollback-blob 和 commit 首次 journal 写入合成固定 ENOSPC。取消分支验证：工作尚未收束时任务不能提前完成；完成后 `task.cancelled()` 为 true；原取消、原 cause/context、IO 错误及 IO cause/context 在完整异常图中全部可达。普通错误对照验证同一 OSError 对象和原 links。文件与日志均保持该故障边界的真实效果。\n\n## CORE-02：按日志身份隔离旧快照和 journal\n\n### 持久字段与目录\n\n- manifest 和 journal 均继续 `version: 1`，新增字符串字段 `log_identity`。\n- 身份输入为 SessionLog header 中的 `id`、`cwd`、`createdAt`、`recoverySource`；缺失值按 null。按键排序、无空白分隔、UTF-8 的规范 JSON 计算 SHA-256，保存完整 64 位十六进制摘要。\n- 当前活动目录位于同一 session 目录：`code-checkpoints-<log_identity 前 32 位>`。目录内仍使用 `manifest.json`、`blobs/<sha256>`、`journals/<operation-id>.json`、`captures/<checkpoint-id>/before/<relative-path>`。\n- 旧格式原目录 `code-checkpoints` 只在没有 `recoverySource`、身份可采用且原 session/workspace/schema/记录验证通过后，整目录迁入当前命名空间。迁移后 manifest 和无身份 journal 补写 `log_identity`，之后才进入既有 journal recovery。\n- 重建日志直接使用自己的新命名空间，不读取、采用或恢复旧世代目录。旧目录及其快照、pending journal 原样保留。\n- 当前命名空间中发现 manifest 或 journal 显式身份不匹配时，整目录移至同一 session 目录的 `code-checkpoints-isolated-<UUID>`，同步父目录后建立当前空 store。原证据不改写、不执行恢复；通过既有 warnings 给出隔离目录名称。\n- 同一个 store 对象再次 load 进入隔离分支时，失去归属的内存 rows/journals 也同时清空，不能从内存继续执行已隔离的旧 journal。\n\n身份检查先于 row 的归属处理及旧 journal 恢复。测试确认：新旧日志复用 `start_seq=1` 时，新空回合只选择自己的 row，恢复文件计划为空；旧 `a.txt` 保持原值。新世代随后可以捕获、恢复真实新写入，关闭和正常重开后继续使用相同命名空间及幂等 operation ID。\n\n### API、配额与会话回收\n\n没有新增公开 API 参数、设置项或 RPC。现有 checkpoint list/result 形状保持；内部持久 `log_identity` 不导出到 list 的 operations。只在原有 warnings 内返回隔离说明。\n\n原 100 个未过期回合、512 MiB 正文、50 MiB 单文件、2048 路径和 32 条诊断上限，继续由当前活动世代的 store 执行。旧世代及显式隔离目录是只读故障证据，不作为可恢复 checkpoint 收养，也不参与当前世代的 `_expire()` 或正文回收；没有新增后台清理或清理命令。\n\n所有新旧目录仍在同一个 session ID 目录内。对照现行 `SessionService._contents/_move_session/delete/purge`（`session_control.py:312–358`），整会话移动/删除/恢复会携带除 writer lock 外的全部子项，purge 对目录递归删除，因此上述目录继续随整会话生命周期被带走。没有修改该服务或新增过滤规则。\n\n## 验证命令与完整结果\n\n语法检查：\n\n```text\n.venv/bin/python -m py_compile box_agent/file_checkpoints.py tests/test_file_checkpoints.py tests/test_file_checkpoints_recovery.py\nexit 0\n```\n\n核心完整模块：\n\n```text\n.venv/bin/python -m pytest -q tests/test_file_checkpoints.py tests/test_file_checkpoints_recovery.py\n......................................................                   [100%]\n54 passed in 2.68s\nexit 0\n```\n\n最初候选完整核心组为 `52 passed in 2.91s`，保留于 `4a-core-fix-tests-first.log` 和 `4a-core-fix-tests-first-result.json`。交付静态核对发现新隔离分支需要同时清空同对象旧内存集合；经 root 释放验证窗口后，补齐这两行并将既有显式身份不符节点增加 same-store 对照两项，再运行上述最终核心组，得到 `54 passed in 2.68s`。这是同一轮修复中的具体实现补齐，无失败重试或第二轮审查。\n\n没有把此前审查阶段 39 passed、首次候选 52 passed 与最终 54 passed 相加。Linux / Python 3.12.16；最终 13 个直接依赖起止 SHA-256 一致，含 session 组已稳定的共享接缝。最终完整命令、wall time、基线和依赖 SHA 见 `4a-core-fix-tests-final-result.json`；原始 pytest 输出见 `4a-core-fix-tests-final.log`。\n\n`git diff --check -- box_agent/file_checkpoints.py tests/test_file_checkpoints.py tests/test_file_checkpoints_recovery.py` exit 0。\n\n### 新增有效节点\n\n| 节点 | 参数数量 | 验证内容 |\n| --- | ---: | --- |\n| `test_checkpoint_io_failure_preserves_cancellation_and_diagnostics` | 4 | prepare/commit × 普通错误/取消；完整双链、任务取消身份和实际文件/历史效果 |\n| `test_rebuilt_log_cannot_borrow_old_checkpoints_and_new_generation_reopens` | 2 | bound/legacy 旧存储；真实日志重建、seq 重用、新空回合、新写入与重开幂等 |\n| `test_legacy_checkpoint_namespace_migrates_only_on_unrebuilt_log` | 3 | ready/restoring/restored 旧格式兼容；迁移后恢复及旧成功操作重试 |\n| `test_rebuilt_log_preserves_old_pending_journal_without_compensation` | 2 | bound/legacy 旧 pending journal 在日志重建后不自动补偿；字节证据保留、新世代仍可写/恢复 |\n| `test_explicit_log_identity_mismatch_isolates_before_journal_recovery` | 4 | manifest/journal 身份不符 × 新 store/同 store 重载；先隔离并清空旧内存归属，保留原文件/完整旧目录，再允许新捕获 |\n\n以上都位于 `tests/test_file_checkpoints_recovery.py`，没有平台排除或新增 skip。root 已决定 Windows focused 纳入两个核心完整模块，可同时覆盖原兼容回归与以上 15 项。最终 54 passed 是 Linux 结果；Windows 原生结果由随后精确候选 CI 提供，不能预先计为通过。\n\n## 交付状态\n\nCORE-01 与 CORE-02 的实现和必要回归完成；两个 owned 修改保持稳定。测试槽 1 已明确释放给 root，当前没有运行中的测试。后续文档、CI 选择与最终集成/推送由 root 处理，本组不再追加审查或全量验证。\n"
+    },
+    "4a-session-fix-handoff.md": {
+      "filename": "4a-session-fix-handoff.md",
+      "sha256": "4420ed696d1629d2367d8e515af60794bdd56cd75873b18888f5300186a234b9",
+      "text": "# 4a SESSION-01 / SESSION-02 集中修复交付\n\n基线：`adc1b32df274e112e8b56d56506042b48b18f7b6`。完整只读报告已先推送；本交付只实施其中两项已确认会话缺陷及其必要的 MCP 原始来源保存接点，没有开展第二轮审查。\n\n## 已完成行为\n\n- `SessionService.checkpoints` 的 session-backed conversation/code/both 恢复都通过既有 `session_configuration_change`，门覆盖准备、持久化和 live 激活。\n- 裸 `rewind(session, turns)` 复用同一事务边界；旧计算/提交实现提为私有 `_rewind`，不会递归取得同一锁。公开方法仍返回 `SessionProjection`，CLI 裸 rewind 仍返回 resume，既有正整数参数和活动运行错误约定保留。\n- 来源重建位于门内 `finally`。只有 conversation/both 的 revision 确实改变且日志未 failed 时，才从当前有效原始用户事实重建 `Session.source_text` 和 Bash 的 `BOX_AGENT_SOURCE_TEXT_B64`；code-only 保持原绑定。\n- 进入提交后再传播取消，也在释放会话门之前同步来源。持久提交已成功、live 激活随后失败时，来源跟随已持久的有效历史，同时保留原 `recovery_required` / `_session_surface_replay_failed`，不把失败报告成 restored。提交前取消、准备失败及持久化失败不提前更改来源。\n- 来源读取复用 `effective_events` 和 `SessionLog.history_messages(events=...)`，保留 reset、历史修订和 compaction 的原始事实规则，排除 runtime/摘要/派生拷贝、本地回复和宿主绑定后的合成续话。命令使用冻结的 `commandInvocation.originalInput`；结构化输入使用既有 `input_context.userRequest`。\n- MCP 成功冻结完成时，在既有 `context.input_context.userRequest` 保存展开前的用户文本；已有 input_context 对象和值保持。命令含资源时保存的是 originalInput 文本。输入 ID 和冻结 fingerprint 不变；该元数据不会成为额外用户事件或重复的模型正文。\n- 对缺少可证明原文的旧 MCP 记录，来源重建明确省略该项；不会逆推引用位置、把远端正文当用户来源或沿用已撤回的旧 source_text。这是历史记录的信息缺口，未改变其对话重放内容或输入身份。\n\n## 路径与最终 Git blob\n\n| 路径 | Git blob |\n|---|---|\n| `box_agent/session_control.py` | `59186c8c90e16c15c9c3cf64d52359380d8d6303` |\n| `box_agent/mcp_input_resources.py` | `111a25ada6588a482db459785aa9c7716ca9d096` |\n| `tests/test_checkpoint_session.py` | `e7029ebced24d23446deeff173cc92f3dec2262a` |\n| `tests/test_mcp_input_resources.py` | `731d085ec20d172e1ba621dae8beba8229c0cd1c` |\n\n产品源码在首轮到终轮之间没有变化；只修正两处回归夹具前提并补充已授权边界断言。最终测试后未改源码或测试。\n\n## 验证\n\n静态编译：四个修改文件的 `py_compile` 成功。\n\n```bash\n.venv/bin/python -m pytest tests/test_checkpoint_session.py tests/test_mcp_input_resources.py -q --tb=short\n```\n\n- 首轮：**83 passed / 3 failed，6.99 秒，exit 1**。原始日志：`4a-session-fix-tests.log`。\n- 首轮失败均是新夹具前提：一项把已包装的 `SessionLogDurabilityError(\"session log flush failed\")` 错写为匹配其底层 OSError 文本；两项未将资源 URI 与逗号分隔，既有引用语法把逗号纳入 URI。\n- 夹具按既有协议修正：明确断言 durability error 及其 OSError cause；使用无歧义资源引用，未改 URI 解析器或错误行为。\n- 最终：**87 passed，6.13 秒，exit 0**。原始日志：`4a-session-fix-tests-final.log`。\n- 新增覆盖 21 个参数化实例，包含真实输入准备屏障、成功恢复后再接纳、真实工具子进程、code-only 对照、准备阶段/激活完成后的取消、实际 fsync 失败、已持久但 live 激活失败、清空历史/compaction/命令/MCP 原始来源、已有来源对象保持、模型投影不重复、持久重放与相同 input_id 重试不重复读资源。\n\n未运行全量；验证槽 2 已交效率组。源码、测试和日志哈希记录在 `4a-session-fix-handoff.json`。\n\n## Windows focused 接线\n\n`4a-session-windows-focused-nodes.txt` 包含下列八个真实测试函数选择器，按其当前参数化共 **21** 个实例，已随上述两模块在本地执行通过。它们可直接加入 Windows focused；本地结果不宣称 Windows 已执行。\n\n| 函数 | 实例数 |\n|---|---:|\n| `test_history_restore_owns_input_admission_through_commit` | 3 |\n| `test_history_restore_rebinds_actual_subprocess_user_source` | 4 |\n| `test_cancelled_history_restore_keeps_source_with_committed_revision` | 6 |\n| `test_failed_history_durability_does_not_rebind_user_source` | 2 |\n| `test_history_restore_sources_use_original_inputs_before_compaction` | 2 |\n| `test_committed_restore_source_tracks_history_when_live_activation_fails` | 1 |\n| `test_legacy_resource_facts_without_original_text_do_not_become_user_source` | 1 |\n| `test_resource_expansion_preserves_user_source_without_changing_input_identity` | 2 |\n\n真实子进程回归按 BashTool 的实际 shell 选择 PowerShell 或 Bash 的路径引用语法；没有用 mock 子进程替代环境继承验证。\n\n未编辑 docs、index、Git refs，未提交或推送；交主审统一更新文档和完成批次发布。\n"
+    },
+    "4a-efficiency-fix-final.md": {
+      "filename": "4a-efficiency-fix-final.md",
+      "sha256": "5449b8359fae0ec711a9bac95001590a98d2b68190a45d9eb7e851af9b4c9147",
+      "text": "# 4a EFF-01 / D69 集中修复交付\n\n## 来源与范围\n\n- 授权基线及本次验证 HEAD：`adc1b32df274e112e8b56d56506042b48b18f7b6`。\n- HEAD tree：`a6287cf4b5510b0aee9175abe1602c7677dc7c0a`。\n- 本次只修改 `box_agent/kernel/context_engine.py` 与 `tests/test_resource_shedding.py`。未修改 `context_types.py`、文档、Git index 或 refs。\n- 这是已完整审查并公开报告后的集中修复与必要验证，没有开展第二轮语义审查。\n\n## 修复\n\n`context_engine.py:1437` 新增 `_retained_resource_shedding`；最终 `_compaction_plan` 确定后，在 `context_engine.py:1761` 重新裁定资源编辑及计量：\n\n1. 丢弃最终摘要 cut 之前的资源候选。它们可以优化临时摘要输入，但不计入完成的持久卸载。\n2. 对保留后缀，核对最终发布消息确实包含对应资源占位；有耐久序号时核对它属于最终 `plan.rewrites`。\n3. 无日志、原文已经外置且 `_surface_seq=None` 时，依据返回后缀的真实替换计数，避免因为没有 rewrites 而漏计。\n4. 在同一 `original_effective`、工具 schema、模型和 token calibration 上重新计算 before/after。计量副本只更新实际资源 `content`，不把最终 plan 对 thinking 等其他字段的归一化算成卸载节约。返回的 `resource_edits` 仍保留最终实际发布消息。\n5. 没有最终资源替换时返回空编辑与无 resource transform；不新增 prefix 持久写入、公开字段或事务步骤。原有 resource-only 分支保持原实现。\n\n## 回归覆盖\n\n- 真实手动摘要、prefix-only：摘要与 PreCompact 各一次，旧 read 被 cut，完成日志没有 resource_shedding，没有额外 derived tool result，原文可恢复且 live 与 replay 相同。\n- retained suffix 的手动路径：持久日志及无日志外置两参数，保留已有一次摘要、一次 gate、system identity、工具配对断言；分别验证最终持久指标/回放和外置原文/无序号占位。\n- prefix-only / mixed / suffix-only × durable / external 六参数：实际最终替换数、source ids、cut、rewrites、外置正文、同口径 before/after/saved、单次 gate 和合法工具历史。\n- 六参数矩阵给 effective suffix 加入与 durable 原消息不同的 thinking 投影，验证非正文归一化不进入资源节约指标。\n- 原资源卸载和 context_control 两模块原有必要回归保持通过，包括 resource-only、失败时 live 不提前发布与门禁拒绝路径。\n\n## 最终验证\n\n执行命令：\n\n```sh\n.venv/bin/python -m pytest -q --tb=short tests/test_resource_shedding.py tests/test_context_control.py\n```\n\n最终候选结果：**31 passed in 2.65s**，exit 0，无失败、跳过或 warning。测试槽 2 已释放，之后未启动其他测试。\n\n验证前后记录的 10 个源码/依赖文件 SHA 无变化，HEAD 无变化。`git diff --check` 通过。初版 31P/2.77s 证据另行保留，不能作为此次最终计量修正的结果。\n\n最终证据文件：\n\n- `4a-efficiency-fix-final-source.json`：HEAD/tree、两处修改及八个直接依赖的 SHA256/Git blob。\n- `4a-efficiency-fix-final-tests.log`：完整测试输出。\n- `4a-efficiency-fix-final-test-result.json`：结果、命令、耗时与零 SHA drift。\n\n## 最终修改文件指纹\n\n| 文件 | SHA256 | Git blob |\n|---|---|---|\n| `box_agent/kernel/context_engine.py` | `a75e79d2baff64edd3df33f798bc10d0c21f2d93d174f0dc383a6263bed01dec` | `d98bc54c2aec183923c98564c9fa0754e82c1057` |\n| `tests/test_resource_shedding.py` | `9a5b553ad594f83ccbb67d4ed1aaa3d10b59788d8d21646a1770f99a07c018c7` | `03ba838e5b55b2902fb54fd1a7e29c42584aee4e` |\n\n## Windows focused 接线候选\n\n以下三个完整函数按声明合计九个参数实例，交主审与其他批次新增节点一起实际 collect；本地结果不作为原生 Windows 执行证据。\n\n| selector | 参数数 |\n|---|---:|\n| `tests/test_resource_shedding.py::test_manual_compaction_does_not_report_shedding_of_summarized_prefix` | 1 |\n| `tests/test_resource_shedding.py::test_summary_resource_metrics_follow_published_suffix` | 6 |\n| `tests/test_resource_shedding.py::test_manual_compaction_still_summarizes_and_commits_resource_rewrites_once` | 2 |\n\n代码实现符合已发布 D69，未发现需要补充公开字段或改变决定文本的实施差异。批次文档、里程碑、完整门禁及提交推送由主审统一收尾。\n"
+    }
+  },
+  "manifests": {
+    "4a-core-fix-final-manifest.json": {
+      "base_head": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+      "files": [
+        {
+          "path": "box_agent/file_checkpoints.py",
+          "changed": true,
+          "base_blob": "cc34e246726bfdd9033bf51a4f76ef588ffec80d",
+          "final_blob": "cb312b79ae0d2ea59ed62b8e17360c7f0994e49f",
+          "sha256": "1e265cb84061e29aed7675b548d85350f3bf30f1985b49b7a7ac814aa576b5e5",
+          "bytes": 53043
+        },
+        {
+          "path": "tests/test_file_checkpoints.py",
+          "changed": false,
+          "base_blob": "085c2707193a386c41de0f7200f225d4c3997437",
+          "final_blob": "085c2707193a386c41de0f7200f225d4c3997437",
+          "sha256": "fc0146731f39f30dbdce8281293625919a8242c1933ea85b388341d961a2408f",
+          "bytes": 9803
+        },
+        {
+          "path": "tests/test_file_checkpoints_recovery.py",
+          "changed": true,
+          "base_blob": "0709e63da3c7c56cc8a72c291f2375bff852f8bc",
+          "final_blob": "1c6e5bef8a42cbb731b977594af3c0f98516c2cf",
+          "sha256": "185860fe559a42fc5fedf42bac2bf02ba2977eda7214d4cf25eeb5166cd56d1f",
+          "bytes": 30763
+        }
+      ],
+      "previous_recovery_tests_preserved": [
+        "test_reopen_does_not_turn_incomplete_capture_into_empty_ready",
+        "test_cancel_prepare_interrupts_long_read_without_changing_files_or_history",
+        "test_cancel_commit_waits_for_file_history_and_live_ownership",
+        "test_cancel_begin_closes_its_capture_before_the_next_turn",
+        "test_compensation_preserves_an_external_edit_and_reports_recovery",
+        "test_history_flush_failure_does_not_undo_an_already_committed_revision",
+        "test_reopen_finishes_journal_after_durable_history_without_repeating_fact",
+        "test_reopen_compensates_interrupted_file_commit_without_history",
+        "test_complete_code_group_can_finish_both_with_a_distinct_operation",
+        "test_restored_group_and_later_writes_require_actual_continuity",
+        "test_retention_keeps_shared_blob_references",
+        "test_retention_keeps_recovery_evidence_within_the_turn_limit",
+        "test_capture_limits_do_not_change_file_writer_results",
+        "test_restore_plans_cannot_cross_store_ownership",
+        "test_restore_rechecks_all_snapshots_before_committing_any_file",
+        "test_restore_retry_rechecks_external_edits_after_preparation",
+        "test_history_change_during_files_is_compensated_before_history_commit",
+        "test_capture_storage_error_never_changes_the_successful_tool_result",
+        "test_missing_commit_receipt_is_not_a_zero_file_ready_checkpoint",
+        "test_case_insensitive_destination_aliases_share_lock_keys",
+        "test_reopened_code_retry_does_not_require_discarded_compensation_blob",
+        "test_invalid_journal_is_diagnosed_without_touching_workspace",
+        "test_restore_fact_requires_runtime_origin_and_the_matching_revision"
+      ],
+      "changed_previous_recovery_tests": [],
+      "added_test_functions": [
+        "test_checkpoint_io_failure_preserves_cancellation_and_diagnostics",
+        "test_rebuilt_log_cannot_borrow_old_checkpoints_and_new_generation_reopens",
+        "test_legacy_checkpoint_namespace_migrates_only_on_unrebuilt_log",
+        "test_rebuilt_log_preserves_old_pending_journal_without_compensation",
+        "test_explicit_log_identity_mismatch_isolates_before_journal_recovery"
+      ],
+      "test_results": [
+        {
+          "result": "52 passed in 2.91s",
+          "log": "4a-core-fix-tests-first.log",
+          "status": "earlier_candidate_before_same_store_isolation_completion"
+        },
+        {
+          "result": "54 passed in 2.68s",
+          "log": "4a-core-fix-tests-final.log",
+          "status": "final_candidate"
+        }
+      ],
+      "pytest_slot_released": 1
+    },
+    "4a-core-fix-tests-final-result.json": {
+      "command": [
+        "/workspace/scratch/4e12fdf9cd9e/box-agent-review/.venv/bin/python",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_file_checkpoints.py",
+        "tests/test_file_checkpoints_recovery.py"
+      ],
+      "exit_code": 0,
+      "seconds": 3.6796461829999316,
+      "head": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+      "dependency_sha256": {
+        "box_agent/file_checkpoints.py": "1e265cb84061e29aed7675b548d85350f3bf30f1985b49b7a7ac814aa576b5e5",
+        "tests/test_file_checkpoints.py": "fc0146731f39f30dbdce8281293625919a8242c1933ea85b388341d961a2408f",
+        "tests/test_file_checkpoints_recovery.py": "185860fe559a42fc5fedf42bac2bf02ba2977eda7214d4cf25eeb5166cd56d1f",
+        "box_agent/session_log.py": "1576636fcd062abe84b3c05ff016d07716a41ce32580f9a5af2f6bf08b0879d9",
+        "box_agent/session_history.py": "d4c3dc15c4fbd8750e84acd31459feb25ed50186615e0ad377a7f4cb9d6d7359",
+        "box_agent/session_control.py": "499d9a1921e3e94bf664207ae32e0175a8da51434d7c39c951e201ba63acbf03",
+        "box_agent/agent.py": "cd4775164b9c46c2344598e689a11e76b0dae91fd041f67913896566dd07d0f9",
+        "box_agent/agent_session.py": "0d4a3052689a646ff4b2e600822eda900af7c9693be5500763981a7fb500fc0f",
+        "box_agent/settings_store.py": "3d53af36eb40ad8d1693d667213a37e9511c20646c0eeb07ebba4c8570034716",
+        "box_agent/tools/file_tools.py": "08ff428cb5652b166c9be7df19ea36fc822e1890fa0e853b4eab2214a4ac11ee",
+        "box_agent/tools/file_change_receipts.py": "f9bf8f860296f137581083df0553388fd8df401c008bcfb9cfbe1bc291bbaa3b",
+        "box_agent/tools/model_tool_context.py": "d4d650e54ccb1202f1430201dbf56c22b88541be50869d46a6bae736bae413ad",
+        "box_agent/context_resources.py": "8ef81a1388f61a021fdbe8ab1b6adae20a6839816b87faca27be2bb034586cb2"
+      },
+      "dependency_changes": []
+    },
+    "4a-session-fix-handoff.json": {
+      "base_head": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+      "sources": [
+        {
+          "path": "box_agent/session_control.py",
+          "git_blob": "59186c8c90e16c15c9c3cf64d52359380d8d6303",
+          "sha256": "499d9a1921e3e94bf664207ae32e0175a8da51434d7c39c951e201ba63acbf03",
+          "bytes": 30246
+        },
+        {
+          "path": "box_agent/mcp_input_resources.py",
+          "git_blob": "111a25ada6588a482db459785aa9c7716ca9d096",
+          "sha256": "ca36388eea3ee4b74cd892d151a1400145212abaa817c4f45a7a2f6b276727eb",
+          "bytes": 17078
+        },
+        {
+          "path": "tests/test_checkpoint_session.py",
+          "git_blob": "e7029ebced24d23446deeff173cc92f3dec2262a",
+          "sha256": "8f7eea91d439ffcd4e771ea334d82c00fbe7c18bc63d4c607da3cd62f73e6192",
+          "bytes": 35666
+        },
+        {
+          "path": "tests/test_mcp_input_resources.py",
+          "git_blob": "731d085ec20d172e1ba621dae8beba8229c0cd1c",
+          "sha256": "40ab69b83ad4761b2a7bacd263f385573953dfcdb0f179f50faae2f9e0a9186f",
+          "bytes": 31216
+        }
+      ],
+      "test_command": ".venv/bin/python -m pytest tests/test_checkpoint_session.py tests/test_mcp_input_resources.py -q --tb=short",
+      "initial": {
+        "passed": 83,
+        "failed": 3,
+        "seconds": 6.99,
+        "exit_code": 1
+      },
+      "final": {
+        "passed": 87,
+        "failed": 0,
+        "seconds": 6.13,
+        "exit_code": 0
+      },
+      "new_focused_selectors": [
+        {
+          "selector": "tests/test_checkpoint_session.py::test_history_restore_owns_input_admission_through_commit",
+          "expected_nodes": 3
+        },
+        {
+          "selector": "tests/test_checkpoint_session.py::test_history_restore_rebinds_actual_subprocess_user_source",
+          "expected_nodes": 4
+        },
+        {
+          "selector": "tests/test_checkpoint_session.py::test_cancelled_history_restore_keeps_source_with_committed_revision",
+          "expected_nodes": 6
+        },
+        {
+          "selector": "tests/test_checkpoint_session.py::test_failed_history_durability_does_not_rebind_user_source",
+          "expected_nodes": 2
+        },
+        {
+          "selector": "tests/test_checkpoint_session.py::test_history_restore_sources_use_original_inputs_before_compaction",
+          "expected_nodes": 2
+        },
+        {
+          "selector": "tests/test_checkpoint_session.py::test_committed_restore_source_tracks_history_when_live_activation_fails",
+          "expected_nodes": 1
+        },
+        {
+          "selector": "tests/test_checkpoint_session.py::test_legacy_resource_facts_without_original_text_do_not_become_user_source",
+          "expected_nodes": 1
+        },
+        {
+          "selector": "tests/test_mcp_input_resources.py::test_resource_expansion_preserves_user_source_without_changing_input_identity",
+          "expected_nodes": 2
+        }
+      ],
+      "new_focused_count": 21,
+      "windows_execution_claimed": false,
+      "source_modified_after_final_test": false,
+      "logs": [
+        {
+          "path": "/workspace/scratch/4e12fdf9cd9e/4a-session-fix-tests.log",
+          "sha256": "1c9c7b570be36d21e63b6fcaa0a66a3c20a2315841561142a4021244b7292386"
+        },
+        {
+          "path": "/workspace/scratch/4e12fdf9cd9e/4a-session-fix-tests-final.log",
+          "sha256": "819b5cd9ee3c259be9539ab72b8161f681192f924cab139f43d165484d734370"
+        }
+      ]
+    },
+    "4a-efficiency-fix-final-source.json": {
+      "head": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+      "tree": "a6287cf4b5510b0aee9175abe1602c7677dc7c0a",
+      "files": {
+        "box_agent/kernel/context_engine.py": {
+          "sha256": "a75e79d2baff64edd3df33f798bc10d0c21f2d93d174f0dc383a6263bed01dec",
+          "git_blob": "d98bc54c2aec183923c98564c9fa0754e82c1057"
+        },
+        "tests/test_resource_shedding.py": {
+          "sha256": "9a5b553ad594f83ccbb67d4ed1aaa3d10b59788d8d21646a1770f99a07c018c7",
+          "git_blob": "03ba838e5b55b2902fb54fd1a7e29c42584aee4e"
+        },
+        "box_agent/kernel/context_types.py": {
+          "sha256": "c5babb1002ee384701f8b224044c49c52428f9ee785849e43daa04d31942acb4",
+          "git_blob": "195be4f5da50a2d63bc3ea412aa85965f4cdd236"
+        },
+        "box_agent/kernel/compact_engine.py": {
+          "sha256": "65baa72a5c238cd7922a258b6256971a1670382ad74c8f9a67822c5af774c5df",
+          "git_blob": "544eeb6c3b8581d4719051eebc4488918e15e2ac"
+        },
+        "box_agent/context_resources.py": {
+          "sha256": "8ef81a1388f61a021fdbe8ab1b6adae20a6839816b87faca27be2bb034586cb2",
+          "git_blob": "e89fa266aee8100ff3959e384da3b4a246eec728"
+        },
+        "box_agent/context_control.py": {
+          "sha256": "99c768dd64f6c1136b0e1bb0ec047f855e90f55359c47ce188f0bb52ff4ea9a7",
+          "git_blob": "805b358774ac341f1a8cf407e81efd8427acfee7"
+        },
+        "box_agent/compact_policy.py": {
+          "sha256": "af65df5ec207381991a53bda559d371ed8bea64e5c1feddc5791038dc6515dcd",
+          "git_blob": "db9950b490fa761ad01c032adf2c679c74bdb7b0"
+        },
+        "box_agent/session_log.py": {
+          "sha256": "1576636fcd062abe84b3c05ff016d07716a41ce32580f9a5af2f6bf08b0879d9",
+          "git_blob": "8a5dd6720603449a45f6a88f1a3000624fe37e07"
+        },
+        "box_agent/agent.py": {
+          "sha256": "cd4775164b9c46c2344598e689a11e76b0dae91fd041f67913896566dd07d0f9",
+          "git_blob": "0f14107e7a753384a2d11a13c2170a2c1e66ea32"
+        },
+        "box_agent/agent_session.py": {
+          "sha256": "0d4a3052689a646ff4b2e600822eda900af7c9693be5500763981a7fb500fc0f",
+          "git_blob": "32408929fdbe198c14f240d7743b1996498a0bc7"
+        }
+      }
+    },
+    "4a-efficiency-fix-final-test-result.json": {
+      "head_at_start": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+      "head_at_finish": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+      "command": ".venv/bin/python -m pytest -q --tb=short tests/test_resource_shedding.py tests/test_context_control.py",
+      "exit_code": 0,
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0,
+      "warnings": 0,
+      "duration_seconds": 2.65,
+      "source_manifest": "4a-efficiency-fix-final-source.json",
+      "log": "4a-efficiency-fix-final-tests.log",
+      "file_sha_drift": {}
+    },
+    "4a-gate-verification-final.json": {
+      "source_head": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+      "source_sha256": {
+        ".github/workflows/ci.yml": "529e180b89283d9d00c948fc4e17a0fe2d9d29caa6359b34e0f85cc11c55a18c",
+        "general_review/ci/changed_scopes.py": "b3d86466a6dc6a2540d9d544b315b5a62ac1db50b53ec2fd043e5626e4b53a2d",
+        "tests/test_preflight.py": "31799180dbda258489aa4e554cef8d8447a5554d3fe28d6664acb651fcf819a6",
+        "box_agent/file_checkpoints.py": "1e265cb84061e29aed7675b548d85350f3bf30f1985b49b7a7ac814aa576b5e5",
+        "box_agent/kernel/context_engine.py": "a75e79d2baff64edd3df33f798bc10d0c21f2d93d174f0dc383a6263bed01dec",
+        "box_agent/session_control.py": "499d9a1921e3e94bf664207ae32e0175a8da51434d7c39c951e201ba63acbf03",
+        "box_agent/mcp_input_resources.py": "ca36388eea3ee4b74cd892d151a1400145212abaa817c4f45a7a2f6b276727eb",
+        "tests/test_file_checkpoints.py": "fc0146731f39f30dbdce8281293625919a8242c1933ea85b388341d961a2408f",
+        "tests/test_file_checkpoints_recovery.py": "185860fe559a42fc5fedf42bac2bf02ba2977eda7214d4cf25eeb5166cd56d1f",
+        "tests/test_checkpoint_session.py": "8f7eea91d439ffcd4e771ea334d82c00fbe7c18bc63d4c607da3cd62f73e6192",
+        "tests/test_resource_shedding.py": "9a5b553ad594f83ccbb67d4ed1aaa3d10b59788d8d21646a1770f99a07c018c7",
+        "tests/test_mcp_input_resources.py": "40ab69b83ad4761b2a7bacd263f385573953dfcdb0f179f50faae2f9e0a9186f"
+      },
+      "source_unchanged": true,
+      "selector_count": 95,
+      "selectors": [
+        "tests/test_desktop_runtime_fixture.py::test_console_interrupt_and_tool_exit_preserve_peer_session_and_host_shutdown",
+        "tests/test_acp_stdio.py::test_only_pipe_hosted_windows_acp_ignores_console_interrupts",
+        "tests/test_acp_stdio.py::test_windows_pipe_hosted_acp_in_worker_uses_only_native_console_handler",
+        "tests/test_acp_stdio.py::test_windows_console_ctrl_handler_swallows_only_ctrl_c_and_break",
+        "tests/test_bash_tool.py::test_windows_spawn_logs_filter_command_before_the_preview_cut",
+        "tests/test_jupyter_runtime_python.py::test_windows_kernel_launch_isolates_console_and_keeps_parent_lifetime",
+        "tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt",
+        "tests/test_terminal_shell_encoding.py",
+        "tests/test_terminal_utilities.py",
+        "tests/test_project_services.py::test_first_user_save_keeps_one_legacy_session_start",
+        "tests/test_command_hooks.py::test_user_hook_fallback_and_empty_override_keep_session_snapshot",
+        "tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected",
+        "tests/test_command_hooks.py::test_user_project_and_local_hooks_keep_explicit_order_and_duplicates",
+        "tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation",
+        "tests/test_cli_settings.py::test_async_activation_error_keeps_conflict_as_primary",
+        "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller",
+        "tests/test_cli_commands.py::test_cancelled_permission_before_native_commit_restores_saved_default",
+        "tests/test_cli_commands.py::test_saved_permission_commit_publishes_consistent_native_state",
+        "tests/test_cli_commands.py::test_model_reset_rollback_preserves_later_file_and_metadata_owners",
+        "tests/test_settings_cli_process.py::test_offline_agent_container_is_a_usage_error_without_writing",
+        "tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts",
+        "tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write",
+        "tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input",
+        "tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes",
+        "tests/test_special_file_io.py::test_windows_nul_is_not_an_ordinary_file",
+        "tests/test_special_file_io.py::test_windows_nul_settings_are_not_empty_configuration",
+        "tests/test_special_file_io.py::test_actual_descriptor_type_is_checked_even_when_named_path_is_regular",
+        "tests/test_special_file_io.py::test_open_time_directory_replacement_is_rejected_without_truncation",
+        "tests/test_special_file_io.py::test_cli_instruction_input_retains_existing_size_limit",
+        "tests/test_special_file_io.py::test_native_file_permission_refusal_is_private",
+        "tests/test_special_file_io.py::test_retained_write_transaction_preserves_permission_refusal_marker",
+        "tests/test_settings_store.py::test_rollback_open_error_is_conflict_only_with_changed_target",
+        "tests/test_settings_store.py::test_rollback_descriptor_identity_is_rechecked_before_reading",
+        "tests/test_safety.py::test_scope_checks_complete_mixed_quote_operands",
+        "tests/test_safety.py::test_scope_keeps_safe_joined_quoted_operand",
+        "tests/test_safety.py::test_scope_checks_variable_expansion_with_adjacent_literal_suffix",
+        "tests/test_safety.py::test_scope_checks_complete_mixed_quote_redirection",
+        "tests/test_invocation_permission_receipts.py::test_one_call_approval_does_not_leak_to_another_request",
+        "tests/test_invocation_permission_receipts.py::test_one_call_accumulates_distinct_exact_permission_gates",
+        "tests/test_invocation_permission_receipts.py::test_nested_and_parallel_calls_do_not_inherit_a_continuation",
+        "tests/test_invocation_permission_receipts.py::test_callback_failure_cannot_repeat_execution_or_replace_a_tool_exception",
+        "tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks",
+        "tests/test_command_hook_notifications.py::test_parent_and_parallel_children_keep_permission_notification_identity",
+        "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer",
+        "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end",
+        "tests/test_run_lifetime.py::test_close_retains_committed_input_without_publishing_a_run",
+        "tests/test_run_lifetime.py::test_close_releases_project_services_created_before_binding",
+        "tests/test_acp_project_lifecycle.py::test_acp_failed_reopen_retains_snapshot_until_retry_or_explicit_close",
+        "tests/test_project_services.py::test_sync_sdk_file_input_requires_async_admission_before_project_projection",
+        "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_concurrent_calls_only_reuse_explicit_session_approval",
+        "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_cancelling_one_permission_call_does_not_cancel_another",
+        "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_saved_exact_rule_does_not_authorize_another_workspace_write",
+        "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run",
+        "tests/test_acp_project_lifecycle.py::test_acp_stop_wait_consumes_only_live_run_injections",
+        "tests/test_project_services_process.py::test_project_controls_and_hooks_use_real_acp_stdio_and_session_scope",
+        "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor",
+        "tests/test_project_instruction_edits.py::test_cancelled_write_never_rolls_back_an_external_edit",
+        "tests/test_email_tool.py::test_nonfull_attachment_protects_host_controls_without_permission_engine",
+        "tests/test_email_tool.py::test_full_attachment_keeps_existing_host_control_exception",
+        "tests/test_email_tool.py::test_attachment_discovers_destination_rules_before_creating_directories",
+        "tests/test_control_paths.py::test_windows_jupyter_audit_rejects_missing_control_case_alias",
+        "tests/test_command_hooks.py::test_cancelled_hook_management_retains_diagnostics_and_newer_writer",
+        "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process",
+        "tests/test_native_permission_receipts.py::test_bash_real_execution_result_gets_exactly_one_receipt",
+        "tests/test_permission_rules_runtime.py::test_approval_rollback_preserves_later_live_publication",
+        "tests/test_permission_rules_runtime.py::test_repeated_approval_rollback_preserves_new_empty_publication",
+        "tests/test_permission_rules_runtime.py::test_cancelled_approval_write_retains_both_diagnostic_branches",
+        "tests/test_command_hook_notifications.py::test_parallel_batch_invocations_keep_context_without_event_queues",
+        "tests/test_shell_path_arguments.py::test_python_source_recognition_keeps_real_shell_arguments",
+        "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback",
+        "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots",
+        "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh",
+        "tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks",
+        "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners",
+        "tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view",
+        "tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call",
+        "tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge",
+        "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes",
+        "tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope",
+        "tests/test_project_services.py::test_sync_prompt_namespace_selection_does_not_read_approvals",
+        "tests/test_project_services.py::test_lazy_sync_prompt_guard_uses_project_approval",
+        "tests/test_project_instruction_tools.py::test_staged_commit_delivers_new_instructions_before_publication_and_keeps_transaction",
+        "tests/test_project_instruction_tools.py::test_staged_append_file_activates_source_instructions_before_copying_chunk",
+        "tests/test_context_input.py::test_context_projects_one_instruction_block_for_requests_budget_and_compaction",
+        "tests/test_context_input.py::test_final_request_removes_only_revoked_instruction_slots",
+        "tests/test_context_input.py::test_reference_read_uses_final_instruction_projection",
+        "tests/test_project_mcp.py::test_cancelled_approval_keeps_all_diagnostics_and_newer_writer",
+        "tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts",
+        "tests/test_delegated_budget.py::test_unexecuted_call_releases_reservation_without_confirming",
+        "tests/test_file_change_receipts.py::test_append_keeps_legacy_semantics_but_does_not_claim_a_scripts_intervening_bytes",
+        "tests/test_file_checkpoints.py",
+        "tests/test_file_checkpoints_recovery.py",
+        "tests/test_checkpoint_session.py",
+        "tests/test_resource_shedding.py",
+        "tests/test_mcp_input_resources.py"
+      ],
+      "trigger_paths": [
+        "box_agent/file_checkpoints.py",
+        "box_agent/kernel/context_engine.py",
+        "box_agent/mcp_input_resources.py",
+        "box_agent/session_control.py",
+        "tests/test_acp_project_lifecycle.py",
+        "tests/test_acp_request_state.py",
+        "tests/test_acp_stdio.py",
+        "tests/test_bash_tool.py",
+        "tests/test_checkpoint_session.py",
+        "tests/test_cli_commands.py",
+        "tests/test_cli_experience_process.py",
+        "tests/test_cli_settings.py",
+        "tests/test_command_hook_notifications.py",
+        "tests/test_command_hooks.py",
+        "tests/test_context_input.py",
+        "tests/test_control_paths.py",
+        "tests/test_delegated_budget.py",
+        "tests/test_desktop_runtime_fixture.py",
+        "tests/test_email_tool.py",
+        "tests/test_file_change_receipts.py",
+        "tests/test_file_checkpoints.py",
+        "tests/test_file_checkpoints_recovery.py",
+        "tests/test_invocation_permission_receipts.py",
+        "tests/test_jupyter_runtime_python.py",
+        "tests/test_managed_soffice_permissions.py",
+        "tests/test_mcp_input_resources.py",
+        "tests/test_native_permission_receipts.py",
+        "tests/test_permission_negotiation.py",
+        "tests/test_permission_rules_manage.py",
+        "tests/test_permission_rules_runtime.py",
+        "tests/test_project_instruction_edits.py",
+        "tests/test_project_instruction_tools.py",
+        "tests/test_project_instructions.py",
+        "tests/test_project_mcp.py",
+        "tests/test_project_services.py",
+        "tests/test_project_services_process.py",
+        "tests/test_resource_shedding.py",
+        "tests/test_run_api.py",
+        "tests/test_run_lifetime.py",
+        "tests/test_safety.py",
+        "tests/test_settings_cli_process.py",
+        "tests/test_settings_store.py",
+        "tests/test_shell_path_arguments.py",
+        "tests/test_special_file_io.py",
+        "tests/test_terminal_shell_encoding.py",
+        "tests/test_terminal_utilities.py"
+      ],
+      "old_selectors_preserved": true,
+      "preflight_101_result_reused_only_for_unchanged_ci_sources": {
+        ".github/workflows/ci.yml": "529e180b89283d9d00c948fc4e17a0fe2d9d29caa6359b34e0f85cc11c55a18c",
+        "general_review/ci/changed_scopes.py": "b3d86466a6dc6a2540d9d544b315b5a62ac1db50b53ec2fd043e5626e4b53a2d",
+        "tests/test_preflight.py": "31799180dbda258489aa4e554cef8d8447a5554d3fe28d6664acb651fcf819a6"
+      },
+      "command": [
+        ".venv/bin/python",
+        "-m",
+        "pytest",
+        "--collect-only",
+        "-q",
+        "--tb=short",
+        "tests/test_desktop_runtime_fixture.py::test_console_interrupt_and_tool_exit_preserve_peer_session_and_host_shutdown",
+        "tests/test_acp_stdio.py::test_only_pipe_hosted_windows_acp_ignores_console_interrupts",
+        "tests/test_acp_stdio.py::test_windows_pipe_hosted_acp_in_worker_uses_only_native_console_handler",
+        "tests/test_acp_stdio.py::test_windows_console_ctrl_handler_swallows_only_ctrl_c_and_break",
+        "tests/test_bash_tool.py::test_windows_spawn_logs_filter_command_before_the_preview_cut",
+        "tests/test_jupyter_runtime_python.py::test_windows_kernel_launch_isolates_console_and_keeps_parent_lifetime",
+        "tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt",
+        "tests/test_terminal_shell_encoding.py",
+        "tests/test_terminal_utilities.py",
+        "tests/test_project_services.py::test_first_user_save_keeps_one_legacy_session_start",
+        "tests/test_command_hooks.py::test_user_hook_fallback_and_empty_override_keep_session_snapshot",
+        "tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected",
+        "tests/test_command_hooks.py::test_user_project_and_local_hooks_keep_explicit_order_and_duplicates",
+        "tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation",
+        "tests/test_cli_settings.py::test_async_activation_error_keeps_conflict_as_primary",
+        "tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller",
+        "tests/test_cli_commands.py::test_cancelled_permission_before_native_commit_restores_saved_default",
+        "tests/test_cli_commands.py::test_saved_permission_commit_publishes_consistent_native_state",
+        "tests/test_cli_commands.py::test_model_reset_rollback_preserves_later_file_and_metadata_owners",
+        "tests/test_settings_cli_process.py::test_offline_agent_container_is_a_usage_error_without_writing",
+        "tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts",
+        "tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write",
+        "tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input",
+        "tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes",
+        "tests/test_special_file_io.py::test_windows_nul_is_not_an_ordinary_file",
+        "tests/test_special_file_io.py::test_windows_nul_settings_are_not_empty_configuration",
+        "tests/test_special_file_io.py::test_actual_descriptor_type_is_checked_even_when_named_path_is_regular",
+        "tests/test_special_file_io.py::test_open_time_directory_replacement_is_rejected_without_truncation",
+        "tests/test_special_file_io.py::test_cli_instruction_input_retains_existing_size_limit",
+        "tests/test_special_file_io.py::test_native_file_permission_refusal_is_private",
+        "tests/test_special_file_io.py::test_retained_write_transaction_preserves_permission_refusal_marker",
+        "tests/test_settings_store.py::test_rollback_open_error_is_conflict_only_with_changed_target",
+        "tests/test_settings_store.py::test_rollback_descriptor_identity_is_rechecked_before_reading",
+        "tests/test_safety.py::test_scope_checks_complete_mixed_quote_operands",
+        "tests/test_safety.py::test_scope_keeps_safe_joined_quoted_operand",
+        "tests/test_safety.py::test_scope_checks_variable_expansion_with_adjacent_literal_suffix",
+        "tests/test_safety.py::test_scope_checks_complete_mixed_quote_redirection",
+        "tests/test_invocation_permission_receipts.py::test_one_call_approval_does_not_leak_to_another_request",
+        "tests/test_invocation_permission_receipts.py::test_one_call_accumulates_distinct_exact_permission_gates",
+        "tests/test_invocation_permission_receipts.py::test_nested_and_parallel_calls_do_not_inherit_a_continuation",
+        "tests/test_invocation_permission_receipts.py::test_callback_failure_cannot_repeat_execution_or_replace_a_tool_exception",
+        "tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks",
+        "tests/test_command_hook_notifications.py::test_parent_and_parallel_children_keep_permission_notification_identity",
+        "tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer",
+        "tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end",
+        "tests/test_run_lifetime.py::test_close_retains_committed_input_without_publishing_a_run",
+        "tests/test_run_lifetime.py::test_close_releases_project_services_created_before_binding",
+        "tests/test_acp_project_lifecycle.py::test_acp_failed_reopen_retains_snapshot_until_retry_or_explicit_close",
+        "tests/test_project_services.py::test_sync_sdk_file_input_requires_async_admission_before_project_projection",
+        "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_concurrent_calls_only_reuse_explicit_session_approval",
+        "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_cancelling_one_permission_call_does_not_cancel_another",
+        "tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_saved_exact_rule_does_not_authorize_another_workspace_write",
+        "tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run",
+        "tests/test_acp_project_lifecycle.py::test_acp_stop_wait_consumes_only_live_run_injections",
+        "tests/test_project_services_process.py::test_project_controls_and_hooks_use_real_acp_stdio_and_session_scope",
+        "tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor",
+        "tests/test_project_instruction_edits.py::test_cancelled_write_never_rolls_back_an_external_edit",
+        "tests/test_email_tool.py::test_nonfull_attachment_protects_host_controls_without_permission_engine",
+        "tests/test_email_tool.py::test_full_attachment_keeps_existing_host_control_exception",
+        "tests/test_email_tool.py::test_attachment_discovers_destination_rules_before_creating_directories",
+        "tests/test_control_paths.py::test_windows_jupyter_audit_rejects_missing_control_case_alias",
+        "tests/test_command_hooks.py::test_cancelled_hook_management_retains_diagnostics_and_newer_writer",
+        "tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process",
+        "tests/test_native_permission_receipts.py::test_bash_real_execution_result_gets_exactly_one_receipt",
+        "tests/test_permission_rules_runtime.py::test_approval_rollback_preserves_later_live_publication",
+        "tests/test_permission_rules_runtime.py::test_repeated_approval_rollback_preserves_new_empty_publication",
+        "tests/test_permission_rules_runtime.py::test_cancelled_approval_write_retains_both_diagnostic_branches",
+        "tests/test_command_hook_notifications.py::test_parallel_batch_invocations_keep_context_without_event_queues",
+        "tests/test_shell_path_arguments.py::test_python_source_recognition_keeps_real_shell_arguments",
+        "tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback",
+        "tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots",
+        "tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh",
+        "tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks",
+        "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners",
+        "tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view",
+        "tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call",
+        "tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge",
+        "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes",
+        "tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope",
+        "tests/test_project_services.py::test_sync_prompt_namespace_selection_does_not_read_approvals",
+        "tests/test_project_services.py::test_lazy_sync_prompt_guard_uses_project_approval",
+        "tests/test_project_instruction_tools.py::test_staged_commit_delivers_new_instructions_before_publication_and_keeps_transaction",
+        "tests/test_project_instruction_tools.py::test_staged_append_file_activates_source_instructions_before_copying_chunk",
+        "tests/test_context_input.py::test_context_projects_one_instruction_block_for_requests_budget_and_compaction",
+        "tests/test_context_input.py::test_final_request_removes_only_revoked_instruction_slots",
+        "tests/test_context_input.py::test_reference_read_uses_final_instruction_projection",
+        "tests/test_project_mcp.py::test_cancelled_approval_keeps_all_diagnostics_and_newer_writer",
+        "tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts",
+        "tests/test_delegated_budget.py::test_unexecuted_call_releases_reservation_without_confirming",
+        "tests/test_file_change_receipts.py::test_append_keeps_legacy_semantics_but_does_not_claim_a_scripts_intervening_bytes",
+        "tests/test_file_checkpoints.py",
+        "tests/test_file_checkpoints_recovery.py",
+        "tests/test_checkpoint_session.py",
+        "tests/test_resource_shedding.py",
+        "tests/test_mcp_input_resources.py"
+      ],
+      "exit_code": 0,
+      "wall_seconds": 5.692,
+      "log": "4a-windows-focused-collect-final.log",
+      "summary": "480 tests collected in 4.26s"
+    }
+  },
+  "relocated_current_contract_anchors": [
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/session_control.py",
+      "before": 387,
+      "after": 427
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 164,
+      "after": 173
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 293,
+      "after": 302
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 310,
+      "after": 319
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 403,
+      "after": 419
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 438,
+      "after": 454
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 500,
+      "after": 516
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 512,
+      "after": 553
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 583,
+      "after": 647
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 813,
+      "after": 877
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 837,
+      "after": 901
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/session_control.py",
+      "before": 480,
+      "after": 530
+    },
+    {
+      "doc": "docs/interfaces.md",
+      "path": "box_agent/kernel/context_engine.py",
+      "before": 1437,
+      "after": 1466
+    },
+    {
+      "doc": "docs/data-model.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 336,
+      "after": 350
+    },
+    {
+      "doc": "docs/data-model.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 344,
+      "after": 359
+    },
+    {
+      "doc": "docs/data-model.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 583,
+      "after": 647
+    },
+    {
+      "doc": "docs/data-model.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 691,
+      "after": 755
+    },
+    {
+      "doc": "docs/data-model.md",
+      "path": "box_agent/file_checkpoints.py",
+      "before": 813,
+      "after": 877
+    },
+    {
+      "doc": "docs/data-model.md",
+      "path": "box_agent/session_control.py",
+      "before": 374,
+      "after": 414
+    },
+    {
+      "doc": "docs/data-model.md",
+      "path": "box_agent/session_control.py",
+      "before": 126,
+      "after": 166
+    }
+  ],
+  "native_windows_run": "pending exact pushed source CI",
+  "earlier_fix_validation": {
+    "4a-core-fix-tests-first.log": {
+      "filename": "4a-core-fix-tests-first.log",
+      "sha256": "05a8f808cb8fb445ef253335e2d939234fadcd10bb647f9c7bc61ba1ef203cb2",
+      "text": "....................................................                     [100%]\n52 passed in 2.91s\n"
+    },
+    "4a-session-fix-tests.log": {
+      "filename": "4a-session-fix-tests.log",
+      "sha256": "1c9c7b570be36d21e63b6fcaa0a66a3c20a2315841561142a4021244b7292386",
+      "text": "...........................F...................FF....................... [ 83%]\n..............                                                           [100%]\n=================================== FAILURES ===================================\n___ test_failed_history_durability_does_not_rebind_user_source[conversation] ___\ntests/test_checkpoint_session.py:489: in fail_revision\n    raise OSError(\"history durability failed\")\nE   OSError: history durability failed\n\nThe above exception was the direct cause of the following exception:\ntests/test_checkpoint_session.py:499: in test_failed_history_durability_does_not_rebind_user_source\n    await restore\nbox_agent/session_control.py:568: in checkpoints\n    return await operate(log)\n           ^^^^^^^^^^^^^^^^^^\nbox_agent/session_control.py:540: in operate\n    await self._rewind(session if session is not None else log, turns)\nbox_agent/session_control.py:515: in _rewind\n    await revise_agent_history(session.agent, revision)\nbox_agent/session_history.py:171: in revise_agent_history\n    await run_session_write(agent.session_log, commit_revision)\nbox_agent/session_log.py:96: in run_session_write\n    return await run_session_io(operation, *args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nbox_agent/session_log.py:71: in run_session_io\n    result = await asyncio.shield(worker)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/concurrent/futures/thread.py:59: in run\n    result = self.fn(*self.args, **self.kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nbox_agent/session_log.py:61: in run\n    return operation(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\nbox_agent/session_history.py:168: in commit_revision\n    commit_history_revision(agent.session_log, prepared)\nbox_agent/session_history.py:145: in commit_history_revision\n    log.flush()\nbox_agent/session_log.py:991: in flush\n    raise SessionLogDurabilityError(\"session log flush failed\") from exc\nE   box_agent.session_log.SessionLogDurabilityError: session log flush failed\n\nDuring handling of the above exception, another exception occurred:\ntests/test_checkpoint_session.py:498: in test_failed_history_durability_does_not_rebind_user_source\n    with pytest.raises(OSError, match=\"history durability failed\"):\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE   AssertionError: Regex pattern did not match.\nE    Regex: 'history durability failed'\nE    Input: 'session log flush failed'\n_ test_resource_expansion_preserves_user_source_without_changing_input_identity[False] _\ntests/test_mcp_input_resources.py:143: in test_resource_expansion_preserves_user_source_without_changing_input_identity\n    batch = await freeze_mcp_resources(record, images, runtime=runtime, store=store)\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nbox_agent/mcp_input_resources.py:277: in freeze_mcp_resources\n    response = await runtime.read_resource(server, uri)\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_mcp_input_resources.py:39: in read_resource\n    response = self.resources[server, uri]\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE   KeyError: ('docs', 'fixture://source,')\n_ test_resource_expansion_preserves_user_source_without_changing_input_identity[True] _\ntests/test_mcp_input_resources.py:143: in test_resource_expansion_preserves_user_source_without_changing_input_identity\n    batch = await freeze_mcp_resources(record, images, runtime=runtime, store=store)\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nbox_agent/mcp_input_resources.py:277: in freeze_mcp_resources\n    response = await runtime.read_resource(server, uri)\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_mcp_input_resources.py:39: in read_resource\n    response = self.resources[server, uri]\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE   KeyError: ('docs', 'fixture://source,')\n=========================== short test summary info ============================\nFAILED tests/test_checkpoint_session.py::test_failed_history_durability_does_not_rebind_user_source[conversation]\nFAILED tests/test_mcp_input_resources.py::test_resource_expansion_preserves_user_source_without_changing_input_identity[False]\nFAILED tests/test_mcp_input_resources.py::test_resource_expansion_preserves_user_source_without_changing_input_identity[True]\n3 failed, 83 passed in 6.99s\n"
+    },
+    "4a-efficiency-fix-tests.log": {
+      "filename": "4a-efficiency-fix-tests.log",
+      "sha256": "0ae3b1992a1ba02c796cd93e14eba0e5cbbb683dfd6b80bb5ede36f2b87e9f1b",
+      "text": "..............................\nCONTEXT_BENCHMARK={\"after_tokens\": 9655, \"before_tokens\": 25604, \"counter\": \"ceil(character_count / 4), native Box-Agent request estimator\", \"cumulative_input_and_output_tokens\": [{\"continuations\": 1, \"native_total\": 25633, \"selected_total\": 36274}, {\"continuations\": 2, \"native_total\": 51299, \"selected_total\": 45991}, {\"continuations\": 3, \"native_total\": 76998, \"selected_total\": 55741}, {\"continuations\": 4, \"native_total\": 102730, \"selected_total\": 65524}], \"fixture\": \"14 inspection rounds, 100 evidence lines per round; offline fixed summary\", \"native_summary_calls\": 0, \"native_threshold\": 80000, \"native_total_requests\": 4, \"original_history_prefix_bytes\": 101932, \"original_user_instructions\": 15, \"preserved_summary_prefix_bytes\": 101932, \"preserved_user_instructions\": 15, \"provider_cache_hits\": null, \"selected_summary_calls\": 1, \"selected_threshold\": 20000, \"selected_total_requests\": 5, \"summary_input_tokens\": 26561, \"summary_output_tokens\": 29}\n.                                          [100%]\n31 passed in 2.77s\n"
+    }
+  },
+  "publication": {
+    "commit": "559f7c01e5509ade86181358c4c042ea072f44b0",
+    "tree": "1a156a28cb1015b3466d9e5820775df38454bd5f",
+    "main_ref_updated": false,
+    "reason": "Expected-head check rejected after 089 concurrently advanced main"
+  },
+  "superseded_by": "docs/review/dev-plan1-4a-integration-evidence.json"
+}

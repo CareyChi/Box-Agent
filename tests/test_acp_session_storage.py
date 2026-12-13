@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import os
 import socket
 import threading
 from copy import deepcopy
@@ -874,7 +875,17 @@ async def test_refused_input_survives_restart_without_entering_restored_sources(
         await restored.aclose()
 
 
+@pytest.fixture
+def _inprocess_kernel_environment(monkeypatch):
+    for name in ("TERM", "CLICOLOR", "FORCE_COLOR", "CLICOLOR_FORCE", "PAGER", "GIT_PAGER"):
+        value = os.environ.get(name)
+        monkeypatch.setenv(name, "" if value is None else value)
+        if value is None:
+            monkeypatch.delenv(name)
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_inprocess_kernel_environment")
 async def test_real_kernel_close_failure_keeps_writer_and_peer_usable_over_acp(tmp_path, monkeypatch):
     from acp.agent.connection import AgentSideConnection
     from acp.connection import Connection

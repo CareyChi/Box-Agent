@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from .session_history import effective_events, rewind_revision, is_code_restore_fact
 from .session_log import SessionLog, run_session_io, run_session_write
-from .settings_store import _write_bytes
+from .settings_store import _link_cleanup_diagnostics, _write_bytes
 
 
 MAX_TURNS = 100
@@ -114,19 +114,26 @@ def _digest(data):
     return sha256(data).hexdigest() if data is not None else None
 
 
-async def _settle(task):
-    cancellation = None
-    while True:
+async def _settle(task, *, cancellation=None):
+    previous_links = (cancellation.__cause__, cancellation.__context__) if cancellation is not None else None
+    while not task.done():
         try:
-            result = await asyncio.shield(task)
-            break
+            await asyncio.wait({task})
         except asyncio.CancelledError as error:
-            if task.done():
-                result = task.result()
+            if cancellation is None:
                 cancellation = error
-                break
-            cancellation = error
+                previous_links = (error.__cause__, error.__context__)
+    failure = None
+    try:
+        result = task.result()
+    except BaseException as error:
+        if cancellation is None:
+            raise
+        failure = error
     if cancellation is not None:
+        if failure is not None and failure is not cancellation:
+            _link_cleanup_diagnostics(cancellation, failure, previous_links)
+            raise cancellation from failure
         raise cancellation
     return result
 
@@ -134,15 +141,13 @@ async def _settle(task):
 async def _prepare_io(callback):
     cancelled = threading.Event()
     task = asyncio.create_task(run_session_io(callback, cancelled))
+    cancellation = None
     try:
         return await asyncio.shield(task)
-    except asyncio.CancelledError:
+    except asyncio.CancelledError as error:
+        cancellation = error
         cancelled.set()
-        try:
-            await _settle(task)
-        except asyncio.CancelledError:
-            pass
-        raise
+    return await _settle(task, cancellation=cancellation)
 
 
 @dataclass
@@ -315,12 +320,18 @@ class FileCheckpointStore:
         self.workspace = Path(workspace_dir).resolve()
         if self.workspace != Path(session_log.header["cwd"]).resolve():
             raise ValueError("Checkpoint workspace does not match the session")
-        self.root = session_log.path.parent / "code-checkpoints"
+        self.log_identity = {key: session_log.header[key] for key in ("version", "id", "createdAt", "cwd")}
+        self.log_identity["recoverySource"] = session_log.header.get("recoverySource")
+        identity = json.dumps(self.log_identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self._storage_root = session_log.path.parent / "code-checkpoints"
+        self._generation_root = self._storage_root / "generations" / sha256(identity).hexdigest()
+        self.root = self._generation_root
         self.manifest = self.root / "manifest.json"
         self.session_id = session_log.header["id"]
         self.rows: list[dict] = []
         self.journals: dict[str, dict] = {}
         self.errors: list[str] = []
+        self.warnings: list[str] = []
         self._lock = threading.RLock()
         self._operation_lock = asyncio.Lock()
         self._capture: CheckpointCapture | None = None
@@ -339,7 +350,8 @@ class FileCheckpointStore:
                 raise CheckpointError("STORE_UNAVAILABLE", self.errors[0])
             self._directory(self.root)
             _write_state(self.manifest, (json.dumps({"version": 1, "session_id": self.session_id,
-                "workspace": str(self.workspace), "checkpoints": self.rows}, ensure_ascii=False) + "\n").encode())
+                "workspace": str(self.workspace), "log_identity": self.log_identity,
+                "checkpoints": self.rows}, ensure_ascii=False) + "\n").encode())
 
     def _save_journal(self, journal):
         self._directory(self.root / "journals")
@@ -505,17 +517,67 @@ class FileCheckpointStore:
             state = "unavailable" if self.errors else "recovery_required" if "recovery_required" in pending else (
                 "restoring" if "restoring" in pending else "ready")
             return {"session_id": self.session_id, "mode": "list", "state": state,
-                    "coverage": deepcopy(_COVERAGE), "checkpoints": rows, "warnings": list(self.errors),
-                    "operations": [{key: value for key, value in journal.items() if key != "files"}
+                    "coverage": deepcopy(_COVERAGE), "checkpoints": rows, "warnings": [*self.warnings, *self.errors],
+                    "operations": [{key: value for key, value in journal.items() if key not in {"files", "log_identity"}}
                                    for journal in self.journals.values()]}
+
+    def _isolate_storage(self):
+        isolated = self.root.with_name(self.root.name + ".isolated-" + uuid4().hex)
+        os.replace(self.root, isolated)
+        _sync_directory(self.root.parent)
+        self.warnings.append("checkpoint-generation-isolated: " + str(isolated.relative_to(self.log.path.parent)))
+        self.root = self._generation_root
+        self.manifest = self.root / "manifest.json"
+        self._directory(self._storage_root)
+        self._directory(self._generation_root.parent)
+        self._directory(self.root)
+
+    def _load_storage(self):
+        self._directory(self._storage_root)
+        legacy_manifest = self._storage_root / "manifest.json"
+        self.root = self._storage_root if not self._generation_root.exists() and legacy_manifest.exists() else self._generation_root
+        self.manifest = self.root / "manifest.json"
+        if self.root != self._storage_root:
+            self._directory(self._generation_root.parent)
+        self._directory(self.root)
+        if self.root == self._storage_root and self.log_identity["recoverySource"] is not None:
+            self._isolate_storage()
+            return None, [], False
+        value = None
+        migrate = False
+        if self.manifest.exists():
+            raw, _, _ = _read_regular(self.manifest, limit=32 * 1024 * 1024)
+            value = json.loads(raw)
+            if not isinstance(value, dict):
+                raise ValueError("Invalid checkpoint manifest")
+            migrate = (self.root == self._storage_root and self.log_identity["recoverySource"] is None
+                       and "log_identity" not in value)
+            if not migrate and value.get("log_identity") != self.log_identity:
+                self._isolate_storage()
+                return None, [], False
+        records = []
+        directory = self.root / "journals"
+        if directory.exists():
+            self._directory(directory)
+            for path in sorted(directory.glob("*.json")):
+                raw, _, _ = _read_regular(path, limit=32 * 1024 * 1024)
+                journal = json.loads(raw)
+                if not isinstance(journal, dict):
+                    raise ValueError("Invalid checkpoint journal")
+                if (journal.get("log_identity") != self.log_identity
+                        and not (migrate and "log_identity" not in journal)):
+                    self._isolate_storage()
+                    return None, [], False
+                records.append((path, journal))
+        return value, records, migrate
 
     async def load(self, *, agent=None):
         def read():
             try:
-                self._directory(self.root)
-                if self.manifest.exists():
-                    raw, _, _ = _read_regular(self.manifest, limit=32 * 1024 * 1024)
-                    value = json.loads(raw)
+                value, records, migrate = self._load_storage()
+                self.rows = []
+                self.journals = {}
+                if value is not None:
                     if (value["version"] != 1 or value["session_id"] != self.session_id
                             or value["workspace"] != str(self.workspace) or not isinstance(value["checkpoints"], list)):
                         raise ValueError("Checkpoint manifest belongs to another session or format")
@@ -536,34 +598,34 @@ class FileCheckpointStore:
                         if row["state"] == "open":
                             _add_reason(row, "interrupted-capture")
                     self.rows = value["checkpoints"]
-                directory = self.root / "journals"
-                if directory.exists():
-                    self._directory(directory)
-                    for path in sorted(directory.glob("*.json")):
-                        raw, _, _ = _read_regular(path, limit=32 * 1024 * 1024)
-                        journal = json.loads(raw)
-                        if (journal["version"] != 1 or journal["session_id"] != self.session_id
-                                or journal["workspace"] != str(self.workspace)
-                                or path.stem != journal["operation_id"] or len(journal["operation_id"]) != 32
-                                or any(ch not in "0123456789abcdef" for ch in journal["operation_id"])
-                                or journal["state"] not in {"restoring", "restored", "aborted", "recovery_required"}
-                                or journal["mode"] not in {"code", "both"}
-                                or journal["revision"]["revision_id"] != journal["operation_id"]
-                                or not isinstance(journal["checkpoint_ids"], list)
-                                or not set(journal["checkpoint_ids"]).issubset({row["id"] for row in self.rows})
-                                or not isinstance(journal["files"], list) or len(journal["files"]) > MAX_PATHS * MAX_TURNS):
-                            raise ValueError("Invalid checkpoint journal")
-                        for entry in journal["files"]:
-                            if (any(not _valid_digest(entry[key]) for key in (
-                                    "before_sha256", "before_blob", "after_sha256", "rollback_blob"))
-                                    or entry["before_blob"] != entry["before_sha256"]
-                                    or entry["rollback_blob"] != entry["after_sha256"]
-                                    or not _valid_identity(entry["original_identity"])
-                                    or not _valid_identity(entry["prepared_identity"])
-                                    or type(entry["applied"]) is not bool):
-                                raise ValueError("Invalid checkpoint journal file plan")
-                            self._target(entry["path"])
-                        self.journals[journal["operation_id"]] = journal
+                for path, journal in records:
+                    if (journal["version"] != 1 or journal["session_id"] != self.session_id
+                            or journal["workspace"] != str(self.workspace)
+                            or path.stem != journal["operation_id"] or len(journal["operation_id"]) != 32
+                            or any(ch not in "0123456789abcdef" for ch in journal["operation_id"])
+                            or journal["state"] not in {"restoring", "restored", "aborted", "recovery_required"}
+                            or journal["mode"] not in {"code", "both"}
+                            or journal["revision"]["revision_id"] != journal["operation_id"]
+                            or not isinstance(journal["checkpoint_ids"], list)
+                            or not set(journal["checkpoint_ids"]).issubset({row["id"] for row in self.rows})
+                            or not isinstance(journal["files"], list) or len(journal["files"]) > MAX_PATHS * MAX_TURNS):
+                        raise ValueError("Invalid checkpoint journal")
+                    for entry in journal["files"]:
+                        if (any(not _valid_digest(entry[key]) for key in (
+                                "before_sha256", "before_blob", "after_sha256", "rollback_blob"))
+                                or entry["before_blob"] != entry["before_sha256"]
+                                or entry["rollback_blob"] != entry["after_sha256"]
+                                or not _valid_identity(entry["original_identity"])
+                                or not _valid_identity(entry["prepared_identity"])
+                                or type(entry["applied"]) is not bool):
+                            raise ValueError("Invalid checkpoint journal file plan")
+                        self._target(entry["path"])
+                    self.journals[journal["operation_id"]] = journal
+                if migrate:
+                    for journal in self.journals.values():
+                        if "log_identity" not in journal:
+                            journal["log_identity"] = deepcopy(self.log_identity)
+                            self._save_journal(journal)
                 self._save()
             except (OSError, ValueError, TypeError, KeyError) as error:
                 self.errors.append("checkpoint-storage-unavailable: " + str(error)[:300])
@@ -864,7 +926,8 @@ class FileCheckpointStore:
                 if plan.prepared_history is not None:
                     plan.prepared_history.revision["code_checkpoint_restore"] = facts
                 journal = {"version": 1, "operation_id": plan.operation_id, "session_id": self.session_id,
-                           "workspace": str(self.workspace), "state": "restoring", "mode": plan.mode,
+                           "workspace": str(self.workspace), "log_identity": deepcopy(self.log_identity),
+                           "state": "restoring", "mode": plan.mode,
                            "checkpoint_ids": plan.checkpoint_ids, "target_turn": plan.target_turn,
                            "revision": plan.revision, "source_operations": plan.source_operations,
                            "previous_checkpoints": {row["id"]: {"state": row["state"],

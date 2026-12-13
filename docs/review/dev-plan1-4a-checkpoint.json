@@ -1,0 +1,540 @@
+{
+  "schema_version": 1,
+  "repository": "CareyChi/Box-Agent",
+  "batch": "4a",
+  "status": "review_and_single_fix_complete",
+  "source_head": "b824e6034e8123b2f5ee32570ca75cdbca46d3c2",
+  "source_tree": "bbe0c24265b7cafd56cc51377b350a131d0c83a1",
+  "historical_commit": "41bf5f8dc4cc33966de12fcf795e11f5c6b6fd34",
+  "gate": {
+    "ci_run": 49131488693,
+    "source_head": "b824e6034e8123b2f5ee32570ca75cdbca46d3c2",
+    "status": "required_corresponding_jobs_passed",
+    "observed_at_utc": "2026-12-13 16:22:35",
+    "rule": "docs/dev-core.md section 1.8 with existing D47/H03 handling",
+    "success_jobs": [
+      151135455350,
+      151135455333,
+      151135516230,
+      151135516284,
+      151135516237,
+      151135516191
+    ],
+    "windows_full_job": 151135516320,
+    "windows_full_status": "in_progress_not_counted_as_passed"
+  },
+  "formal_review_complete": true,
+  "confirmed_findings": [
+    {
+      "id": "4A-CORE-02",
+      "severity": "P1"
+    },
+    {
+      "id": "4A-SESSION-01",
+      "severity": "P1"
+    },
+    {
+      "id": "4A-CORE-01",
+      "severity": "P2"
+    },
+    {
+      "id": "4A-SESSION-02",
+      "severity": "P2"
+    },
+    {
+      "id": "4A-EFF-01",
+      "severity": "P2"
+    }
+  ],
+  "groups": {
+    "checkpoint_core": [
+      "box_agent/file_checkpoints.py",
+      "box_agent/tools/file_change_receipts.py",
+      "box_agent/tools/model_tool_context.py",
+      "tests/test_file_checkpoints.py",
+      "tests/test_file_checkpoints_recovery.py"
+    ],
+    "checkpoint_session": [
+      "box_agent/agent.py",
+      "box_agent/agent_session.py",
+      "box_agent/runtime.py",
+      "box_agent/session_context.py",
+      "box_agent/session_control.py",
+      "box_agent/session_history.py",
+      "box_agent/session_log.py",
+      "tests/test_checkpoint_process.py",
+      "tests/test_checkpoint_session.py",
+      "tests/test_session_adapter_assembly.py"
+    ],
+    "efficiency": [
+      "box_agent/context_resources.py",
+      "box_agent/kernel/compact_engine.py",
+      "box_agent/kernel/context_engine.py",
+      "box_agent/kernel/context_types.py",
+      "box_agent/kernel/loop.py",
+      "box_agent/tools/bash_tool.py",
+      "tests/test_bash_output_polling.py",
+      "tests/test_resource_shedding.py"
+    ],
+    "root_host": [
+      ".github/workflows/ci.yml",
+      "box_agent/acp/__init__.py",
+      "box_agent/cli.py",
+      "box_agent/cli_commands.py",
+      "box_agent/cli_renderer.py",
+      "box_agent/context_control.py",
+      "box_agent/events.py",
+      "box_agent/terminal_commands.py",
+      "docs/data-model.md",
+      "docs/decisions.md",
+      "docs/dev-core.md",
+      "docs/dev-plan1.md",
+      "docs/interfaces.md",
+      "docs/milestones.md",
+      "docs/ui.md",
+      "general_review/ci/changed_scopes.py",
+      "tests/test_acp.py",
+      "tests/test_cli_renderer.py",
+      "tests/test_preflight.py"
+    ]
+  },
+  "entries": [
+    {
+      "path": "box_agent/file_checkpoints.py",
+      "group": "checkpoint_core",
+      "mode": "100644",
+      "sha": "cc34e246726bfdd9033bf51a4f76ef588ffec80d",
+      "bytes": 49412
+    },
+    {
+      "path": "box_agent/tools/file_change_receipts.py",
+      "group": "checkpoint_core",
+      "mode": "100644",
+      "sha": "8f27a045c2a72fd5d430d28681cc89f1e881e9f0",
+      "bytes": 21771
+    },
+    {
+      "path": "box_agent/tools/model_tool_context.py",
+      "group": "checkpoint_core",
+      "mode": "100644",
+      "sha": "e1c254dbecd6dbc3a7cf03ab7a0269b4fe897343",
+      "bytes": 4706
+    },
+    {
+      "path": "tests/test_file_checkpoints.py",
+      "group": "checkpoint_core",
+      "mode": "100644",
+      "sha": "085c2707193a386c41de0f7200f225d4c3997437",
+      "bytes": 9803
+    },
+    {
+      "path": "tests/test_file_checkpoints_recovery.py",
+      "group": "checkpoint_core",
+      "mode": "100644",
+      "sha": "0709e63da3c7c56cc8a72c291f2375bff852f8bc",
+      "bytes": 19524
+    },
+    {
+      "path": "box_agent/agent.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "0f14107e7a753384a2d11a13c2170a2c1e66ea32",
+      "bytes": 105011
+    },
+    {
+      "path": "box_agent/agent_session.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "32408929fdbe198c14f240d7743b1996498a0bc7",
+      "bytes": 27819
+    },
+    {
+      "path": "box_agent/runtime.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "347951a988431738517067b3eea7502e23cb7fa5",
+      "bytes": 5342
+    },
+    {
+      "path": "box_agent/session_context.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "718caa2246b647f321215794d9f9b6f015cc1ac2",
+      "bytes": 4872
+    },
+    {
+      "path": "box_agent/session_control.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "a820e09cd3ce4c04b40f5e3be2a090bcc9f7bb46",
+      "bytes": 27495
+    },
+    {
+      "path": "box_agent/session_history.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "78cb200864ca996aa3966e97fdf17ff4b4537b40",
+      "bytes": 8788
+    },
+    {
+      "path": "box_agent/session_log.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "8a5dd6720603449a45f6a88f1a3000624fe37e07",
+      "bytes": 80493
+    },
+    {
+      "path": "tests/test_checkpoint_process.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "5700f2836dc11436980264d9eee11a2276cbfdb2",
+      "bytes": 7044
+    },
+    {
+      "path": "tests/test_checkpoint_session.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "c81d8d946727ada6e53deff54f33219ea7eb2a34",
+      "bytes": 19728
+    },
+    {
+      "path": "tests/test_session_adapter_assembly.py",
+      "group": "checkpoint_session",
+      "mode": "100644",
+      "sha": "fb62af921c257039a10c1f9ffc84032938140d33",
+      "bytes": 29742
+    },
+    {
+      "path": "box_agent/context_resources.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "e89fa266aee8100ff3959e384da3b4a246eec728",
+      "bytes": 14102
+    },
+    {
+      "path": "box_agent/kernel/compact_engine.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "544eeb6c3b8581d4719051eebc4488918e15e2ac",
+      "bytes": 2164
+    },
+    {
+      "path": "box_agent/kernel/context_engine.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "061c77a96bddde8f3528dfde6cb95a586447c3b9",
+      "bytes": 87822
+    },
+    {
+      "path": "box_agent/kernel/context_types.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "195be4f5da50a2d63bc3ea412aa85965f4cdd236",
+      "bytes": 6753
+    },
+    {
+      "path": "box_agent/kernel/loop.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "8ae03d03e3587f418078b69fce305a780da7116c",
+      "bytes": 181624
+    },
+    {
+      "path": "box_agent/tools/bash_tool.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "c6e86061ead2961e588b26cd62a667a82f400805",
+      "bytes": 117291
+    },
+    {
+      "path": "tests/test_bash_output_polling.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "63d9d166dd0b0560ca29db635f2294f7e1b6cbf5",
+      "bytes": 7175
+    },
+    {
+      "path": "tests/test_resource_shedding.py",
+      "group": "efficiency",
+      "mode": "100644",
+      "sha": "5855b49bd2f9c1eda63c22ba3e34a03fc0f152f2",
+      "bytes": 17949
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "a9d8b74dcb6be3fb98d12b44abae993dfafd6a38",
+      "bytes": 28065
+    },
+    {
+      "path": "box_agent/acp/__init__.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "63f4dbc45bbe15e8fcf962d7f470aa7bf9ced9b6",
+      "bytes": 392993
+    },
+    {
+      "path": "box_agent/cli.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "6f652bc9226c6fe08e59a02142942fc7ca0e0dab",
+      "bytes": 213183
+    },
+    {
+      "path": "box_agent/cli_commands.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "7044ac5458207cd280d7ae281e34200bc67b3683",
+      "bytes": 73665
+    },
+    {
+      "path": "box_agent/cli_renderer.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "29050f16c9823c13382449a1e78cb505738ecac7",
+      "bytes": 82369
+    },
+    {
+      "path": "box_agent/context_control.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "805b358774ac341f1a8cf407e81efd8427acfee7",
+      "bytes": 12227
+    },
+    {
+      "path": "box_agent/events.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "0b8cc159a77542f8349a8341ab147d4edc8a5267",
+      "bytes": 14995
+    },
+    {
+      "path": "box_agent/terminal_commands.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "0a17e6347b204431a4bb1bda02fe9631b0046c88",
+      "bytes": 7257
+    },
+    {
+      "path": "docs/data-model.md",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "5b880bbf34df7ad055e77be25f55ec0ec8ff0681",
+      "bytes": 78149
+    },
+    {
+      "path": "docs/decisions.md",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "79d492423e83823b2fd56b6c9c417c461940ccf0",
+      "bytes": 51535
+    },
+    {
+      "path": "docs/dev-core.md",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "84ade967b6155c8e4e7213500e2d0e041db471b6",
+      "bytes": 47352
+    },
+    {
+      "path": "docs/dev-plan1.md",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "110b393a0048a6423dbc3d34a2cfa28ad698c767",
+      "bytes": 60400
+    },
+    {
+      "path": "docs/interfaces.md",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "4b5917188af90128c46007b798fdb225a585e246",
+      "bytes": 214854
+    },
+    {
+      "path": "docs/milestones.md",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "44107325988ab5d19e2c162df56c450d8e9c6938",
+      "bytes": 12146
+    },
+    {
+      "path": "docs/ui.md",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "8e602eddf73a4e75531c875d6ab7b4ef8f67cbc3",
+      "bytes": 34427
+    },
+    {
+      "path": "general_review/ci/changed_scopes.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "a3c6a9aaf1252150f1b13f9f14270a585ee77df6",
+      "bytes": 6894
+    },
+    {
+      "path": "tests/test_acp.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "6ea2c115510aa17557ff55bac0ec3aebc47fc9e8",
+      "bytes": 428886
+    },
+    {
+      "path": "tests/test_cli_renderer.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "ec40bf3cc0e7c95fc1e9d4b59a2880cb79252f30",
+      "bytes": 17810
+    },
+    {
+      "path": "tests/test_preflight.py",
+      "group": "root_host",
+      "mode": "100644",
+      "sha": "3c00aa19b3e0db5e4e8d80e3a923918d5333db89",
+      "bytes": 26108
+    }
+  ],
+  "partial_reading_source": "b74f30155ce0ff322443ea077e642dac30606a73",
+  "read_checkpoints": {
+    "checkpoint_core": {
+      "current_source": {
+        "box_agent/file_checkpoints.py": [
+          [
+            1,
+            700
+          ]
+        ]
+      },
+      "historical_patch_read": false,
+      "contracts": [
+        "interfaces section 18",
+        "data-model section 4.1",
+        "decisions D37",
+        "dev-core section 1.8"
+      ],
+      "initial_test_result": {
+        "scope": [
+          "tests/test_file_checkpoints.py",
+          "tests/test_file_checkpoints_recovery.py"
+        ],
+        "passed": 39,
+        "failed": 0,
+        "skipped": 0,
+        "seconds": 2.5,
+        "exit_code": 0,
+        "full_gate": false
+      },
+      "remaining": "Read the remaining file_checkpoints implementation, other four primary files and complete historical change; verify current consumers and necessary failure cases before findings."
+    },
+    "checkpoint_session": {
+      "historical_patch_lines_read": 1031,
+      "historical_patch_complete": true,
+      "current_source": {
+        "box_agent/runtime.py": "full",
+        "box_agent/session_context.py": "full",
+        "box_agent/session_history.py": "full",
+        "box_agent/session_control.py": [
+          [
+            1,
+            115
+          ]
+        ],
+        "tests/test_checkpoint_session.py": "complete historical addition; same current blob",
+        "tests/test_checkpoint_process.py": "complete historical addition; same current blob"
+      },
+      "remaining": "Current Agent/AgentSession lifecycle and checkpoint methods; SessionLog durability/replay/revision; SessionService open/fork/rewind/checkpoints; assembly tests, cross-consumers and verification.",
+      "tests_run": false
+    },
+    "efficiency": {
+      "current_source": {},
+      "historical_patch_read": false,
+      "planning_read": [
+        "scope list",
+        "dev-core section 1.8"
+      ],
+      "remaining": "All eight primary implementation/test paths, complete historical change, current contracts and consumers.",
+      "tests_run": false
+    },
+    "root_host": {
+      "historical_patch_lines_read": 667,
+      "historical_patch_complete": true,
+      "current_source": {
+        "box_agent/context_control.py": "full",
+        "docs/dev-core.md": "sections 1.5–1.8 and K02/T04 task metadata",
+        "docs/milestones.md": "full progression metadata, no complete 4a behavior conclusion",
+        "docs/dev-plan1.md": "current progression and original 4a development metadata"
+      },
+      "requirements_read_on_0cd": [
+        "interfaces sections 18–19; later b824 changes there are location anchors only"
+      ],
+      "remaining": "Current host code/test portions and present contracts, all affected callers and CI wiring; targeted evidence; final complete report.",
+      "tests_run": false
+    }
+  },
+  "notes": [
+    "This checkpoint preserves one unfinished review; it is not a second review or an approval.",
+    "Metadata/AST indexes and unchanged hashes do not count as new semantic coverage.",
+    "All four groups must finish read-only before the complete report is published and a concentrated fix round begins.",
+    "5a must finish and be pushed before whole-backend semantic review begins."
+  ],
+  "active_assignments": {
+    "checkpoint_core": "review_3b_permissions, existing continuation reviewer",
+    "checkpoint_session": "review_3b_instructions, existing continuation reviewer",
+    "efficiency": "review_3b_hooks, existing continuation reviewer",
+    "root_host": "current root continuation"
+  },
+  "coordination": "The four retained groups have resumed their remaining scope. The current continuation owns the single complete report and subsequent concentrated fix round; do not duplicate primary assignments.",
+  "review_report": "docs/review/dev-plan1-4a-review.md",
+  "evidence_archive": "docs/review/dev-plan1-4a-evidence.json",
+  "review_end_head": "f82c2e2c0f43c2048a8e1f60bf945fc715bf9fe4",
+  "group_completion": {
+    "checkpoint_core": {
+      "complete": true,
+      "report_sha256": "4018a06fcd431eb933470b6f8f12cd56c037a4d80ba8fab5afe796e42a5a043a"
+    },
+    "checkpoint_session": {
+      "complete": true,
+      "report_sha256": "9fcd337ac358334992c1ab39a1439af798f0d0330bafa2c37e6295cdb560272c"
+    },
+    "efficiency": {
+      "complete": true,
+      "report_sha256": "4d3716565b80d2e16ddce0d00f683add9dfb5c2311185336d8ea87052a3c23e6"
+    },
+    "root_host": {
+      "complete": true,
+      "report_sha256": "11583478d8ae5e49b0bed1a11c1c60f4ddcee900ac8e5afdb8d28e8c1dbf7741"
+    }
+  },
+  "fix_complete": true,
+  "review_commit": "adc1b32df274e112e8b56d56506042b48b18f7b6",
+  "fix_evidence": "docs/review/dev-plan1-4a-integration-evidence.json",
+  "fixed_findings": [
+    "4A-CORE-02",
+    "4A-SESSION-01",
+    "4A-CORE-01",
+    "4A-SESSION-02",
+    "4A-EFF-01"
+  ],
+  "fix_verification": {
+    "combined": "209 passed in 11.01s",
+    "ci_wiring": "106 passed in 6.78s",
+    "windows_collection": "517 tests collected in 5.60s",
+    "selectors": 96,
+    "native_exact_source_ci": "pending"
+  },
+  "next_phase": "5a after exact-source complete gates; push 5a before global review",
+  "fix_parent": "089b1f64e8d7db6a1ada39d0c56c9eaa713dc477",
+  "historical_unpublished_fix_evidence": "docs/review/dev-plan1-4a-fix-evidence.json",
+  "gate_terminal_update": {
+    "run": 49131488693,
+    "status": "completed",
+    "conclusion": "cancelled",
+    "success_jobs": 13,
+    "cancelled_jobs": 1,
+    "skipped_jobs": 2,
+    "windows_full_job": 151135516320,
+    "windows_full_conclusion": "cancelled",
+    "not_counted_as_passed": true
+  },
+  "read_checkpoints_interpretation": "Historical partial progress at partial_reading_source; completed coverage is recorded in the published complete review and original audit evidence."
+}

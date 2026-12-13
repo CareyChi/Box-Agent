@@ -37,6 +37,18 @@ def test_shared_settings_store_does_not_depend_on_terminal_settings_or_commands(
     imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
     imports.extend(alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names)
     assert not any(part.startswith("cli") or part == "acp" for name in imports for part in name.split("."))
+
+
+def test_shared_session_does_not_import_terminal_host_services():
+    path = PACKAGE_ROOT / "agent_session.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+    imports.extend(alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names)
+    terminal_services = {"agent_profiles", "cli_settings", "context_control", "session_control",
+                         "terminal_auth", "terminal_models", "terminal_mcp", "terminal_extensions"}
+    assert not any(part in terminal_services for name in imports for part in name.split("."))
+
+
 PRESENTATION_WORKFLOW_TOKENS = (
     "controlled_presentation",
     "presentation_research_mode",

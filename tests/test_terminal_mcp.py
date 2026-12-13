@@ -325,6 +325,74 @@ async def test_mcp_mutations_are_rejected_during_a_turn(tmp_path):
         await manage_mcp(config_for(tmp_path / "mcp.json"), "add", name="test", server_config={"command": "fixture"}, session=session)
 
 
+@pytest.mark.parametrize("queued", [False, True], ids=["input-already-preparing", "input-starts-while-command-waits"])
+async def test_user_mcp_mutation_waits_for_input_preparation(tmp_path, monkeypatch, queued):
+    from box_agent import terminal_mcp
+    from box_agent.agent_session import AgentSession
+    from box_agent.session_context import HostBindings, SessionOptions
+    from box_agent.session_control import SessionConfigurationBusyError
+    from tests.test_command_entrypoints import Model
+
+    home, work = tmp_path / "home", tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    path = home / "config" / "mcp.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"mcpServers": {"fixture": {"command": "fixture"}}}', encoding="utf-8")
+    config = Config(llm=LLMConfig(api_key="fixture"), agent=AgentConfig(enable_memory=False),
+        tools=ToolsConfig(enable_mcp=False, enable_skills=False, mcp_config_path=str(path)))
+    session = await AgentSession.open(config=config,
+        options=SessionOptions(profile="cli", workspace_dir=work),
+        host=HostBindings(llm_client=Model(), tools=[], system_prompt="Fixed policy."))
+    entered, release = asyncio.Event(), asyncio.Event()
+    require = session.agent.command_hooks.require
+
+    async def hold_prompt(event, payload, **kwargs):
+        if event == "UserPromptSubmit":
+            entered.set()
+            await release.wait()
+        return await require(event, payload, **kwargs)
+
+    monkeypatch.setattr(session.agent.command_hooks, "require", hold_prompt)
+    lock = asyncio.Lock()
+    monkeypatch.setattr(terminal_mcp, "_management_lock", lock)
+    before = path.read_bytes()
+    mutation = None
+    preparing = None
+    try:
+        if queued:
+            await lock.acquire()
+            mutation = asyncio.create_task(manage_mcp(config, "remove", name="fixture", session=session))
+            await asyncio.sleep(0)
+        preparing = asyncio.create_task(session.add_user_input("Ordinary input waiting at its hook"))
+        await asyncio.wait_for(entered.wait(), 3)
+        assert session._preparing_input and not session.turn_active and not session.run_handle.is_active
+        if queued:
+            lock.release()
+        else:
+            mutation = asyncio.create_task(manage_mcp(config, "remove", name="fixture", session=session))
+        with pytest.raises(SessionConfigurationBusyError) as caught:
+            await asyncio.wait_for(mutation, 3)
+        assert caught.value.code == "SESSION_BUSY" and path.read_bytes() == before
+        assert (await manage_mcp(config, "list", session=session))["success"]
+        assert (await manage_mcp(config, "status", session=session))["success"]
+        assert (await manage_mcp(config, "get", name="fixture", session=session))["name"] == "fixture"
+        release.set()
+        await preparing
+        assert (await manage_mcp(config, "remove", name="fixture", session=session))["success"]
+        assert json.loads(path.read_text(encoding="utf-8"))["mcpServers"] == {}
+    finally:
+        release.set()
+        if lock.locked():
+            lock.release()
+        tasks = [task for task in (preparing, mutation) if task is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await session.aclose()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["enable", "start", "probe"])
 @pytest.mark.parametrize("registered", [False, True])

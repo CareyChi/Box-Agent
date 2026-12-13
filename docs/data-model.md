@@ -1,5 +1,7 @@
 # 数据与持久化
 
+D62的先行规范现已与6413cd0基线完成源码整合及必要回归，准确范围见3b中央报告末节；3c契约D63–D65保持。下文标明714f972及固定参考仓库的行号仍属其历史定位，当前新增行为以所列函数和契约为准；5a将对全目录定位进行完整审查。
+
 本文件规定用户目录、配置文件、会话与记忆的存放位置与兼容规则。路径解析以 `box_agent/user_paths.py` 为准，下文以 `<home>` 表示数据目录。
 
 X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用于查找格式生产者或读取者；不把静态核对写成测试、CI 或真实宿主验证结果。
@@ -33,8 +35,10 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 | `plugins/terminal-packages/` | 终端安装的插件包 |
 | `skill-tools/`、`runtimes/node/` | Skill 依赖的工具与运行时 |
 | `browsers/` | Playwright 浏览器缓存（`PLAYWRIGHT_BROWSERS_PATH` 可覆盖） |
-| `workspace/` | 未指定工作区时的默认工作区 |
+| `workspace/` | 显式设置 `BOX_AGENT_HOME` 时，核心配置未指定工作区的默认目录 |
 | `trash/` | 文件修改前的备份 |
+
+未设置 `BOX_AGENT_HOME` 时，核心配置的默认工作区为 `./workspace`；终端 CLI 未传 `--workspace` 时使用当前目录。
 
 项目级数据在工作区的 `.box-agent/` 下：`settings.json`（项目设置）、`settings.local.json`（当前项目的本机设置）、`agents/`（项目主 Agent 与子代理类型定义）、`commands/`（自定义任务命令）、`skills/`（项目 Skill）；工作区根 `.mcp.json` 为项目MCP配置。本机设置不是可执行配置的信任凭证。
 
@@ -86,9 +90,13 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 
 会话选择和显式 CLI 参数仍在文件层之后合并，用户/项目文件中的 null 模型语义与既有版本一致。权限循环读取合并后的用户层；新增本机层不改变 ACP 已有权限模式枚举。共享文件层不依赖 CLI 或 ACP，后续权限规则与 hooks 复用其原始层及写入服务。
 
+D58要求settings、批准存储与CAS前像只从已打开descriptor确认为regular的源读取；POSIX不得先阻塞打开FIFO，stat/open替换不能让读取或回滚阻塞。后写identity或特殊目标先判冲突并保留，不作为missing/空对象，不覆盖较新写入。原正常symlink语义与各消费者已有长度上限保持，普通regular settings不新增统一字节上限。共享薄文件帮助层`regular_files.open_regular_file`由settings/tools共同依赖，settings不依赖tools；文件类型约束不增加持久字段。
+
+权限/Hook manage及指令write的回执交付后、候选复核期取消同样收束全部owned IO和未提交回滚；原CancelledError及所有清理诊断沿cause/context保留，继承D54跨Task外层包装语义。普通错误类型与后写CAS保护不变（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R03/E02/E04）。
+
 ### 3.2 权限规则、命令 Hook 与项目批准
 
-共享 settings 中 permissions/hooks 是独立命名空间，不新增 provider YAML 键；`settings set` 继续只接受已声明终端键，命名空间由其各自宿主服务更新。原始文件层保留其他字段，解析与命名空间错误由对应服务报告。项目批准文件 version=1，entries 按工作区/kind/source/entryId/fingerprint 唯一记录；不保存规则外的密钥正文。原子写入、文件锁、取消归属及 CAS 回滚复用既有设置/Session Log 机制。规则与 Hook 快照属于会话，只有 host 显式变更发布，不根据磁盘内容自动扩大权限。
+共享 settings 中 permissions/hooks 是独立命名空间，不新增 provider YAML 键；`settings set` 继续只接受已声明终端键，命名空间由其各自宿主服务更新。原始文件层保留其他字段，解析与命名空间错误由对应服务报告。项目批准文件 version=1，entries 按工作区/kind/source/entryId/fingerprint 唯一记录；不保存规则外的密钥正文。原子写入、文件锁、取消归属及 CAS 回滚复用既有设置/Session Log 机制。规则与 Hook 快照属于会话，只有 host 显式变更发布，不根据磁盘内容自动扩大权限。权限、Hook 与 MCP 的显式 reload 共同读取当前批准文件并只发布当前组件的候选；读取错误或取消不部分发布，缺失文件表示无批准。普通 list、执行与同 ID 重开保持已有快照（D55）。
 
 指令文件为 UTF-8 Markdown，来源/导入摘要由 ProjectInstructionRuntime 派生，不创建第二个记忆数据库。对话日志保留每次实际送入模型的有效指令与输入事实，磁盘指令变更不能重写已经接受的历史输入。
 
@@ -96,15 +104,29 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 
 命令Hook按整个用户`hooks`命名空间选取兼容后备：新用户原始对象未声明`hooks`时使用legacy_user的hooks；新用户明确声明该键（包括空对象）后，用户Hook完全由新值提供。活动值非法仍报错，不向旧用户回退；project/local及同一来源中显式多条Hook继续按原顺序保留。四原始层返回、旧文件、未知raw字段及permissions既有追加去重语义保持；不按命令文本去重，不新增持久迁移标记（D53）。
 
-批准文件的实际 JSON 为 `{version:1,entries:[...]}`，entry 字段是 `workspace,kind,scope,source_path,entry_id,fingerprint`，均为非空字符串；kind 为 `permission/hook/mcp`，fingerprint 为 64 位小写十六进制 SHA-256，workspace/source_path 为规范路径。同一工作区、kind、scope、source_path、entry_id 的新批准替换旧指纹。它与管理响应中的 camelCase `sourcePath/entryId` 不同；不存执行输出、环境变量展开结果或认证正文（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore._records_from`（`box_agent/project_approvals.py:57`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:89`））。
+批准文件的实际 JSON 为 `{version:1,entries:[...]}`，entry 字段是 `workspace,kind,scope,source_path,entry_id,fingerprint`，均为非空字符串；kind 为 `permission/hook/mcp`，fingerprint 为 64 位小写十六进制 SHA-256，workspace/source_path 为规范路径。同一工作区、kind、scope、source_path、entry_id 的新批准替换旧指纹。它与管理响应中的 camelCase `sourcePath/entryId` 不同；不存执行输出、环境变量展开结果或认证正文（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore._records_from`（`box_agent/project_approvals.py:65`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:97`））。
 
-共享文件层的来源与未知字段保留见 `SettingsLayer/read_settings_layers/update_settings`（`SettingsLayer`（`box_agent/settings_store.py:20`）、`read_settings_layers`（`box_agent/settings_store.py:58`）、`update_settings`（`box_agent/settings_store.py:135`））；终端字段和模型/revision配对在 `CLISettings/load_settings`（`CLISettings`（`box_agent/cli_settings.py:27`）、`load_settings`（`box_agent/cli_settings.py:118`）），权限/Hook各自的解析入口为 `PermissionRulesRuntime.load`、`CommandHookRuntime.load`（`PermissionRulesRuntime.load`（`box_agent/permission_rules.py:70`）、`CommandHookRuntime.load`（`box_agent/command_hooks.py:134`））。
+`ProjectApprovalStore`的live批准记录另有仅内存owner token：每次合法live发布更新owner，`ApprovalChange`保存发布前记录及previous/published owner。回滚的磁盘CAS无论成功或失败，都在finally检查当前owner；仅仍由本回执拥有时恢复原记录与previous owner，后续合法发布必须保留。空tuple可被不同发布复用，不能仅凭`_records is published`判归属；同字节新inode、独立store后写与同store再次revoke为空集合均须保护。CAS冲突仍传播，取消诊断按D54/D58完整保留；token不写批准JSON、Session Log、设置或RPC，不改变公开调用签名（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R03同轮实际验证修复）。
+
+显式组件reload以严格新批准视图和本组件候选在同一边界发布；`refreshed`成功发布才更换原store的内存owner，失败/取消零发布、不取得owner。旧ApprovalChange在原store锁内先比较published_owner；已经失归属时报告SettingsConflictError且不执行任何磁盘rollback，保留新live/文件；仍拥有时才既有磁盘CAS加finally恢复自身owner。核验到收束与同store发布串行，调用方不得持同锁重入，不新增锁。reload可保持磁盘identity不变，故仅在finally保护live记录不能防止旧CAS撤回被新reload收养的文件；同identity、空tuple及四支取消诊断都须覆盖。其他组件和普通list/执行/同ID重开的冻结视图保持；load签名和四字段批准回执不变。fresh同步Hook的user/legacy选择不读批准文件，仅判断project/local有效批准时严格load；已绑定runtime不热读。上述状态仅在内存，无新公开字段、设置键、RPC、持久schema或全局事务框架（D62）。
+
+共享文件层的来源与未知字段保留见 `SettingsLayer/read_settings_layers/update_settings`（`SettingsLayer`（`box_agent/settings_store.py:23`）、`read_settings_layers`（`box_agent/settings_store.py:78`）、`update_settings`（`box_agent/settings_store.py:194`））；终端字段和模型/revision配对在 `CLISettings/load_settings`（`CLISettings`（`box_agent/cli_settings.py:27`）、`load_settings`（`box_agent/cli_settings.py:118`）），权限/Hook各自的解析入口为 `PermissionRulesRuntime.load`、`CommandHookRuntime.load`（`PermissionRulesRuntime.load`（`box_agent/permission_rules.py:70`）、`CommandHookRuntime.load`（`box_agent/command_hooks.py:140`））。
+
+D57的单次批准是当前调用独占continuation中的内存精确路径/操作集合；同一调用的多次原生批准可累计到实际重试结束，调用离开即释放，新的模型调用、嵌套调用及并行child不继承。不保存prompt级父目录或workspace_edit通配grant；approve_rule只按既有schema保存准确规则及指纹批准，approve_session与acceptEdits的明确会话范围不变。批准文件version/entry字段不增加。
+
+权限、命令Hook和已激活指令快照在ACP交出旧state前按session ID/workspace归属保留，失败或取消重开后的同ID重试继承，成功发布或明确关闭后才释放，不隐式读磁盘。输入准备任务与其IO同属会话，close先拒绝新工作并收束未接纳准备，已持久接纳事实保留；start预留/接纳/handle发布不能越过关闭边界。`SessionOptions.project_service_start_reason`是已声明的keyword-only内存可选字段，None沿原推导，显式仅startup/resume/reconfigure；它不改变Skill/Session Log恢复次数，不写Session Log、机器输出或公开持久schema（D59）。
+
+D60的执行确认、`permission.requested`内部observer事件与可选通知接缝均为调用内内存协调，不新增模型参数、RPC或持久字段。runId只属于真实拥有事件的Run，无Run的生命周期/初始输入/空闲压缩可空；已有inputId与provider的parent/child身份保持。on_invoke是实际执行结果确认而非开始时刻或否决门，取消/耐久性控制信号不伪造执行确认。fresh同步Hook探测也按D53只选择并校验活动命名空间，不执行Hook（D61）。
 
 ### 3.3 项目指令
 
 指令来源、导入边界、大小限制与修订写入见 [interfaces.md](interfaces.md) §14。AGENTS.md 与 CLAUDE.md 是项目工作指令来源，和 §5 的原生记忆文件分别管理；固定提示词模板与客户端身份不变。
 
-`InstructionSource` 的内容摘要、`InstructionImport(source_id,target_id,line)`、已激活目录、pin集合与合成prompt属于会话内不可变 `InstructionSnapshot`；不在用户目录另写指令索引数据库。宿主来源ID和revision/diagnostics字段见 interfaces §14，真实请求指令仍按本节及 §4.3 的日志要求记录（`InstructionSource`（`box_agent/project_instructions.py:105`）、`InstructionImport`（`box_agent/project_instructions.py:124`）、`InstructionSnapshot`（`box_agent/project_instructions.py:134`））。
+`InstructionSource` 的内容摘要、`InstructionImport(source_id,target_id,line)`、已激活目录、pin集合与合成prompt属于会话内不可变 `InstructionSnapshot`；不在用户目录另写指令索引数据库。宿主来源ID和revision/diagnostics字段见 interfaces §14，真实请求指令仍按本节及 §4.3 的日志要求记录（`InstructionSource`（`box_agent/project_instructions.py:106`）、`InstructionImport`（`box_agent/project_instructions.py:125`）、`InstructionSnapshot`（`box_agent/project_instructions.py:135`））。
+
+D61将`InstructionSnapshot.active_directories`限制为最多1024个canonical唯一目录，与64个指令文件及512KiB总正文独立；超限返回`PROJECT_INSTRUCTION_DIRECTORY_LIMIT`，不发布候选、不改变live状态、旧快照或已生效目录，不静默驱逐。重开继承同一已接纳集合，缺失来源等派生目录记录按runtime所有权释放。该限制不新增持久schema或索引数据库，也不声称实测性能阈值（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-S01）。
+
+历史/预算/压缩与请求投影共享整组system消息唯一受管项目块，保留消息位置映射、非项目内容和canonical history。授权访问后的局部激活覆盖JSONL、邮件、表格、明确目录的grep/glob及附件输出；首写发现新规则先交付/重试且零创建。重叠授权根合并合法祖先链而不越权，冗余根不能缩减指令。import构造/expanduser/resolve失败保留父来源、revision、line、target诊断及宿主修复入口，不能送模部分指令。管理输入及前像/最终读写按§3.1与interfaces§11.2拒绝特殊文件，既有64KiB+1读取上限保持。
 
 ### 3.4 MCP 项目来源
 
@@ -143,21 +165,27 @@ manifest记录版本、session/turn/workspace、历史revision、受管相对路
 
 code-only恢复保留原会话回合，持久记录真实runtime恢复事实并失效相关读缓存；同operation的重试不重复追加。both在文件恢复后持久提交history/revise再发布live，无法安全补偿时保留recovery_required与必要快照供诊断。同ID重开可恢复状态，fork不借父代码检查点。细则、覆盖边界与取消语义见interfaces§18。
 
-K02在原日志目录下使用 `code-checkpoints/manifest.json`、`code-checkpoints/blobs/<sha256>`、`code-checkpoints/journals/<operation-id>.json`。`captures/<checkpoint-id>/before/<relative-path>`只复用原before快照机制，回合收束后清理。manifest/journal/blob原子替换并fsync文件；POSIX还fsync父目录，Windows不调用目录fsync。
+K02新建活动存储位于原日志目录的 `code-checkpoints/generations/<generation>/`，其下为 `manifest.json`、`blobs/<sha256>`、`journals/<operation-id>.json` 与 `captures/<checkpoint-id>/before/<relative-path>`；captures只复用原before快照机制，回合收束后清理。`log_identity` 是持久SessionLog header的五字段对象 `{version,id,createdAt,cwd,recoverySource}`，缺省recoverySource明确为null，其他值保留header原值；generation为该对象按key排序、无分隔空白、ensure_ascii=false编码的UTF-8 JSON之SHA-256小写摘要。普通追加、revision或同ID重开不改变此身份，重建的recoverySource使新世代拥有独立命名空间。manifest/journal/blob原子替换并fsync文件；POSIX还fsync父目录，Windows不调用目录fsync。
 
 | 记录 | 实际字段 |
 | --- | --- |
-| manifest | `version:1,session_id,workspace,checkpoints` |
+| manifest | `version:1,session_id,workspace,log_identity,checkpoints` |
 | checkpoint | `id,turn,start_seq,history_revision,state,files,reasons,warnings,restore_operation`；可选`last_conflict:{code,paths}` |
 | files中的相对路径条目 | `path,before_sha256,before_blob,before_size,before_mode,after_sha256,after_size,writes,pending,pending_before` |
-| journal | `version,operation_id,session_id,workspace,state,mode,checkpoint_ids,target_turn,revision,source_operations,previous_checkpoints,files,conflicts,warnings` |
+| journal | `version,operation_id,session_id,workspace,log_identity,state,mode,checkpoint_ids,target_turn,revision,source_operations,previous_checkpoints,files,conflicts,warnings` |
 | 恢复文件计划的补充字段 | `original_identity,rollback_mode,rollback_blob,prepared_identity,applied`；按进度增`intent,compensation_intent,compensated,compensated_identity,already_satisfied,required_identity,identity_rebased_by` |
 
 新建文件的before摘要和blob为null，空文件使用真实空字节摘要，两者不混同。journal状态为restoring/restored/aborted/recovery_required；文件身份为`[dev,ino,size,mtime_ns]`，prepared_identity和intent在文件替换前持久化。source_operations关联已完成code组，previous_checkpoints保留补偿时所需的旧状态和操作归属。最多100个未过期回合；过期项保留轻量诊断并清空文件引用，restoring/recovery_required的证据优先保留，共享blob按引用回收。
 
 没有新增SessionLog事件类型。code恢复沿既有`user/message`类别保存显式`source="runtime",name="file_restore"`，它是系统运行事实，不是新用户提交；both沿`history/revise`。两者携带`code_checkpoint_restore:{operation_id,mode,paths}`，paths为相对路径数组；both的revision_id须等于operation_id。成功判定要求正确事件类别、source/name、mode及匹配revision，普通用户消息或其他事件中的同名字段不能充当已提交证据。
 
-格式生产与恢复入口：`FileCheckpointStore._save`（`box_agent/file_checkpoints.py:336`）、`FileCheckpointStore._save_journal`（`box_agent/file_checkpoints.py:344`）、`FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:583`）、`FileCheckpointStore._result`（`box_agent/file_checkpoints.py:691`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:813`）；已提交事实由 `is_code_restore_fact`（`box_agent/session_history.py:55`）与 `SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`）识别。对外状态、错误码和服务签名见 [interfaces.md](interfaces.md) §18.4。
+格式生产与恢复入口：`FileCheckpointStore._save`（`box_agent/file_checkpoints.py:347`）、`FileCheckpointStore._save_journal`（`box_agent/file_checkpoints.py:356`）、`FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:645`）、`FileCheckpointStore._result`（`box_agent/file_checkpoints.py:753`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:875`）；已提交事实由 `is_code_restore_fact`（`box_agent/session_history.py:55`）与 `SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`）识别。对外状态、错误码和服务签名见 [interfaces.md](interfaces.md) §18.4。
+
+D68迁移：当前generation目录不存在时，未重建日志可以采用原 `code-checkpoints/` 根下session/workspace一致、身份缺省或相同的旧manifest；采用后仍在旧根运行，不搬移快照。仅无recoverySource且manifest尚未绑定身份的迁移过程允许无身份journal，已补同一身份的journal也可接续；先逐个保存journal的log_identity，最后保存manifest的log_identity。中断重开可继续迁移，不在全部顶层归属核验完成前采用row或恢复journal。已绑定manifest下的无身份journal、任何不匹配的manifest/journal，以及重建日志遇到的旧根均不得借用；把该完整活动根重命名为同级 `<原目录名>.isolated-<uuid>` 保留证据，再建立当前generation目录。既有其他generation保持原样，不参与当前世代恢复。
+
+隔离目录和其他世代属于诊断证据，不参与当前活动存储的恢复、引用GC和配额；当前世代仍受100个未过期回合、512MiB正文、单文件50MiB、每回合2048路径的原限制。保留证据不会耗尽新世代的捕获额度，也不自动删除旧证据或新增全局配置。prepare/commit取消先等待实际工作收束，再交付同一原取消；原取消与后到I/O错误的cause/context诊断全部保持可达，没有取消时保留普通错误类型。会话用户来源属于当前有效用户事实的宿主投影，conversation/both激活及提交后取消收束时同步，不能保留撤回分支的工具环境正文。
+
+D70来源投影沿SessionLog.history_messages的有效原始事实，保留source=user的同回合补充与旧块状文本，排除runtime、工具和local_reply；命令使用originalInput。MCP成功展开前在既有context.input_context中保留schemaVersion=1与userRequest，已有对象和值不覆盖；不改变输入ID、冻结指纹或重放正文。旧MCP没有可证明原文时不加入来源投影，对话重放仍保持。历史无独立标识的source=user合成文本不能靠位置或内容猜测剔除。成功激活回调同步来源；已提交但激活未走到回调时在同一配置门内补一次，回调自身失败不重试，code-only及未提交/日志失败路径保持。
 
 ### 4.2 资源卸载
 
@@ -165,27 +193,29 @@ T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存�
 
 单节点卸载沿 `SessionLog.replace_surface_message` 新增原事件类型的 surface 派生记录：`surfaceOp:{op:"replace",start:原seq,end:原seq}`、`sourceEventSeqs:[原seq]`，data保留消息及可用images/contextUsage，增加 `surfaceDerived:true` 与 `edit:{reason:"resource_shedding"}`；原 `tool/result` 的执行result不复制成第二次执行事实。候选正文和指标均在成功提交后才对外发布（`SessionLog.replace_surface_message`（`box_agent/session_log.py:1381`）、`SessionLog._surface_edit_args`（`box_agent/session_log.py:1392`）、`_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1404`））。
 
+D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后按最终surface真实替换集合生成resource_shedding；prefix-only没有完成诊断，混合候选只计实际suffix。全文已外置的无日志入口按最终live替换计数，不要求不存在的surface seq。
+
 ### 4.3 日志外壳、事件与输入事实目录
 
 以下是原生 SessionLog 格式目录，不替代 ACP/CLI 的传输 DTO。日志使用 UTF-8 JSONL，`version=1`；header 为 `{type:"session",version,id,createdAt,cwd,parentSession?,origin?,delegationDepth?}`，createdAt为毫秒时间戳。事件外壳为 `{type,seq,time,data,ignorable?,surfaceOp?,sourceEventSeqs?}`，seq从0递增，time为毫秒时间戳。未知且非ignorable事件阻断读取，显式ignorable扩展可被旧读取者跳过；读取未知普通字段与必需特性标记是两种机制（`SessionLog.create`（`box_agent/session_log.py:656`）、`SessionLog.append`（`box_agent/session_log.py:893`）、`SessionLog._open`（`box_agent/session_log.py:734`））。
 
 | 原生事件目录 | data字段或引用结构 | 生产/读取入口 |
 | --- | --- | --- |
-| `turn/start`、`turn/end` | start含turn；end含turn/reason，未真正派发的header可附undispatchedHeaderSeq | `Agent.run_events`（`box_agent/agent.py:1552`）、`SessionLog.append`（`box_agent/session_log.py:893`） |
-| `turn/binding`、`history/revise` | binding含turn_id/prompt_fingerprint/input_fingerprint；revision含revision_id/previous_revision_id/restore_through_seq/target_turn_id/turn_id/prompt_fingerprint，可增reason及§4.1恢复事实 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3702`）、`revision_request`（`box_agent/session_history.py:66`）、`rewind_revision`（`box_agent/session_history.py:174`） |
-| `step/start`、`step/end` | turn/step；原生StepEnd事件中的执行计时不复制到这两个持久事件 | `Agent.run_events`（`box_agent/agent.py:1552`） |
+| `turn/start`、`turn/end` | start含turn；end含turn/reason，未真正派发的header可附undispatchedHeaderSeq | `Agent.run_events`（`box_agent/agent.py:1556`）、`SessionLog.append`（`box_agent/session_log.py:893`） |
+| `turn/binding`、`history/revise` | binding含turn_id/prompt_fingerprint/input_fingerprint；revision含revision_id/previous_revision_id/restore_through_seq/target_turn_id/turn_id/prompt_fingerprint，可增reason及§4.1恢复事实 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`）、`revision_request`（`box_agent/session_history.py:66`）、`rewind_revision`（`box_agent/session_history.py:179`） |
+| `step/start`、`step/end` | turn/step；原生StepEnd事件中的执行计时不复制到这两个持久事件 | `Agent.run_events`（`box_agent/agent.py:1556`） |
 | `user/message` | Message字段直接位于data，显式保存source；可附input_facts、images、surface派生元数据及§4.1恢复事实 | `SessionLog.append_unlogged_messages`（`box_agent/session_log.py:1162`）、`SessionLog._append_surface_message`（`box_agent/session_log.py:1339`） |
 | `assistant/message`、`tool/result` | turn/step/message；assistant可附modelRound/contextUsage，tool可附真实result或恢复时的error，images和surface元数据沿各自节点保存 | `SessionLog.append_unlogged_messages`（`box_agent/session_log.py:1162`）、`SessionLog._append_message_event`（`box_agent/session_log.py:1013`） |
 | `assistant/chunk` | 旧流式记录的兼容事件，当前规范消息保存使用assistant/message；不把旧分块当新一轮响应 | `KNOWN_EVENT_TYPES`（`box_agent/session_log.py:110`）、`SessionLog.replay`（`box_agent/session_log.py:1522`） |
 | `tool/call` | turn/step/callId/name/arguments，可选tool_id/server_name | `ToolMessageCommitter.record_call`（`box_agent/kernel/tool_messages.py:33`） |
 | `input/contract`、`tools/contract` | 分别为schemaVersion:1及工具接口version；必要特性标记不设ignorable | `SessionLog._append_message_event`（`box_agent/session_log.py:1013`）、`SessionLog.bind_tool_interface_version`（`box_agent/session_log.py:493`） |
-| `input/adopted` | id/fingerprint/files，表示实际请求已接纳的文件版本，不是仅解析成功 | `DefaultContextEngine._prepare_request`（`box_agent/context_input.py:499`） |
-| `request/header` | turn/step/header；header含config(provider/model及可选maxOutputTokens)、system、tools。system应记录本次实际送模投影，不能用旧canonical指令替代 | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`SubAgentTool._run_batch_files_impl`（`box_agent/tools/sub_agent_tool.py:1249`） |
+| `input/adopted` | id/fingerprint/files，表示实际请求已接纳的文件版本，不是仅解析成功 | `DefaultContextEngine._prepare_request`（`box_agent/context_input.py:512`） |
+| `request/header` | turn/step/header；header含config(provider/model及可选maxOutputTokens)、system、tools。system应记录本次实际送模投影，不能用旧canonical指令替代 | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`SubAgentTool._run_batch_files_impl`（`box_agent/tools/sub_agent_tool.py:1299`） |
 | `request/context` | turn/step/provider/model及可选tokenLimit/reactiveRetry/autoMemoryContext/skillReferences/imageContext/inputContext；独立图片上下文记录也可只含imageContext | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`DefaultContextEngine`（`box_agent/context_input.py:96`） |
 | `goal/change`、`plan/write`、`todo/write`、`skill/change` | 分别以goal、plan、todos、skills保存该组件的原生对象；Skill引用正文沿会话skill-references快照恢复 | `Agent`（`box_agent/agent.py:468`）、`PlanWriteTool.execute`（`box_agent/tools/plan_tool.py:286`）、`TodoWriteTool.execute`（`box_agent/tools/todo_tool.py:683`）、`SkillRuntime`（`box_agent/skill_runtime.py:28`） |
 | `compaction/start`、`compaction/summary`、`compaction/end` | 当前start/end使用format:2与turn/step；start含estimatedBefore/tokenLimit；end含mode、切点/摘要范围及估算、重试/降级信息，可带resource_shedding。summary为兼容摘要记录，不等同新用户输入 | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`compact_session`（`box_agent/context_control.py:112`）、`KNOWN_EVENT_TYPES`（`box_agent/session_log.py:110`） |
 | `surface/reset`、`session/end-seed` | 前者含reason，重置活动投影而不删除原事件；后者是恢复边界保留标记 | `SessionLog.reset_surface`（`box_agent/session_log.py:1501`）、`SessionLog.prepare_resume`（`box_agent/session_log.py:1764`） |
-| `subagent/descriptor` | version:1/mode:"one-shot"/provider:"local"，可含label和delegation；delegation持有本次实际类型/能力/模型快照，父引用不替代child日志 | `SubAgentTool._create_child_session_log`（`box_agent/tools/sub_agent_tool.py:317`） |
+| `subagent/descriptor` | version:1/mode:"one-shot"/provider:"local"，可含label和delegation；delegation持有本次实际类型/能力/模型快照，父引用不替代child日志 | `SubAgentTool._create_child_session_log`（`box_agent/tools/sub_agent_tool.py:323`） |
 
 `Message.input_facts` 的当前输入格式仍为schemaVersion=1，以下增量字段可以共存；旧输入缺省字段不从新的文件或远端资源推测补写。
 
@@ -199,14 +229,14 @@ T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存�
 | `images, image_result, image_tool` | images引用既有SessionImageStore元数据；后两项保存附件工具的实际文字/结果，不把重新解析当作已执行 | `Agent._prepare_input_attachments`（`box_agent/agent.py:1185`）、`Agent.add_user_message`（`box_agent/agent.py:1221`） |
 | `kind, policy` | 补充输入可用kind:"user_supplement"；policy由宿主准备路径附turn_hints、local_reply、goal_objective等实际策略，不能借UserInput.context授权 | `submit_user_input`（`box_agent/injections.py:133`）、`Agent.add_user_message`（`box_agent/agent.py:1221`）、`AgentService.start`（`box_agent/agent_service.py:45`） |
 
-原始输入身份先去重，再冻结命令和资源，最后接纳并持久化；已接受重放不再次读取定义或远端。保存路径和运行顺序见 interfaces §15.3–16.3。动态项目指令的有效system保存在实际请求记录中，未写回已接受用户输入。
+原始输入身份先去重，再冻结命令和资源，最后接纳并持久化；冻结快照不改宿主输入ID，接受记录查询有效历史而不只查当前模型上下文，压缩保留、reset/历史修订按原时间线撤销。已接受重放不再次读取定义或远端。保存路径和运行顺序见 interfaces §15.3–16.3。动态项目指令的有效system保存在实际请求记录中，未写回已接受用户输入。
 
 ### 4.4 可忽略扩展与恢复元数据
 
 | 扩展 | 字段与边界 | 源码位置 |
 | --- | --- | --- |
-| `cli/metadata` | 组件提交的增量对象；title、终端选择与extra_allowed_directories等同名键按后写合并，不覆盖整份旧metadata | `SessionService.record_metadata`（`box_agent/session_control.py:374`）、`_metadata`（`box_agent/session_control.py:126`） |
-| `input/context` | turn_id及当次通过校验的输入上下文；与Message.input_facts的冻结事实分别保存 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3702`） |
+| `cli/metadata` | 组件提交的增量对象；title、终端选择与extra_allowed_directories等同名键按后写合并，不覆盖整份旧metadata | `SessionService.record_metadata`（`box_agent/session_control.py:375`）、`_metadata`（`box_agent/session_control.py:127`） |
+| `input/context` | turn_id及当次通过校验的输入上下文；与Message.input_facts的冻结事实分别保存 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`） |
 | `connectors/discovery-contract` | version:1，标记原生连接器发现契约 | `bind_discovery_mode`（`box_agent/tools/connector_discovery.py:105`） |
 | `memory/system-snapshot`、`memory/session-preload`、`memory/desktop-attempt` | 前两项见§5.8；桌面attempt为turn_key/timestamp，记录尝试归属，不含凭据 | `MemoryHistory`（`box_agent/memory.py:3120`）、`DesktopMemoryRuntime._prepare_attempt`（`box_agent/desktop_memory/runtime.py:205`） |
 | `mcp-app/snapshot`、`mcp-app/interaction` | 原工具卡片快照与交互收据；interaction含version/toolCallId/interactionId/signature/name/arguments/status及对应结果/错误；历史修订不撤销已发生的远端副作用或去重事实 | `McpAppsACP.capture`（`box_agent/acp/mcp_apps.py:346`）、`McpAppsACP._execute`（`box_agent/acp/mcp_apps.py:698`） |
@@ -333,7 +363,7 @@ E02事务边界：核心 `write/append/dedup`、上下文写入与初始化索�
 - 提议前更新候选的 `last_proposed`。候选载荷为 `entry_id/content/hits/confidence`，可带 `MemoryPromotionPlan`（`current_core/new_core/consumed_entry_ids/rationale/candidate_revisions`）；计划生成失败时回落逐条提议。修订为候选 ID 与 SHA-256 的不可变条目对；字段与编码见 [interfaces.md](interfaces.md) §8.3。`hits/last_used/last_proposed` 不进入修订，内容、身份、来源、可信度及永久拒绝等持久语义字段进入修订。源码：`_run_agent_loop_impl._build_proposal_event`（`box_agent/kernel/loop.py:944`）、`_run_agent_loop_impl._build_proposal_event_with_plan`（`box_agent/kernel/loop.py:977`）、`MemoryPromotionCandidate`（`box_agent/events.py:388`）。
 - 逐条 `pin` 把正文去重追加到核心并移除该 v2 条目；`reject` 保留条目并写 `core_status=rejected`；`skip` 不改内容，使用已写的提议时间进行冷却。返回 `pinned/rejected/skipped` 计数。源码：`MemoryManager.consume_core_proposal`（`box_agent/memory.py:1983`）。
 - 整体计划只允许消费本次候选 ID，规划时对重复 ID 去重，`new_core` 非空且不能缩短现有核心超过一半。计划在等待模型前保存核心和候选快照，摘要沿用该快照，不在模型返回后刷新为新候选。提交在同一记忆事务内先复核核心及全部所选候选，全部匹配才覆盖核心并删除对应条目。核心追加、候选修改/删除或缺少修订均拒绝旧计划，零内容写入并要求重新生成，不静默合并后应用。无关新条目及独立访问计数/时间变化保留；拒绝计划只复核候选，也不能给已变更候选写永久拒绝标记。源码：`MemoryManager.plan_promotion`（`box_agent/memory.py:2049`）、`MemoryManager._validate_promotion_plan`（`box_agent/memory.py:2177`）、`MemoryManager.apply_promotion_plan`（`box_agent/memory.py:2197`）、`MemoryManager.reject_promotion_plan`（`box_agent/memory.py:2213`）。
-- CLI 和 ACP 经各自提案协商器消费相同计划或逐条决定；ACP 宿主不支持反向提案请求时跳过，不能视为批准。源码：`CLIMemoryProposalNegotiator.negotiate`（`box_agent/cli_memory_proposal.py:110`）、`_MemoryProposalNegotiator.negotiate`（`box_agent/acp/__init__.py:7763`）。线上的请求字段见 [interfaces.md](interfaces.md)。
+- CLI 和 ACP 经各自提案协商器消费相同计划或逐条决定；ACP 宿主不支持反向提案请求时跳过，不能视为批准。源码：`CLIMemoryProposalNegotiator.negotiate`（`box_agent/cli_memory_proposal.py:110`）、`_MemoryProposalNegotiator.negotiate`（`box_agent/acp/__init__.py:7709`）。线上的请求字段见 [interfaces.md](interfaces.md)。
 
 ### 5.8 外部与桌面记忆格式
 

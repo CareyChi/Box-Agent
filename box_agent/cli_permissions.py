@@ -607,23 +607,7 @@ async def apply_permission_decision(
         store.add_grant("workspace_edit", "workspace_edit", "session")
         return True, True
 
-    scope = request.get("scope", "")
-    requested_scope = request.get("requested_scope", "")
-    path = request.get("path", "")
-
-    if is_workspace_edit_request(request):
-        return True, False
-
-    if scope == "filesystem" and path:
-        grant_dir = _derive_grant_dir(path)
-        if grant_dir is None:
-            return False, False
-        store.add_filesystem_dir_grant(grant_dir, choice)
-        return True, False
-
-    if scope != "safety":
-        store.add_grant(scope, requested_scope, choice)
-    return True, False
+    return store.apply_permission_grant(request, choice), False
 
 
 class CLIPermissionNegotiator:

@@ -135,21 +135,25 @@ def submit_user_input(value, *, agent, queue, active=True, local_reply=None):
     from .api.input import UserInput
     from .input_preparation import prepare_user_input
 
+    agent._require_input_open()
     value = UserInput.text(value) if isinstance(value, str) else value
     if not isinstance(value, UserInput):
         raise TypeError("input must be a string or UserInput")
     identifier = value.input_id or str(uuid4())
+    value = UserInput(value.blocks, value.context, identifier)
     fingerprint = value.fingerprint()
+    queue.accept_input = agent._remember_accepted_input
+    agent._input_queues.add(queue)
     receipt = queue.receipt(identifier, fingerprint)
     if receipt is None:
-        store = agent.session_log
-        for _, message, _ in store.history_messages() if store is not None else ():
-            record = message.input_facts
-            if record and record.get("kind") == "user_supplement" and record["id"] == identifier:
-                if record["fingerprint"] != fingerprint:
-                    raise ValueError("INJECTION_IDEMPOTENCY_CONFLICT")
-                receipt = InjectionStatus.INJECTED
-                break
+        try:
+            accepted = agent.accepted_input(value)
+        except ValueError as error:
+            if str(error) == "TURN_IDEMPOTENCY_CONFLICT":
+                raise ValueError("INJECTION_IDEMPOTENCY_CONFLICT") from error
+            raise
+        if accepted is not None:
+            receipt = InjectionStatus.INJECTED
     if receipt is not None:
         return {"ok": True, "injectionId": identifier, "deduplicated": True, "status": receipt.value}
     if not active:
@@ -179,15 +183,23 @@ def submit_user_input(value, *, agent, queue, active=True, local_reply=None):
 
 
 async def asubmit_user_input(value, *, agent, queue, active=True, local_reply=None):
+    with agent._input_preparation(exclusive=False):
+        return await _asubmit_user_input(value, agent=agent, queue=queue, active=active, local_reply=local_reply)
+
+
+async def _asubmit_user_input(value, *, agent, queue, active, local_reply):
     from .api.input import UserInput
     from .input_preparation import aprepare_user_input
 
+    agent._require_input_open()
     value = UserInput.text(value) if isinstance(value, str) else value
     if not isinstance(value, UserInput):
         raise TypeError("input must be a string or UserInput")
     identifier = value.input_id or str(uuid4())
     value = UserInput(value.blocks, value.context, identifier)
     fingerprint = value.fingerprint()
+    queue.accept_input = agent._remember_accepted_input
+    agent._input_queues.add(queue)
     lock = queue._preparation_locks.setdefault(identifier, asyncio.Lock())
     async with lock:
         receipt = queue.receipt(identifier, fingerprint)
@@ -207,6 +219,7 @@ async def asubmit_user_input(value, *, agent, queue, active=True, local_reply=No
         run_id = queue.run_id
         prepared = await aprepare_user_input(value, agent, local_reply=local_reply, active=True)
         try:
+            agent._require_input_open()
             if queue.run_id != run_id or queue._run_finished:
                 raise ValueError("no_active_turn")
             prepared.record.update(id=identifier, kind="user_supplement")
@@ -238,6 +251,7 @@ class InjectionManager(asyncio.Queue[Any]):
         self._committing: set[str] = set()
         self._run_finished = False
         self.prepare_input = None
+        self.accept_input = None
         self._prepared_inputs = {}
         self._preparation_locks = {}
 
@@ -374,6 +388,8 @@ class InjectionManager(asyncio.Queue[Any]):
             self.task_done()
         if injection.injection_id is not None:
             self._statuses[injection.injection_id] = InjectionStatus.INJECTED
+        if self.accept_input is not None:
+            self.accept_input(injection.input_facts)
         return injection, event
 
     async def aapply_next(self, messages, *, commit=None, cancelled=lambda: False, session_log=None):
@@ -393,6 +409,8 @@ class InjectionManager(asyncio.Queue[Any]):
             if commit is not None:
                 commit()
             status = InjectionStatus.INJECTED
+            if self.accept_input is not None:
+                self.accept_input(injection.input_facts)
 
         try:
             event = injection.apply(temporary)

@@ -32,6 +32,32 @@ if TYPE_CHECKING:
     from .tools.skill_scratch import SessionSkillScratch, SkillScratchDirectory
 
 
+def _restored_user_source_text(log: SessionLog) -> str:
+    from .input_context import original_request
+    from .tools.skill_execution_env import bind_user_source_text
+
+    source = ""
+    for _, message, _ in log.history_messages():
+        if message.role != "user" or message.source != "user":
+            continue
+        facts = message.input_facts
+        if facts and isinstance(facts.get("policy", {}).get("local_reply"), str):
+            continue
+        if facts:
+            original = facts.get("commandInvocation", {}).get("originalInput", facts)
+            if ("mcpResources" in facts and original is facts
+                    and "input_context" not in facts.get("context", {})):
+                continue
+            text = "\n".join(block["text"] for block in original["blocks"] if block["type"] == "text")
+            text = original_request(text, original.get("context", {}))
+        else:
+            text = message.content or ""
+            if isinstance(text, list):
+                text = "\n".join(block["text"] for block in text if block["type"] == "text")
+        source = bind_user_source_text({}, source, text)
+    return source
+
+
 @dataclass
 class AgentSession:
     """Own live Agent state without depending on a host protocol.
@@ -104,14 +130,20 @@ class AgentSession:
         self.agent.code_checkpoints = self.code_checkpoints
         if isinstance(self.inject_queue, InjectionManager):
             self.inject_queue.prepare_input = getattr(self.agent, "prepare_injected_input", None)
+            if isinstance(self.agent, Agent):
+                self.inject_queue.accept_input = self.agent._remember_accepted_input
+                self.agent._input_queues.add(self.inject_queue)
         self._run_handle = AgentRunHandle(self)
         self.plugin_session: PluginSession | None = None
         self._owns_plugin_runtime = False
         self._closed = False
         self._closing = False
         self._close_lock = asyncio.Lock()
+        self._preparing_input = False
         self._active_run_task: asyncio.Task | None = None
         self._active_run_finished: asyncio.Future | None = None
+        self._input_preparation_task: asyncio.Task | None = None
+        self._input_preparation_finished: asyncio.Future | None = None
         self._run_driving = False
         self._external_run_cleanup: asyncio.Future | None = None
         self._active_events: Any = None
@@ -121,17 +153,28 @@ class AgentSession:
     def run_handle(self) -> AgentRunHandle:
         return self._run_handle
 
+    def _restore_user_source_text(self) -> None:
+        from .tools.skill_execution_env import bind_user_source_text
+
+        self.source_text = bind_user_source_text(self.agent.tools, "", _restored_user_source_text(self.agent.session_log))
+
     async def add_user_input(self, value, **kwargs) -> None:
         if (self._closed or self._closing or self.turn_active or self._run_handle.is_active
                 or getattr(self, "_host_configuration_busy", False)
                 or getattr(self, "_preparing_input", False)):
             raise RuntimeError("session is not available for input")
         self._preparing_input = True
+        self._input_preparation_task = asyncio.current_task()
+        finished = asyncio.get_running_loop().create_future()
+        self._input_preparation_finished = finished
         try:
             await self._ensure_project_service_bindings()
             await self.agent.aadd_user_input(value, **kwargs)
         finally:
             self._preparing_input = False
+            self._input_preparation_task = None
+            self._input_preparation_finished = None
+            finished.set_result(None)
 
     async def _ensure_project_service_bindings(self) -> None:
         await self.agent._ensure_project_services()
@@ -489,10 +532,16 @@ class AgentSession:
 
     async def aclose(self) -> None:
         """Finish the active run, then release only this session's resources."""
-        async with self._close_lock:
+        if self._input_preparation_task is asyncio.current_task():
+            raise RuntimeError("cannot close a session from its own input preparation")
+        async with self._close_lock, (self.agent._close_lock if isinstance(self.agent, Agent) else nullcontext()):
             if self._closed:
                 return
             self._closing = True
+            if self._input_preparation_task is not None:
+                finished = self._input_preparation_finished
+                self._input_preparation_task.cancel()
+                await asyncio.shield(finished)
             if self._active_run_task is None and self._run_handle.is_active:
                 await self._run_handle.aclose()
             task = self._active_run_task
@@ -531,6 +580,8 @@ class AgentSession:
                         self._active_run_finished = None
                     if cleanup_error is not None:
                         raise cleanup_error
+            if close_input := getattr(self.agent, "_close_input_preparation", None):
+                await close_input()
             try:
                 if getattr(self, "_command_session_started", False):
                     self._command_session_started = False
@@ -543,13 +594,19 @@ class AgentSession:
                     runtime = self.plugin_session.runtime
                     if self._owns_plugin_runtime and not runtime._closing:
                         await runtime.aclose()
-                elif self.command_hooks is not None:
-                    await self.command_hooks.close()
-                if self.plugin_session is None and self.project_mcp is not None:
-                    await self.project_mcp.close()
-                if store := getattr(self.agent, "input_resource_store", None):
-                    from .session_log import run_session_io
-                    await run_session_io(store.close)
+                if isinstance(self.agent, Agent):
+                    await self.agent._close_resources()
+                else:
+                    if self.plugin_session is None:
+                        hooks = self.command_hooks or getattr(self.agent, "command_hooks", None)
+                        if hooks is not None:
+                            await hooks.close()
+                        project_mcp = self.project_mcp or getattr(self.agent, "project_mcp", None)
+                        if project_mcp is not None:
+                            await project_mcp.close()
+                    if store := getattr(self.agent, "input_resource_store", None):
+                        from .session_log import run_session_io
+                        await run_session_io(store.close)
                 self._closed = True
                 self.turn_active = False
 

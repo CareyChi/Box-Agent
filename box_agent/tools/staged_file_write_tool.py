@@ -146,7 +146,7 @@ class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
             if action == "append_text":
                 return self._append_text(write_id, chunk_index, content)
             if action == "append_file":
-                return self._append_file(write_id, chunk_index, path)
+                return await self._append_file(write_id, chunk_index, path)
             if action == "commit":
                 return await self._commit(write_id, expected_chunks, expected_sha256)
             if action == "abort":
@@ -290,7 +290,7 @@ class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
             content.encode("utf-8"),
         )
 
-    def _append_file(
+    async def _append_file(
         self,
         write_id: str | None,
         chunk_index: int | None,
@@ -307,6 +307,9 @@ class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
             return error
         if not source.is_file():
             return ToolResult(success=False, error=f"Source file not found: {path}")
+        from .instruction_access import instruction_access
+        if error := await instruction_access(source):
+            return error
         data = source.read_bytes()
         try:
             data.decode("utf-8")
@@ -389,6 +392,9 @@ class StagedFileWriteTool(WorkspaceEditConfirmationMixin, Tool):
                 error=f"STAGED_FILE_HASH_MISMATCH: actual_sha256={digest}",
             )
         if error := self._permission_error(state.target, "filesystem.write"):
+            return error
+        from .instruction_access import instruction_access
+        if error := await instruction_access(state.target, for_write=True):
             return error
         target = self._workspace_edit_path(state.target, replace=True)
         if target is not None:

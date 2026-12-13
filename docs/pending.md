@@ -6,5 +6,5 @@
 | --- | --- | --- | --- |
 | PD01 | Ctrl+B 把运行中的命令与子代理转入后台 | 后端没有前台转后台接口，终端不实现 | 是否由后端提供接口 |
 | PD02 | 回退菜单的 `Summarize from here` 与 `Summarize up to here` | 后端只支持整段压缩 | 是否由后端提供部分摘要 |
-| PD03 | `/permissions`、`/hooks` 面板增删规则与 Hook，`/agents` 面板删除 Agent | 后端没有对应接口（D65） | 是否由后端提供接口 |
+| PD03 | `/permissions`、`/hooks` 面板增删规则与 Hook，`/agents` 面板删除 Agent | 后端没有对应接口（D85） | 是否由后端提供接口 |
 | PD04 | 对照版本 2.1.346 的首屏（无欢迎框）、底部模式行（`manual mode on`、`← for agents`）、`/status` 的 `Stats` 标签、`Ctrl+S` 暂存输入与本项目现行规格不同 | ui.md §4 按较早版本写成 | 是否跟进到该版本 |

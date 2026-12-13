@@ -188,3 +188,109 @@ def test_settings_lock_wait_is_bounded(tmp_path, monkeypatch):
     with pytest.raises(SettingsConflictError, match="being updated"):
         update_settings(lambda current: current, workspace=tmp_path, home=tmp_path)
     assert not settings_path(tmp_path, home=tmp_path).exists()
+
+
+def test_regular_settings_keep_unknown_values_above_instruction_source_limit(tmp_path):
+    from box_agent.settings_store import read_settings_file
+
+    path = settings_path(tmp_path, home=tmp_path)
+    value = {"future": "x" * (64 * 1024 + 1)}
+    path.write_text(json.dumps(value), encoding="utf-8")
+    assert read_settings_file(path) == value
+
+
+def test_missing_during_snapshot_verification_is_not_empty_configuration(tmp_path, monkeypatch):
+    import box_agent.settings_store as store
+
+    path = settings_path(tmp_path, home=tmp_path)
+    path.write_text('{"future": true}', encoding="utf-8")
+    actual_stat = Path.stat
+
+    def disappeared(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("removed after the descriptor was opened")
+        return actual_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", disappeared)
+    with pytest.raises(OSError, match="changed while being read") as caught:
+        store.read_settings_file(path)
+    assert isinstance(caught.value.__cause__, FileNotFoundError)
+
+
+def test_rollback_checks_later_identity_before_reading_its_contents(tmp_path, monkeypatch):
+    import box_agent.settings_store as store
+
+    written = update_settings(lambda current: {"future": "ours"}, workspace=tmp_path, home=tmp_path)
+    contents = written.path.read_bytes()
+    replacement = tmp_path / "replacement.json"
+    replacement.write_bytes(contents)
+    os.replace(replacement, written.path)
+
+    def unexpected_read(path, mode="rb"):
+        raise AssertionError("Later writer was opened before the identity conflict")
+
+    monkeypatch.setattr(store, "open_regular_file", unexpected_read)
+    with pytest.raises(SettingsConflictError, match="newer contents kept"):
+        written.rollback()
+    assert written.path.read_bytes() == contents
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_rollback_open_error_is_conflict_only_with_changed_target(tmp_path, monkeypatch, replaced):
+    import box_agent.settings_store as store
+
+    written = update_settings(lambda current: {"future": "ours"}, workspace=tmp_path, home=tmp_path)
+    original_error = PermissionError("fixture open denied")
+
+    def denied_open(path, mode="rb"):
+        if replaced:
+            path.unlink()
+            path.mkdir()
+            (path / "keep.txt").write_bytes(b"later writer")
+        raise original_error
+
+    monkeypatch.setattr(store, "open_regular_file", denied_open)
+    expected = SettingsConflictError if replaced else PermissionError
+    with pytest.raises(expected) as caught:
+        written.rollback()
+    if replaced:
+        assert caught.value.__cause__ is original_error
+        assert (written.path / "keep.txt").read_bytes() == b"later writer"
+    else:
+        assert caught.value is original_error
+        assert json.loads(written.path.read_text()) == {"future": "ours"}
+
+
+def test_rollback_descriptor_identity_is_rechecked_before_reading(tmp_path, monkeypatch):
+    import box_agent.settings_store as store
+
+    written = update_settings(lambda current: {"future": "ours"}, workspace=tmp_path, home=tmp_path)
+    later = b'{"future":"external writer"}\n'
+    actual_open = store.open_regular_file
+
+    class NoRead:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.stream.close()
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def read(self, *args):
+            raise AssertionError("New descriptor was read before checking its identity")
+
+    def changed_between_check_and_open(path, mode="rb"):
+        replacement = tmp_path / "replacement.json"
+        replacement.write_bytes(later)
+        os.replace(replacement, path)
+        return NoRead(actual_open(path, mode))
+
+    monkeypatch.setattr(store, "open_regular_file", changed_between_check_and_open)
+    with pytest.raises(SettingsConflictError, match="newer contents kept"):
+        written.rollback()
+    assert written.path.read_bytes() == later

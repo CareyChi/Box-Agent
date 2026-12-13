@@ -427,3 +427,127 @@ def test_instruction_service_does_not_import_host_adapters():
     imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
     imports += [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
     assert not any(name.startswith(("box_agent.cli", "box_agent.acp", "cli", "acp")) for name in imports)
+
+
+@pytest.mark.parametrize("scope", ["workspace", "external", "enclosing"])
+@pytest.mark.parametrize("reverse_roots", [False, True])
+async def test_overlapping_roots_keep_every_authorized_ancestor(tmp_path, scope, reverse_roots):
+    workspace = tmp_path / "project"
+    if scope == "external":
+        root = tmp_path / "external-parent" / "approved"
+    elif scope == "enclosing":
+        root = tmp_path / "approved"
+        workspace = root / "project"
+    else:
+        root = workspace
+    workspace.mkdir(parents=True)
+    middle = (workspace if scope == "enclosing" else root) / "middle"
+    deep = middle / "deep"
+    _write(root / "AGENTS.md", "authorized-root-rule")
+    _write(middle / "AGENTS.md", "authorized-middle-rule")
+    _write(deep / "AGENTS.md", "authorized-deep-rule")
+    if scope == "external":
+        _write(root.parent / "AGENTS.md", "unapproved-parent-rule")
+    roots = [root, deep]
+    if reverse_roots:
+        roots.reverse()
+    runtime = ProjectInstructionRuntime(workspace, home=tmp_path / "user",
+                                        extra_allowed_directories=roots)
+    await runtime.snapshot_for_request()
+    activation = await runtime.activate_authorized_path(deep / "data.txt")
+    prompt = activation.snapshot.prompt
+    names = ["authorized-root-rule", "authorized-middle-rule", "authorized-deep-rule"]
+    assert [prompt.index(name) for name in names] == sorted(prompt.index(name) for name in names)
+    assert all(prompt.count(name) == 1 for name in names)
+    assert "unapproved-parent-rule" not in prompt
+    assert {root.resolve(), middle.resolve(), deep.resolve()} <= set(activation.snapshot.active_directories)
+
+
+@pytest.mark.parametrize("rebound", [False, True])
+async def test_directory_limit_preserves_accepted_snapshot_and_pending_state(tmp_path, monkeypatch, rebound):
+    import box_agent.project_instructions as instructions
+
+    assert instructions.MAX_ACTIVE_DIRECTORIES == 1024
+    monkeypatch.setattr(instructions, "MAX_ACTIVE_DIRECTORIES", 3)
+    runtime = _runtime(tmp_path)
+    _write(runtime.workspace / "AGENTS.md", "root-policy")
+    first = _write(runtime.workspace / "one" / "AGENTS.md", "accepted-policy").parent
+    second = runtime.workspace / "two"
+    await runtime.activate_authorized_path(first / "data.txt")
+    await runtime.activate_authorized_path(second / "data.txt")
+    if rebound:
+        runtime = runtime.rebind()
+    before = runtime.snapshot
+    active = set(runtime._active_directories)
+    roots, dirty = runtime.allowed_roots, runtime._dirty
+    target = runtime.workspace / "three" / "data.txt"
+    with pytest.raises(ProjectInstructionError) as failed:
+        await runtime.activate_authorized_path(target, for_write=True)
+    assert failed.value.code == "PROJECT_INSTRUCTION_DIRECTORY_LIMIT"
+    assert failed.value.diagnostics[0].to_dict()["path"] == str(target.resolve())
+    assert "4 directories" in str(failed.value) and "limit is 3" in str(failed.value)
+    assert runtime.snapshot is before
+    assert runtime._active_directories == active
+    assert runtime.allowed_roots == roots and runtime._dirty is dirty
+    assert "accepted-policy" in before.prompt
+    same = await runtime.activate_authorized_path(first / ".." / "one" / "data.txt")
+    assert set(same.snapshot.active_directories) == active
+    assert not same.retry_required
+    assert set(runtime.rebind().snapshot.active_directories) == active
+
+
+@pytest.mark.parametrize("stage", ["construct", "expanduser", "resolve"])
+async def test_import_path_failures_leave_parent_diagnostics_and_repair_access(tmp_path, monkeypatch, stage):
+    import box_agent.project_instructions as instructions
+
+    runtime = _runtime(tmp_path)
+    target_text = "broken-import.md"
+    source_path = _write(runtime.workspace / "AGENTS.md", f"partial rule\n@{target_text}\n")
+    original_path = Path
+    if stage == "construct":
+        def construct(value, *args, **kwargs):
+            if value == target_text:
+                raise ValueError("invalid import path")
+            return original_path(value, *args, **kwargs)
+        monkeypatch.setattr(instructions, "Path", construct)
+    elif stage == "expanduser":
+        original_expand = Path.expanduser
+
+        def expand(path):
+            if str(path) == target_text:
+                raise RuntimeError("unknown user in instruction import")
+            return original_expand(path)
+        monkeypatch.setattr(Path, "expanduser", expand)
+    else:
+        original_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path.name == target_text:
+                raise OSError("instruction import cannot be resolved")
+            return original_resolve(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "resolve", resolve)
+
+    snapshot = await runtime.refresh()
+    assert snapshot.prompt == ""
+    (diagnostic,) = snapshot.diagnostics
+    parent = next(source for source in snapshot.sources if source.path == source_path)
+    assert diagnostic.to_dict() == {
+        "code": "PROJECT_INSTRUCTION_PATH_ERROR",
+        "message": diagnostic.message,
+        "sourceId": parent.id,
+        "path": str(source_path),
+        "revision": hashlib.sha256(source_path.read_bytes()).hexdigest(),
+        "line": 2,
+        "target": target_text,
+    }
+    listing = await runtime.list_sources()
+    assert listing["diagnostics"][0]["sourceId"] == parent.id
+    read = await runtime.read_source(parent.id)
+    assert read["editable"] and read["content"] == f"partial rule\n@{target_text}\n"
+    assert read["diagnostics"][0]["line"] == 2
+    with pytest.raises(ProjectInstructionError) as blocked:
+        await project_request_messages([Message(role="system", content="fixed")], runtime=runtime)
+    assert blocked.value.code == diagnostic.code
+    await runtime.write_source(parent.id, "repaired policy", expected_revision=parent.revision)
+    repaired = await runtime.snapshot_for_request()
+    assert not repaired.diagnostics and "repaired policy" in repaired.prompt

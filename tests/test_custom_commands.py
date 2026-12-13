@@ -51,6 +51,7 @@ def test_project_override_and_top_level_listing_keep_exact_revision(tmp_path):
     "allowed-tools: 'Bash(unclosed'", "allowed-tools: 'Bash(a)Read'",
     "unknown-field: ignored", "description: first\ndescription: second",
     "[name, demo]", "null", "true: value", "!!python/object:demo {}",
+    pytest.param("description: " + "[" * 600 + "x" + "]" * 600, id="deep-yaml"),
 ])
 def test_invalid_project_definition_blocks_fallback_without_hiding_other_commands(tmp_path, frontmatter):
     command_file(tmp_path, text="user fallback must not run")

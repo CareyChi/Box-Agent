@@ -233,6 +233,46 @@ def split_command_arguments(value: str) -> list[str]:
     return list(lexer)
 
 
+def parse_interactive_mcp_arguments(value: str, *, workspace: Path) -> dict[str, Any]:
+    from .mcp_configuration import parse_mcp_server_json
+
+    usage = "Usage: /mcp [status|list|get NAME|add NAME JSON|remove NAME|enable NAME|disable NAME|reconnect NAME] [--scope user|project]"
+    parts = value.split(maxsplit=2)
+    implicit_status = not parts or parts[0] == "--scope"
+    action = "status" if implicit_status else parts[0]
+    config_text = None
+    if action == "add":
+        if len(parts) != 3:
+            raise ValueError(usage)
+        name, payload = parts[1], parts[2]
+        if payload.startswith("{"):
+            _, end = json.JSONDecoder().raw_decode(payload)
+            config_text, options = payload[:end], split_command_arguments(payload[end:])
+        else:
+            arguments = split_command_arguments(payload)
+            if not arguments or not arguments[0].startswith("@"):
+                raise ValueError(usage)
+            config_text, options = arguments[0], arguments[1:]
+    else:
+        arguments = split_command_arguments(value)
+        arity = {"status": 1, "list": 1, "get": 2, "remove": 2,
+                 "enable": 2, "disable": 2, "reconnect": 2}.get(action)
+        if implicit_status:
+            arity = 0
+        if arity is None or arguments and len(arguments) < arity:
+            raise ValueError(usage)
+        name = arguments[1] if arity == 2 else ""
+        options = arguments[arity:]
+    scope = "user"
+    if options:
+        if len(options) != 2 or options[0] != "--scope" or options[1] not in {"user", "project"}:
+            raise ValueError(usage)
+        scope = options[1]
+    return {"action": action, "name": name, "scope": scope,
+            "server_config": parse_mcp_server_json(config_text, workspace=workspace)
+            if config_text is not None else None}
+
+
 class _CommandParser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError(message + "\n" + self.format_usage().strip())
@@ -925,7 +965,7 @@ class CommandController:
             return CommandOutcome()
         if command in {"/clear", "/clear_all", "/history", "/stats", "/log", "/goal", "/memory", "/exit"}:
             return CommandOutcome(handled=False)
-        args = split_command_arguments(tail)
+        args = [] if command == "/mcp" else split_command_arguments(tail)
         if command == "/add-dir":
             from box_agent.terminal_directories import add_session_directories
             print_value(await add_session_directories(self.session, args))
@@ -1179,22 +1219,8 @@ class CommandController:
                 await mcp_panel(self)
                 return CommandOutcome()
             from box_agent.terminal_mcp import manage_mcp
-            from box_agent.mcp_configuration import parse_mcp_server_json
-            scope = "user"
-            raw = tail
-            scope_match = re.search(r"(?:^|\s)--scope\s+(user|project)\s*$", raw)
-            if scope_match is not None:
-                scope, raw = scope_match[1], raw[:scope_match.start()].rstrip()
-            parts = raw.split(maxsplit=2)
-            action = parts[0] if parts else "status"
-            name = parts[1] if len(parts) > 1 else ""
-            server_config = None
-            if action == "add":
-                if len(parts) != 3:
-                    raise ValueError('Usage: /mcp add NAME JSON [--scope user|project]')
-                server_config = parse_mcp_server_json(parts[2], workspace=self.session.agent.workspace_dir)
-            print_value(await manage_mcp(self.session.config, action, name=name,
-                                        server_config=server_config, session=self.session, scope=scope))
+            selected = parse_interactive_mcp_arguments(tail, workspace=self.session.agent.workspace_dir)
+            print_value(await manage_mcp(self.session.config, session=self.session, **selected))
         elif command in {"/computer-use", "/cua"}:
             from box_agent.terminal_mcp import computer_use
             print_value(await computer_use(self.session.config, args[0] if args else "status", session=self.session, config_path=self.config_path))
@@ -1566,6 +1592,7 @@ class CommandController:
 
     async def _instructions(self, args):
         from .session_control import manage_project_instructions
+        from .regular_files import open_regular_file
         from .session_log import run_session_io
         action = args[0] if args else "list"
         if action == "list" and len(args) <= 1:
@@ -1577,7 +1604,7 @@ class CommandController:
             if not path.is_absolute():
                 path = self.workspace / path
             def read_content():
-                with path.open("rb") as stream:
+                with open_regular_file(path) as stream:
                     content = stream.read(64 * 1024 + 1)
                 if len(content) > 64 * 1024:
                     raise ValueError("Project instruction input exceeds 64 KiB")

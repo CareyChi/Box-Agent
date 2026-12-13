@@ -268,7 +268,7 @@ async def freeze_mcp_resources(record, images, *, runtime, store):
     batch = PreparedResourceBatch(store)
     values = {}
     staged_images = []
-    totals = {"text": 0, "blob": 0}
+    totals = {"text": 0, "payload": 0}
     try:
         async with loader_timeout(60):
             for _, _, server, uri in references:
@@ -297,9 +297,8 @@ async def freeze_mcp_resources(record, images, *, runtime, store):
                             raw = base64.b64decode(encoded, validate=True)
                         except ValueError as error:
                             raise ProjectMCPError("MCP_RESOURCE_INVALID", "Resource blob is not valid base64") from error
-                        totals["blob"] += len(raw)
-                        if len(raw) > MAX_RESOURCE_BLOB or totals["blob"] > 2 * MAX_RESOURCE_BLOB:
-                            raise ProjectMCPError("MCP_RESOURCE_LIMIT", "Resource blobs exceed the input limit")
+                        if len(raw) > MAX_RESOURCE_BLOB:
+                            raise ProjectMCPError("MCP_RESOURCE_LIMIT", "Resource blob exceeds 8 MiB")
                         if mime.startswith("image/"):
                             from .image_store import SessionImageStore
                             SessionImageStore._dimensions(raw, {"media_type": mime})
@@ -311,6 +310,9 @@ async def freeze_mcp_resources(record, images, *, runtime, store):
                             frozen.append(batch.add(raw, mime))
                     else:
                         raise ProjectMCPError("MCP_RESOURCE_INVALID", "Resource content must contain exactly one text or blob value")
+                    totals["payload"] += len(raw)
+                    if totals["payload"] > 2 * MAX_RESOURCE_BLOB:
+                        raise ProjectMCPError("MCP_RESOURCE_LIMIT", "Resource contents exceed the 16 MiB input limit")
                 values[server, uri] = {"server": server, "uri": uri, "contents": frozen}
         image_occurrences = sum(content["type"] == "image" for _, _, server, uri in references
                                 for content in values[server, uri]["contents"])
@@ -344,8 +346,16 @@ async def freeze_mcp_resources(record, images, *, runtime, store):
                 offset = match.end()
             if offset < len(block["text"]):
                 ordered.append({"type": "text", "text": block["text"][offset:]})
+        original = record.get("commandInvocation", {}).get("originalInput", record)
+        record["context"].setdefault("input_context", {
+            "schemaVersion": 1,
+            "userRequest": "\n".join(block["text"] for block in original["blocks"] if block["type"] == "text"),
+        })
         record["blocks"] = ordered
         record["mcpResources"] = list(values.values())
+        if staged_images:
+            record["resourceImages"] = {uri: index + len(staged_images)
+                                        for uri, index in record.get("resourceImages", {}).items()}
         images.extend(staged_images)
         return batch
     except BaseException:

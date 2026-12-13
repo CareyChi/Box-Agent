@@ -55,7 +55,7 @@
   - 渲染：交互主屏、记录视图打开/关闭、权限与计划批准前关闭视图、重启同一会话时记录不重复（`replay_history=False`）、无头 text/JSON/NDJSON 下 stdout 被重定向到 stderr（`box_agent/cli.py:4389-4390`），记录视图的 `sys.stdout.write` 仅交互路径可达。
   - 启动：保存 effort、命令行显式 effort、`model_reset` 三条路径；`SessionSwitch` 传递 `permission_mode`。
 - 契约影响：新增 `SessionService.entries()`（仅 `cli_resume` 使用），`list/deleted/info/latest/rename` 签名与返回不变；`TerminalRenderer` 新增可选关键字参数，现有构造点均用关键字调用；`render()` 新增默认关闭的 `replayed` 关键字；`run_agent`/`_run_interactive_terminal`/`_run_configured_terminal` 的新增参数只在同一文件内传递；`model_options` 不变，新增 `gateway_model_options`/`uses_model_catalog`/`model_completion_ids` 为加法；`COMMANDS` 增加 `/todos`，ACP 只发布自定义 Skill 目录（`box_agent/acp/__init__.py:3652-3666`），不受影响，但 Skill 名称保留集随之包含 `/todos`（`box_agent/custom_commands.py:332`）。
-- 决策编号：D55（记录视图）、D56（设置面板/`/context` 分类）、D57（`/help`、`/todos` 与无参 `/tasks`）、D58（`/resume` 文案）、D59（用量累计）、D60（未命名会话标题）、D61（自定义命令只列可见 Skill）、D62（`/effort` 默认档位）。以上已决定的做法未按问题计。D68 已将无参 `/tasks` 改为后台任务面板，但当前实现仍按 D57 打开 Todos 面板，且后台任务面板尚不存在；该路由属后续阶段，未计入本节。
+- 决策编号：D75（记录视图）、D76（设置面板/`/context` 分类）、D77（`/help`、`/todos` 与无参 `/tasks`）、D78（`/resume` 文案）、D79（用量累计）、D80（未命名会话标题）、D81（自定义命令只列可见 Skill）、D82（`/effort` 默认档位）。以上已决定的做法未按问题计。D88 已将无参 `/tasks` 改为后台任务面板，但当前实现仍按 D77 打开 Todos 面板，且后台任务面板尚不存在；该路由属后续阶段，未计入本节。
 - 未查到的部分：按公共要求未运行测试、构建或真实终端，全部结论为静态审查；`prompt_toolkit>=3.0.0` 未随仓库提供，`in_terminal()` 在取消路径上的运行时行为、以及 `box_agent/cli_input.py:1446-1454` 通过反射查找搜索工具栏父容器（找不到会 `AttributeError`）未实测；真实网关 `/model_catalog` 的响应字段与鉴权行为未验证；未读 M2-B/M2-C/M2-D/M3 的 patch、测试与文档，也未做 `docs/data-model.md` §6 的全量凭据审计（仅核对了新增目录请求的请求头与错误输出不落凭据）。
 
 REVIEW-DONE
@@ -116,7 +116,7 @@ REVIEW-DONE
   1. `search.stop_search()` 之后焦点是否归还输入缓冲（`cli_history_search.py:69-96`）。`prompt_toolkit` 源码不在仓库内；若未归还，Tab/Esc 的“接受并继续编辑”与 Enter 的提交会落在搜索缓冲上——`submit` 取的是 `event.current_buffer`（`cli_input.py:1683-1705`）。
   2. `in_terminal()` 挂起宿主应用期间 `host.is_running` 的取值（`cli_transcript.py:259`）。若挂起期间为 False，视图会在首帧被 `_sync` 关闭，Ctrl+O 表现为闪退。
   3. 再次 Ctrl+R 时搜索缓冲是否已被清空：若旧查询残留，首帧会显示旧查询且输入框不更新，直到用户再输入字符。
-- 范围口径：`D56`（历史搜索行与 `/context` 图形符号按本项目拟定）、`D58`（`/resume` 的标题、搜索行、重命名行、空态、预览前缀按本项目拟定，空查询 Enter 提交现有内容）、`D59`（`/context` 图例占比基数取上限与已用中的较大值）中已决定的写法未计为问题；`docs/bugs.md` B34 与必须修复第 1 条为同一缺陷，此处只补充它对本节新增读取路径的影响面。
+- 范围口径：`D76`（历史搜索行与 `/context` 图形符号按本项目拟定）、`D78`（`/resume` 的标题、搜索行、重命名行、空态、预览前缀按本项目拟定，空查询 Enter 提交现有内容）、`D79`（`/context` 图例占比基数取上限与已用中的较大值）中已决定的写法未计为问题；`docs/bugs.md` B34 与必须修复第 1 条为同一缺陷，此处只补充它对本节新增读取路径的影响面。
 
 REVIEW-DONE
 
@@ -234,7 +234,7 @@ REVIEW-DONE
   - 用户文件与凭据：网关夹具只把虚构 token 写入 `tmp_path`，并断言错误文本不含 `fixture-access-token`；没有读取真实凭据、日志或工作区外路径，未触发外部命令，符合 docs/data-model.md §6 的测试侧要求。
   - 对外契约：`COMMANDS` 帮助目录与 ACP 共享，第 2 条正是帮助展示口径的问题；其余用例只触碰交互终端组件，未改动 ACP 侧。
 - 未检查：按公共要求未运行任何测试、构建或终端程序，以上失败均为对 patch 与当前源码执行路径的静态推导，未实测 Windows 终端下的时序；未读取 M2-A/M2-B 的 patch，只按当前工作区源码核对接口；ACP 消费方未展开检查。
-- 决策与口径：设置路径按 D28（`settings.json` 新写入、旧文件只读）判断；`/tasks` 无参数打开 Todos 面板是 D57 的决定，D68 与 docs/ui.md:259 已改为后台任务面板，但实现尚未切换，故不计为本次缺陷，4b 落地时 `test_tasks_without_arguments_opens_the_same_todos_panel` 需同步改写。
+- 决策与口径：设置路径按 D28（`settings.json` 新写入、旧文件只读）判断；`/tasks` 无参数打开 Todos 面板是 D77 的决定，D88 与 docs/ui.md:259 已改为后台任务面板，但实现尚未切换，故不计为本次缺陷，4b 落地时 `test_tasks_without_arguments_opens_the_same_todos_panel` 需同步改写。
 - 其他观察（不作修复项）：M2-C2 patch 的 `_PanelTerminal` 与 `/effort` 用例的 `SimpleNamespace` 没有 `input_mode`，而当前工作区 `_panels_available` 会读取该属性；当前测试文件已由 M3-C 补上 `input_mode="modern"`。这是 M3-C 接线引入的接口变化，不是 M2-C2 基线的问题，但若按当前源码单独回放该 patch，会先触发 `AttributeError`。测试还依赖 `controller._todos`、`_permission_negotiator`、`session._terminal_model_catalog`、`original._client` 等私有成员，实现重构会连带改测试，属于耦合度说明而非规格违反。
 
 REVIEW-DONE
@@ -275,7 +275,7 @@ REVIEW-DONE
    - 三个用例把 `CommandController.take_pending_input` 替换为返回空 `PendingTerminalState` 的 lambda；同一 patch 已给 `start_terminal` 夹具补上 `restore_draft`/`take_draft`（tests/test_cli_startup_attach.py:60-65），注释“夹具里的终端替身没有草稿接口”已不成立。这样 §5.4 要求的“同会话重开保留队列/附件/草稿/重试缓存，显式恢复其他会话或切换工作区时清空并显示数量”（docs/ui.md:239）在这些新用例中没有被验证，交接逻辑回归不会被发现。
    - 建议：删除该 monkeypatch，或注入非空 queued/attachments/draft 后断言同会话重开保留、切换到其他会话清空并输出数量；至少保留一条走真实 `take_pending_input`/`restore_draft` 的用例。
 
-3. D30/D59 的“切回原会话沿用原累计”没有覆盖 A→B→A（tests/test_cli_reopen_state.py:184-198）
+3. D30/D79 的“切回原会话沿用原累计”没有覆盖 A→B→A（tests/test_cli_reopen_state.py:184-198）
    - 现有用例只验证同 ID 重开沿用（`controllers[1].usage is controllers[0].usage`）和切到另一会话重置；没有验证切回第一个会话后累计值仍在，也没有在重开后继续产生用量并断言总量增加。身份断言只能证明对象复用，不能证明累计值在重开后仍正确归属。
    - 建议：补 A→B→A 用例，断言回到 A 时 `usage is`/累计值等于离开前；再在重开后调用一次 `usage_reported`，断言 total 增加而 last 按 main/subagent 规则更新。
 
@@ -291,11 +291,11 @@ REVIEW-DONE
 
 - 结论：不通过。按 patch 基线 f262ca71 的版本，以上 3 项必须修复：slash 菜单两个用例会失败、experience_process 新断言会 FileNotFoundError、U24 的 B33 引用无法追溯；当前工作区已分别出现对应修正（tests/test_cli_slash_menu.py:510-538、tests/test_cli_experience_process.py:630、docs/dev-ui.md:84），说明这些问题在后续已处理，但 patch 版本本身不满足验收。
 - 已检查的状态与断点：
-  - 文档：docs/ui.md §3.1、§4.3、§4.4、§4.6、§4.9、§4.10、§5.1–§5.5；docs/dev-ui.md U10–U17、U24；docs/decisions.md D26–D33；docs/bugs.md 新增 B32/B34 与删除 B28。D26–D33 在 patch 基线与已有 D25 连续，无重复；U10–U17/U24 与已有 U01–U09 无重复；B32/B34 与 B01–B31 无重复（B33 仅在 U24 中被错误引用）。当前工作区把同一组决策重编号为 D55–D62，属于后续插入 D26–D54 的结果，不是本节 patch 的冲突。
+  - 文档：docs/ui.md §3.1、§4.3、§4.4、§4.6、§4.9、§4.10、§5.1–§5.5；docs/dev-ui.md U10–U17、U24；docs/decisions.md D26–D33；docs/bugs.md 新增 B32/B34 与删除 B28。D26–D33 在 patch 基线与已有 D25 连续，无重复；U10–U17/U24 与已有 U01–U09 无重复；B32/B34 与 B01–B31 无重复（B33 仅在 U24 中被错误引用）。当前工作区把同一组决策重编号为 D75–D82，属于后续插入 D26–D54 的结果，不是本节 patch 的冲突。
   - 测试与源码接口：`SessionService.entries/list/_snapshot/_entry/info/search/latest`（box_agent/session_control.py:205-314）；`CommandController.take_pending_input`、`PendingTerminalState`、`usage`；`_apply_startup_effort`、`_session_usage_accumulator`、`_replay_resumed_session`、SessionSwitch 现代/legacy 分支（box_agent/cli.py:2596-2674、2854-2855、3456-3460、4099-4116、4613-4630）；`UsageAccumulator/usage_lines`；`context_breakdown/configure_context`；`TranscriptView.visible_lines/close_active_view`；`command_entries/_slash_menu_items/SlashMenu._filter`；`settings_store.settings_path/legacy_settings_path/update_settings`。
   - 状态归属：新会话、同会话重开、切换到其他会话、切换工作区、`/permissions` 后权限模式沿用、用量累加（main/subagent）、会话日志缺少 assistant message 字段、55 个会话下 entries 不限条数与 list 50 条上限、context 自动压缩开/关/超触发线/超上限、shell 模式下 Ctrl+O 打开/关闭记录视图、交互与无头 effort 回落。
   - 对外契约与数据：本节改动只涉及测试与文档，未改变 CLI/ACP 的接口字段；ACP 侧未发现 `SessionService.entries/list` 的消费方；测试使用临时 home/workspace，不读取真实凭据、日志或工作区外路径，未引入外部命令执行，docs/data-model.md §6 未受影响。
-- 未检查：按公共要求未运行 pytest、构建或真实终端，以上失败均为对 patch 与当前源码执行路径的静态推导；未读取 M2-A/M2-B/M2-C 的 patch，只按当前工作区源码核对接口；patch 与当前工作区存在版本差（`/todos` 菜单、settings 路径、U24 引用已在后续变化），本报告按 patch 基线语义审查，未把后续 D68 等产品决策算作缺陷；docs/ui-checklist.md 是更早基线（714f972）的对照表，仍把 Ctrl+O 记为展开/折叠，不在本节范围，未列为问题；legacy 输入分支（cli.py:3456-3460）未设置 `switch.permission_mode`，但当前 `run_agent` 只由 cli.main 以非 None 的 cli_options 调用，该分支不可达，未列为必须修复。
+- 未检查：按公共要求未运行 pytest、构建或真实终端，以上失败均为对 patch 与当前源码执行路径的静态推导；未读取 M2-A/M2-B/M2-C 的 patch，只按当前工作区源码核对接口；patch 与当前工作区存在版本差（`/todos` 菜单、settings 路径、U24 引用已在后续变化），本报告按 patch 基线语义审查，未把后续 D88 等产品决策算作缺陷；docs/ui-checklist.md 是更早基线（714f972）的对照表，仍把 Ctrl+O 记为展开/折叠，不在本节范围，未列为问题；legacy 输入分支（cli.py:3456-3460）未设置 `switch.permission_mode`，但当前 `run_agent` 只由 cli.main 以非 None 的 cli_options 调用，该分支不可达，未列为必须修复。
 
 REVIEW-DONE
 
@@ -435,11 +435,11 @@ REVIEW-DONE
   - 空闲/审批/指纹：MCP 动作由 `manage_mcp` 的 `_idle`/`manage_session_mcp_project` 检查，项目 `enable` 先 reload 再按当前指纹 approve；memory 写由 `session_configuration_change` 加 `write_source(expected_revision)` 检查；面板本身没有绕过这些检查的写入路径（MCP 面板不直接写配置，记忆面板只经服务写）。
   - 设置写入：`Set as default` 只写 `agent` 键，经 `cli_settings.asave_settings` 的 `update_settings` 合并与 `CLISettings` 校验，保留设置文件其他字段，符合 docs/data-model.md §3.1 的“保留未改动字段”。
   - 凭据：MCP 详情的 `error` 来自 `mcp_status` 的 `_redact_error`（env/headers/URL userinfo）或 `project_mcp` 的 `redact`（env/headers/`${VAR}` 展开，URL query 清空）；面板不显示 `config` 原文，`transport` 只取 type/transport；未发现令牌可能进入界面、日志或错误信息。记忆面板只显示用户自己的指令正文。
-  - 记忆文件：`View` 只读；`Edit` 用 `VISUAL`/`EDITOR`（Windows 记事本、其他系统 `vi`）打开系统临时目录的副本，退出后删除；写回带 `expected_revision`，冲突由 `write_source` 拒绝；目标路径由 `project_instructions` 的根目录与符号链接检查约束，面板不拼接任意路径；面板没有删除入口（D65 也未要求）。
+  - 记忆文件：`View` 只读；`Edit` 用 `VISUAL`/`EDITOR`（Windows 记事本、其他系统 `vi`）打开系统临时目录的副本，退出后删除；写回带 `expected_revision`，冲突由 `write_source` 拒绝；目标路径由 `project_instructions` 的根目录与符号链接检查约束，面板不拼接任意路径；面板没有删除入口（D85 也未要求）。
   - 取消路径：`show_panel`/`choose` 的 Esc 返回 None；`_edit_source` 的 `finally` 删除临时文件；`asyncio.CancelledError` 不被 `except Exception` 吞掉（但编辑器运行中被取消时 `unlink` 可能因文件仍被占用而抛错，未计入修复项）。
   - 测试：两个文件无 skip/xfail；fake 与真实签名一致（`manage_mcp`、`manage_project_instructions`、`manage_session_rules`、`AgentProfile`、`PanelTab`、`show_panel` 返回 `(tab_index, value)`）；已覆盖分组、状态词、空态、详情字段、动作、失败提示与 Esc。
 - 未检查：`docs/interfaces.md §20` 是状态行命令，不描述这三个面板的契约，面板口径按 ui.md §5.6 以及直接调用的 interfaces §14/§15 服务契约对照；ACP 侧不消费面板（`session/mcp`、项目指令走既有服务方法，本 patch 未改服务签名）；未实机运行 `--mcp-config` 与宿主 MCP 来源两种模式；M3-A 的 `/permissions`、`/hooks` 实现细节不在本节范围（只审了本节包含的测试断言）。
-- 其他观察（不作修复项）：`docs/decisions.md D65` 已限定管理面板只提供后端已有操作、不含删除；本节实现没有增加新的后端操作或删除入口，与 D65 一致。
+- 其他观察（不作修复项）：`docs/decisions.md D85` 已限定管理面板只提供后端已有操作、不含删除；本节实现没有增加新的后端操作或删除入口，与 D85 一致。
 REVIEW-DONE
 
 ---
@@ -449,7 +449,7 @@ REVIEW-DONE
 # M3-C 审查结果（面板接线与 M3 相关测试）
 
 范围：`m3-c.patch`（`d586444d^..d586444d`），涉及 `box_agent/cli.py`、`cli_input.py`、`cli_commands.py`、`cli_renderer.py`、`tests/test_cli_commands.py`。
-对照：`docs/ui.md` §5.6、`docs/interfaces.md` §20、`docs/decisions.md` D63–D66。
+对照：`docs/ui.md` §5.6、`docs/interfaces.md` §20、`docs/decisions.md` D83–D86。
 
 ## 必须修复
 
@@ -481,7 +481,7 @@ REVIEW-DONE
 - 状态行生命周期：创建 → `trigger()` → `async with _terminal_scope` → `close()`；正常 `break`、`SessionSwitch`、轮内 `return 0`、外部异常四条出口都经过作用域；`install_permission_mode_trigger` 包装 `controller.apply_setting`，`_set_permission_mode`/`cycle_permission_mode`/面板 `_switch_permission_mode`/`_select_agent` 都在包装内（按 `settings.permission_mode` 前后比较），`/compact` 手动压缩确认不产生渲染器事件（`context_control.compact_session` 无 `_render_event`/`SummarizationEvent`），故补触发是必要的。
 - 渲染器触发点：`ContentEvent` 非流式且 `not replayed`、`LLMOutputEvent`、`SummarizationEvent` 三处；`replayed=True` 的重放不触发；`cli_transcript` 的完整记录视图自建 `TerminalRenderer`（`cli_transcript.py:226`），`status_refresh` 为 `None`，不会误跑状态行命令。
 - 无头与 M2 兼容：`CommandController` 只在现代输入（`cli.py:3845`）与兼容输入（`cli.py:3126`）两处构造，无头/stream-json 路径不经过 `dispatch` 的面板分支；`TerminalRenderer.status_refresh` 在无头保持 `None`，三处调用均为 `is not None` 守卫；`_create_status_line` 只在 `_run_interactive_terminal` 调用。`format_footer_line` 新增参数为关键字参数、`TerminalInput.__init__`/`configure_host` 新参数追加在末尾且 `configure_host` 只覆盖显式传入项，`footer_container` 新增的 `bool(self._footer_fragments())` 只在「配置了状态行且无上下文警告」时隐藏空行，默认模式输出不变；`format_status_line` 的 padding/多行/ANSI/截断由 `tests/test_cli_statusline.py:343-371` 覆盖。
-- 用户文件/凭据/外部命令：状态行只读用户层 `settings.json`（`load_status_line_config` → `settings_path(scope="user")`），与 D64 一致；stdin 字段不含凭据，stdout/stderr 均走管道，不进入 CLI 输出或日志。
+- 用户文件/凭据/外部命令：状态行只读用户层 `settings.json`（`load_status_line_config` → `settings_path(scope="user")`），与 D84 一致；stdin 字段不含凭据，stdout/stderr 均走管道，不进入 CLI 输出或日志。
 
 没查到或未验证的部分：
 

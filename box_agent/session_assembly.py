@@ -596,12 +596,14 @@ async def prepare_project_services(session: Any, resources: SessionResources) ->
             thinking_enabled=session.thinking_enabled,
             default_thinking_enabled=agent.default_thinking_enabled,
             execution_profile=session.execution_profile,
-            auto_compact=getattr(session, "auto_compact", True),
-            compact_threshold=getattr(session, "compact_threshold", None),
+            auto_compact=getattr(session, "context_policy", {}).get("auto_compact", True),
+            compact_threshold=getattr(session, "context_policy", {}).get("compact_threshold"),
         ))
     agent._agent_type_provider_bound = True
     resources.cleanup.push_async_callback(session.command_hooks.close)
-    await session.command_hooks.require("SessionStart", {"reason": reason})
+    await session.command_hooks.require(
+        "SessionStart", {"reason": options.project_service_start_reason or reason},
+    )
     session._command_session_started = True
 
 

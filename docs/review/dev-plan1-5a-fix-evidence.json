@@ -1,0 +1,1073 @@
+{
+  "schema_version": "box-agent.review-5a-fix/1",
+  "repository": "CareyChi/Box-Agent",
+  "report_and_spec_commit": "2296010d458ad053f288705d396f94c14a616256",
+  "candidate_base_commit": "2296010d458ad053f288705d396f94c14a616256",
+  "completed_at_utc": "2026-12-13T19:11:44.296311+00:00",
+  "formal_review_rounds": 1,
+  "concentrated_fix_rounds": 1,
+  "second_formal_review": false,
+  "batch_review_and_fix_complete": true,
+  "publication_pending": true,
+  "global_review_started": false,
+  "dispositions": [
+    {
+      "id": "5A-UI-01",
+      "severity": "P1",
+      "disposition": "fixed",
+      "scope": "legacy live-session policy retained; both adapters and both clears exercised against real next provider request"
+    },
+    {
+      "id": "5A-IFACE-01",
+      "severity": "P2",
+      "disposition": "fixed_documentation",
+      "scope": "business vs JSON-RPC error layers with exact wire examples; no product protocol change"
+    },
+    {
+      "id": "5A-UI-02",
+      "severity": "P2",
+      "disposition": "fixed_acceptance_record",
+      "scope": "X16 claim corrected; actual old-summary Ctrl+O UI behavior remains explicitly pending U14/H10 outside this backend batch"
+    },
+    {
+      "id": "5A-DATA-01",
+      "severity": "P3",
+      "disposition": "fixed_documentation"
+    },
+    {
+      "id": "5A-UI-03",
+      "severity": "P3",
+      "disposition": "fixed_documentation"
+    },
+    {
+      "id": "5A-UI-04",
+      "severity": "P3",
+      "disposition": "fixed_documentation"
+    },
+    {
+      "id": "5A-UI-05",
+      "severity": "P3",
+      "disposition": "fixed_help_and_documentation"
+    }
+  ],
+  "ui_author": {
+    "task": "5a single concentrated UI fix; no second review",
+    "authorized_report_commit": "2296010d458ad053f288705d396f94c14a616256",
+    "current_head": "2296010d458ad053f288705d396f94c14a616256",
+    "owned_files": {
+      "box_agent/cli.py": {
+        "blob": "541b5bff36247e5b4b08306b85f9edd6afc2406f",
+        "sha256": "17cc35bddb9169a8e857abdb7f8a02cb3bc8847357cf3f811c604750996f830a"
+      },
+      "tests/test_cli_experience_process.py": {
+        "blob": "936358f48356502967af2a5c4ee41faf46caf6ce",
+        "sha256": "84ee5d143dc60efd04916e5c2bcc0b5781991378e92ac457ab8c114644b6e295"
+      },
+      "docs/ui.md": {
+        "blob": "8b354353538d9d1c842cd8975021d6d379aa5e4d",
+        "sha256": "55ef6ae0a7c60a08520c6ab1773333c62f1455d19209feae44757bf69fc81e2b"
+      },
+      "docs/ui-checklist.md": {
+        "blob": "5b6244ed860ddf6539bb03af9c7ef69d41a4d3fb",
+        "sha256": "c2e0a7ed89ed94b63b05c90d5452312177b29d18c9eeb0b32d2e79306e9ae1d8"
+      }
+    },
+    "dependency_input_hashes": {
+      "box_agent/cli.py": {
+        "blob": "541b5bff36247e5b4b08306b85f9edd6afc2406f",
+        "sha256": "17cc35bddb9169a8e857abdb7f8a02cb3bc8847357cf3f811c604750996f830a"
+      },
+      "box_agent/agent.py": {
+        "blob": "0f14107e7a753384a2d11a13c2170a2c1e66ea32",
+        "sha256": "cd4775164b9c46c2344598e689a11e76b0dae91fd041f67913896566dd07d0f9"
+      },
+      "box_agent/agent_profiles.py": {
+        "blob": "9851a91a3a5eae2bba0a723e89deb0ce2517298d",
+        "sha256": "cddef1e40d5d7b3503ab612ca744e6698b826390c34e17c8131721ec6e1cfcf2"
+      },
+      "box_agent/cli_commands.py": {
+        "blob": "7044ac5458207cd280d7ae281e34200bc67b3683",
+        "sha256": "bdd061bb06efe951d42fd8820b855eb345b7acb7a3209ed2d0c75337f511f2aa"
+      },
+      "box_agent/context_control.py": {
+        "blob": "805b358774ac341f1a8cf407e81efd8427acfee7",
+        "sha256": "99c768dd64f6c1136b0e1bb0ec047f855e90f55359c47ce188f0bb52ff4ea9a7"
+      },
+      "box_agent/compact_policy.py": {
+        "blob": "db9950b490fa761ad01c032adf2c679c74bdb7b0",
+        "sha256": "af65df5ec207381991a53bda559d371ed8bea64e5c1feddc5791038dc6515dcd"
+      },
+      "tests/test_cli_experience_process.py": {
+        "blob": "936358f48356502967af2a5c4ee41faf46caf6ce",
+        "sha256": "84ee5d143dc60efd04916e5c2bcc0b5781991378e92ac457ab8c114644b6e295"
+      },
+      "docs/ui.md": {
+        "blob": "8b354353538d9d1c842cd8975021d6d379aa5e4d",
+        "sha256": "55ef6ae0a7c60a08520c6ab1773333c62f1455d19209feae44757bf69fc81e2b"
+      },
+      "docs/ui-checklist.md": {
+        "blob": "5b6244ed860ddf6539bb03af9c7ef69d41a4d3fb",
+        "sha256": "c2e0a7ed89ed94b63b05c90d5452312177b29d18c9eeb0b32d2e79306e9ae1d8"
+      }
+    },
+    "candidate_hashes_equal_after_tests": true,
+    "product_tests_docs_stable_during_final_runs": true,
+    "changes": {
+      "5A-UI-01": "Two legacy clear branches call existing restore_current_policy after clear_history; source reset and original sandbox semantics preserved; four actual next-provider request cases assert policy exactly once plus unchanged system and old/new user facts.",
+      "5A-UI-02": "Checklist distinguishes proven default rendering from old-anchor Ctrl+O U14/H10 gap; no renderer/key changes.",
+      "5A-UI-03": "ui.md distinguishes shared management capabilities from config/session syntax.",
+      "5A-UI-04": "Checklist separates full COMMANDS protection from five representative reserved-name parameters and ACP help/q assertions.",
+      "5A-UI-05": "Help and checklist name macOS/Windows/Linux; installer/version unchanged."
+    },
+    "new_nodes": [
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[modern-clear]",
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[modern-clear_all]",
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[legacy-clear]",
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[legacy-clear_all]"
+    ],
+    "results": [
+      {
+        "phase": "baseline-py312",
+        "command": [
+          "/workspace/scratch/4e12fdf9cd9e/box-agent-review/.venv/bin/python",
+          "-m",
+          "pytest",
+          "-q",
+          "--tb=short",
+          "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request"
+        ],
+        "cwd": "/workspace/scratch/4e12fdf9cd9e/box-agent-review",
+        "python": "3.12.16 (main, Oct 26 2026, 14:08:45) [Clang 23.1.3 ]",
+        "exit_code": 1,
+        "passed": 2,
+        "failed": 2,
+        "skipped": 0,
+        "warnings": 0,
+        "seconds": 15.09,
+        "log": "/workspace/scratch/4e12fdf9cd9e/5a-ui-fix-baseline-py312.log",
+        "log_sha256": "65608b44f546fdde6c852a78e758a6216251d9a8c349ab63320441b4781d4d2e",
+        "input_hashes": {
+          "box_agent/cli.py": {
+            "blob": "6f652bc9226c6fe08e59a02142942fc7ca0e0dab",
+            "sha256": "381fc2db28cddfcfbbd01a9c0995f14f38b397a3319d2ed7f1a1f5fd62816c8f"
+          },
+          "box_agent/agent.py": {
+            "blob": "0f14107e7a753384a2d11a13c2170a2c1e66ea32",
+            "sha256": "cd4775164b9c46c2344598e689a11e76b0dae91fd041f67913896566dd07d0f9"
+          },
+          "box_agent/agent_profiles.py": {
+            "blob": "9851a91a3a5eae2bba0a723e89deb0ce2517298d",
+            "sha256": "cddef1e40d5d7b3503ab612ca744e6698b826390c34e17c8131721ec6e1cfcf2"
+          },
+          "box_agent/cli_commands.py": {
+            "blob": "7044ac5458207cd280d7ae281e34200bc67b3683",
+            "sha256": "bdd061bb06efe951d42fd8820b855eb345b7acb7a3209ed2d0c75337f511f2aa"
+          },
+          "box_agent/context_control.py": {
+            "blob": "805b358774ac341f1a8cf407e81efd8427acfee7",
+            "sha256": "99c768dd64f6c1136b0e1bb0ec047f855e90f55359c47ce188f0bb52ff4ea9a7"
+          },
+          "box_agent/compact_policy.py": {
+            "blob": "db9950b490fa761ad01c032adf2c679c74bdb7b0",
+            "sha256": "af65df5ec207381991a53bda559d371ed8bea64e5c1feddc5791038dc6515dcd"
+          },
+          "tests/test_cli_experience_process.py": {
+            "blob": "936358f48356502967af2a5c4ee41faf46caf6ce",
+            "sha256": "84ee5d143dc60efd04916e5c2bcc0b5781991378e92ac457ab8c114644b6e295"
+          },
+          "docs/ui.md": {
+            "blob": "8e602eddf73a4e75531c875d6ab7b4ef8f67cbc3",
+            "sha256": "d1d288d91ddc418f7e5337725e590a5848232629f77810997023029a243bbca8"
+          },
+          "docs/ui-checklist.md": {
+            "blob": "9c021cd355549216034b44bc3d534373c17e9ddd",
+            "sha256": "a692324157a553a13a3ebfc6c22db69790ea196c589d7a99378396c1b00aa1a7"
+          }
+        }
+      },
+      {
+        "phase": "final-py312",
+        "command": [
+          "/workspace/scratch/4e12fdf9cd9e/box-agent-review/.venv/bin/python",
+          "-m",
+          "pytest",
+          "-q",
+          "--tb=short",
+          "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request",
+          "tests/test_cli_experience_process.py::test_real_status_reports_package_version_and_preserves_context",
+          "tests/test_cli_experience_process.py::test_real_clear_preserves_selected_agent_and_execution_in_following_requests"
+        ],
+        "cwd": "/workspace/scratch/4e12fdf9cd9e/box-agent-review",
+        "python": "3.12.16 (main, Oct 26 2026, 14:08:45) [Clang 23.1.3 ]",
+        "exit_code": 0,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "warnings": 2,
+        "seconds": 30.54,
+        "log": "/workspace/scratch/4e12fdf9cd9e/5a-ui-fix-final-py312.log",
+        "log_sha256": "a0de2340bbccb5fdc098193de997be84701e0078c351a9a32e55efbcf0ff1c8f",
+        "input_hashes": {
+          "box_agent/cli.py": {
+            "blob": "541b5bff36247e5b4b08306b85f9edd6afc2406f",
+            "sha256": "17cc35bddb9169a8e857abdb7f8a02cb3bc8847357cf3f811c604750996f830a"
+          },
+          "box_agent/agent.py": {
+            "blob": "0f14107e7a753384a2d11a13c2170a2c1e66ea32",
+            "sha256": "cd4775164b9c46c2344598e689a11e76b0dae91fd041f67913896566dd07d0f9"
+          },
+          "box_agent/agent_profiles.py": {
+            "blob": "9851a91a3a5eae2bba0a723e89deb0ce2517298d",
+            "sha256": "cddef1e40d5d7b3503ab612ca744e6698b826390c34e17c8131721ec6e1cfcf2"
+          },
+          "box_agent/cli_commands.py": {
+            "blob": "7044ac5458207cd280d7ae281e34200bc67b3683",
+            "sha256": "bdd061bb06efe951d42fd8820b855eb345b7acb7a3209ed2d0c75337f511f2aa"
+          },
+          "box_agent/context_control.py": {
+            "blob": "805b358774ac341f1a8cf407e81efd8427acfee7",
+            "sha256": "99c768dd64f6c1136b0e1bb0ec047f855e90f55359c47ce188f0bb52ff4ea9a7"
+          },
+          "box_agent/compact_policy.py": {
+            "blob": "db9950b490fa761ad01c032adf2c679c74bdb7b0",
+            "sha256": "af65df5ec207381991a53bda559d371ed8bea64e5c1feddc5791038dc6515dcd"
+          },
+          "tests/test_cli_experience_process.py": {
+            "blob": "936358f48356502967af2a5c4ee41faf46caf6ce",
+            "sha256": "84ee5d143dc60efd04916e5c2bcc0b5781991378e92ac457ab8c114644b6e295"
+          },
+          "docs/ui.md": {
+            "blob": "8b354353538d9d1c842cd8975021d6d379aa5e4d",
+            "sha256": "55ef6ae0a7c60a08520c6ab1773333c62f1455d19209feae44757bf69fc81e2b"
+          },
+          "docs/ui-checklist.md": {
+            "blob": "5b6244ed860ddf6539bb03af9c7ef69d41a4d3fb",
+            "sha256": "c2e0a7ed89ed94b63b05c90d5452312177b29d18c9eeb0b32d2e79306e9ae1d8"
+          }
+        }
+      },
+      {
+        "phase": "final-py310",
+        "command": [
+          "/tmp/box-agent-ci310-fix-bcurj83c-env/bin/python",
+          "-m",
+          "pytest",
+          "-q",
+          "--tb=short",
+          "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request",
+          "tests/test_cli_experience_process.py::test_real_status_reports_package_version_and_preserves_context",
+          "tests/test_cli_experience_process.py::test_real_clear_preserves_selected_agent_and_execution_in_following_requests"
+        ],
+        "cwd": "/workspace/scratch/4e12fdf9cd9e/box-agent-review",
+        "python": "3.10.22 (main, Oct  9 2026, 15:21:30) [Clang 22.1.3 ]",
+        "exit_code": 0,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "warnings": 0,
+        "seconds": 33.8,
+        "log": "/workspace/scratch/4e12fdf9cd9e/5a-ui-fix-final-py310.log",
+        "log_sha256": "4ab80d18174cae8b440660bade5f37d1135d52b7d6011233cd4beffe879e7ee3",
+        "input_hashes": {
+          "box_agent/cli.py": {
+            "blob": "541b5bff36247e5b4b08306b85f9edd6afc2406f",
+            "sha256": "17cc35bddb9169a8e857abdb7f8a02cb3bc8847357cf3f811c604750996f830a"
+          },
+          "box_agent/agent.py": {
+            "blob": "0f14107e7a753384a2d11a13c2170a2c1e66ea32",
+            "sha256": "cd4775164b9c46c2344598e689a11e76b0dae91fd041f67913896566dd07d0f9"
+          },
+          "box_agent/agent_profiles.py": {
+            "blob": "9851a91a3a5eae2bba0a723e89deb0ce2517298d",
+            "sha256": "cddef1e40d5d7b3503ab612ca744e6698b826390c34e17c8131721ec6e1cfcf2"
+          },
+          "box_agent/cli_commands.py": {
+            "blob": "7044ac5458207cd280d7ae281e34200bc67b3683",
+            "sha256": "bdd061bb06efe951d42fd8820b855eb345b7acb7a3209ed2d0c75337f511f2aa"
+          },
+          "box_agent/context_control.py": {
+            "blob": "805b358774ac341f1a8cf407e81efd8427acfee7",
+            "sha256": "99c768dd64f6c1136b0e1bb0ec047f855e90f55359c47ce188f0bb52ff4ea9a7"
+          },
+          "box_agent/compact_policy.py": {
+            "blob": "db9950b490fa761ad01c032adf2c679c74bdb7b0",
+            "sha256": "af65df5ec207381991a53bda559d371ed8bea64e5c1feddc5791038dc6515dcd"
+          },
+          "tests/test_cli_experience_process.py": {
+            "blob": "936358f48356502967af2a5c4ee41faf46caf6ce",
+            "sha256": "84ee5d143dc60efd04916e5c2bcc0b5781991378e92ac457ab8c114644b6e295"
+          },
+          "docs/ui.md": {
+            "blob": "8b354353538d9d1c842cd8975021d6d379aa5e4d",
+            "sha256": "55ef6ae0a7c60a08520c6ab1773333c62f1455d19209feae44757bf69fc81e2b"
+          },
+          "docs/ui-checklist.md": {
+            "blob": "5b6244ed860ddf6539bb03af9c7ef69d41a4d3fb",
+            "sha256": "c2e0a7ed89ed94b63b05c90d5452312177b29d18c9eeb0b32d2e79306e9ae1d8"
+          }
+        }
+      }
+    ],
+    "initial_failure": {
+      "expected_product_regression": true,
+      "nodes": [
+        "legacy-clear",
+        "legacy-clear_all"
+      ],
+      "assertion": "after_text.count(profile_marker) == 1; observed 0",
+      "preconditions_passed": "2 actual requests, before policy once, before user removed, after user delivered; both modern controls passed"
+    },
+    "warnings": "Final3.12 existing POSIX PTY cases emit2 DeprecationWarning for forkpty in multithreaded test process; no test failures or skips.",
+    "static_validation": {
+      "ast_parse": [
+        "box_agent/cli.py",
+        "tests/test_cli_experience_process.py"
+      ],
+      "git_diff_check_exit": 0,
+      "checklist_ids": 647,
+      "unique_ids": 647,
+      "same_id_set_as_review": true
+    },
+    "final_diff": {
+      "path": "/workspace/scratch/4e12fdf9cd9e/5a-ui-fix-final.patch",
+      "sha256": "6a3a0bfbd656f0d1f3aa62e3a86e67ae4de3670645a9d1b312348ec4182aab60",
+      "stat": " box_agent/cli.py                     |  6 ++-\n docs/ui-checklist.md                 | 12 ++---\n docs/ui.md                           |  2 +-\n tests/test_cli_experience_process.py | 87 ++++++++++++++++++++++++++++++++++++\n 4 files changed, 99 insertions(+), 8 deletions(-)\n"
+    },
+    "ci_selection": "permissions owner added one Windows focused selector for all4 parameters; tri-platform terminal already includes tests/test_cli*.py; Linux --skip-pty ignores this file.",
+    "ci_receipt": "review-5a-ci-selection-receipt.json",
+    "windows_native_execution_claimed": false,
+    "pytest_slots_released": true,
+    "commit_or_push_performed": false,
+    "global_review_started": false
+  },
+  "interface_author": {
+    "finding": "5A-IFACE-01",
+    "scope": "docs/interfaces.md only; one centralized authorized fix",
+    "base_commit": "2296010d458ad053f288705d396f94c14a616256",
+    "head_at_validation": "2296010d458ad053f288705d396f94c14a616256",
+    "created_at_utc": "2026-12-13T19:08:43.937982+00:00",
+    "before": {
+      "bytes": 218246,
+      "lines": 964,
+      "sha256": "c50655c80a4d25c6cd23338778008e2a0bf02d51edbe14a9d9391fe4eb184e84",
+      "git_blob": "14d911335a663aa349ab103607030138d4379570"
+    },
+    "after": {
+      "bytes": 220455,
+      "lines": 1036,
+      "sha256": "2ec8d9777d970a96f7dd571506d0a108d1cb38e57041c716d363bd7512aa93ea",
+      "git_blob": "168ddbf2c97b624d8ab225b1a9c2ad9fec27dc5d"
+    },
+    "changed_locations": {
+      "row": 244,
+      "inserted_subsection": [
+        276,
+        347
+      ]
+    },
+    "implementation": "one method table row and one error-layer subsection; original success fields and every unrelated byte retained",
+    "examples_match_probe": {
+      "empty_prompt_request_and_response": true,
+      "invalid_binding_source_request_and_response": true
+    },
+    "other_probe_cases_preserved": {
+      "normal_success_result_fields_and_one_llm_call": true,
+      "invalid_binding_tokens_top_level_error_and_zero_llm_calls": true
+    },
+    "probe": {
+      "path": "/workspace/scratch/4e12fdf9cd9e/5a-llm-prompt-envelope-evidence.json",
+      "sha256": "32da6b7425cd517228f757540cb6b6c111284a0c72bd3f78b144ac367085eed5",
+      "version": "0.12.1",
+      "reexecuted": false
+    },
+    "product_and_sdk_sources": [
+      {
+        "path": "/workspace/scratch/4e12fdf9cd9e/box-agent-review/box_agent/acp/__init__.py",
+        "bytes": 392993,
+        "sha256": "28c2178039b74ae3751936779c8410ddea4e37210dd1010541cbf13561bd7ec6",
+        "unchanged_since_probe": true
+      },
+      {
+        "path": "/workspace/scratch/4e12fdf9cd9e/box-agent-review/.venv/lib/python3.12/site-packages/acp/connection.py",
+        "bytes": 10759,
+        "sha256": "03fd62e948dc2beb3672aaeaae78cd4e918d148453b50d7cc603345e78171fb8",
+        "unchanged_since_probe": true
+      },
+      {
+        "path": "/workspace/scratch/4e12fdf9cd9e/box-agent-review/.venv/lib/python3.12/site-packages/acp/router.py",
+        "bytes": 6383,
+        "sha256": "9cf0700c009a6bd6918317a238558859e2f2c190198b36c66142827a6245c16a",
+        "unchanged_since_probe": true
+      }
+    ],
+    "verification": {
+      "strict_json_examples_parsed": 4,
+      "examples_equal_existing_wire_capture": true,
+      "all_unrelated_document_bytes_identical": true,
+      "git_diff_check_exit": 0,
+      "new_pytest_or_probe_execution": false
+    },
+    "git_mutations_performed": false,
+    "patch": {
+      "path": "/workspace/scratch/4e12fdf9cd9e/5a-iface-01-fix.patch",
+      "sha256": "74b3d92f1faaed19c968ad78d8c8f0885f51b31b9c586b01670197300e045334",
+      "bytes": 6537
+    },
+    "observed_worktree_changes": [
+      " M .github/workflows/ci.yml",
+      " M docs/data-model.md",
+      " M docs/dev-plan1.md",
+      " M docs/dev-ui.md",
+      " M docs/interfaces.md",
+      " M tests/test_cli_experience_process.py"
+    ]
+  },
+  "data_author": {
+    "completed_at": "2026-12-13 19:08:22 UTC",
+    "issue": "DATA-01 / 5A-DATA-01",
+    "authorization_base": "2296010d458ad053f288705d396f94c14a616256",
+    "scope": [
+      "docs/data-model.md"
+    ],
+    "before_blob": "1f3eed7dab6c26544a398ccfd343f314131669ad",
+    "after_blob": "7e08d8e6629753fd596681c630eeffe2366be14a",
+    "change": "Qualify <home>/workspace to explicit BOX_AGENT_HOME core default; add default ./workspace without profile and current directory for CLI without --workspace.",
+    "verified_against": [
+      "box_agent/user_paths.py:90–93",
+      "box_agent/config.py:273",
+      "box_agent/cli.py:1145–1148"
+    ],
+    "validation": "Read exact authorized diff and resulting git blob. No pytest/compile/test process; both validation slots reserved for UI regression.",
+    "product_or_test_changes": false,
+    "index_or_refs_changed": false,
+    "second_review": false,
+    "commit_push": "parent-owned"
+  },
+  "ci_selection": {
+    "base": "2296010d458ad053f288705d396f94c14a616256",
+    "action": "One selector appended to existing Windows focused console-and-pipes job",
+    "ci_path": ".github/workflows/ci.yml",
+    "ci_after_blob": "3da3e0e49bd8a66d9b1b3a4f1b428b4864a1cedc",
+    "selector": "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request",
+    "selector_line": 316,
+    "definition_line": 288,
+    "parameter_ids": [
+      "modern-clear",
+      "modern-clear_all",
+      "legacy-clear",
+      "legacy-clear_all"
+    ],
+    "node_names": [
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[modern-clear]",
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[modern-clear_all]",
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[legacy-clear]",
+      "tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request[legacy-clear_all]"
+    ],
+    "test_blob_at_static_check": "936358f48356502967af2a5c4ee41faf46caf6ce",
+    "coverage": {
+      "windows_focused": "New explicit function selector includes all four parameter IDs; existing windows_acp trigger already lists test file and cli.py/cli_commands.py.",
+      "three_platform_terminal": "Existing tests/test_cli*.py glob in ci.yml selects entire test file; no duplicate selector added.",
+      "linux_main": "CI test.sh --skip-pty explicitly ignores tests/test_cli_experience_process.py; main suite success alone cannot demonstrate these new cases.",
+      "standard_full_without_skip_pty": "test.sh without --skip-pty includes tests/ and therefore this file, subject to its own platform/fixture behavior."
+    },
+    "mutations_excluded": [
+      "changed_scopes.py",
+      "matrix",
+      "timeouts",
+      "assertions",
+      "mirror wiring tests"
+    ],
+    "validation": {
+      "initial_static_inspection": "My first inspection expected decorator-level ids; actual test uses per-case pytest.param(id=...). Its [] assertion was an inspector error, not a pytest or product result.",
+      "final_static_inspection": "AST confirms actual function and exact four pytest.param ids; text check confirms one focused selector.",
+      "pytest_or_collection_launched": false,
+      "test_slots": "Both remain UI-owned."
+    },
+    "test_execution_owner": "review_3b_instructions; pre-fix/post-fix outcomes recorded by that author",
+    "second_review": false
+  },
+  "root_acceptance": {
+    "complete_author_receipts_and_exact_diffs_read": true,
+    "tested_inputs_still_match": [
+      {
+        "path": "box_agent/cli.py",
+        "blob": "541b5bff36247e5b4b08306b85f9edd6afc2406f",
+        "sha256": "17cc35bddb9169a8e857abdb7f8a02cb3bc8847357cf3f811c604750996f830a",
+        "matches_tested_input": true
+      },
+      {
+        "path": "box_agent/agent.py",
+        "blob": "0f14107e7a753384a2d11a13c2170a2c1e66ea32",
+        "sha256": "cd4775164b9c46c2344598e689a11e76b0dae91fd041f67913896566dd07d0f9",
+        "matches_tested_input": true
+      },
+      {
+        "path": "box_agent/agent_profiles.py",
+        "blob": "9851a91a3a5eae2bba0a723e89deb0ce2517298d",
+        "sha256": "cddef1e40d5d7b3503ab612ca744e6698b826390c34e17c8131721ec6e1cfcf2",
+        "matches_tested_input": true
+      },
+      {
+        "path": "box_agent/cli_commands.py",
+        "blob": "7044ac5458207cd280d7ae281e34200bc67b3683",
+        "sha256": "bdd061bb06efe951d42fd8820b855eb345b7acb7a3209ed2d0c75337f511f2aa",
+        "matches_tested_input": true
+      },
+      {
+        "path": "box_agent/context_control.py",
+        "blob": "805b358774ac341f1a8cf407e81efd8427acfee7",
+        "sha256": "99c768dd64f6c1136b0e1bb0ec047f855e90f55359c47ce188f0bb52ff4ea9a7",
+        "matches_tested_input": true
+      },
+      {
+        "path": "box_agent/compact_policy.py",
+        "blob": "db9950b490fa761ad01c032adf2c679c74bdb7b0",
+        "sha256": "af65df5ec207381991a53bda559d371ed8bea64e5c1feddc5791038dc6515dcd",
+        "matches_tested_input": true
+      },
+      {
+        "path": "tests/test_cli_experience_process.py",
+        "blob": "936358f48356502967af2a5c4ee41faf46caf6ce",
+        "sha256": "84ee5d143dc60efd04916e5c2bcc0b5781991378e92ac457ab8c114644b6e295",
+        "matches_tested_input": true
+      },
+      {
+        "path": "docs/ui.md",
+        "blob": "8b354353538d9d1c842cd8975021d6d379aa5e4d",
+        "sha256": "55ef6ae0a7c60a08520c6ab1773333c62f1455d19209feae44757bf69fc81e2b",
+        "matches_tested_input": true
+      },
+      {
+        "path": "docs/ui-checklist.md",
+        "blob": "5b6244ed860ddf6539bb03af9c7ef69d41a4d3fb",
+        "sha256": "c2e0a7ed89ed94b63b05c90d5452312177b29d18c9eeb0b32d2e79306e9ae1d8",
+        "matches_tested_input": true
+      }
+    ],
+    "no_extra_tests_or_probe_reruns": true,
+    "U14_H10_tracking_updated": true,
+    "X16_and_5a_completion_updated_with_this_fix": true
+  },
+  "prior_source_ci_before_publication": {
+    "observed_at": "2026-12-13 19:10:42 UTC",
+    "source": "802f8e34a82e03590bdccab69a2ccd7ea05d1d60",
+    "run_id": 49146152697,
+    "run_attempt": 2,
+    "run_status": "in_progress",
+    "run_conclusion": null,
+    "counts": {
+      "in_progress": 1,
+      "success": 5,
+      "skipped": 4,
+      "cancelled": 2
+    },
+    "jobs": [
+      {
+        "id": 151196007342,
+        "name": "terminal (macos-latest, 3.12)",
+        "status": "in_progress",
+        "conclusion": null,
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Stage independent command supervisor",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 3
+          },
+          {
+            "name": "Run astral-sh/setup-uv@v3",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4
+          },
+          {
+            "name": "Install Python",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Install locked development dependencies",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6
+          },
+          {
+            "name": "Install ripgrep (Linux)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 7
+          },
+          {
+            "name": "Install ripgrep (macOS)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 8
+          },
+          {
+            "name": "Install ripgrep (Windows)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 9
+          },
+          {
+            "name": "Verify ripgrep",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 10
+          },
+          {
+            "name": "Verify terminal and native compatibility",
+            "status": "in_progress",
+            "conclusion": null,
+            "number": 11
+          },
+          {
+            "name": "Upload failed Windows terminal logs",
+            "status": "pending",
+            "conclusion": null,
+            "number": 12
+          },
+          {
+            "name": "Post Run astral-sh/setup-uv@v3",
+            "status": "pending",
+            "conclusion": null,
+            "number": 23
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "pending",
+            "conclusion": null,
+            "number": 24
+          }
+        ]
+      },
+      {
+        "id": 151196008350,
+        "name": "changes",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Run python3 general_review/ci/changed_scopes.py \"push\" \"bf7e18d08e3d7fb9480345fa2b94b864ab81b836\" \"802f8e34a82e03590bdccab69a2ccd7ea05d1d60\" \"\" >> \"$GITHUB_OUTPUT\"",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 7
+          }
+        ]
+      },
+      {
+        "id": 151196008711,
+        "name": "test (3.12)",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Install uv",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3
+          },
+          {
+            "name": "Set up Python 3.12",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4
+          },
+          {
+            "name": "Install dependencies",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Install ripgrep",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6
+          },
+          {
+            "name": "Run pytest",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 7
+          },
+          {
+            "name": "Post Install uv",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 13
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 14
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 15
+          }
+        ]
+      },
+      {
+        "id": 151196008839,
+        "name": "render",
+        "status": "completed",
+        "conclusion": "skipped",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": null
+      },
+      {
+        "id": 151196008858,
+        "name": "console-and-pipes",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": null
+      },
+      {
+        "id": 151196008871,
+        "name": "ripgrep",
+        "status": "completed",
+        "conclusion": "skipped",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": null
+      },
+      {
+        "id": 151196009242,
+        "name": "terminal (windows-latest, 3.12)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": null
+      },
+      {
+        "id": 151196009301,
+        "name": "teamwork/local-ci",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Run astral-sh/setup-uv@v3",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3
+          },
+          {
+            "name": "Install locked full test environment",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4
+          },
+          {
+            "name": "Install code-search executable",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Verify ripgrep",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6
+          },
+          {
+            "name": "Run locked dependency, compile, native, ACP, and build preflight",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 7
+          },
+          {
+            "name": "Post Run astral-sh/setup-uv@v3",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 13
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 14
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 15
+          }
+        ]
+      },
+      {
+        "id": 151196041438,
+        "name": "terminal (ubuntu-latest, 3.12)",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Stage independent command supervisor",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 3
+          },
+          {
+            "name": "Run astral-sh/setup-uv@v3",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4
+          },
+          {
+            "name": "Install Python",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Install locked development dependencies",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6
+          },
+          {
+            "name": "Install ripgrep (Linux)",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 7
+          },
+          {
+            "name": "Install ripgrep (macOS)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 8
+          },
+          {
+            "name": "Install ripgrep (Windows)",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 9
+          },
+          {
+            "name": "Verify ripgrep",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 10
+          },
+          {
+            "name": "Verify terminal and native compatibility",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 11
+          },
+          {
+            "name": "Upload failed Windows terminal logs",
+            "status": "completed",
+            "conclusion": "skipped",
+            "number": 12
+          },
+          {
+            "name": "Post Run astral-sh/setup-uv@v3",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 23
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 24
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 25
+          }
+        ]
+      },
+      {
+        "id": 151196047665,
+        "name": "test (3.10)",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Install uv",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3
+          },
+          {
+            "name": "Set up Python 3.10",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4
+          },
+          {
+            "name": "Install dependencies",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Install ripgrep",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6
+          },
+          {
+            "name": "Run pytest",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 7
+          },
+          {
+            "name": "Post Install uv",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 13
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 14
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 15
+          }
+        ]
+      },
+      {
+        "id": 151196052301,
+        "name": "export",
+        "status": "completed",
+        "conclusion": "skipped",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": null
+      },
+      {
+        "id": 151196064430,
+        "name": "windows-baseline",
+        "status": "completed",
+        "conclusion": "skipped",
+        "run_id": 49146152697,
+        "logs_url": null,
+        "steps": null
+      }
+    ],
+    "single_mac_retry": {
+      "accepted": true,
+      "receipt": "ci-observer-802-macos-rerun-request.json",
+      "further_retry": false
+    },
+    "purpose": "Last snapshot before the new 5a execution source is pushed. An in-progress macOS job must not block that push or be called successful. New-source CI will be recorded independently."
+  },
+  "native_ci_for_new_execution_source": "To be collected after this source is published; prior 802 success is not substituted.",
+  "public_log_policy": "Only commands, bounded summaries, source identities and log hashes are published. Raw logs stay outside the repository."
+}

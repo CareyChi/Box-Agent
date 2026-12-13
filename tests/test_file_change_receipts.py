@@ -346,11 +346,13 @@ def test_acp_receipts_carry_session_task_and_turn():
 
 
 @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='POSIX FIFO')
-def test_native_write_replaces_fifo_without_blocking_for_optional_evidence(tmp_path):
+def test_native_write_rejects_fifo_without_blocking_or_claiming_evidence(tmp_path):
     import select
+    import stat
     import subprocess
     target = tmp_path / 'output.txt'
     os.mkfifo(target)
+    before = target.lstat()
     source = textwrap.dedent(f"""
         import faulthandler, sys, time
         started = time.monotonic()
@@ -369,7 +371,9 @@ def test_native_write_replaces_fifo_without_blocking_for_optional_evidence(tmp_p
         result = asyncio.run(WriteTool(workspace_dir={str(tmp_path)!r}).invoke(
             {{'path': 'output.txt', 'content': 'own'}}))
         phase('write-finished')
-        assert result.success, result.error
+        assert not result.success
+        assert result.error.startswith('WRITE_FILE_FAILED:')
+        assert 'Expected a regular file' in result.error
         assert 'file_changes' not in (result.raw_output or {{}})
         faulthandler.cancel_dump_traceback_later()
     """)
@@ -386,7 +390,14 @@ def test_native_write_replaces_fifo_without_blocking_for_optional_evidence(tmp_p
         if child.poll() is None:
             child.kill()
         child.communicate(timeout=5)
-    assert target.read_text() == 'own'
+    after = target.lstat()
+    assert stat.S_ISFIFO(after.st_mode)
+    assert (after.st_dev, after.st_ino, after.st_mode) == (before.st_dev, before.st_ino, before.st_mode)
+    descriptor = os.open(target, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        assert os.read(descriptor, 1) == b''
+    finally:
+        os.close(descriptor)
 
 
 @pytest.mark.asyncio
@@ -621,18 +632,22 @@ async def test_committed_artifact_keeps_its_receipt_when_builder_leaves_side_fil
 @pytest.mark.asyncio
 async def test_append_keeps_legacy_semantics_but_does_not_claim_a_scripts_intervening_bytes(tmp_path, monkeypatch):
     import subprocess
+    from box_agent.tools import file_tools
     target = tmp_path / 'a.txt'
     target.write_bytes(b'A')
-    original = Path.read_bytes
+    original = file_tools.read_workspace_edit_before
+    intervened = []
     def interleaved(path):
         data = original(path)
         if path == target:
             subprocess.run([sys.executable, '-c', 'import sys; open(sys.argv[1], "ab").write(b"P")', str(target)], check=True)
+            intervened.append(path)
         return data
-    monkeypatch.setattr(Path, 'read_bytes', interleaved)
+    monkeypatch.setattr(file_tools, 'read_workspace_edit_before', interleaved)
     result = await AppendTool(workspace_dir=str(tmp_path)).invoke({'path': 'a.txt', 'content': 'X'})
     assert result.success
-    assert original(target) == b'APX'
+    assert intervened == [target]
+    assert target.read_bytes() == b'APX'
     assert not (result.raw_output or {}).get('file_changes')
 
 

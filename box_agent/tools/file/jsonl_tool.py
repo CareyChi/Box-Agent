@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ...regular_files import open_regular_file
 from ..base import ToolResult
+from ..instruction_access import instruction_access
 from .read_tool import MAX_READ_CHARS, ReadTool
 
 
@@ -336,6 +338,9 @@ class JsonlQueryTool(ReadTool):
                     ),
                 )
 
+            if denial := await instruction_access(file_path):
+                return denial
+
             records: list[dict[str, Any]] = []
             parse_errors: list[dict[str, Any]] = []
             parse_error_count = 0
@@ -346,7 +351,7 @@ class JsonlQueryTool(ReadTool):
             next_byte_offset = byte_offset
             next_line_number = line_number
 
-            with file_path.open("rb") as stream:
+            with open_regular_file(file_path, "rb") as stream:
                 file_stat = os.fstat(stream.fileno())
                 file_size = file_stat.st_size
                 source_id = _jsonl_source_id(

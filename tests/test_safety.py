@@ -1197,3 +1197,113 @@ class TestFrontierHarnessSafetyRegressions:
         assert detect_scope_escape(safe_cmd, workspace_dir=str(tmp_path), posix=True) is None
         assert detect_scope_escape(unsafe_redirect, workspace_dir=str(tmp_path), posix=True) is not None
         assert "/etc/evil.crt" in extract_absolute_paths(unsafe_out, posix=True)
+
+
+@pytest.mark.parametrize("leading", ["", "/dev/null "])
+@pytest.mark.parametrize("suffix", [" sibling/secret.txt", "-sibling/secret.txt"])
+def test_scope_checks_complete_mixed_quote_operands(tmp_path, leading, suffix):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    command = f'cat {leading}"{workspace.as_posix()}"' + repr(suffix)
+    assert detect_scope_escape(command, str(workspace), posix=True) is not None
+
+
+@pytest.mark.parametrize("leading", ["", "/dev/null "])
+def test_scope_keeps_safe_joined_quoted_operand(tmp_path, leading):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    command = f'cat {leading}"{workspace.as_posix()}/"' + "'folder/file with spaces.txt'"
+    assert detect_scope_escape(command, str(workspace), posix=True) is None
+
+
+@pytest.mark.parametrize(
+    ("following", "unsafe"),
+    [
+        ("python_file", True),
+        ("sed_file", True),
+        ("option_path", True),
+        ("awk_program", False),
+    ],
+)
+def test_scope_joined_operand_preserves_secondary_language_and_option_checks(tmp_path, following, unsafe):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    trailers = {
+        "python_file": f"""python -c 'open("{workspace.as_posix()} sibling/secret.txt").read()'""",
+        "sed_file": "sed -n 'r /outside/secret.txt' records.csv",
+        "option_path": "compiler -I/outside/include",
+        "awk_program": """awk '$1 ~ /literal/body/ {print "match"}' records.csv""",
+    }
+    command = f'cat /dev/null "{workspace.as_posix()}/"' + "'folder/file with spaces.txt'"
+    result = detect_scope_escape(f"{command}; {trailers[following]}", str(workspace), posix=True)
+    assert (result is not None) is unsafe
+
+
+def test_scope_checks_variable_expansion_with_adjacent_literal_suffix(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    command = 'cat "$ROOT"' + "' sibling/secret.txt'"
+    assert detect_scope_escape(
+        command, str(workspace), environment={"ROOT": workspace.as_posix()}, posix=True,
+    ) is not None
+
+
+def test_scope_checks_complete_mixed_quote_redirection(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    command = f'printf x > "{workspace.as_posix()}"' + "' sibling/output.txt'"
+    assert detect_scope_escape(command, str(workspace), posix=True) is not None
+
+
+def test_safe_operand_does_not_erase_an_inline_path_with_the_same_prefix(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    root = workspace.as_posix()
+    command = f'cat /dev/null {root}; python -c \'open("{root} sibling/secret.txt").read()\''
+    assert detect_scope_escape(command, str(workspace), posix=True) is not None
+
+
+def test_shell_program_text_is_not_treated_as_one_filesystem_operand(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    assert detect_scope_escape(
+        f'bash -c \'/bin/echo "{workspace.as_posix()}/note.txt"\'',
+        str(workspace), posix=True,
+    ) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Actual POSIX Bash; Windows path checks run above")
+async def test_legacy_bash_blocks_split_quoted_sibling_and_reads_workspace_file(tmp_path):
+    from box_agent.tools.bash_tool import BashTool
+
+    workspace = tmp_path / "workspace"
+    sibling = tmp_path / "workspace sibling"
+    workspace.mkdir()
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("outside-fixture", encoding="utf-8")
+    (workspace / "allowed.txt").write_text("inside-fixture", encoding="utf-8")
+    tool = BashTool(workspace_dir=str(workspace), allow_full_access=False, non_interactive=True)
+    denied = await tool.execute(
+        command=f'cat /dev/null "{workspace.as_posix()}"' + "' sibling/secret.txt'",
+    )
+    assert not denied.success
+    assert "outside-fixture" not in (denied.stdout or "")
+    allowed = await tool.execute(command=f'cat "{workspace.as_posix()}/allowed.txt"')
+    assert allowed.success, allowed.error
+    assert "inside-fixture" in allowed.stdout
+
+
+def test_backup_preserves_regular_source_metadata(tmp_path):
+    import os
+    import stat
+
+    source = tmp_path / "original.txt"
+    source.write_bytes(b"unchanged backup bytes\n")
+    source.chmod(0o640)
+    os.utime(source, ns=(1_700_000_000_000_000_000, 1_700_000_000_123_456_789))
+    original = source.stat()
+    copied = backup_file(source)
+    assert copied is not None
+    assert copied.read_bytes() == source.read_bytes()
+    assert copied.stat().st_mtime_ns == original.st_mtime_ns
+    assert stat.S_IMODE(copied.stat().st_mode) == stat.S_IMODE(original.st_mode)

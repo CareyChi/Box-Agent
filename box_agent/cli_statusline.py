@@ -1,6 +1,6 @@
 """自定义状态行：执行用户设置 statusLine 的命令并维护显示内容。
 
-规格：ui.md §5.6、interfaces.md §20、data-model.md §3.1、decisions.md D64。
+规格：ui.md §5.6、interfaces.md §20、data-model.md §3.1、decisions.md D84。
 命令只从用户层 settings.json 读取并执行；项目层、本机层与旧用户文件的同名键保留但不执行。
 """
 

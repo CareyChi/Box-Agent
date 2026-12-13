@@ -5,9 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from email.errors import MessageError
+from pathlib import Path
 from typing import Any
 
+from ...regular_files import open_regular_file
 from ..base import ToolInvocationContext, ToolResult, check_tool_cancellation
+from ..control_paths import control_write_error
+from ..instruction_access import instruction_access
 from ..file_change_receipts import (
     FileWriteInvocationContext,
     acapture_before_bytes,
@@ -37,15 +41,17 @@ def _attachment_metadata(index: int, item: EmailAttachment) -> dict[str, Any]:
 class _EmailFileTool(ReadTool):
     aliases = ()
 
-    def _load_email(self, path: str, expected_sha256: str | None) -> tuple[ParsedEmail, str] | ToolResult:
+    async def _load_email(self, path: str, expected_sha256: str | None) -> tuple[ParsedEmail, str] | ToolResult:
         source = self._resolve_file_path(path)
         if error := self._validate_readable_file(source, path, text_only=False):
             return error
         if source.suffix.casefold() != ".eml":
             raise ValueError("Email tools support .eml files only.")
+        if denial := await instruction_access(source):
+            return denial
         if source.stat().st_size > MAX_EMAIL_BYTES:
             raise ValueError(f"Email exceeds the {MAX_EMAIL_BYTES}-byte limit.")
-        with source.open("rb") as stream:
+        with open_regular_file(source, "rb") as stream:
             data = stream.read(MAX_EMAIL_BYTES + 1)
         digest = hashlib.sha256(data).hexdigest()
         if expected_sha256 is not None and digest != expected_sha256:
@@ -91,7 +97,7 @@ class ReadEmailTool(_EmailFileTool):
         expected_sha256: str | None = None,
     ) -> ToolResult:
         try:
-            loaded = self._load_email(path, expected_sha256)
+            loaded = await self._load_email(path, expected_sha256)
             if isinstance(loaded, ToolResult):
                 return loaded
             parsed, digest = loaded
@@ -155,12 +161,42 @@ class ExtractEmailAttachmentTool(_EmailFileTool):
     ) -> ToolResult:
         return await self._execute(path, attachment_index, output_path, expected_sha256)
 
+    def _output_error(self, target: Path, context: ToolInvocationContext | None) -> ToolResult | None:
+        if error := validate_path_in_workspace(target, self.workspace_dir):
+            result = ToolResult(success=False, error=error)
+            result._invocation_rejected = True
+            return result
+        if error := _blocked_device_error(target):
+            return ToolResult(success=False, error=error)
+        if error := builtin_skill_write_error(target, self._builtin_skills_dir):
+            result = ToolResult(success=False, error=error)
+            result._invocation_rejected = True
+            return result
+        if not self.allow_full_access and (error := control_write_error(target)):
+            result = ToolResult(success=False, error=error)
+            result._invocation_rejected = True
+            return result
+        if isinstance(context, FileWriteInvocationContext) and context.validate_write_target:
+            if error := context.validate_write_target(target):
+                error._invocation_rejected = True
+                return error
+        if self._perm:
+            decision = self._perm.check(
+                capability="filesystem.write", resource={"path": str(target)}, tool_name=self.name,
+            )
+            if not decision.allowed:
+                result = ToolResult(success=False, error=decision.reason,
+                                    permission_request=decision.permission_request)
+                result._invocation_rejected = True
+                return result
+        return None
+
     async def _execute(
         self, path: str, attachment_index: int, output_path: str,
         expected_sha256: str | None = None, *, context: ToolInvocationContext | None = None,
     ) -> ToolResult:
         try:
-            loaded = self._load_email(path, expected_sha256)
+            loaded = await self._load_email(path, expected_sha256)
             if isinstance(loaded, ToolResult):
                 return loaded
             parsed, digest = loaded
@@ -169,24 +205,15 @@ class ExtractEmailAttachmentTool(_EmailFileTool):
             if not output_path.strip():
                 raise ValueError("output_path must name a new file inside the workspace.")
             target = self._resolve_file_path(output_path).resolve()
-            if error := validate_path_in_workspace(target, self.workspace_dir):
-                return ToolResult(success=False, error=error)
+            if denial := self._output_error(target, context):
+                return denial
+            if denial := await instruction_access(target, for_write=True):
+                return denial
             async with destination_lock(target):
                 if self._resolve_file_path(output_path).resolve() != target:
                     raise ValueError("Attachment output path changed; retry with a stable path.")
-                for error in (_blocked_device_error(target), builtin_skill_write_error(target, self._builtin_skills_dir)):
-                    if error:
-                        return ToolResult(success=False, error=error)
-                if isinstance(context, FileWriteInvocationContext) and context.validate_write_target:
-                    if error := context.validate_write_target(target):
-                        return error
-                if self._perm:
-                    decision = self._perm.check(
-                        capability="filesystem.write", resource={"path": str(target)}, tool_name=self.name,
-                    )
-                    if not decision.allowed:
-                        return ToolResult(success=False, error=decision.reason,
-                                          permission_request=decision.permission_request)
+                if denial := self._output_error(target, context):
+                    return denial
                 check_tool_cancellation()
                 item = parsed.attachments[attachment_index - 1]
                 target.parent.mkdir(parents=True, exist_ok=True)

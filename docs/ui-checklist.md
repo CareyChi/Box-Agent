@@ -427,7 +427,7 @@
 | X16-4.9-003 | 前后 token | 显示一次摘要后的统计。 | `  ⎿  before → after tokens (ctrl+o to see full summary)`，inactive。 | S：`cli_renderer.py:1864 render`；T：同上 compaction 节点。 | 使用事件同口径估算/实际字段，不能据数字推算 API 账单节约。 |
 | X16-4.9-004 | 展开摘要正文 | 摘要存在文件或 summary anchor 后 Ctrl+O。 | 显示完整摘要。 | S：`cli.py:3608 _toggle_terminal_details` 调 `_read_compaction_summary`，再交 renderer；T：`test_cli_welcome_exit.py::test_compaction_summary_expansion_and_todo_snapshot` 分别覆盖文件与 shared anchor。 | 不能只读 renderer 的 summary_path 就误判只有路径；V。 |
 | X16-4.9-005 | 仅资源卸载 | 自动压缩只需移除可恢复正文即可达预算。 | T04 原生补充：报告实际卸载、零摘要调用，不宣称模型摘要。 | S：`cli_renderer.py:1862 render` 输出 `● Unloaded resource text` 与 `(no summary model call)`；T：`test_cli_renderer.py::test_resource_shedding_reports_no_summary_call`（现代/legacy）；E4a-render、E4a-process。 | 未将此写成 Claude 已实测功能。 |
-| X16-4.9-006 | 卸载无摘要链接 | 对上述事件观察默认和 Ctrl+O。 | 不显示不存在的“全文摘要”入口；可显示实际卸载指标。 | S：`cli.py:3608 _toggle_terminal_details`、`cli_renderer.py:1717 toggle_details` 和 `:1862 render`；T：同上 shedding 节点明确排除 full summary。 | summary_calls=0 与四项资源指标是原生事件事实；V。 |
+| X16-4.9-006 | 卸载无摘要链接 | 对上述事件观察默认和 Ctrl+O，分别保留无旧摘要与已有摘要锚点的状态。 | 默认输出不显示摘要链接；详情应显示本次卸载指标，已有旧摘要时尚不满足。 | S/T：同上 shedding 节点仅验证默认 render。5a真实CLI helper对照确认：无旧锚点及直接renderer显示当前指标；已有旧锚点时Ctrl+O误取旧摘要。原summary helper测试不覆盖此组合，见[5a审查报告](review/dev-plan1-5a-review.md) 5A-UI-02。 | summary_calls=0 与四项资源指标正确；旧摘要详情为U14/H10未完成界面缺口，本批只更正证据，不改renderer或按键；V。 |
 | X16-4.9-007 | 压缩失败 | 摘要超时或被门禁阻断。 | 按 §4.4 错误格式，不报成功节约。 | S：`cli_renderer.py:1858 render`；T：`test_cli_renderer_tools.py::test_compaction_notice_success_and_error`、`test_resource_shedding.py`；E4a-process 的资源组。 | 不把失败后未变的 token 计成收益。 |
 | X16-4.9-008 | 退出恢复行 | 正常退出现代、legacy 与 fork 后会话。 | `Resume this session with: box-agent --resume ID`，inactive。 | S：现代 `cli.py:3547 _print_terminal_exit`；T：`test_cli_welcome_exit.py::test_interactive_welcome_exit_and_empty_session`、`test_fork_session_prints_new_session_id_on_exit`。E-STATUS 中 legacy 实际退出 0，却没有该 Resume 行；新测试只验正常退出，不把 UI 文案列为 status 修复门槛。 | **U08：legacy 恢复提示缺口保留。** 现代 ID 仍须是当前逻辑会话；V。 |
 | X16-4.9-009 | 退出无统计/告别 | 退出后检查额外输出。 | 不附统计或 Goodbye。 | S：现代单行退出函数；legacy `cli.py:3167/3279/3413` 的旧退出分支及 `:810 print_stats` 仍存在。T：现代 welcome/exit 节点明确排除额外告别；E-STATUS 首次修后输出中已观察 legacy 统计，最终回归没有把它冒充新版 UI。 | **U08：legacy 退出仍输出统计，部分旧分支还有告别语；本次不改 UI。** 无头由 `test_cli_welcome_exit.py::test_headless_outputs_omit_welcome_and_exit_lines` 独立约束。 |
@@ -616,7 +616,7 @@ CI即时状态只引用 `docs/dev-plan1.md`，本清单不另维护“当前全�
 | X16-5.4-024 | §5.4、interfaces§18 | 中断恢复后同ID重开；重试code；再补both | journal恢复实际状态；同操作不重复写/记事实；部分操作组拒绝 | S/A/R：重开提交/补偿、独立both journal、完整组/后续连续写复核〔E08〕 | 不自动覆盖冲突来“修好”会话 |
 | X16-5.4-025 | §5.4、interfaces§18 | 超限、unknown before、缺完成回执或open捕获后重开 | unavailable/expired有原因；不能伪造零修改ready | S/A/R：100回合/512MiB/单before或after50MiB、2048路径/每类32提示的边界；文件工具结果不改〔E08〕 | 截断提示不等于删掉失败事实 |
 | X16-5.4-026 | §5.4、interfaces§18 | 旧会话、fork历史或合法零文件回合恢复 | 旧/fork不借代码快照；conversation仍可用；有效零文件可both | S/A/R：各边界独立测试；共享blob仍有引用不删除〔E08〕 | coverage明确排除未捕获shell影响 |
-| X16-5.4-027 | §5.4 | `/clear`再继续；`/clear_all`再调用Python | 清对话但恢复当前Agent策略；后者同时关闭沙箱 | S/A：现代/legacy调用restore_current_policy；清后固定system不丢/不重复〔E02、E07〕 | Python真实宿主受H07；M |
+| X16-5.4-027 | §5.4 | `/clear`再继续；`/clear_all`再调用Python | 清对话但恢复当前Agent策略；后者同时关闭沙箱 | S/A：两CLI在清空后调用restore_current_policy；`test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request`四格检查同一活会话下一真实请求的策略唯一、旧输入清除、新输入到达及固定system保留〔E02、E07〕 | 四格关闭Python沙箱；原shutdown语义保留，真实Python宿主仍受H07；M |
 | X16-5.4-028 | §5.4 | `/workspace PATH`含空格/Unicode；无效目标 | 新ID并重读目标项目设置；旧会话保留；失败不关闭旧会话 | S/A：规范路径、目标full提权预检；真实PTY切换/恢复〔E03、E07〕 | R3a；M |
 | X16-5.4-029 | §5.4 | session exists/delete/trash/restore；另一进程持writer锁 | active/其他writer不可删；回收原字节；冲突恢复不覆盖 | S/A：原生writer、回收目录、Windows共享语义；真实回收进程用例〔E07〕 | 不把trash当永久删除 |
 | X16-5.4-030 | §5.4 | session purge ID；取消确认；离线带/不带--yes | 交互显示标题/ID/轮数并确认；离线必须--yes | S/A：确认/取消、仅清archive、不跟随外部资源链接〔E07，test_cli_commands.py:772〕 | 确认选择器M/U12 |
@@ -680,8 +680,8 @@ CI即时状态只引用 `docs/dev-plan1.md`，本清单不另维护“当前全�
 | X16-6-048 | §6 | `/steer TEXT` | 把补充指令送入当前运行 | S/A：共享prepare/inject；能力选项命令须新回合〔E01、E15〕 | M；不新造执行循环 |
 | X16-6-049 | §6 | `/queue`、`clear`、`remove POSITION` | 原序查看/清空/删除指定待发项 | S/A：1-based位置验证，越界保留原队列〔E07，test_cli_commands.py:183〕 | 队列显示M；进程内待发状态 |
 | X16-6-050 | §6 | `/retry` | 重试最后用户请求及原附件 | S/A：无历史时报错；复用last_prompt/last_attachments〔E07〕 | 模型再次调用不保证相同回答 |
-| X16-6-051 | §5.4 | `/clear` | 清对话，保留system及当前Agent策略 | S/A：两CLI入口恢复policy〔E02、E07〕 | M |
-| X16-6-052 | §5.4 | `/clear_all` | 清对话并关闭Python沙箱 | S/A：原沙箱shutdown与policy恢复〔E07〕 | Python宿主H07；不改原生功能 |
+| X16-6-051 | §5.4 | `/clear` | 清对话，保留system及当前Agent策略 | S/A：两CLI入口恢复policy；X16-5.4-027的真实下一请求回归覆盖modern/legacy，而非仅关闭重开〔E02、E07〕 | M |
+| X16-6-052 | §5.4 | `/clear_all` | 清对话并关闭Python沙箱 | S/A：原沙箱shutdown与policy恢复；X16-5.4-027覆盖两CLI下一请求的策略唯一〔E07〕 | 回归关闭沙箱，真实Python宿主仍受H07；不改原生功能 |
 | X16-6-053 | §6 | `/history` | 会话历史查询入口 | S：现代打印非system消息；legacy仅打印消息数量，行为差异可定位于cli.py:3806/3196〔E07〕 | 两适配器呈现未完全对齐；U14相关M |
 | X16-6-054 | §6 | `/stats` | 当前会话实际统计 | S：两入口调用原print_stats，不制造provider价格〔E07、E19〕 | 统计排版M/U16 |
 | X16-6-055 | §6 | `/sandbox`；`/sandbox_status` | 保留原生Python状态检查 | S/A：真实SandboxStatusTool；未启用明确报告〔E07〕 | 原生例外；H07环境限制 |
@@ -735,7 +735,7 @@ CI即时状态只引用 `docs/dev-plan1.md`，本清单不另维护“当前全�
 | X16-6-096 | §6原生保留 | `box-agent install-browser` | 保留浏览器/PPT所需运行时安装入口 | S：原安装函数与CLI分派〔E19，cli.py:1944/4150〕 | 本轮未安装；真实环境验收未做 |
 | X16-6-097 | §6原生保留 | `box-agent trace-viewer` | 保留本地trace查看入口 | S：原离线launcher读取trace JSONL〔E19，trace_viewer/launcher.py:18〕 | 浏览器页面未启动/未验视觉 |
 | X16-6-098 | §6 | `box-agent install-cua [--archive/--manifest/--allow-development-signature]` | 保留真实CUA Driver准备入口 | S：原归档/receipt/显式开发签名参数分派〔E19，cli.py:1428/4164〕 | 物理macOS Driver与H05未测 |
-| X16-6-099 | §6原生保留 | `box-agent install-node [--version]` | 保留macOS受管Node安装入口 | S：原默认版本选择与平台安装函数〔E19，cli.py:1999/4160〕 | 本轮不安装、不改版本号 |
+| X16-6-099 | §6原生保留 | `box-agent install-node [--version]` | 保留macOS、Windows、Linux的受管Node安装入口 | S：原默认版本选择及`runtime.py::NodeRuntimeManager.install_for_current_platform`三平台分派；帮助文字据此澄清〔E19，cli.py:1999/4160〕 | 本轮不安装、不改版本号，不以入口存在宣称三平台环境验收 |
 
 ### §6.1 扩展与项目指令的独立操作
 
@@ -851,7 +851,7 @@ CI即时状态只引用 `docs/dev-plan1.md`，本清单不另维护“当前全�
 | --- | --- | --- | --- | --- | --- |
 | X16-6.4-001 | §6.4、interfaces§16 | 用户/项目commands目录放顶层UTF-8 Markdown，另放深层/超限文件 | 每来源≤256文件、每定义≤64KiB；不执行发现内容 | S/A：load_command_catalog只读、来源诊断与字节/文件上限〔E15，test_custom_commands.py:215/252〕 | 新命令选择器未实现 |
 | X16-6.4-002 | §6.4 | 大小写同名、项目覆盖、非法项目同名与其他合法命令并存 | casefold键；项目优先；坏项目定义阻断本名但不遮蔽其他合法项 | S/A：项目不回退用户、同来源重复、有效目录独立测试〔E15〕 | 不把诊断定义发布为可调用 |
-| X16-6.4-003 | §6.4 | 自定义名为内置规范名/别名；与有效Skill同名 | 内置始终可调用；Skill含糊调用报COMMAND_NAME_CONFLICT | S/A/R：全部保留名参数化测试，真实ACP过滤同名项〔E15，R3c-C〕 | `/skills use NAME`保留显式语义 |
+| X16-6.4-003 | §6.4 | 自定义名为内置规范名/别名；与有效Skill同名 | 内置始终可调用；Skill含糊调用报COMMAND_NAME_CONFLICT | S/A/R：运行时从共享COMMANDS目录保护全部规范名/别名；参数化测试覆盖help/todos/info/adddir/q代表名称，真实ACP检查help/q冲突及同名Skill〔E15，R3c-C〕 | 代表性断言不等于全部95个名称逐个测试；`/skills use NAME`保留显式语义 |
 | X16-6.4-004 | §6.4 前言name | 省略name、合法name、不等于文件名、非法名称 | 可省略；字符串规范化后须等文件名，名称沿Skill语法 | S/A：`[a-zA-Z0-9][a-zA-Z0-9._-]*`，错误提供诊断〔E15〕 | 不额外发明命名语法 |
 | X16-6.4-005 | §6.4 前言description | 省略/字符串/非字符串description | 省略为空，合法值进入目录，非字符串拒绝 | S/A/R：strict parser与ACP真实description字段〔E15，R3c-C〕 | 不代表新的菜单已实现 |
 | X16-6.4-006 | §6.4 前言argument-hint | 省略/字符串/错误类型hint | 仅提示用途；目录argumentHint与ACP input.hint一致 | S/A/R：实际available_commands_update payload断言〔E15，R3c-C〕 | 不当作参数解析或授权模板 |

@@ -2,17 +2,22 @@
 
 import asyncio
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 
+import anyio
+import httpx
 import pytest
 from mcp import types
+from mcp.shared.message import SessionMessage
 
 from box_agent.agent import Agent
 from box_agent.api import UserInput
 from box_agent.invocation_capabilities import InvocationCapabilities, bind_invocation_capabilities
-from box_agent.project_approvals import ProjectApprovalStore
+from box_agent.project_approvals import ApprovalChange, ProjectApprovalStore
 from box_agent.project_mcp import ProjectMCPError, ProjectMCPRuntime
 from box_agent.project_mcp import ProjectMCPEvents, bind_project_mcp, current_project_mcp
 from box_agent.settings_store import SettingsConflictError
@@ -429,3 +434,397 @@ async def test_eager_session_catalog_keeps_only_injected_base_tools_and_never_re
         assert foreign.tools[0].mcp_generation == before
     finally:
         await agent.aclose()
+
+
+async def test_reload_applies_external_approval_changes_to_owned_connections(tmp_path):
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    await approve(owner)
+    target = owner.snapshot.entries[0].target()
+    external = await ProjectApprovalStore.open(work)
+    connection = owner.get_connection("shared")
+    original = owner.snapshot
+    try:
+        await external.set_approved(target, False)
+        assert owner.snapshot is original
+        assert owner.get_connection("shared") is connection
+        await owner.manage("reload", is_idle=lambda: True)
+        assert not owner.snapshot.entries[0].approved
+        assert not owner.catalog.snapshot() and connection.disconnects == 1
+        with pytest.raises(ProjectMCPError, match="approval"):
+            owner.get_connection("shared")
+        await external.set_approved(target, True)
+        assert not owner.snapshot.entries[0].approved
+        await owner.manage("reload", is_idle=lambda: True)
+        restored = owner.get_connection("shared")
+        assert restored is not connection and restored.disconnects == 0
+        assert (await owner.read_resource("shared", "fixture://body"))["contents"][0]["text"] == "project"
+        snapshot, records = owner.snapshot, owner.approvals._records
+        owner.approvals.path.write_text("{invalid", encoding="utf-8")
+        with pytest.raises(ValueError):
+            await owner.manage("reload", is_idle=lambda: True)
+        assert owner.snapshot is snapshot and owner.approvals._records is records
+        assert owner.get_connection("shared") is restored and restored.disconnects == 0
+    finally:
+        await owner.close()
+
+
+async def test_cancelled_approval_retains_cancellation_when_rollback_conflicts(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    snapshot = owner.snapshot
+    target = snapshot.entries[0].target()
+    entered, release = threading.Event(), threading.Event()
+    candidate = owner._candidate
+    calls = 0
+
+    def held_candidate(*args, **kwargs):
+        nonlocal calls
+        result = candidate(*args, **kwargs)
+        calls += 1
+        if calls == 2:
+            entered.set()
+            assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(owner, "_candidate", held_candidate)
+    task = asyncio.create_task(approve(owner))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        task.cancel()
+        external = await ProjectApprovalStore.open(work)
+        await external.set_approved(target, False)
+        latest = external.path.read_bytes()
+        release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        pending, seen, conflicts = [caught.value], set(), []
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            if isinstance(error, SettingsConflictError):
+                conflicts.append(error)
+            pending.extend(value for value in (error.__cause__, error.__context__) if value is not None)
+        assert conflicts
+        assert task.cancelled() and owner.snapshot is snapshot
+        assert not owner.snapshot.entries[0].approved and not owner.connections
+        assert external.path.read_bytes() == latest
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await owner.close()
+
+
+@pytest.mark.parametrize("leased", [False, True], ids=["owned-session", "owned-lease"])
+@pytest.mark.parametrize("outcome", ["not-sent", "session-rejected", "reply-body-lost", "business-error"])
+async def test_owned_app_preserves_actual_transport_outcome(tmp_path, leased, outcome):
+    owner = await runtime(tmp_path / "work", explicit=({"fixture": {"command": "fixture"}},))
+    connection = owner.get_connection("fixture")
+    target = next(tool for tool in connection.tools if tool.remote_name == "modify")
+    binding = mcp_loader.current_mcp_app_binding("fixture", frozenset(), owner=owner)
+    send, peer_read = anyio.create_memory_object_stream(0)
+    peer_send, receive = anyio.create_memory_object_stream(0)
+    delivered = []
+    try:
+        async with peer_read, peer_send, mcp_loader.ClientSession(receive, send) as session:
+            session._tool_output_schemas["modify"] = None
+
+            @asynccontextmanager
+            async def lease():
+                yield session
+
+            if leased:
+                target._session_lease = lease
+            else:
+                connection.session = session
+                for tool in connection.tools:
+                    tool._session = session
+            if outcome == "not-sent":
+                await peer_read.aclose()
+            task = asyncio.create_task(mcp_loader.call_mcp_app_tool(
+                "fixture", "modify", {}, server_identity=binding.server_identity,
+                generation=binding.generation, allowed_connector_ids=frozenset(), owner=owner,
+            ))
+            try:
+                if outcome != "not-sent":
+                    frame = (await asyncio.wait_for(peer_read.receive(), 2)).message.root
+                    assert frame.method == "tools/call" and frame.params["name"] == "modify"
+                    delivered.append(frame.id)
+                    if outcome == "business-error":
+                        response = types.JSONRPCResponse(jsonrpc="2.0", id=frame.id, result={
+                            "content": [{"type": "text", "text": "Fixture write rejected by business rule"}],
+                            "isError": True,
+                        })
+                        await peer_send.send(SessionMessage(types.JSONRPCMessage(response)))
+                    else:
+                        request = httpx.Request("POST", "https://fixture.invalid/mcp",
+                            json=frame.model_dump(mode="json", by_alias=True, exclude_none=True),
+                            headers={"mcp-session-id": "fixture-session"})
+                        response = httpx.Response(404 if outcome == "session-rejected" else 200,
+                            request=request, headers={"content-type": "application/json"}, content=b"")
+                        session.observe_http_response(response, lambda: "fixture-session")
+                        if outcome == "reply-body-lost":
+                            await peer_send.send(httpx.ReadError("Fixture reply body interrupted", request=request))
+                        else:
+                            await peer_send.aclose()
+                if outcome == "business-error":
+                    result = await asyncio.wait_for(task, 2)
+                    assert result["isError"] is True
+                    assert result["content"][0]["text"] == "Fixture write rejected by business rule"
+                else:
+                    with pytest.raises(McpAppError) as caught:
+                        await asyncio.wait_for(task, 2)
+                    expected = {
+                        "not-sent": ("APP_SERVER_UNAVAILABLE", mcp_loader.RequestNotSent),
+                        "session-rejected": ("APP_SERVER_UNAVAILABLE", mcp_loader.SessionRejected),
+                        "reply-body-lost": ("MCP_APP_OUTCOME_UNKNOWN", mcp_loader.ReplyBodyLost),
+                    }
+                    code, error_type = expected[outcome]
+                    assert caught.value.code == code and isinstance(caught.value.__cause__, error_type)
+                assert len(delivered) == (0 if outcome == "not-sent" else 1)
+                assert send.statistics().tasks_waiting_send == 0
+                assert len(Connection.instances) == 1 and connection._active_tool_calls == 0
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    finally:
+        await owner.close()
+
+
+async def test_owned_app_lease_failure_is_not_a_sent_call(tmp_path):
+    owner = await runtime(tmp_path / "work", explicit=({"fixture": {"command": "fixture"}},))
+    connection = owner.get_connection("fixture")
+    target = next(tool for tool in connection.tools if tool.remote_name == "modify")
+    binding = mcp_loader.current_mcp_app_binding("fixture", frozenset(), owner=owner)
+
+    @asynccontextmanager
+    async def unavailable_lease():
+        raise anyio.ClosedResourceError("Fixture lease unavailable")
+        yield
+
+    target._session_lease = unavailable_lease
+    try:
+        result = await mcp_loader.call_mcp_app_tool("fixture", "modify", {},
+            server_identity=binding.server_identity, generation=binding.generation,
+            allowed_connector_ids=frozenset(), owner=owner)
+        assert result["isError"] is True
+        assert "Fixture lease unavailable" in result["content"][0]["text"]
+        assert not connection.session.calls and len(Connection.instances) == 1
+        assert connection._active_tool_calls == 0
+    finally:
+        await owner.close()
+
+
+@pytest.mark.parametrize("source", ["owned", "global", "connector"])
+async def test_resource_failure_redacts_the_actual_connection_configuration(tmp_path, monkeypatch, source):
+    placeholder = "fixture-private-value"
+    config = {"command": "fixture", "env": {"API_KEY": placeholder}}
+    owner = await runtime(tmp_path / "work", explicit=({"shared": config},) if source == "owned" else ())
+    if source == "owned":
+        connection = owner.get_connection("shared")
+    else:
+        connection = Connection("shared", config)
+        connection._diagnostic_config = config
+        await connection.connect()
+        connection.connector_id = "fixture-connector" if source == "connector" else None
+        monkeypatch.setattr(mcp_loader, "_mcp_connections", [connection])
+        monkeypatch.setattr(mcp_loader, "_mcp_connection_epochs", {"shared": connection._app_epoch})
+        owner.allowed_connector_ids_provider = lambda: frozenset({"fixture-connector"})
+
+    async def failure(uri):
+        raise mcp_loader.McpError(types.ErrorData(code=-32000, message="Fixture rejected " + placeholder))
+
+    connection.session.read_resource = failure
+    try:
+        with pytest.raises(ProjectMCPError) as caught:
+            await owner.read_resource("shared", "fixture://body")
+        assert caught.value.code == "MCP_RESOURCE_READ_FAILED"
+        assert placeholder not in str(caught.value) and "Fixture rejected" in str(caught.value)
+        assert connection._active_tool_calls == 0
+    finally:
+        await owner.close()
+        if source != "owned":
+            await connection.disconnect()
+
+
+@pytest.mark.parametrize("newer", ["none", "different_bytes", "same_bytes", "same_store_owner"])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_approval_cleanup_preserves_all_diagnostic_links_and_owners(tmp_path, monkeypatch, newer, cancel):
+    import box_agent.project_mcp as module
+
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    store = owner.approvals
+    snapshot, records, records_owner = owner.snapshot, store._records, store._records_owner
+    target = snapshot.entries[0].target()
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_io = module.run_session_io
+    candidates = 0
+    cancellations, cleanup_errors = [], []
+    original_cause = ValueError("MCP approval cancellation cause")
+    original_context = LookupError("MCP approval cancellation context")
+    cleanup_cause = OSError("MCP approval cleanup cause")
+    cleanup_context = RuntimeError("MCP approval cleanup context")
+    rollback = ApprovalChange.rollback
+
+    async def record_rollback(change):
+        try:
+            await rollback(change)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = cleanup_cause, cleanup_context
+            cleanup_errors.append(error)
+            raise
+
+    monkeypatch.setattr(ApprovalChange, "rollback", record_rollback)
+
+    async def hold_candidate(operation, *args, **kwargs):
+        nonlocal candidates
+        value = await original_io(operation, *args, **kwargs)
+        if getattr(operation, "__self__", None) is owner and getattr(operation, "__name__", "") == "_candidate":
+            candidates += 1
+            if candidates == 2:
+                entered.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError as error:
+                    error.__cause__, error.__context__ = original_cause, original_context
+                    cancellations.append(error)
+                    raise
+                raise ValueError("MCP approval candidate verification failed")
+        return value
+
+    monkeypatch.setattr(module, "run_session_io", hold_candidate)
+    task = asyncio.create_task(approve(owner))
+    replacement = None
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        written = store.path.read_bytes()
+        if newer != "none":
+            later = store if newer == "same_store_owner" else await ProjectApprovalStore.open(work)
+            await later.set_approved(target, newer != "different_bytes")
+            replacement = (store.path.read_bytes(), store.path.stat())
+            assert (replacement[0] == written) is (newer in {"same_bytes", "same_store_owner"})
+            if newer == "same_store_owner":
+                records, records_owner = store._records, store._records_owner
+        if cancel:
+            task.cancel()
+        else:
+            release.set()
+        expected = asyncio.CancelledError if cancel else (ValueError if newer == "none" else SettingsConflictError)
+        with pytest.raises(expected) as caught:
+            await asyncio.wait_for(task, 3)
+        assert task.cancelled() is cancel
+        assert owner.snapshot is snapshot and not owner.snapshot.entries[0].approved
+        assert not owner.connections
+        assert store._records is records and store._records_owner is records_owner
+        pending, seen, errors = [caught.value], set(), []
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            errors.append(error)
+            pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+        if cancel:
+            assert len(cancellations) == 1 and id(cancellations[0]) in seen
+            assert id(original_cause) in seen and id(original_context) in seen
+            if replacement is not None:
+                assert id(cleanup_cause) in seen and id(cleanup_context) in seen
+        if replacement is not None:
+            assert len(cleanup_errors) == 1 and id(cleanup_errors[0]) in seen
+            assert any(isinstance(error, SettingsConflictError) for error in errors)
+            content, identity = replacement
+            assert store.path.read_bytes() == content
+            current = store.path.stat()
+            assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+                identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+            )
+        else:
+            assert not cleanup_errors and not store.path.exists()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await owner.close()
+
+
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+async def test_cancelled_approval_keeps_all_diagnostics_and_newer_writer(tmp_path, monkeypatch, same_bytes):
+    import box_agent.project_mcp as project_mcp
+    from box_agent.project_approvals import ApprovalChange
+    from box_agent.settings_store import _write_bytes
+
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    snapshot, records = owner.snapshot, owner.approvals._records
+    records_owner = owner.approvals._records_owner
+    candidate = owner._candidate
+    run_io, rollback = project_mcp.run_session_io, ApprovalChange.rollback
+    entered, blocked = asyncio.Event(), asyncio.Event()
+    calls = 0
+    cancellations = []
+    old_cause = ValueError("original cancellation cause")
+    old_context = OSError("original cancellation context")
+    cleanup_cause = ValueError("rollback cause")
+    cleanup_context = OSError("rollback context")
+
+    async def hold_recheck(function, *args, **kwargs):
+        nonlocal calls
+        if function == candidate:
+            calls += 1
+            if calls == 2:
+                entered.set()
+                try:
+                    await blocked.wait()
+                except asyncio.CancelledError as error:
+                    cancellations.append(error)
+                    error.__cause__, error.__context__ = old_cause, old_context
+                    raise
+        return await run_io(function, *args, **kwargs)
+
+    async def record_rollback(change):
+        try:
+            await rollback(change)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = cleanup_cause, cleanup_context
+            raise
+
+    monkeypatch.setattr(project_mcp, "run_session_io", hold_recheck)
+    monkeypatch.setattr(ApprovalChange, "rollback", record_rollback)
+    task = asyncio.create_task(approve(owner))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        path = owner.approvals.path
+        external = path.read_bytes() if same_bytes else b'{"version": 1, "entries": []}\n'
+        await asyncio.to_thread(_write_bytes, path, external)
+        replacement_inode = path.stat().st_ino
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as failed:
+            await task
+        assert task.cancelled() and len(cancellations) == 1
+        pending, reachable = [failed.value], {}
+        while pending:
+            error = pending.pop()
+            if id(error) in reachable:
+                continue
+            reachable[id(error)] = error
+            pending.extend(link for link in (error.__cause__, error.__context__) if link is not None)
+        assert id(cancellations[0]) in reachable
+        assert all(id(error) in reachable for error in (old_cause, old_context, cleanup_cause, cleanup_context))
+        assert any(isinstance(error, SettingsConflictError) for error in reachable.values())
+        assert owner.snapshot is snapshot and owner.approvals._records is records
+        assert owner.approvals._records_owner is records_owner and not owner.connections
+        assert path.read_bytes() == external and path.stat().st_ino == replacement_inode
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await owner.close()

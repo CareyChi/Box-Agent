@@ -50,7 +50,8 @@ def validate_server_config(settings: dict[str, Any]) -> dict[str, Any]:
         if field in settings and (type(settings[field]) not in (int, float) or not math.isfinite(settings[field]) or settings[field] <= 0):
             raise ValueError(f"MCP {field} must be positive")
     for field in ("type", "transport"):
-        if field in settings and settings[field] not in {"stdio", "http", "sse", "streamable_http"}:
+        if field in settings and (not isinstance(settings[field], str)
+                or settings[field] not in {"stdio", "http", "sse", "streamable_http"}):
             raise ValueError(f"Unsupported MCP {field}")
     return deepcopy(settings)
 

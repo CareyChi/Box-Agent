@@ -1,10 +1,11 @@
 """Finished runs release execution inputs while preserving host-facing state."""
 
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, closing
 import gc
 from pathlib import Path
 from types import SimpleNamespace
+import threading
 import weakref
 
 import pytest
@@ -12,8 +13,110 @@ import pytest
 from box_agent.agent_run import AgentRunHandle
 from box_agent.agent_service import AgentService
 from box_agent.api import ControlCommand, RunRequest
+from box_agent.api.input import UserInput
 from box_agent.events import ContentEvent, DoneEvent, StopReason
 from box_agent.run_control import RunControl
+from box_agent.session_log import SessionLog
+from tests.test_project_services import open_session
+
+
+@pytest.mark.asyncio
+async def test_session_close_joins_input_cleanup_without_waiting_for_caller_finally(tmp_path, monkeypatch):
+    session, _, _ = await open_session(tmp_path, monkeypatch)
+    preparing, cleaning, release, cleaned, caller_finally = (asyncio.Event() for _ in range(5))
+    end_states = []
+    original_dispatch = session.command_hooks.dispatch
+
+    async def pause_input(record, images):
+        preparing.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+            cleaned.set()
+
+    async def dispatch(event, payload, **kwargs):
+        if event == "SessionEnd":
+            end_states.append(cleaned.is_set())
+        return await original_dispatch(event, payload, **kwargs)
+
+    monkeypatch.setattr(session.agent, "_prepare_input_attachments", pause_input)
+    monkeypatch.setattr(session.command_hooks, "dispatch", dispatch)
+    value = UserInput.text("pending input", input_id="not-accepted")
+
+    async def submit():
+        try:
+            await session.add_user_input(value)
+        finally:
+            caller_finally.set()
+            await session.aclose()
+
+    pending = asyncio.create_task(submit())
+    closer = None
+    try:
+        await asyncio.wait_for(preparing.wait(), 2)
+        closer = asyncio.create_task(session.aclose())
+        await asyncio.wait_for(cleaning.wait(), 2)
+        assert not session._closed and not closer.done() and not pending.done()
+        assert not caller_finally.is_set() and not end_states
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(pending, closer, return_exceptions=True), 3)
+        assert isinstance(results[0], asyncio.CancelledError) and results[1] is None
+        assert caller_finally.is_set() and session._closed
+        assert end_states == [True]
+        assert session.agent.accepted_input(value) is None
+        assert not any(message.role == "user" for message in session.agent.messages)
+        assert session._input_preparation_task is None and session._input_preparation_finished is None
+    finally:
+        release.set()
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, *([closer] if closer else []), return_exceptions=True)
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_session_close_waits_for_accepted_input_write_to_settle(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    with closing(SessionLog.create(tmp_path / "logs", session_id="fixture-session", cwd=work)) as log:
+        session, _, _ = await open_session(tmp_path, monkeypatch, session_log=log)
+        committed = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        original_add = session.agent.add_user_message
+        value = UserInput.text("committed input", input_id="accepted-before-close")
+
+        def pause_after_commit(*args, **kwargs):
+            original_add(*args, **kwargs)
+            loop.call_soon_threadsafe(committed.set)
+            assert release.wait(4)
+
+        monkeypatch.setattr(session.agent, "add_user_message", pause_after_commit)
+        pending = asyncio.create_task(session.add_user_input(value))
+        closer = None
+        try:
+            await asyncio.wait_for(committed.wait(), 2)
+            assert session.agent.accepted_input(value) is not None
+            closer = asyncio.create_task(session.aclose())
+            await asyncio.sleep(0)
+            assert session._closing and not session._closed
+            assert not closer.done() and not pending.done()
+            release.set()
+            results = await asyncio.wait_for(asyncio.gather(pending, closer, return_exceptions=True), 3)
+            assert isinstance(results[0], asyncio.CancelledError) and results[1] is None
+            assert session._closed and not session._preparing_input
+            accepted = [message for message in log.replay().messages
+                        if (message.input_facts or {}).get("id") == value.input_id]
+            assert len(accepted) == 1 and accepted[0].content == value.user_text
+            assert session.agent.accepted_input(value) is not None
+        finally:
+            release.set()
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, *([closer] if closer else []), return_exceptions=True)
+            await session.aclose()
 
 
 @pytest.fixture
@@ -505,4 +608,247 @@ async def test_managed_done_cleanup_releases_run_context_without_gc(
         assert references and all(ref() is None for ref in references)
     finally:
         release.set()
+        await session.aclose()
+
+
+async def _input_preparation_session(tmp_path, monkeypatch, *, durable=False):
+    from box_agent.agent import Agent
+    from box_agent.agent_session import AgentSession
+    from box_agent.session_log import SessionLog
+    from tests.test_project_services import TextModel
+
+    work = tmp_path / "workspace"
+    work.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+    store = SessionLog.create(tmp_path / "logs", session_id="prepare-close", cwd=work) if durable else None
+    model = TextModel()
+    session = AgentSession(agent=Agent(
+        llm_client=model, system_prompt="Input preparation ownership.",
+        tools=[], workspace_dir=str(work), enable_builtin_tools=False,
+        session_log=store, session_id="prepare-close",
+    ))
+    return session, model, store
+
+
+@pytest.mark.parametrize("entrypoint", ["direct", "service"])
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("with_file", [False, True])
+async def test_session_close_settles_owned_input_io_before_end(
+    tmp_path, monkeypatch, entrypoint, durable, with_file,
+):
+    from threading import Event
+    from box_agent.api.input import UserInput
+    from box_agent.session_log import run_session_io, run_session_write
+
+    session, model, store = await _input_preparation_session(tmp_path, monkeypatch, durable=durable)
+    await session._ensure_project_service_bindings()
+    source = session.agent.workspace_dir / "input.txt"
+    source.write_text("owned input content", encoding="utf-8")
+    value = UserInput(
+        ({"type": "text", "text": "Read this input."},
+         {"type": "resource_link", "name": "input.txt", "uri": source.as_uri(), "mimeType": "text/plain"}),
+        input_id="pending-input",
+    ) if with_file else UserInput.text("Read this input.", input_id="pending-input")
+    entered = asyncio.Event()
+    release = Event()
+    loop = asyncio.get_running_loop()
+    order = []
+    original_prepare = session.agent._prepare_project_input
+    original_dispatch = session.command_hooks.dispatch
+
+    def read_input():
+        loop.call_soon_threadsafe(entered.set)
+        try:
+            assert release.wait(10), "input IO barrier was not released"
+            return source.read_text(encoding="utf-8")
+        finally:
+            order.append("io-settled")
+
+    async def prepare(record, **kwargs):
+        await run_session_io(read_input)
+        await original_prepare(record, **kwargs)
+
+    async def dispatch(event, payload, **kwargs):
+        if event == "SessionEnd":
+            order.append("session-end")
+        return await original_dispatch(event, payload, **kwargs)
+
+    monkeypatch.setattr(session.agent, "_prepare_project_input", prepare)
+    monkeypatch.setattr(session.command_hooks, "dispatch", dispatch)
+    previous_handle = session.run_handle
+
+    async def submit():
+        try:
+            if entrypoint == "direct":
+                await session.add_user_input(value)
+            else:
+                await AgentService().start(
+                    RunRequest("prepare-run", "prepare-close", user_input=value), session=session,
+                )
+        finally:
+            await session.aclose()
+
+    owner = asyncio.create_task(submit())
+    closing = None
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        closing = asyncio.create_task(session.aclose())
+        await asyncio.sleep(0)
+        assert session._closing and not closing.done()
+        assert order == []
+        with pytest.raises(RuntimeError, match="not available"):
+            await session.add_user_input("late input")
+        with pytest.raises(RuntimeError, match="closed"):
+            await AgentService().start(RunRequest("late-run", "prepare-close"), session=session)
+        release.set()
+        await asyncio.wait_for(closing, 5)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(owner, 5)
+        assert order == ["io-settled", "session-end"]
+        assert session._closed
+        assert session.run_handle is previous_handle and not previous_handle.is_active
+        assert all(message.role != "user" for message in session.agent.messages)
+        assert model.calls == []
+        if store is not None:
+            assert all(message.role != "user" for message in store.replay().messages)
+        await asyncio.sleep(0)
+        assert all(message.role != "user" for message in session.agent.messages)
+    finally:
+        release.set()
+        if not owner.done():
+            owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+        if closing is not None:
+            await asyncio.gather(closing, return_exceptions=True)
+        await session.aclose()
+        if store is not None:
+            await run_session_write(store, store.close)
+
+
+@pytest.mark.parametrize("entrypoint", ["direct", "service"])
+async def test_close_retains_committed_input_without_publishing_a_run(
+    tmp_path, monkeypatch, entrypoint,
+):
+    from box_agent.api.input import UserInput
+    from box_agent.session_log import run_session_write
+
+    session, model, store = await _input_preparation_session(tmp_path, monkeypatch, durable=True)
+    value = UserInput.text("Keep the committed input.", input_id="committed-input")
+    accepted = asyncio.Event()
+    original_add = session.agent.aadd_user_input
+
+    async def finish_committed_input(value, **kwargs):
+        await original_add(value, **kwargs)
+        accepted.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # A completed admission may return after cancellation is delivered.
+            return
+
+    monkeypatch.setattr(session.agent, "aadd_user_input", finish_committed_input)
+    previous_handle = session.run_handle
+
+    async def submit():
+        if entrypoint == "direct":
+            return await session.add_user_input(value)
+        return await AgentService().start(
+            RunRequest("committed-run", "prepare-close", user_input=value), session=session,
+        )
+
+    owner = asyncio.create_task(submit())
+    try:
+        await asyncio.wait_for(accepted.wait(), 5)
+        await asyncio.wait_for(session.aclose(), 5)
+        if entrypoint == "service":
+            with pytest.raises(RuntimeError, match="closed"):
+                await owner
+        else:
+            await owner
+        users = [message for message in session.agent.messages if message.role == "user"]
+        saved = [message for message in store.replay().messages if message.role == "user"]
+        assert len(users) == len(saved) == 1
+        assert users[0].input_facts == saved[0].input_facts
+        assert users[0].input_facts["id"] == "committed-input"
+        assert session.run_handle is previous_handle and not previous_handle.is_active
+        assert model.calls == []
+    finally:
+        if not owner.done():
+            owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+        await session.aclose()
+        await run_session_write(store, store.close)
+
+
+async def test_input_preparation_cannot_close_its_own_session(tmp_path, monkeypatch):
+    session, model, _ = await _input_preparation_session(tmp_path, monkeypatch)
+    original_prepare = session.agent._prepare_project_input
+
+    async def close_from_prepare(record, **kwargs):
+        await session.aclose()
+
+    monkeypatch.setattr(session.agent, "_prepare_project_input", close_from_prepare)
+    try:
+        with pytest.raises(RuntimeError, match="own input preparation"):
+            await asyncio.wait_for(session.add_user_input("reentrant close"), 5)
+        assert not session._closing and not session._closed
+        assert all(message.role != "user" for message in session.agent.messages)
+        monkeypatch.setattr(session.agent, "_prepare_project_input", original_prepare)
+        await session.add_user_input("still available")
+        assert [message.content for message in session.agent.messages if message.role == "user"] == [
+            "still available",
+        ]
+        assert model.calls == []
+    finally:
+        await session.aclose()
+
+
+async def test_close_releases_project_services_created_before_binding(tmp_path, monkeypatch):
+    from threading import Event
+    from box_agent.mcp_input_resources import SessionResourceStore
+
+    session, model, _ = await _input_preparation_session(tmp_path, monkeypatch)
+    entered = asyncio.Event()
+    release = Event()
+    loop = asyncio.get_running_loop()
+    restore = SessionResourceStore.restore
+
+    def blocked_restore(store, messages):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(10), "resource restore barrier was not released"
+        return restore(store, messages)
+
+    monkeypatch.setattr(SessionResourceStore, "restore", blocked_restore)
+    owner = asyncio.create_task(session.add_user_input("never accepted"))
+    closing = None
+    closed_mcp = []
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert session.command_hooks is None and session.project_mcp is None
+        hooks = session.agent.command_hooks
+        runtime = session.agent.project_mcp
+        close_mcp = runtime.close
+
+        async def observe_close():
+            await close_mcp()
+            closed_mcp.append(runtime)
+
+        monkeypatch.setattr(runtime, "close", observe_close)
+        closing = asyncio.create_task(session.aclose())
+        await asyncio.sleep(0)
+        assert not closing.done()
+        release.set()
+        await asyncio.wait_for(closing, 5)
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        assert hooks._closed and closed_mcp == [runtime]
+        assert all(message.role != "user" for message in session.agent.messages)
+        assert model.calls == []
+    finally:
+        release.set()
+        if not owner.done():
+            owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+        if closing is not None:
+            await asyncio.gather(closing, return_exceptions=True)
         await session.aclose()

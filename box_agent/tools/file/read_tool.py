@@ -15,6 +15,7 @@ from ...context_resources import (
     ResourceDescriptor,
     classify_read_resource,
 )
+from ...regular_files import open_regular_file
 from ..base import Tool, ToolResult
 from ..file_tools import _binary_file_error, _resolve_from_active_root
 from ..safety import validate_path_in_workspace
@@ -210,7 +211,9 @@ class ReadTool(Tool):
         from ...mcp_input_resources import input_resource_access
         resource_access = input_resource_access(file_path, "read")
         if resource_access is False:
-            return ToolResult(success=False, error="MCP_RESOURCE_READ_ONLY: the attached resource is unavailable or changed")
+            result = ToolResult(success=False, error="MCP_RESOURCE_READ_ONLY: the attached resource is unavailable or changed")
+            result._invocation_rejected = True
+            return result
         if resource_access is True:
             pass
         elif self._perm:
@@ -220,15 +223,19 @@ class ReadTool(Tool):
                 tool_name=self.name,
             )
             if not decision.allowed:
-                return ToolResult(
+                result = ToolResult(
                     success=False,
                     error=decision.reason,
                     permission_request=decision.permission_request,
                 )
+                result._invocation_rejected = True
+                return result
         elif not self.allow_full_access:
             error = validate_path_in_workspace(file_path, self.workspace_dir)
             if error:
-                return ToolResult(success=False, content="", error=error)
+                result = ToolResult(success=False, content="", error=error)
+                result._invocation_rejected = True
+                return result
 
         device_error = _blocked_device_error(file_path)
         if device_error:
@@ -410,7 +417,7 @@ class ReadTool(Tool):
 
             start = offset - 1
             end = start + limit
-            with open(file_path, "rb") as stream:
+            with open_regular_file(file_path) as stream:
                 if byte_offset is not None:
                     if not isinstance(byte_offset, int) or isinstance(byte_offset, bool) or byte_offset < 0:
                         return ToolResult(success=False, error="byte_offset must be a non-negative integer.")

@@ -87,6 +87,14 @@ async def aprepare_user_input(value, agent, *, local_reply=None, active=False,
             invocation = CommandInvocation.from_snapshot(command_invocation)
             if invocation.original_fingerprint != value.fingerprint():
                 raise ValueError("Command invocation does not match the original input")
+            frozen_id = invocation.original_input.input_id
+            if frozen_id is not None and value.input_id is not None and frozen_id != value.input_id:
+                raise ValueError("Command invocation input identity changed")
+            if frozen_id != value.input_id:
+                snapshot = invocation.snapshot()
+                snapshot["originalInput"]["input_id"] = value.input_id
+                snapshot["expandedInput"]["input_id"] = value.input_id
+                invocation = CommandInvocation.from_snapshot(snapshot)
             if active and invocation.requires_new_turn:
                 raise CommandError("COMMAND_REQUIRES_NEW_TURN", "This command requires a new turn")
         else:

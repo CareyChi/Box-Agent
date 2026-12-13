@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -13,13 +14,14 @@ from typing import TYPE_CHECKING, Any, Final
 
 from ...session_log import SessionLogDurabilityError, run_session_write
 from ..base import (
-    EventEmittingTool, Tool, ToolInvocationContext, ToolResult,
+    EventEmittingTool, Tool, ToolInvocationContext, ToolInvocationRejected, ToolResult,
     current_tool_cancel_checker, tool_cancellation_requested,
 )
 from ..bash_tool import BashTool
 from ..delegated_budget import current_budgets
 from ..schema_validation import validate_tool_arguments, ToolSchemaValidationError
 from ..chat_references import bind_chat_references
+from ..permissions import InvocationPermissionGrant, bind_invocation_permission_grants, permission_request_grant
 from ..tool_rules import ToolRule, matching_denied_tool_rule, matching_tool_rule, parse_tool_rules
 
 if TYPE_CHECKING:
@@ -59,27 +61,41 @@ def _call_key(tool, arguments, call_id=""):
     return tool, json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str), call_id
 
 
-class _RuleApprovedEvents:
-    def __init__(self, events, approval):
-        self.events, self.approval = events.__aiter__(), approval
+@dataclass(frozen=True, slots=True)
+class _PermissionContinuation:
+    tool: Tool
+    request: dict[str, Any]
+    grants: tuple[InvocationPermissionGrant, ...]
+    ask_approval: tuple[Any, str, str] | None
+    bash_approval: tuple[Tool, dict[str, Any]] | None
+
+
+_permission_continuation: ContextVar[_PermissionContinuation | None] = ContextVar(
+    "tool_permission_continuation", default=None,
+)
+
+
+class _ApprovedPermissionEvents:
+    def __init__(self, events, continuation):
+        self.events, self.continuation = events.__aiter__(), continuation
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        token = _rule_ask_approval.set(self.approval)
+        token = _permission_continuation.set(self.continuation)
         try:
             return await self.events.__anext__()
         finally:
-            _rule_ask_approval.reset(token)
+            _permission_continuation.reset(token)
 
     async def aclose(self):
         if close := getattr(self.events, "aclose", None):
-            token = _rule_ask_approval.set(self.approval)
+            token = _permission_continuation.set(self.continuation)
             try:
                 await close()
             finally:
-                _rule_ask_approval.reset(token)
+                _permission_continuation.reset(token)
 
 
 def _rule_source(rules, decision, rule):
@@ -129,6 +145,42 @@ class PermissionChainCompleted:
 
 
 async def invoke_tool_once(
+    tool: Tool,
+    arguments: dict[str, Any],
+    context: ToolInvocationContext | None = None,
+    *,
+    approved_permission_request: dict[str, Any] | None = None,
+    on_invoke: Callable[[], None] | None = None,
+    admission_check: Callable[[], str | None] | None = None,
+) -> ToolResult:
+    """Bind only this retry's grants, excluding nested and unrelated calls."""
+    continuation = _permission_continuation.get()
+    if continuation is not None and (continuation.tool is not tool
+                                     or continuation.request is not approved_permission_request):
+        continuation = None
+    token = _permission_continuation.set(None)
+    ask_token = _rule_ask_approval.set(continuation.ask_approval if continuation else None)
+    bash_token = rule_bash_approval.set(continuation.bash_approval if continuation else None)
+    try:
+        with bind_invocation_permission_grants(continuation.grants if continuation else ()):
+            return await _invoke_tool_once(
+                tool, arguments, context, approved_permission_request=approved_permission_request,
+                on_invoke=on_invoke, admission_check=admission_check,
+            )
+    finally:
+        rule_bash_approval.reset(bash_token)
+        _rule_ask_approval.reset(ask_token)
+        _permission_continuation.reset(token)
+
+
+def tool_result_was_executed(result: ToolResult) -> bool:
+    """Classify returned native refusals separately from actual execution results."""
+    return not result.permission_request and not result._invocation_rejected and (
+        (result.raw_output or {}).get("code") not in {"INVALID_TOOL_SCHEMA", "INVALID_TOOL_ARGUMENTS"}
+    )
+
+
+async def _invoke_tool_once(
     tool: Tool,
     arguments: dict[str, Any],
     context: ToolInvocationContext | None = None,
@@ -260,16 +312,30 @@ async def invoke_tool_once(
     try:
         if approved_permission_request is not None:
             _approve_tool_permission(tool, approved_permission_request)
-        if on_invoke is not None:
-            on_invoke()
     except BaseException:
         context.budget_charge.release_unexecuted()
         raise
-    with bind_chat_references(guard, allowed_deletions):
-        if isinstance(tool, EventEmittingTool) or getattr(tool, "uses_invocation_context", False):
-            result = await tool.invoke(arguments, context=context)
-        else:
-            result = await tool.invoke(arguments)
+    try:
+        with bind_chat_references(guard, allowed_deletions):
+            if isinstance(tool, EventEmittingTool) or getattr(tool, "uses_invocation_context", False):
+                result = await tool.invoke(arguments, context=context)
+            else:
+                result = await tool.invoke(arguments)
+    except (asyncio.CancelledError, SessionLogDurabilityError):
+        raise
+    except (ToolInvocationRejected, ToolSchemaValidationError):
+        context.budget_charge.release_unexecuted()
+        raise
+    except Exception:
+        if on_invoke is not None:
+            try:
+                on_invoke()
+            except BaseException as callback_error:
+                _log.warning("tool/execution_receipt_failed tool=%s error=%s",
+                             getattr(tool, "name", type(tool).__name__), callback_error)
+        raise
+    if on_invoke is not None and tool_result_was_executed(result):
+        on_invoke()
     if guard is not None and allowed_deletions:
         await run_session_write(getattr(guard, "log", None), guard.deleted, allowed_deletions)
     if result.permission_request or result._invocation_rejected:
@@ -295,7 +361,7 @@ async def invoke_tool_once(
             permission_request.get("scope") == "safety"
         ) else None
         try:
-            return await invoke_tool_once(
+            return await _invoke_tool_once(
                 tool, arguments, context, approved_permission_request=permission_request,
                 on_invoke=on_invoke, admission_check=admission_check,
             )
@@ -456,6 +522,7 @@ async def stream_tool_permission_chain(
     retry_offer_error: Callable[[], str | None],
     retry_records: Callable[[dict[str, Any]], AsyncIterator[ToolEngineRecord]] | None = None,
     on_retry: Callable[[ToolResult], None] | None = None,
+    notify_permission: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
 ) -> AsyncIterator[ToolEngineRecord | PermissionChainCompleted]:
     """Negotiate distinct permission gates until the tool can execute.
 
@@ -470,6 +537,8 @@ async def stream_tool_permission_chain(
     retry_count = 0
     seen_requests: set[str] = set()
     ask_approval = None
+    bash_approval = None
+    grants: tuple[InvocationPermissionGrant, ...] = ()
 
     while (
         permission_negotiator is not None
@@ -520,9 +589,13 @@ async def stream_tool_permission_chain(
             retry_count=retry_count,
         )
         try:
+            grant = permission_request_grant(permission_request)
             rules = invocation_tool_rules.get()
-            if rules is not None and rules.notify_permission is not None:
-                await rules.notify_permission(permission_request)
+            notifier = notify_permission if notify_permission is not None else (
+                rules.notify_permission if rules is not None else None
+            )
+            if notifier is not None:
+                await notifier(permission_request)
             granted = await permission_negotiator.negotiate(permission_request)
         except SessionLogDurabilityError:
             raise
@@ -552,6 +625,11 @@ async def stream_tool_permission_chain(
             break
 
         retry_count += 1
+        if grant is not None:
+            grants = (*grants, grant)
+        if (permission_request.get("scope") == "safety"
+                and getattr(tool, "supports_rule_bash_approval", False)):
+            bash_approval = (tool, permission_request)
         if permission_request.get("scope") == "tool_rule":
             normalized = tool.normalize_arguments(arguments) if isinstance(tool, Tool) else arguments
             ask_approval = _call_key(tool, normalized, str(permission_request.get("tool_call_id") or ""))
@@ -578,8 +656,9 @@ async def stream_tool_permission_chain(
                     tool, arguments, approved_permission_request=permission_request,
                 )
             )
-            if ask_approval is not None:
-                records = _RuleApprovedEvents(records, ask_approval)
+            records = _ApprovedPermissionEvents(records, _PermissionContinuation(
+                tool, permission_request, grants, ask_approval, bash_approval,
+            ))
             async with aclosing(records):
                 async for record in records:
                     if isinstance(record, (ToolEngineProgress, ToolEngineActivity)):

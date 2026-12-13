@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "repository": "CareyChi/Box-Agent",
+  "phase": "5a existing full read-only review resumed",
+  "formal_review_complete": false,
+  "fix_phase_started": false,
+  "initial_source": "bf7e18d08e3d7fb9480345fa2b94b864ab81b836",
+  "initial_started_at_utc": "2026-12-13T18:10:56.512249+00:00",
+  "pause": {
+    "observed_at_utc": "2026-12-13T18:13:54.094486+00:00",
+    "source": "bf7e18d08e3d7fb9480345fa2b94b864ab81b836",
+    "job_id": 151173436932,
+    "job_conclusion": "failure",
+    "failed_nodes": [
+      "2026-12-13T18:10:31.5898238Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[ValueError] - assert False",
+      "2026-12-13T18:10:31.5900277Z FAILED tests/test_checkpoint_session_restore.py::test_restore_source_fallback_keeps_all_primary_error_diagnostics[CancelledError] - assert False"
+    ],
+    "summary": "2 failed, 17709 passed, 532 skipped, 1 warning in 923.37s",
+    "failure_output_timestamp": "2026-12-13T18:10:31Z",
+    "log_sha256": "70de6d23b5950ed9f683b4d18c176646cf8e155872e6802f125fb09fb22f940a",
+    "acp_stage": "not_reached_after_main_failure",
+    "reading_preserved": true,
+    "review_restarted": false,
+    "reason": "Located current-source CI failure must be resolved under D47 before continuing formal reading."
+  },
+  "current_fixed_document_source": "d7b9decce42d911969fcf4ddef3adaeb41b76fd3",
+  "current_execution_source": "802f8e34a82e03590bdccab69a2ccd7ea05d1d60",
+  "resumed_at_utc": "2026-12-13T18:42:40.466885+00:00",
+  "scope": {
+    "full_document_paths": [
+      "docs/data-model.md",
+      "docs/decisions.md",
+      "docs/dev-plan1.md",
+      "docs/dev-ui.md",
+      "docs/interfaces.md",
+      "docs/milestones.md",
+      "docs/review/dev-plan1-supplement-baseline.md",
+      "docs/ui-checklist.md",
+      "docs/ui.md"
+    ],
+    "acceptance_commit": "714f97271f67b2dbb6e3cdac586a2b5091d3ea3b",
+    "acceptance_paths": [
+      "box_agent/cli_commands.py",
+      "box_agent/kernel/loop.py",
+      "tests/test_cli_experience_process.py",
+      "tests/test_project_services.py"
+    ],
+    "acceptance_reading_method": "Complete historical 714 diff; current changed functions with their actual callers and regression consumers. No claim that the entire very large host or loop module was audited in 5a.",
+    "primary_path_count": 13,
+    "root_implementation_review_claimed": false
+  },
+  "assignments": [
+    {
+      "owner": "root",
+      "paths": [
+        "docs/decisions.md",
+        "docs/dev-plan1.md",
+        "docs/dev-ui.md",
+        "docs/milestones.md"
+      ],
+      "last_confirmed_coverage": "Four complete documents plus complete7da historical deltas and full802/d7 changes; cross-group consistency pending",
+      "last_confirmed_receipt_sha256": "d7b48fb2504291f59b6f34b355583315b9d2795ba56579b6142d8646c1fea20d",
+      "current_status": "in_progress_same_round"
+    },
+    {
+      "owner": "interfaces",
+      "paths": [
+        "docs/interfaces.md",
+        "box_agent/kernel/loop.py",
+        "tests/test_project_services.py"
+      ],
+      "last_confirmed_coverage": "interfaces964 lines and7da756-line delta complete; seven DTO/event/export modules complete; remaining consumers and714 acceptance code in progress",
+      "last_confirmed_receipt_sha256": "ab4899389cbe7c26afe7d8a0220d425879fb0e398c6edaa2339c5c0456b12a1b",
+      "current_status": "in_progress_same_round"
+    },
+    {
+      "owner": "data",
+      "paths": [
+        "docs/data-model.md",
+        "docs/review/dev-plan1-supplement-baseline.md"
+      ],
+      "last_confirmed_coverage": "Pause checkpoint data-model1-316/419 and supplement1-66/209; continuing remaining text/history/consumers",
+      "last_confirmed_receipt_sha256": "a218afd1c2f6b1de0cce4adf08a7917fd85b2b703537c94dee2cffcb4f1d2f62",
+      "current_status": "in_progress_same_round"
+    },
+    {
+      "owner": "ui",
+      "paths": [
+        "docs/ui.md",
+        "docs/ui-checklist.md",
+        "box_agent/cli_commands.py",
+        "tests/test_cli_experience_process.py"
+      ],
+      "last_confirmed_coverage": "Pause checkpoint ui full and checklist1-93;647row working index is not a completed verdict; remaining rows/consumers/714 acceptance code in progress",
+      "last_confirmed_receipt_sha256": "dbf7c6b949afd33c3f440abd3a49a2b718cfe015c80ccee30bcb13e05b2e5125",
+      "current_status": "in_progress_same_round"
+    }
+  ],
+  "current_source_gate": {
+    "run_id": 49146152697,
+    "checks": [
+      {
+        "job_id": 151183896121,
+        "name": "Linux3.12 main+ACP",
+        "main": {
+          "passed": 17714,
+          "skipped": 529,
+          "warnings": 4,
+          "seconds": 744.0
+        },
+        "acp": {
+          "passed": 247,
+          "skipped": 1,
+          "seconds": 10.24
+        },
+        "success": true,
+        "execution_source": "802f8e34a82e03590bdccab69a2ccd7ea05d1d60",
+        "raw_log_sha256": "ff984ae750590af97a6af44628f3bbf740e9dd26f2ce31a10686fd7522eb7901"
+      },
+      {
+        "job_id": 151183896158,
+        "name": "Linux3.10 main+ACP",
+        "main": {
+          "passed": 17711,
+          "skipped": 532,
+          "warnings": 2,
+          "seconds": 926.91
+        },
+        "acp": {
+          "passed": 247,
+          "skipped": 1,
+          "seconds": 10.52
+        },
+        "success": true,
+        "execution_source": "802f8e34a82e03590bdccab69a2ccd7ea05d1d60",
+        "raw_log_sha256": "8fe55513f660f4b64b6f28695a591656fdc1ccb7645916160c1e6da65b30a3d9"
+      },
+      {
+        "job_id": 151183959687,
+        "name": "Ubuntu terminal",
+        "passed": 2581,
+        "skipped": 34,
+        "warnings": 44,
+        "seconds": 790.1,
+        "success": true,
+        "execution_source": "802f8e34a82e03590bdccab69a2ccd7ea05d1d60",
+        "raw_log_sha256": "29f9f2fa63380c70cf0925dd56a61df0b5e9370df6bde1d069f622119c9e6845"
+      },
+      {
+        "job_id": 151183959732,
+        "name": "install/compile/build",
+        "command": "bash general_review/ci/preflight.sh --skip-tests",
+        "success": true,
+        "tests_executed": false,
+        "execution_source": "802f8e34a82e03590bdccab69a2ccd7ea05d1d60",
+        "raw_log_sha256": "80b1b565346793bf22bfc3549e38a54a6314ab9d88ec19bffa7481372d527c9e"
+      }
+    ],
+    "basis": "Current-source Linux preflight components are successful: locked install/compile/build plus full Python3.10/3.12 main and ACP; Ubuntu terminal is also successful. Resume existing read-only 5a with platform evidence explicitly limited. No prior-source macOS result substituted for current CI.",
+    "macos": "queued then cancelled with no observed execution; terminal log404; not passed",
+    "macos_retry": {
+      "job_id": 151183959683,
+      "single_job_rerun_requested": true,
+      "request_result": "GitHub403: The workflow run containing this job is already running",
+      "accepted_retry_count": 0,
+      "next_action": "Retry only this cancelled job once after workflow becomes terminal; retain current successful jobs."
+    },
+    "windows": "two jobs still in progress; not passed",
+    "whole_ci_passed": false,
+    "cross_platform_validation_complete": false
+  },
+  "review_rules": {
+    "same_round": true,
+    "read_only": true,
+    "all_groups_finish_before_fix": true,
+    "publish_findings_before_fix": true,
+    "update_milestone_and_push_after_batch_fix": true,
+    "global_start_only_after_5a_completion_push": true,
+    "global_single_review_then_single_fix": true
+  },
+  "global_review_started": false
+}

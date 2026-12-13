@@ -344,3 +344,201 @@ def test_paging_requires_reader_access_to_selected_skills(runtime):
     assert not permitted.blocked_reason
     assert "get_skill" in str(permitted.messages)
     assert runtime.read_facts == ()
+
+
+def _projected_system_text(messages):
+    return "\n".join(
+        message.content if isinstance(message.content, str) else
+        "\n".join(block["text"] for block in message.content if block.get("type") == "text")
+        for message in messages if message.role == "system"
+    )
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_context_projects_one_instruction_block_for_requests_budget_and_compaction(tmp_path, mixed):
+    from box_agent.kernel.context_types import project_ordered_history
+    from box_agent.project_context import PROJECT_INSTRUCTIONS_START, replace_project_instruction_block
+    from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions
+
+    rule = tmp_path / "AGENTS.md"
+    rule.write_text("current policy", encoding="utf-8")
+    runtime = ProjectInstructionRuntime(tmp_path, home=tmp_path / "user")
+    old = replace_project_instruction_block("second heading", "stale policy")
+    second_content = ([{"type": "text", "text": "second preface", "cache_control": {"type": "ephemeral"}},
+                       {"type": "text", "text": old}] if mixed else old)
+    messages = [Message(role="system", content="first heading"),
+                Message(role="system", content=second_content),
+                Message(role="system", content=replace_project_instruction_block("", "duplicate policy")),
+                Message(role="user", content="task")]
+    for number, message in enumerate(messages, 11):
+        message._surface_seq = number
+    before = [message.model_dump() for message in messages]
+    engine = DefaultContextEngine()
+    prepared_tools = prepare_tools([])
+    with bind_project_instructions(runtime):
+        request = await engine.aprepare_request(messages, prepared_tools=prepared_tools, token_limit=20000)
+        budget = project_ordered_history(messages, engine.project_history)
+        compacted = engine.compact_history(messages, budget)
+        next_request = await engine.aprepare_request(compacted, prepared_tools=prepared_tools, token_limit=20000)
+        for projected in [request.messages, request.context_messages, budget, compacted, next_request.messages]:
+            text = _projected_system_text(projected)
+            assert text.count(PROJECT_INSTRUCTIONS_START) == 1
+            assert text.count("current policy") == 1
+            assert "stale policy" not in text and "duplicate policy" not in text
+            assert "first heading" in text and "second heading" in text
+        assert len(budget) == len(messages)
+        assert [message._surface_seq for message in budget] == [11, 12, 13, 14]
+        assert budget[0] is messages[0] and budget[-1] is messages[-1]
+        assert [message._surface_seq for message in request.messages] == [11, 12, 14]
+        assert [message._surface_seq for message in request.context_messages] == [11, 12, 14]
+        assert request.messages[0] is messages[0] and request.messages[2] is messages[3]
+        without_system = await engine.aprepare_request(
+            [messages[-1]], prepared_tools=prepared_tools, token_limit=20000,
+        )
+        assert without_system.messages[0].role == "system"
+        assert _projected_system_text(without_system.messages).count(PROJECT_INSTRUCTIONS_START) == 1
+        assert without_system.messages[1] is messages[-1]
+        if mixed:
+            assert budget[1].content[0] == second_content[0]
+        rule.unlink()
+        await runtime.snapshot_for_request()
+        empty_engine = DefaultContextEngine()
+        cleared = project_ordered_history(messages, empty_engine.project_history)
+        assert len(cleared) == len(messages)
+        assert [message._surface_seq for message in cleared] == [11, 12, 13, 14]
+        assert cleared[2].content == ""
+        assert PROJECT_INSTRUCTIONS_START not in _projected_system_text(cleared)
+        plain = await empty_engine.aprepare_request(messages, prepared_tools=prepared_tools, token_limit=20000)
+        assert PROJECT_INSTRUCTIONS_START not in _projected_system_text(plain.messages)
+        assert [message._surface_seq for message in plain.context_messages] == [11, 12, 14]
+        assert [message._surface_seq for message in plain.messages] == [11, 12, 14]
+        assert plain.messages[0] is messages[0] and plain.messages[2] is messages[3]
+        only_user = [messages[-1]]
+        assert project_ordered_history(only_user, empty_engine.project_history) == only_user
+    assert [message.model_dump() for message in messages] == before
+    assert messages[-1]._surface_seq == 14
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_final_request_removes_only_revoked_instruction_slots(tmp_path, monkeypatch, mixed):
+    from box_agent.kernel.context_engine import request_input_tokens
+    from box_agent.kernel.context_types import project_ordered_history
+    from box_agent.project_context import replace_project_instruction_block
+    from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions
+
+    stale = replace_project_instruction_block("", "revoked policy")
+    retained = replace_project_instruction_block("fixed policy", "revoked policy")
+    if mixed:
+        stale = [{"type": "text", "text": stale}]
+        retained = [{"type": "text", "text": retained, "cache_control": {"type": "ephemeral"}}]
+    messages = [Message(role="system", content=""),
+                Message(role="system", content=stale),
+                Message(role="system", content=retained),
+                Message(role="system", content=[]),
+                Message(role="system", content="FIXED"),
+                Message(role="user", content="task")]
+    for seq, message in enumerate(messages, 101):
+        message._surface_seq = seq
+    canonical = [message.model_dump() for message in messages]
+    runtime = ProjectInstructionRuntime(tmp_path, home=tmp_path / "user")
+    refreshes = []
+    refresh = runtime.snapshot_for_request
+
+    async def counted_refresh():
+        refreshes.append(True)
+        return await refresh()
+
+    monkeypatch.setattr(runtime, "snapshot_for_request", counted_refresh)
+    engine = DefaultContextEngine()
+    tools = prepare_tools([])
+    with bind_project_instructions(runtime):
+        request = await engine.aprepare_request(messages, prepared_tools=tools, token_limit=20000)
+        positional = project_ordered_history(messages, engine.project_history)
+    assert len(refreshes) == 1
+    assert len(positional) == len(messages)
+    assert [message._surface_seq for message in positional] == list(range(101, 107))
+    assert not positional[1].content
+    for view in (request.context_messages, request.messages):
+        assert [message._surface_seq for message in view] == [101, 103, 104, 105, 106]
+        assert view[0] is messages[0] and view[2] is messages[3] and view[-1] is messages[-1]
+        assert view[3] is messages[4] and view[3].content == "FIXED"
+        assert "fixed policy" in str(view[1].content) and "revoked policy" not in str(view)
+        if mixed:
+            assert view[1].content[0]["cache_control"] == {"type": "ephemeral"}
+    assert request.total_input_tokens == request_input_tokens(
+        request.messages, tools.definitions, llm=engine.llm, calibration=engine.token_calibration,
+    )
+    assert [message.model_dump() for message in messages] == canonical
+
+
+@pytest.mark.parametrize("structured", [False, True])
+async def test_skill_read_budget_uses_final_project_instruction_view(runtime, tmp_path, monkeypatch, structured):
+    from box_agent.kernel.context_engine import skill_reference_budget_chars
+    from box_agent.project_context import replace_project_instruction_block
+    from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions
+
+    removed = replace_project_instruction_block("", "revoked policy")
+    content = [{"type": "text", "text": removed}] if structured else removed
+    messages = [Message(role="system", content=[] if structured else ""),
+                Message(role="system", content=content), Message(role="user", content="task")]
+    engine = DefaultContextEngine()
+    engine.configure_run(skill_engine=runtime)
+    tools = prepare_tools([GetSkillTool(runtime.loader)])
+    budgets = []
+    read = engine.references.read
+
+    def observed_read(name, **arguments):
+        budgets.append(arguments["budget_chars"])
+        return read(name, **arguments)
+
+    monkeypatch.setattr(engine.references, "read", observed_read)
+    instructions = ProjectInstructionRuntime(tmp_path, home=tmp_path / "user")
+    with bind_project_instructions(instructions):
+        request = await engine.aprepare_request(messages, prepared_tools=tools, token_limit=5000)
+        expected = skill_reference_budget_chars(
+            request.context_messages, tools.definitions, 5000,
+            llm=engine.llm, calibration=engine.token_calibration,
+        )
+        result = engine.tool_reader("demo")
+    assert result.success and "METHOD_BODY" in result.model_context
+    assert len(request.context_messages) == 2 and request.context_messages[0] is messages[0]
+    assert budgets == [expected]
+
+
+async def test_reference_read_uses_final_instruction_projection(tmp_path, runtime, monkeypatch):
+    import box_agent.context_input as context_input
+    from box_agent.project_context import replace_project_instruction_block
+    from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions
+
+    messages = [
+        Message(role="system", content=""),
+        Message(role="system", content=replace_project_instruction_block("", "revoked policy")),
+        Message(role="system", content="FIXED"),
+        Message(role="user", content="read the method"),
+    ]
+    for seq, message in enumerate(messages, 31):
+        message._surface_seq = seq
+    canonical = [message.model_dump() for message in messages]
+    instructions = ProjectInstructionRuntime(tmp_path, home=tmp_path / "home")
+    engine = DefaultContextEngine()
+    engine.configure_run(skill_engine=runtime)
+    tools = prepare_tools([GetSkillTool(runtime.loader)])
+    observed = []
+    original_budget = context_input.skill_reference_budget_chars
+
+    def observe_budget(visible, *args, **kwargs):
+        observed.append(list(visible))
+        return original_budget(visible, *args, **kwargs)
+
+    monkeypatch.setattr(context_input, "skill_reference_budget_chars", observe_budget)
+    with bind_project_instructions(instructions):
+        request = await engine.aprepare_request(messages, prepared_tools=tools, token_limit=20000)
+        observed.clear()
+        result = engine.tool_reader("demo")
+    assert result.success
+    assert len(observed) == 1
+    assert [message._surface_seq for message in observed[0]] == [31, 33, 34]
+    assert observed[0][0] is messages[0] and observed[0][1] is messages[2]
+    assert [message.content for message in observed[0] if message.role == "system"] == ["", "FIXED"]
+    assert [message._surface_seq for message in request.context_messages] == [31, 33, 34]
+    assert [message.model_dump() for message in messages] == canonical

@@ -21,6 +21,7 @@ class _Agent:
 
     def __init__(self) -> None:
         self.messages: list[Message] = []
+        self._accepted_inputs = {}
         self.workspace_dir = "."
         self.session_log = None
 
@@ -180,11 +181,14 @@ async def test_sdk_permission_response_controls_real_file_access(tmp_path, monke
     from box_agent.tools.permissions import CapabilityPolicy, PermissionEngine
 
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "profile"))
+    workspace = tmp_path / "profile" / "workspace"
+    workspace.mkdir(parents=True)
     source = tmp_path / "outside" / "data.txt"
     source.parent.mkdir()
     source.write_text("permission proof", encoding="utf-8")
+    peer = source.with_name("second.txt")
+    peer.write_text("separate permission proof", encoding="utf-8")
     store = GrantStore()
     engine = PermissionEngine(CapabilityPolicy(), workspace, grant_store=store)
     reader = ReadTool(str(workspace), permission_engine=engine)
@@ -194,10 +198,11 @@ async def test_sdk_permission_response_controls_real_file_access(tmp_path, monke
 
         async def generate_stream(self, **kwargs):
             self.calls += 1
-            if self.calls == 1:
+            if self.calls <= 2:
+                target = source if self.calls == 1 else peer
                 yield StreamEvent(type="finish", finish_reason="tool_use", tool_calls=[
-                    ToolCall(id="read-1", type="function", function=FunctionCall(
-                        name="read_file", arguments={"path": str(source)},
+                    ToolCall(id=f"read-{self.calls}", type="function", function=FunctionCall(
+                        name="read_file", arguments={"path": str(target)},
                     )),
                 ])
             else:
@@ -206,7 +211,7 @@ async def test_sdk_permission_response_controls_real_file_access(tmp_path, monke
 
     config = Config(
         llm=LLMConfig(api_key="test"),
-        agent=AgentConfig(workspace_dir=str(workspace), max_steps=2, enable_memory_extraction=False),
+        agent=AgentConfig(workspace_dir=str(workspace), max_steps=3, enable_memory_extraction=False),
         tools=ToolsConfig(enable_mcp=False, enable_skills=False),
     )
     session = AgentSession.create(
@@ -218,26 +223,32 @@ async def test_sdk_permission_response_controls_real_file_access(tmp_path, monke
         RunRequest("file-run", "session", "read the file"),
         options=session.build_run_options(permission_negotiator=broker, logger=None),
     )
-    results = []
+    results, requests = [], []
     try:
         async with handle:
             async for envelope in handle.events():
                 event = envelope.payload
                 if isinstance(event, PermissionRequestEvent) and event.request_id:
-                    await handle.send(ControlCommand.permission_response(event.request_id, option_id=option_id))
+                    requests.append(event)
+                    choice = option_id if len(requests) == 1 else "reject"
+                    await handle.send(ControlCommand.permission_response(event.request_id, option_id=choice))
                 if isinstance(event, ToolCallResult):
                     results.append(event)
-        assert len(results) == 1
+        assert len(results) == 2
         assert results[0].success is (option_id != "reject")
+        assert results[1].success is (option_id == "approve_session")
+        assert len(requests) == (1 if option_id == "approve_session" else 2)
         if option_id != "reject":
             assert "permission proof" in results[0].content
+        if option_id == "approve_session":
+            assert "separate permission proof" in results[1].content
         assert not store.has_filesystem_dir_grant(tmp_path / "unrelated.txt")
         await AgentClient(session).run(
             RunRequest("continuation", "session"),
             options=session.build_run_options(logger=None),
         )
-        assert store.has_filesystem_dir_grant(source) is (option_id != "reject")
-        # A fresh SDK user turn clears only temporary grants in this same store.
+        assert store.has_filesystem_dir_grant(source) is (option_id == "approve_session")
+        # A fresh user turn preserves only the explicit session decision.
         await AgentClient(session).run(
             RunRequest("next", "session", "next turn"),
             options=session.build_run_options(logger=None),
