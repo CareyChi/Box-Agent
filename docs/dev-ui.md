@@ -74,8 +74,13 @@ X10 本轮核对：三个参考已按登记提交浅检出到被忽略的 `refer
 | U16 | `/context` 与用量 | [ui.md](ui.md) §5.5 | 分类占用与总数一致、网格与图例、窄终端、累计用量 | ✔ 完成 |
 | U14 | 完整记录视图 | [ui.md](ui.md) §4.10：新建 `cli_transcript.py`（记录与全屏查看器），渲染器记录事件并复用展开渲染，`cli.py` 把 Ctrl+O 接到视图，权限对话出现时关闭视图 | 单测与 pipe-input 测试：记录内容与顺序、全部展开、时间与模型行、滚动与跟随、各关闭键、权限请求时关闭 | ✔ 完成 |
 | U17 | `/help`、`/todos`、`/tasks` 面板 | [ui.md](ui.md) §5.5；用 U10 的标签面板；`/tasks` 带子命令的行为不变 | 各标签内容、无 Skill 时不显示 `custom-commands`、任务项全部列出与空态、Esc 关闭、非交互输出不变 | ✔ 完成 |
-| U18 | `/mcp`、`/agents`、`/permissions`、`/hooks`、`/memory` 面板 | [ui.md](ui.md) §5.6；只用现有宿主服务，每个面板单独成模块，`cli_commands.py` 只接线 | 各面板的列表、分组、空态、详情动作与失败提示，Esc 逐层返回，非交互与带子命令输出不变 | 未开始 |
-| U19 | 自定义状态行 | [ui.md](ui.md) §5.6、[interfaces.md](interfaces.md) 状态行契约；新建 `cli_statusline.py` | 回环单测：stdin 字段、合并与取消、超时与非 0 清空、只读用户层、padding、非交互不运行 | 未开始 |
+| U18 | `/mcp`、`/agents`、`/permissions`、`/hooks`、`/memory` 面板 | [ui.md](ui.md) §5.6；只用现有宿主服务，每个面板单独成模块，`cli_commands.py` 只接线 | 各面板的列表、分组、空态、详情动作与失败提示，Esc 逐层返回，非交互与带子命令输出不变 | ✔ 完成 |
+| U19 | 自定义状态行 | [ui.md](ui.md) §5.6、[interfaces.md](interfaces.md) 状态行契约；新建 `cli_statusline.py` | 回环单测：stdin 字段、合并与取消、超时与非 0 清空、只读用户层、padding、非交互不运行 | ✔ 完成 |
+| U20 | Esc Esc 回退菜单 | [ui.md](ui.md) §5.7；新建 `cli_rewind.py`，只用现有 rewind 与 checkpoints 接口 | 提示列表与回合对应、含代码项的出现条件、输入框回填、冲突显示、空态、非交互不变 | 未开始 |
+| U21 | 后台任务面板 | [ui.md](ui.md) §5.7；新建 `cli_tasks_panel.py`，只读现有后台 shell 管理器并可停止 | 各状态、详情输出、停止、空态、只列本会话、`/todos` 与带子命令的 `/tasks` 不变 | 未开始 |
+| U22 | 外部编辑器、vim 模式、图片粘贴与其余按键 | [ui.md](ui.md) §3.1、§5.7；新建 `cli_editor.py`、`cli_clipboard.py`，`/memory` 面板复用编辑器模块 | 编辑器非 0 退出、vim 切换与模式提示、占位与图片对应、删除占位移除图片、剪贴板无图、三平台读取分支 | 未开始 |
+| U23 | 通知、终端标题与首次信任对话 | [ui.md](ui.md) §5.7、[data-model.md](data-model.md) §3.6；新建 `cli_notify.py`、`cli_trust.py` | 各通道序列、6 秒判定、标题与清空、信任记录读写与继承、拒绝即退出、无头不显示 | 未开始 |
+| U25 | 按对照结果修正 M3 面板文案 | [ui.md](ui.md) §5.6；对照 Claude Code 2.1.346 的 `/hooks`、`/memory`、`/permissions` 首屏，只改文案与版式 | 与抓取原文逐行核对，非交互输出不变 | 未开始 |
 | U24 | 模型列表取自网关目录 | [ui.md](ui.md) §5.3 `/model`：`terminal_models.py` 异步请求网关 `model_catalog` 并据此列表、切换与给出 effort 档位，`cli_commands.py` 接线 | 回环模拟服务单测：列表顺序与去重、当前模型不在目录、目录独有模型的切换与 effort、请求失败的提示、非网关服务商行为不变 | ✔ 完成 |
 
 - 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。U10 依赖 X14、X15。

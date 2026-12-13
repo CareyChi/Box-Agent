@@ -57,6 +57,10 @@
 | Ctrl+T | 在输入框上方显示或隐藏任务列表 |
 | Shift+Tab | 按 `default → acceptEdits → plan` 循环切换权限模式；当前会话允许 `full` 时（以 `--permission-mode full` 启动或用户默认为 `full`）循环中加入 `full`；切换立即生效并更新输入框下方的模式标签（§4.3） |
 | Alt+P | 打开模型选择器 |
+| Ctrl+G、Ctrl+X Ctrl+E | 用外部编辑器编辑当前输入（§5.7） |
+| Alt+V、Ctrl+V | 粘贴剪贴板图片（§5.7） |
+| Ctrl+_ | 撤销上一次编辑 |
+| Ctrl+Z | macOS、Linux 上挂起进程，`fg` 恢复 |
 
 - 选择器（模型、effort、主 Agent、会话、权限等）统一为输入框位置的带边框列表：标题一行，选项前缀 `❯ ` 表示选中，选中项为 `suggestion` 色；支持 ↑/↓、数字键直选、输入筛选、Enter 确认、Esc 取消。模型选择器中 ←/→ 调节 effort，Enter 保存为用户默认，`s` 只用于本会话。
 - 选择器的选项可分组：组名单独占一行（次要文字样式），不可选中、不参与编号，编号跨组连续；组内选项全部被筛掉时组名不显示。
@@ -228,7 +232,7 @@
 
 - `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接；本轮不新增压缩面板或改变布局。
 - 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
-- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话，沿用当前权限模式（切换工作区相同）；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。U20选择器不在本轮实现，后端命令与接口见interfaces§18。
+- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话，沿用当前权限模式（切换工作区相同）；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。交互终端中无参数的 `/rewind` 打开回退菜单（§5.7）；命令与接口见interfaces§18。
 - `/clear` 清空对话，`/clear_all` 同时关闭 Python 沙箱；两者保留固定系统内容并恢复当前 Agent 快照。
 - `/workspace PATH` 在目标目录建立新会话并重新解析该项目的设置，旧会话保留。
 - 回收：`/session exists|delete|trash|restore|purge ID`，离线为 `box-agent sessions …`。当前会话或被其他进程写入中的会话不能删除；恢复冲突时不覆盖；`purge` 交互中显示标题、ID、轮数并等待确认，离线须加 `--yes`。回收副本存在时同 ID 须先恢复。
@@ -252,7 +256,7 @@
   - `general`：`Box Agent understands your codebase, makes edits with your permission, and executes commands — right from your terminal.`，下接 `Shortcuts`，内容与 §4.3 的 `?` 面板一致。
   - `commands`：`COMMANDS` 中的每个命令一项，列名称与说明。
   - `custom-commands`：可用 `/<名称>` 调用的 Skill，列名称与说明；没有时不显示该标签。
-- `/todos`：只读面板 `Todos`，按 §4.7 的状态符号列出全部任务项，不截断；没有任务项时显示 `No todos currently tracked`。无参数的 `/tasks` 打开同一面板。
+- `/todos`：只读面板 `Todos`，按 §4.7 的状态符号列出全部任务项，不截断；没有任务项时显示 `No todos currently tracked`。`/tasks` 无参数时打开后台任务面板（§5.7）。
 
 ### 5.6 管理面板与状态行
 
@@ -264,6 +268,21 @@
 - `/hooks`（无参数）：标题 `Hooks`。命令 Hook 按事件名分组，每项 `<matcher 或 *> · <命令>`，过长截断，待批准项附 `pending approval`；详情列事件、matcher、完整命令、超时、范围与来源，动作同权限规则。已配置的 Python Hook 列在 `Python hooks` 组，只读。都没有时显示 `No hooks configured`。
 - `/memory`（无参数）：标题 `Memory`，列出分层项目指令来源，每项 `<范围> · <路径>`，不可编辑项附 `read-only`。详情动作 `View`（只读查看正文）与 `Edit`（仅可编辑项）：以 `VISUAL`、`EDITOR` 指定的编辑器打开正文副本（两者都未设置时 Windows 用记事本，其他系统用 `vi`），编辑器退出后按打开时的修订写回；修订冲突时报错且不覆盖。没有来源时显示 `No memory files`。
 - 状态行：用户设置 `statusLine`（[data-model.md](data-model.md) §3.1）指定的命令，其标准输出显示在输入框下方、底部提示行之上的独立行，支持多行与 ANSI 颜色，`padding` 为左侧缩进列数。会话开始、每条助手消息、压缩完成、权限模式切换后刷新，300ms 内的多次触发合并；新触发到来时取消仍在运行的命令。命令以非 0 退出、无输出或超过 10 秒时状态行清空，不提示错误。配置了状态行时不显示 `? for shortcuts` 提示。只在现代输入的交互终端运行。stdin 字段见 [interfaces.md](interfaces.md)。
+
+### 5.7 回退、后台任务与输入扩展
+
+下列界面只在现代输入的交互终端出现；非交互与兼容输入环境行为不变。
+
+- 回退菜单（Esc Esc 或无参数 `/rewind`）：第一屏标题 `Rewind`，下一行 `Restore the code and/or conversation to the point before…`，按时间顺序列出本会话的用户提示（首行，按宽度截断），该提示之后有已记录的文件改动时第二行列出改动摘要；末项 `(current)` 且初始选中，选它即关闭。按键提示 `↑/↓ to navigate · enter to continue · esc to cancel`。
+  - 第二屏：`Restore to the point before you sent this message:`，下接 `│ <提示首行>`、`The conversation goes back to before this message.` 与代码改动说明；编号选项 `Restore code and conversation`、`Restore conversation`、`Restore code`、`Never mind`，含代码恢复的两项只在有文件改动时出现；有代码项时下方显示 `⚠ Shell and external changes are not undone.`；按键提示 `enter to confirm · esc to go back`。
+  - 执行后回到该提示发出之前；恢复了会话时该提示原文放回输入框。代码恢复有冲突或失败时显示状态与文件，不覆盖。没有可回退的提示时显示 `Nothing to rewind to yet.`。
+- `/tasks`（无参数）：标题 `Background`，下接 `<N> shell`（复数 `shells`），列出本会话模型启动的后台 shell，每项 `● <命令首行>   <状态>`，状态为 `running`、`completed`、`failed`、`terminated`、`error`；按键提示 `↑/↓ to navigate · x to stop · enter to view · esc to close`。详情页以命令为标题，列 `Status:`、`Runtime:`、`Command:`，`Output` 下为最近 20 行输出，无输出时 `No output yet`；按键提示 `← to go back · x to stop · enter/space to close · esc to close`。`x` 只停止运行中的项。没有项时显示 `No tasks currently running`。`/todos` 打开 Todos 面板；`/tasks add|done|set|list|show` 行为不变。
+- 外部编辑器（Ctrl+G 或 Ctrl+X Ctrl+E）：编辑当前输入，编辑器选择同 §5.6 `/memory` 的 `Edit`；编辑器以 0 退出后输入框替换为文件内容（去掉末尾换行），不自动提交；非 0 退出时保留原输入并提示一行。临时文件用后删除。
+- vim 模式：用户设置 `editorMode`（默认 `normal`，可为 `vim`），在设置面板 `Config` 标签的 `Editor mode` 项切换，立即生效。`vim` 下输入框使用 vi 键位（NORMAL、INSERT、VISUAL），初始为 INSERT，INSERT 时底部提示行左侧显示 `-- INSERT --`。INSERT 中 Esc 只回到 NORMAL，NORMAL 中的 Esc、Esc Esc 按 §3.1 处理；Enter 在两种模式都提交。
+- 图片粘贴（Alt+V；终端把 Ctrl+V 交给程序时同样生效）：读取系统剪贴板图片，在光标处插入 `[Image #N]`，提交时图片随该消息发送；删除占位文本即移除该图片；每条消息最多 20 张。剪贴板没有图片时显示 `No image found in clipboard`。用现有依赖 Pillow 读取（Linux 需系统有 `wl-paste` 或 `xclip`，缺少时提示）。
+- 通知：用户设置 `preferredNotifChannel`（默认 `auto`，可为 `terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled`），在 `Config` 标签的 `Local notifications` 项选择。回合结束或出现权限对话时，距最后一次按键超过 6 秒则通知一次。`auto` 在 iTerm2、Kitty、Ghostty 发该终端的桌面通知序列，Apple Terminal 发响铃，其他终端不通知。
+- 终端标题：标题为 `✳ <名称>`，名称取会话名称，未命名时取首条提示首行（最多 40 列），还没有提示时为 `Box Agent`；不为生成标题请求模型；退出时清空。
+- 首次信任对话：交互启动时工作区未被信任则先显示对话，依次为 `Accessing workspace:`、工作区路径、`Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.`、`Box Agent'll be able to read, edit, and execute files here.`，选项依次为 `No, exit`（初始选中，Esc 等同）、`Yes, I trust this folder`，按键提示 `enter to confirm · esc to cancel`。信任按 [data-model.md](data-model.md) §3.6 记录，子目录继承；在用户主目录启动时只对本次会话有效。对话只决定是否进入会话，不改变项目 Hook、权限规则与项目 MCP 的逐项批准。无头模式不显示。
 
 ## 6. 斜杠命令与管理子命令
 
@@ -297,7 +316,7 @@
 
 - `/add-dir [PATH ...]`（兼容 `/adddir`）：无参数列出当前会话附加目录；有参数时先校验全部目标存在且为目录，再规范化、去重并一起激活。文件工具、shell 沙箱与输入校验使用同一目录集合。运行中拒绝修改。同一会话 ID 重开或恢复保留这些目录并重新校验；不写用户或项目默认设置，显式新建或切换工作区不继承。
 - `/copy`：把当前对话中最近一条可见助手正文复制到本机剪贴板，不含思考、工具输出或控制序列。只使用已有系统剪贴板程序，不自动安装依赖；无可复制正文、提供者不可用、超时、取消或非零退出均明确报告，不能显示复制成功。多行与 Unicode 保留原文。
-- `/terminal-setup`：调用终端能力诊断，返回检测到的终端、当前输入适配器的已有多行输入按键与是否需要宿主键绑定。legacy只把实际Ctrl+J换行标为应用绑定，不冒用现代输入的反斜杠+Enter/Alt+Enter绑定。当前后端不自动改写第三方终端配置，返回 `changed:false`；不能输出“已配置”。宿主键绑定界面与新增按键仍归 U22。
+- `/terminal-setup`：调用终端能力诊断，返回检测到的终端、当前输入适配器的已有多行输入按键与是否需要宿主键绑定。legacy只把实际Ctrl+J换行标为应用绑定，不冒用现代输入的反斜杠+Enter/Alt+Enter绑定。当前后端不自动改写第三方终端配置，返回 `changed:false`；不能输出“已配置”。不提供改写第三方终端配置的界面。
 - `/todos` 复用当前 `/tasks` 的 Todo 行为及参数。`/help`、Todo 与任务数据继续由宿主服务提供，U17 负责面板。
 - 命令分派、帮助、补全共用名称与别名目录。既有别名仍可显式调用；联想与帮助使用规范名称，别名映射不再靠说明文字猜测。Office 登录、Python 沙箱、ACP 相关原生命令保留。
 

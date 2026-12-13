@@ -481,7 +481,7 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 
 Windows复用现有暂停创建、加入Job再恢复的归属机制；正常成功使用显式release，确认清除kill-on-close后才关闭句柄并交还后台服务。既有Job默认close/terminate行为及Bash、CI监督器的失败清理不改变；release失败不报告复制成功。
 
-`terminal_utilities.terminal_setup_report(*, environment=None, platform=None, input_mode="modern")` 为同步诊断，结果 `bindings` 是 `{keys,action,availability}` 列表；`availability` 明确区分已由输入层支持的按键与取决于宿主的映射。识别到终端不代表 Shift+Enter 已配置，结果始终 `changed:false`，不写第三方终端配置。U17 命令面板与 U22 宿主按键配置界面消费上述数据，未包含在 L05 后端实现中。
+`terminal_utilities.terminal_setup_report(*, environment=None, platform=None, input_mode="modern")` 为同步诊断，结果 `bindings` 是 `{keys,action,availability}` 列表；`availability` 明确区分已由输入层支持的按键与取决于宿主的映射。识别到终端不代表 Shift+Enter 已配置，结果始终 `changed:false`，不写第三方终端配置。U17 命令面板消费上述数据。
 
 `input_mode`接受`modern`或`legacy`，默认保留已有现代诊断语义，非法值明确报错；CLI按当前真实输入实现传入。诊断由当前输入适配器提供实际应用绑定；现代输入层的反斜杠+Enter、Ctrl+J、Alt+Enter换行不能直接套用到legacy。legacy只将实际已绑定的Ctrl+J标作应用内换行，其他映射保持未配置/取决于宿主的真实状态。该数据接线不新增或改变按键行为。
 
@@ -599,7 +599,7 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 
 `runtime.invoke_tool_with_permissions` 增加可选 `on_invoke: Callable[[], None] | None = None`，在完成 schema/权限前置门后的真实调用开始处触发；省略时保持原行为。批处理子代理据此只为实际调用过的工具派发 PostToolUse，不为前置拒绝伪造后置事件。内部可选只读预算端口不改变现有 ToolEnginePort 的必选成员，预算收尾不得被停止钩子续跑。
 
-实际事件接线如下；Notification 本批只消费权限请求类型，U23 的其他桌面通知界面不在本批实现范围。
+实际事件接线如下；Notification 只消费权限请求类型；终端的回合结束与待批准通知见 ui.md §5.7，不经 Hook 事件。
 
 | 事件 | 触发与来源 |
 | --- | --- |
@@ -783,7 +783,7 @@ fast 有 reader 时可使用 Skill 引用；batch 或没有 reader 时，明确�
 
 ### 18.1 命令、覆盖和归属
 
-- 保留 `/rewind [TURNS]` 只回退会话的兼容语义；新增 `/rewind list`、`/rewind code|conversation|both [TURNS]`。TURNS为正整数、缺省1，与现有有效用户回合边界一致；U20菜单不实施，提供列表和操作结果供未来消费。
+- 保留 `/rewind [TURNS]` 只回退会话的兼容语义；新增 `/rewind list`、`/rewind code|conversation|both [TURNS]`。TURNS为正整数、缺省1，与现有有效用户回合边界一致；交互终端中无参数的 `/rewind` 打开回退菜单（ui.md §5.7）；非交互与带参数的写法按本节语义。
 - 通过关键字会话选项 `SessionOptions.code_checkpoints:bool=False` 显式启用，交互CLI传true；SDK/无头默认关闭，ACP不自动启用，既有change_checkpoint参数、目录归属与回执形状不改。启用本地持久检查点需要SessionLog，缺少时明确报错；不增加全局配置键。回合开始/结束由共享会话服务协调，实际写入取自已有ChangeCheckpointTarget、before快照及file_changes_version=2摘要回执；可选recorder缺省None。显式外部checkpoint owner继续优先，本地回合不得覆盖其目标；若同时请求本地捕获而无法共享归属，列为unavailable并给出external-checkpoint原因。
 - recorder进入公共文件捕获/提交点，传播到子代理及线程中的实际写入；不能只扫描父日志推断child写入。不同会话/回合/并发工具具有准确owner，取消后不把旧写入计到新回合。
 - 只覆盖Box文件工具的已知写入，限当前工作区；不为K02新增文件删除工具；恢复新建文件时可删除该受管文件，外部或shell删除仍属于冲突/未覆盖，不能凭空声称拥有删除回执。沿用原检查点排除规则：任意路径段的.box-agent/.box-agent-scratch，以及仅工作区根的.box-agent-staging；列表明确展示；shell、外部程序、未支持的工具或工作区外写入不能声称可恢复。list明确展示覆盖、完整性及不可用原因。
@@ -887,7 +887,7 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 
 ## 20. 状态行命令
 
-交互终端按用户设置 `statusLine`（[data-model.md](data-model.md) §3.1）运行外部命令。命令经 shell 执行（Windows 有 Git Bash 时用 Git Bash，否则用 PowerShell），工作目录为会话工作区，环境变量附加 `COLUMNS`、`LINES`。stdin 为一个 UTF-8 JSON 对象，字段名取 Claude Code 状态行约定的子集：
+交互终端按用户设置 `statusLine`（[data-model.md](data-model.md) §3.1）运行外部命令。命令经 shell 执行（Windows 上有内置 Git Bash 或 `BOX_AGENT_BUNDLED_BASH` 指定的 Git Bash 时使用它，否则用 PowerShell，与 Bash 工具一致），工作目录为会话工作区，环境变量附加 `COLUMNS`、`LINES`。stdin 为一个 UTF-8 JSON 对象，字段名取 Claude Code 状态行约定的子集：
 
 | 字段 | 内容 |
 | --- | --- |

@@ -21,6 +21,7 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 | `config/cli-settings.json` | 旧版终端用户设置，只读兼容；新写入使用 `settings.json` |
 | `config/terminal-extensions.json` | 终端安装的插件包登记 |
 | `config/workspaces.json`、`config/obsidian.json` | 工作区登记、Obsidian 集成配置 |
+| `trusted-folders.json` | 终端已信任的目录（§3.6） |
 | `config/*.md` | 用户覆盖的提示词模板（§2） |
 | `sessions/` | 会话（§4）；`sessions/.trash/` 为回收的会话 |
 | `recovered-sessions/`、`history-import-jobs/` | 恢复出的会话、历史导入任务 |
@@ -72,6 +73,8 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 | `execution_profile` | `fast`、`standard`、`deep` |
 | `theme` | `auto`、`dark`、`light`、`plain` |
 | `statusLine` | 对象 `{type:"command", command:非空字符串, padding?:非负整数}`；只从 `<home>/settings.json` 读取并执行，项目与本机层的同名键保留但不执行；没有 `settings set` 写法，手工编辑文件 |
+| `editorMode` | `normal`、`vim` |
+| `preferredNotifChannel` | `auto`、`terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled` |
 
 写入范围为 `user`、`project`、`local`。用户范围只写新文件；首次写入合并旧用户字段和新用户字段，后者优先，原旧文件不修改或删除。所有更新保留目标文件未改动字段；同一路径的读取、合并和原子替换串行，避免并发写入丢字段。保存后才激活当前会话，事务以实际激活提交为边界：未提交的激活失败只恢复本次文件与metadata版本，后续写入已接管时保留较新内容并明确报告冲突。未激活的取消先等待本次IO完成并CAS回滚，原取消保持取消身份，冲突附为可检查原因或诊断；激活已提交后取消先完成实际状态、metadata和控制器视图的发布，不回滚已生效设置，最终取消归还原拥有者（D54）。
 
@@ -112,6 +115,10 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 命令为用户/项目 commands 顶层 UTF-8 Markdown，五个前言字段及数量/大小限制见 interfaces.md §16；文件SHA-256为定义修订。Agent 类型继续使用现有 agents JSON/YAML/Markdown，不引入第二个格式；解析快照保留 extends 合并后的声明字段集合，用于区别省略和显式设置。类型能力、局部策略及一次性内存handoff见 [interfaces.md](interfaces.md) §17。
 
 类型纯值字段为 `name,description,instructions,model,effort,permission_mode,tools,mcp_servers,skills,execution_profile,auto_compact,compact_threshold,declared_fields,extends_chain,sources,revision`；集合在 JSON 中为数组，sources每项为来源name/scope/path三元组，内建来源的path为空字符串；revision属于合并后的整个类型。`AgentTypeDefinition` 与 `AgentRegistry.resolve_type` 保留继承声明，不把null或默认standard误作显式覆盖（`AgentTypeDefinition`（`box_agent/agent_types.py:10`）、`AgentRegistry.resolve_type`（`box_agent/agent_profiles.py:179`））。命令调用快照的确切字段见 §4.3 与 interfaces §16.3。
+
+### 3.6 目录信任记录
+
+`<home>/trusted-folders.json` 为 `{"version": 1, "folders": ["<绝对路径>"]}`。信任的键是工作区所在 Git 仓库根，不在仓库中时为工作区目录；子目录继承。用户主目录不写入。写入为原子替换；文件内容非法时报错，不按已信任处理。只有现代输入的交互终端读写它。
 
 ## 4. 会话
 
