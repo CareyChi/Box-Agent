@@ -53,12 +53,15 @@
 | Ctrl+D | 输入为空时显示 `Press Ctrl-D again to exit`，800 毫秒内再按退出；输入非空时删除光标后的字符 |
 | Ctrl+U | 删除光标到行首 |
 | Ctrl+L | 重绘屏幕，保留输入与对话 |
-| Ctrl+O | 展开或折叠工具输出与思考内容 |
+| Ctrl+O | 打开完整记录视图（§4.10）；视图内再按关闭 |
 | Ctrl+T | 在输入框上方显示或隐藏任务列表 |
 | Shift+Tab | 按 `default → acceptEdits → plan` 循环切换权限模式；当前会话允许 `full` 时（以 `--permission-mode full` 启动或用户默认为 `full`）循环中加入 `full`；切换立即生效并更新输入框下方的模式标签（§4.3） |
 | Alt+P | 打开模型选择器 |
 
 - 选择器（模型、effort、主 Agent、会话、权限等）统一为输入框位置的带边框列表：标题一行，选项前缀 `❯ ` 表示选中，选中项为 `suggestion` 色；支持 ↑/↓、数字键直选、输入筛选、Enter 确认、Esc 取消。模型选择器中 ←/→ 调节 effort，Enter 保存为用户默认，`s` 只用于本会话。
+- 选择器的选项可分组：组名单独占一行（次要文字样式），不可选中、不参与编号，编号跨组连续；组内选项全部被筛掉时组名不显示。
+- 选择器列表下方一行按键提示（次要文字样式）：`↑/↓ to select · Enter to confirm · Esc to cancel`。权限对话与计划批准不显示该行。
+- 标签面板：与选择器同一边框样式，标题下方一行标签名，当前标签为 `suggestion` 色反色；←/→、Tab、Shift+Tab 循环切换标签。标签页内容为选项列表（操作同选择器，各标签分别保留选中项，切换标签时清空筛选词）或只读文本行（↑/↓ 滚动）。列表页按键提示为 `←/→ or Tab to switch · ↑/↓ to select · Enter to confirm · Esc to cancel`，只读页为 `←/→ or Tab to switch · Esc to close`。只有一个标签时不显示标签名行，按键提示省去切换项。窄终端下标签名与按键提示按显示宽度折行。
 
 ### 3.2 斜杠命令联想菜单
 
@@ -133,7 +136,7 @@
   - `⏵⏵ bypass permissions on (shift+tab to cycle)`，`error` 色（`full` 模式）
 - 右侧：上下文剩余不足 20% 时显示 `Context left until auto-compact: N%`（关闭自动压缩时为 `Context low (N% remaining) · Run /compact to compact & continue`），`warning` 色。
 - 按 Ctrl+C、Ctrl+D 首次后左侧临时显示 `Press Ctrl-C again to exit` / `Press Ctrl-D again to exit`。
-- `?` 快捷键面板：三列列出 `! for bash mode`、`/ for commands`、`@ for file paths`、`esc to interrupt`、`double tap esc to clear input`、`shift + tab to cycle modes`、`ctrl + r to search history`、`ctrl + o to expand`、`ctrl + t to show todos`、`\⏎ for newline`、`alt + p to switch model`，`inactive` 色。
+- `?` 快捷键面板：三列列出 `! for bash mode`、`/ for commands`、`@ for file paths`、`esc to interrupt`、`double tap esc to clear input`、`shift + tab to cycle modes`、`ctrl + r to search history`、`ctrl + o for transcript`、`ctrl + t to show todos`、`\⏎ for newline`、`alt + p to switch model`，`inactive` 色。
 - 当前主 Agent、模型与 effort 不常驻显示，由 `/status` 与对应选择器查看。
 
 ### 4.4 消息
@@ -185,6 +188,16 @@
 - 压缩进行中由 §4.5 的指示器显示；完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。压缩失败按 §4.4 的错误格式。
 - 退出时输出一行 `Resume this session with: box-agent --resume <会话 ID>`（`inactive` 色），不输出统计与告别语。
 
+### 4.10 完整记录视图
+
+- Ctrl+O 进入备用屏幕的全屏视图，空闲与运行中都可打开；关闭后回到原屏幕，已输出内容与输入草稿不变。
+- 内容为本进程内本会话已显示过的记录（含恢复会话时重放的消息），按发生顺序排列并全部展开：用户消息、助手正文、思考全文、工具调用行与完整结果（含 diff、各次 MCP 调用）、`!` 命令输出、压缩摘要全文。每条助手消息上方一行 `HH:MM:SS · <模型名>`（`inactive` 色）。恢复会话时重放的消息没有原始时间，该行只显示模型名。子代理内部过程不展开。样式沿用 §4.4–§4.7。
+- 打开时停在底部；运行中新内容追加到视图，位于底部时自动跟随。运行输出不写到视图上，关闭后按原顺序出现在主屏。
+- 底部固定一行（`inactive` 色）：`Showing detailed transcript · Ctrl+O to toggle`。
+- 按键：↑/↓、k/j 逐行；PageUp/PageDown、Ctrl+B/Ctrl+F、b/Space 整页；Ctrl+U/Ctrl+D 半页；g/G、Home/End 顶部与底部；Ctrl+O、q、Esc、Ctrl+C 关闭（关闭视图不中断运行）。
+- 视图打开时出现权限请求或计划批准，先关闭视图再显示对话。
+- `/tool-details` 与详细输出设置的行为不变。
+
 ## 5. 会话与运行控制
 
 ### 5.1 主 Agent
@@ -202,7 +215,7 @@
 
 ### 5.3 模型、effort、权限、计划与执行策略
 
-- `/model`（别名 `/providers`）列出配置与模型档案中的模型；`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
+- `/model`（别名 `/providers`）：当前路由是托管小浣熊网关（Office 登录）时，每次打开都请求 `GET <api_base>/model_catalog`，按返回顺序列出 `chat` 类别的全部模型，每个一行（`<模型 ID> · <名称>`），不混入本机档案里的历史模型；当前模型不在目录时单独排在最前。目录中的模型即使本机档案没有也能切换，effort 档位取目录给出的值。请求失败时显示错误原因，不退回本机列表；`/model ID` 仍可直接使用。参数补全用本次会话最近一次取到的目录，未取过时不补全模型 ID。其他服务商仍列出配置与模型档案中的模型。`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
 - `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
 - 权限模式：`default` 沿用工作区权限与审批，交互终端中文件工具（`write_file`、`append_file`、`edit_file`、`staged_file_write`）对工作区内文件的创建与编辑也先经权限对话确认（§4.8，附 diff）；shell 命令的写入不属于编辑确认，按命令权限判定（危险命令与工作区外路径需审批）；`acceptEdits` 自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；无头模式与 ACP 中 `acceptEdits` 与 `default` 相同，工作区内编辑不需确认；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
 - `/plan` 读取计划，`/plan on|off` 控制计划批准，`/approve` 以原生请求与计划 ID 继续，`/deny` 拒绝。无头计划批准分两次调用：首次返回退出码 2 与 `pending_plan_approval`，第二次 `--resume SESSION_ID --approve-plan`；没有待批准计划时不伪造批准。
@@ -218,9 +231,29 @@
 - 回收：`/session exists|delete|trash|restore|purge ID`，离线为 `box-agent sessions …`。当前会话或被其他进程写入中的会话不能删除；恢复冲突时不覆盖；`purge` 交互中显示标题、ID、轮数并等待确认，离线须加 `--yes`。回收副本存在时同 ID 须先恢复。
 - 同会话同目录的重开（Hook、Skill、插件、配置变更引起）保留已接受的队列、待发附件、未提交草稿与重试缓存，队列按原顺序消费一次；这些待发状态只在当前进程内交接。显式新建、分叉、恢复其他会话或切换工作区时清空，并显示清空的数量。
 
+### 5.5 面板与选择器命令
+
+以下面板与选择器只在交互终端出现；重定向与非交互环境保持文本输出，带子命令参数的写法（`/config get|set|show`、`/theme <名称>`、`/session …`、`/effort <值>`、`/resume ID`）行为不变。版式用 §3.1 的选择器与标签面板。
+
+- 设置面板：标签 `Status`、`Config`、`Usage`。`/status` 打开 Status，`/config`（`/settings`）打开 Config，`/usage`、`/cost` 打开 Usage。
+  - Status（只读）：版本、会话 ID、工作目录、主 Agent、模型、effort、权限模式、工具数、MCP 服务器及连接状态、生效的设置文件。
+  - Config：布尔、枚举与模型项每项一行 `<名称>  <当前值>`，Enter 或 Space 修改：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器；修改立即保存为用户设置并生效，面板停留在 Config；Esc 关闭面板不撤销。
+  - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。
+- `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。
+- `/context`：10×10 色块网格（已用 `⛁`、空闲 `⛶`、自动压缩预留 `⛝`），右侧或下方图例逐行 `<类别>: <token 数> (<占比>%)`，类别依次为 `System prompt`、`Tool definitions`、`Messages`、`Autocompact reserve`、`Free`；数值为本地估算，首行注明模型与 `已用/上限`。已用超过压缩触发线时预留只取上限的剩余部分、空闲为 0，五类之和等于上限与已用中的较大者。窄终端图例排在网格下方。
+- Ctrl+R 历史搜索：输入框下方显示 `reverse-i-search: <查询>`，当前匹配显示在输入框中；再按 Ctrl+R 找更早的匹配；Tab 或 Esc 接受并继续编辑，Enter 接受并提交，Ctrl+C 或查询为空时按 Backspace 取消并恢复原草稿；无匹配时该行显示 `no matching history: <查询>`，Enter 不提交；查询为空时 Enter 提交输入框现有内容。只匹配历史记录，不匹配当前草稿。
+- `/model` 选择器：打开时选中当前模型，当前项标 `✔`；底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
+- `/effort`（无参数）：一行水平档位，←/→ 移动，当前值标 `✔`；`Enter` 保存为默认，`s` 只用于本会话，Esc 取消。保存的默认档位不被启动时的模型支持时，回落为模型默认并提示一行，不改写已保存的默认；命令行显式传入不支持的 `--effort` 照旧报错。
+- `/resume`（无参数）：选择器每项两行：标题（用户命名，否则首条提示摘要）；`<相对时间> · <消息数> messages`（`inactive` 色）。默认只列当前工作目录的会话，Ctrl+A 在当前目录与全部项目间切换；输入任意可打印字符（Space 除外）进入搜索，匹配标题与用户消息正文；Space 打开只读预览（该会话最近的用户与助手消息），Esc 返回列表；Ctrl+R 重命名选中会话；Enter 恢复，Esc 关闭。底部提示 `↑/↓ to select · Enter to resume · Space to preview · Ctrl+R to rename · Ctrl+A all projects · type to search · Esc to cancel`。列出与搜索覆盖范围内的全部会话，不设条数上限。标题 `Resume session`；有搜索词时显示 `Filter: <查询>`，重命名时显示 `Rename: <文本>`；无结果显示 `No matching options`；预览按行显示，每条以 `user:` 或 `assistant:` 开头。
+- `/help`：标签面板，标题 `Box Agent <版本>`，各页只读。
+  - `general`：`Box Agent understands your codebase, makes edits with your permission, and executes commands — right from your terminal.`，下接 `Shortcuts`，内容与 §4.3 的 `?` 面板一致。
+  - `commands`：`COMMANDS` 中的每个命令一项，列名称与说明。
+  - `custom-commands`：可用 `/<名称>` 调用的 Skill，列名称与说明；没有时不显示该标签。
+- `/todos`：只读面板 `Todos`，按 §4.7 的状态符号列出全部任务项，不截断；没有任务项时显示 `No todos currently tracked`。无参数的 `/tasks` 打开同一面板。
+
 ## 6. 斜杠命令与管理子命令
 
-- 斜杠命令全集见 `cli_commands.py` 的 `COMMANDS`，按用途分为：会话状态（`/help`、`/status`、`/info`、`/version`、`/stats`、`/history`、`/log`、`/doctor`、`/keybindings`）；模型与 Agent（§5.1–5.3）；上下文与会话（§5.4）；扩展（下表）；项目工作流（§6.2）；运行控制（`/stop`、`/steer`、`/queue`、`/retry`、`/exit`、`/quit`）；沙箱（`/sandbox`、`/sandbox_status`）；记忆与目标（`/memory review`、`/goal`）。
+- 斜杠命令全集见 `cli_commands.py` 的 `COMMANDS`，按用途分为：会话状态（`/help`、`/todos`、`/status`、`/info`、`/version`、`/stats`、`/history`、`/log`、`/doctor`、`/keybindings`）；模型与 Agent（§5.1–5.3）；上下文与会话（§5.4）；扩展（下表）；项目工作流（§6.2）；运行控制（`/stop`、`/steer`、`/queue`、`/retry`、`/exit`、`/quit`）；沙箱（`/sandbox`、`/sandbox_status`）；记忆与目标（`/memory review`、`/goal`）。
 - 管理子命令：`setup`、`config`、`doctor`、`log`、`goal`、`install-cua`、`init`、`agents`、`settings`、`sessions`、`plugins`、`skills`、`login`、`logout`、`auth`。离线子命令与对应斜杠命令语法一致。
 
 ### 6.1 扩展

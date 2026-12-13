@@ -23,7 +23,8 @@ def _controller(tmp_path):
     controller.queued = []
     controller.last_prompt = None
     controller.renderer = SimpleNamespace(usage={}, verbose=False)
-    controller.session = SimpleNamespace(agent=SimpleNamespace(session_log=object()),
+    controller.session = SimpleNamespace(agent=SimpleNamespace(session_log=object(),
+                                                               llm=SimpleNamespace(api_base="https://api.openai.com/v1", auth_file="")),
                                          config=SimpleNamespace(llm=SimpleNamespace(model="first")))
     writes = []
     controller.sessions = SimpleNamespace(record_metadata=lambda log, values: writes.append(values))
@@ -37,7 +38,7 @@ def test_model_picker_preserves_provider_revision_and_effort_reset(tmp_path, mon
     controller, writes = _controller(tmp_path)
 
     async def choose_model(title, values, *, current=None, effort_options=None, current_effort=None):
-        assert values == [("0", "same (provider A)"), ("1", "same (provider B)")]
+        assert values == [("0", "same (provider A) ✔"), ("1", "same (provider B)")]
         assert current == "0"
         return ModelSelection(value="1", effort=None, save_default=False)
 
@@ -404,6 +405,34 @@ def test_tasks_use_native_transitions_and_persist(tmp_path):
     assert TodoStore(store_path).list() == store.list()
 
 
+def test_sync_todos_reads_the_restored_items_into_the_snapshot(tmp_path):
+    from box_agent.tools.todo_tool import TodoReadTool, TodoStore
+
+    controller, _ = _controller(tmp_path)
+    store = TodoStore()
+    store.replace([{"task": "write tests", "status": "in_progress"},
+                   {"task": "ship", "status": "pending"}])
+    controller.session.agent.tools = {"todo_read": TodoReadTool(store)}
+    controller.session.agent._permission_negotiator = None
+    controller._todos = []
+
+    # 恢复会话后任务项已在 store 里，控制器快照要同步一次才能列出。
+    assert controller.todo_snapshot() == []
+    asyncio.run(controller.sync_todos())
+    assert [item["task"] for item in controller.todo_snapshot()] == ["write tests", "ship"]
+
+
+def test_sync_todos_is_skipped_when_the_todo_tool_is_not_enabled(tmp_path):
+    controller, _ = _controller(tmp_path)
+    controller.session.agent.tools = {}
+    controller.session.agent._permission_negotiator = None
+    controller._todos = []
+
+    asyncio.run(controller.sync_todos())
+
+    assert controller.todo_snapshot() == []
+
+
 @pytest.mark.parametrize("action,initial,expected", [
     ("add experience_fixture_hook.AuditHook", [], ["experience_fixture_hook.AuditHook"]),
     ("remove experience_fixture_hook.AuditHook", ["experience_fixture_hook.AuditHook"], []),
@@ -710,6 +739,120 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_effort_command_uses_horizontal_selector_and_saves_default(tmp_path, monkeypatch):
+    import box_agent.cli_commands as commands
+    from box_agent.cli_input import ModelSelection
+    from tests.test_terminal_models import make_session
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, _ = _controller(tmp_path)
+    session, raw = make_session(tmp_path / "state")
+    controller.session = session
+    monkeypatch.setattr(commands, "interactive_panels", lambda: True)
+    recorded = []
+    selections = iter([
+        ModelSelection(value="high", save_default=True),
+        ModelSelection(value="low", save_default=False),
+    ])
+
+    async def choose_effort(title, values, *, current=None):
+        recorded.append((title, values, current))
+        return next(selections)
+
+    controller.terminal = SimpleNamespace(choose_effort=choose_effort)
+    try:
+        await controller.dispatch("/effort")
+        title, values, current = recorded[0]
+        assert title == "Reasoning effort"
+        assert values[0] == ("default", "Provider default")
+        assert ("high", "high") in values
+        assert current == "default"
+        assert session.reasoning_effort == "high"
+        assert controller.settings.effort == "high"
+        assert _saved_settings(tmp_path)["effort"] == "high"
+
+        # s：只用于本会话，不覆盖用户默认设置
+        await controller.dispatch("/effort")
+        assert recorded[1][2] == "high"
+        assert session.reasoning_effort == "low"
+        assert controller.settings.effort == "low"
+        assert _saved_settings(tmp_path)["effort"] == "high"
+    finally:
+        await raw.aclose()
+
+
+@pytest.mark.asyncio
+async def test_effort_command_keeps_list_picker_outside_interactive_terminals(tmp_path, monkeypatch):
+    import box_agent.cli_commands as commands
+    from tests.test_terminal_models import make_session
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    controller, _ = _controller(tmp_path)
+    session, raw = make_session(tmp_path / "state")
+    controller.session = session
+    monkeypatch.setattr(commands, "interactive_panels", lambda: False)
+    terminal = _PanelTerminal(choice="medium")
+    controller.terminal = terminal
+    try:
+        await controller.dispatch("/effort")
+        title, values, current = terminal.choices[0]
+        assert title == "Reasoning effort" and current == "default"
+        assert values[0] == ("default", "Provider default")
+        assert session.reasoning_effort == "medium"
+        assert not (tmp_path / "state" / "config" / "cli-settings.json").exists()
+    finally:
+        await raw.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_model(tmp_path, monkeypatch):
+    from box_agent.cli_input import ModelSelection
+    from tests.test_terminal_models import catalog_gateway, catalog_payload, gateway_session
+
+    with catalog_gateway(catalog_payload()) as gateway:
+        controller, writes = _controller(tmp_path)
+        session, raw = gateway_session(tmp_path / "state", gateway, monkeypatch)
+        controller.session = session
+        recorded = []
+
+        async def choose_model(title, values, *, current=None, effort_options=None, current_effort=None):
+            recorded.append((title, values, current, effort_options, current_effort))
+            return ModelSelection(value="2", effort="level_5", save_default=False)
+
+        controller.terminal = SimpleNamespace(choose_model=choose_model)
+        try:
+            assert controller.choices("/model") == []
+            await controller.dispatch("/model")
+            assert recorded[0][0] == "Model" and recorded[0][2] == "0"
+            assert recorded[0][1] == [
+                ("0", "fixture-retired ✔"), ("1", "fixture-chat-a · Fixture Chat A"), ("2", "fixture-chat-b · Fixture Chat B")]
+            assert session.config.llm.model == "fixture-chat-b"
+            assert session.raccoon_thinking_level == "level_5"
+            assert controller.choices("/model") == ["fixture-chat-a", "fixture-chat-b"]
+            assert writes[-1] == {"model": "fixture-chat-b", "model_profile_revision": None, "effort": "level_5"}
+        finally:
+            await raw.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_command_reports_catalog_failure_without_local_list(tmp_path, monkeypatch):
+    from tests.test_terminal_models import catalog_gateway, catalog_payload, gateway_session
+
+    with catalog_gateway(catalog_payload(), status=503) as gateway:
+        controller, _ = _controller(tmp_path)
+        session, raw = gateway_session(tmp_path / "state", gateway, monkeypatch)
+        controller.session = session
+        controller.terminal = SimpleNamespace(
+            choose_model=lambda *args, **kwargs: pytest.fail("the picker must not open without a catalog"))
+        try:
+            with pytest.raises(ValueError, match="HTTP 503"):
+                await controller.dispatch("/model")
+            assert controller.choices("/model") == []
+        finally:
+            await raw.aclose()
+
+
+@pytest.mark.asyncio
 async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session_mode(tmp_path, monkeypatch):
     import box_agent.cli_commands as cli_commands
 
@@ -790,3 +933,331 @@ def test_during_run_rejects_shell_command_without_queuing(tmp_path, capsys):
 
     assert controller.queued == []
     assert "Wait for the current run to finish before running shell commands." in capsys.readouterr().out
+
+
+class _PanelTerminal:
+    """面板终端替身：show_panel 依次返回预设结果，choose 返回固定选择。"""
+
+    def __init__(self, panel_results=(), *, choice=None, columns: int = 80) -> None:
+        self.panel_results = list(panel_results)
+        self.choice = choice
+        self.panels = []
+        self.choices = []
+        self.themes = []
+        self._columns = columns
+
+    async def show_panel(self, title, tabs, *, initial: int = 0):
+        self.panels.append((title, tabs, initial))
+        return self.panel_results.pop(0) if self.panel_results else None
+
+    async def choose(self, title, values, current=None):
+        self.choices.append((title, values, current))
+        return self.choice
+
+    def set_theme(self, theme) -> None:
+        self.themes.append(theme)
+
+    def columns(self) -> int:
+        return self._columns
+
+
+def _panel_controller(tmp_path, monkeypatch, terminal):
+    import box_agent.cli_commands as cli_commands
+    import box_agent.terminal_mcp as terminal_mcp
+    from box_agent.cli_panels import UsageAccumulator
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: True)
+    monkeypatch.setattr(terminal_mcp, "mcp_status", lambda config: [
+        {"name": "docs", "state": "connected", "tool_count": 2}])
+    controller, writes = _controller(tmp_path)
+    controller.usage = UsageAccumulator()
+    controller.terminal = terminal
+    controller.session.agent.tools = {}
+    controller.renderer.set_theme = lambda theme: None
+    return controller, writes
+
+
+def _saved_settings(tmp_path) -> dict:
+    return json.loads((tmp_path / "state" / "config" / "cli-settings.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("command, tab", [
+    ("/status", 0), ("/info", 0), ("/config", 1), ("/settings", 1), ("/usage", 2), ("/cost", 2),
+])
+def test_panel_commands_open_the_matching_tab(tmp_path, monkeypatch, command, tab):
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    asyncio.run(controller.dispatch(command))
+
+    title, tabs, initial = terminal.panels[0]
+    assert (title, initial) == ("Settings", tab)
+    assert [item.title for item in tabs] == ["Status", "Config", "Usage"]
+    if tab == 0:
+        assert "Session ID: session-1" in tabs[0].lines
+        assert "MCP server: docs · connected · 2 tools" in tabs[0].lines
+        assert "Settings files: none" in tabs[0].lines
+    elif tab == 1:
+        assert ("theme", "theme  auto") in tabs[1].values
+    else:
+        assert tabs[2].lines == [
+            "Session total: input 0 · output 0 · cache read not reported",
+            "Last response: no response yet",
+        ]
+
+
+def test_config_toggle_saves_user_settings_and_reopens_on_config(tmp_path, monkeypatch):
+    terminal = _PanelTerminal([(1, "verbose"), None])
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    asyncio.run(controller.dispatch("/config"))
+
+    assert len(terminal.panels) == 2 and [call[2] for call in terminal.panels] == [1, 1]
+    assert controller.settings.verbose is True and controller.renderer.verbose is True
+    assert writes[-1] == {"verbose": True}
+    assert _saved_settings(tmp_path)["verbose"] is True
+    assert ("verbose", "verbose  on") in terminal.panels[1][1][1].values
+
+
+def test_config_enum_opens_selector_and_escape_keeps_value(tmp_path, monkeypatch):
+    terminal = _PanelTerminal([(1, "theme")], choice="dark")
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    asyncio.run(controller.dispatch("/config"))
+
+    assert terminal.choices == [("Theme", [("auto", "auto"), ("dark", "dark"), ("light", "light"),
+                                           ("plain", "plain")], "auto")]
+    assert controller.settings.theme == "dark" and terminal.themes == ["dark"]
+    assert _saved_settings(tmp_path)["theme"] == "dark"
+
+    cancelled = _PanelTerminal([(1, "theme")], choice=None)
+    other, _ = _panel_controller(tmp_path / "other", monkeypatch, cancelled)
+    asyncio.run(other.dispatch("/config"))
+    assert other.settings.theme == "auto" and cancelled.themes == []
+    assert not (tmp_path / "other" / "state" / "config" / "cli-settings.json").exists()
+
+
+def test_config_model_enters_the_model_selector(tmp_path, monkeypatch):
+    import box_agent.terminal_models as models
+
+    recorded = []
+
+    async def choose_model(title, values, *, current=None, effort_options=None, current_effort=None):
+        recorded.append(title)
+        return None
+
+    terminal = _PanelTerminal([(1, "model")])
+    terminal.choose_model = choose_model
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    monkeypatch.setattr(models, "uses_model_catalog", lambda session: False)
+    monkeypatch.setattr(models, "model_options", lambda config, session: [
+        {"id": "first", "label": "first", "selected": True}])
+    monkeypatch.setattr(models, "effort_options", lambda session: [])
+
+    asyncio.run(controller.dispatch("/config"))
+
+    assert recorded == ["Model"] and len(terminal.panels) == 2
+
+
+def test_theme_selector_applies_and_saves_or_keeps_on_escape(tmp_path, monkeypatch):
+    terminal = _PanelTerminal(choice="plain")
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    asyncio.run(controller.dispatch("/theme"))
+
+    assert terminal.choices == [("Theme", [("auto", "auto ✔"), ("dark", "dark"), ("light", "light"),
+                                           ("plain", "plain")], "auto")]
+    assert controller.settings.theme == "plain" and terminal.themes == ["plain"]
+    assert _saved_settings(tmp_path)["theme"] == "plain"
+
+    cancelled = _PanelTerminal(choice=None)
+    other, _ = _panel_controller(tmp_path / "other", monkeypatch, cancelled)
+    asyncio.run(other.dispatch("/theme"))
+    assert other.settings.theme == "auto" and cancelled.themes == []
+    assert not (tmp_path / "other" / "state" / "config" / "cli-settings.json").exists()
+
+
+def test_context_grid_reports_model_limit_and_categories(tmp_path, monkeypatch, capsys):
+    import box_agent.context_control as context_control
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    monkeypatch.setattr(context_control, "context_breakdown", lambda session: {
+        "input_limit": 1000, "system_prompt": 100, "tool_definitions": 100, "messages": 100,
+        "auto_compact_reserve": 200, "free": 500})
+
+    asyncio.run(controller.dispatch("/context"))
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "first · 300/1000 tokens"
+    assert lines[1] == "⛁" * 10 + "  System prompt: 100 (10.0%)"
+    assert terminal.panels == []
+
+
+def test_context_arguments_keep_text_output_in_interactive_terminal(tmp_path, monkeypatch, capsys):
+    import box_agent.context_control as context_control
+
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    applied = []
+
+    async def apply_setting(key, value):
+        applied.append((key, value))
+
+    controller.apply_setting = apply_setting
+    monkeypatch.setattr(context_control, "context_status", lambda session: {"estimated_tokens": 12})
+
+    asyncio.run(controller.dispatch("/context threshold 0.8"))
+
+    assert applied == [("compact_threshold", 0.8)]
+    assert json.loads(capsys.readouterr().out) == {"estimated_tokens": 12}
+
+
+def test_cache_keeps_reported_usage_output_in_interactive_terminal(tmp_path, monkeypatch, capsys):
+    import box_agent.context_control as context_control
+
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.renderer.usage = {"prompt_tokens": 5}
+    monkeypatch.setattr(context_control, "context_status",
+                        lambda session: {"estimated_tokens": 12, "usage": {"prompt_tokens": 7}})
+
+    asyncio.run(controller.dispatch("/cache"))
+
+    assert json.loads(capsys.readouterr().out) == {
+        "usage": {"prompt_tokens": 7}, "last_response": {"prompt_tokens": 5},
+        "cost": None, "cost_note": "The configured provider has not supplied a price catalog.",
+    }
+    assert terminal.panels == []
+
+
+def test_non_interactive_commands_keep_text_output(tmp_path, monkeypatch, capsys):
+    import box_agent.cli_commands as cli_commands
+    import box_agent.context_control as context_control
+
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: False)
+    terminal = _PanelTerminal(choice="dark")
+    controller, _ = _controller(tmp_path)
+    controller.terminal = terminal
+    controller.session.agent.tools = {}
+    monkeypatch.setattr(context_control, "context_status", lambda session: {"estimated_tokens": 12})
+
+    asyncio.run(controller.dispatch("/status"))
+    status = json.loads(capsys.readouterr().out)
+    assert status["session_id"] == "session-1" and status["estimated_tokens"] == 12
+
+    asyncio.run(controller.dispatch("/config"))
+    assert json.loads(capsys.readouterr().out) == CLISettings().to_dict()
+
+    asyncio.run(controller.dispatch("/usage"))
+    assert json.loads(capsys.readouterr().out)["last_response"] == {}
+
+    asyncio.run(controller.dispatch("/context"))
+    assert json.loads(capsys.readouterr().out) == {"estimated_tokens": 12}
+
+    with pytest.raises(ValueError, match="Usage: /theme"):
+        asyncio.run(controller.dispatch("/theme"))
+    assert terminal.panels == [] and terminal.choices == []
+
+
+def test_help_panel_opens_with_general_commands_and_custom_command_tabs(tmp_path, monkeypatch):
+    from box_agent import __version__
+
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session.skill_loader = SimpleNamespace(list_skills_metadata=lambda: [
+        {"name": "demo-skill", "description": "Demo skill", "broken": False},
+    ])
+
+    asyncio.run(controller.dispatch("/help"))
+
+    title, tabs, initial = terminal.panels[0]
+    assert (title, initial) == (f"Box Agent {__version__}", 0)
+    assert [item.title for item in tabs] == ["general", "commands", "custom-commands"]
+    assert "Shortcuts" in tabs[0].lines
+    assert "/help  Commands and keyboard shortcuts" in tabs[1].lines
+    assert tabs[2].lines == ["/demo-skill  Demo skill"]
+
+
+def test_help_panel_lists_only_skills_callable_by_name(tmp_path, monkeypatch):
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session.skill_loader = SimpleNamespace(list_skills_metadata=lambda: [
+        {"name": "demo-skill", "description": "Demo skill", "broken": False, "user_visible": True},
+        {"name": "internal-skill", "description": "Internal skill", "broken": False,
+         "user_visible": False},
+        {"name": "broken-skill", "description": "Broken skill", "broken": True, "user_visible": True},
+    ])
+
+    asyncio.run(controller.dispatch("/help"))
+
+    title, tabs, initial = terminal.panels[0]
+    assert [item.title for item in tabs] == ["general", "commands", "custom-commands"]
+    assert tabs[2].lines == ["/demo-skill  Demo skill"]
+
+
+@pytest.mark.parametrize("skills", [None, []])
+def test_help_panel_hides_custom_commands_without_skills(tmp_path, monkeypatch, skills):
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session.skill_loader = (
+        None if skills is None else SimpleNamespace(list_skills_metadata=lambda: skills))
+
+    asyncio.run(controller.dispatch("/help"))
+
+    assert [item.title for item in terminal.panels[0][1]] == ["general", "commands"]
+
+
+def test_todos_panel_lists_every_task_item(tmp_path, monkeypatch):
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller._todos = [{"task": f"Step {index}", "status": "pending"} for index in range(6)]
+
+    asyncio.run(controller.dispatch("/todos"))
+
+    title, tabs, initial = terminal.panels[0]
+    assert (title, initial) == ("Todos", 0)
+    assert [item.title for item in tabs] == ["Todos"]
+    assert tabs[0].lines == [f"☐ Step {index}" for index in range(6)]
+
+
+def test_tasks_without_arguments_opens_the_same_todos_panel(tmp_path, monkeypatch):
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller._todos = [{"task": "Step 0", "status": "pending"}]
+
+    asyncio.run(controller.dispatch("/tasks"))
+
+    title, tabs, _ = terminal.panels[0]
+    assert title == "Todos"
+    assert tabs[0].lines == ["☐ Step 0"]
+
+
+def test_todos_and_tasks_keep_text_output_outside_interactive_terminals(tmp_path, monkeypatch, capsys):
+    import box_agent.cli_commands as cli_commands
+    from box_agent.tools.todo_tool import TodoReadTool, TodoStore
+
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: False)
+    controller, _ = _controller(tmp_path)
+    controller.session.agent.tools = {"todo_read": TodoReadTool(TodoStore(tmp_path / "todos.json"))}
+    controller.session.agent._permission_negotiator = None
+    terminal = _PanelTerminal()
+    controller.terminal = terminal
+
+    asyncio.run(controller.dispatch("/todos"))
+    todos_output = capsys.readouterr().out
+    asyncio.run(controller.dispatch("/tasks"))
+    tasks_output = capsys.readouterr().out
+
+    assert todos_output == tasks_output
+    assert "No todo items." in todos_output
+    assert terminal.panels == []
+
+    asyncio.run(controller.dispatch("/help"))
+    help_output = capsys.readouterr().out
+    assert "Box Agent commands" in help_output
+    assert "/todos" in help_output
+    assert terminal.panels == []
+

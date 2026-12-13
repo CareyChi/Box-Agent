@@ -21,6 +21,16 @@ import yaml
 
 from box_agent.api import ControlCommand
 from box_agent.cli_input import KEYBINDINGS, _context_remaining, file_reference, format_footer_line, prepare_input
+from box_agent.cli_panels import (
+    THEMES,
+    UsageAccumulator,
+    config_rows,
+    context_view,
+    interactive_panels,
+    status_lines,
+    theme_choices,
+    usage_lines,
+)
 from box_agent.cli_settings import (
     PERMISSION_MODES,
     cyclable_permission_modes as _cyclable_permission_modes,
@@ -31,7 +41,8 @@ from box_agent.runtime import invoke_tool_with_permissions
 
 
 COMMANDS = {
-    "/help": "Commands and keyboard shortcuts", "/status": "Live session, model and context",
+    "/help": "Commands and keyboard shortcuts", "/todos": "Show tracked task items",
+    "/status": "Live session, model and context",
     "/model": "Choose model or /model ID [REVISION]", "/effort": "Choose supported reasoning effort",
     "/agent": "Choose the main-session agent", "/agents": "List, create, import, export, or set default agent",
     "/settings": "Show, get, or set terminal defaults", "/config": "Terminal settings (alias for /settings)",
@@ -133,6 +144,7 @@ class SessionSwitch(Exception):
         self.config_file = config_file
         self.workspace = workspace
         self.pending_input: PendingTerminalState | None = None
+        self.permission_mode: str | None = None
         super().__init__(session_id)
 
 
@@ -335,6 +347,7 @@ class CommandController:
         self.last_prompt: str | None = None
         self.last_attachments: tuple[str, ...] = ()
         self._todos: list[dict[str, Any]] = []
+        self.usage = UsageAccumulator()
         self._context_cache_key = None
         self._context_cache = None
         self._permission_cycle_lock = asyncio.Lock()
@@ -386,8 +399,8 @@ class CommandController:
         if command in {"/agent", "/agents"}:
             return [profile.name for profile in self.registry.list()]
         if command == "/model":
-            from box_agent.terminal_models import model_options
-            return [entry["id"] for entry in model_options(self.session.config, self.session)]
+            from box_agent.terminal_models import model_completion_ids
+            return model_completion_ids(self.session.config, self.session)
         if command == "/effort":
             from box_agent.terminal_models import effort_options
             return [entry["id"] for entry in effort_options(self.session)]
@@ -439,6 +452,13 @@ class CommandController:
         if hasattr(self.renderer, "_todos"):
             self.renderer._todos = [dict(item) for item in snapshot]
 
+    async def sync_todos(self) -> None:
+        """同步待办快照：会话恢复后 store 里已有任务项，读取一次让面板与 Ctrl+T 可见。"""
+
+        if self.session.agent.tools.get("todo_read") is None:
+            return
+        await self._tool("todo_read", {}, display=False)
+
     def todo_snapshot(self) -> list[dict[str, Any]]:
         """返回同步的待办快照，供 Ctrl+T 任务列表面板读取。"""
 
@@ -475,6 +495,133 @@ class CommandController:
 
     async def _pick(self, title: str, options: list[dict], current: str | None = None) -> str | None:
         return await self.terminal.choose(title, [(item["id"], item.get("label", item["id"])) for item in options], current)
+
+    def _status_lines(self) -> list[str]:
+        """Status 标签的内容：会话、模型、权限、工具、MCP 与生效的设置文件。"""
+
+        from box_agent import __version__
+        from box_agent.cli_settings import settings_path
+        from box_agent.terminal_mcp import mcp_status
+
+        files = [path for path in (settings_path(self.workspace), settings_path(self.workspace, scope="project"))
+                 if path.exists()]
+        return status_lines(
+            version=__version__, session_id=self.session_id, workspace=str(self.workspace),
+            agent=self.settings.agent, model=self.session.config.llm.model,
+            effort=self.settings.effort or "default", permission_mode=self.settings.permission_mode,
+            tool_count=len(self.session.agent.tools), mcp_servers=mcp_status(self.session.config),
+            settings_files=files,
+        )
+
+    def _config_options(self, key: str) -> tuple[str, list[dict[str, str]], str | None]:
+        """Config 标签里枚举项的选择器标题、选项与当前值。"""
+
+        current = getattr(self.settings, key)
+        if key == "effort":
+            from box_agent.terminal_models import effort_options
+
+            return ("Reasoning effort",
+                    [{"id": "default", "label": "Provider default"}, *effort_options(self.session)],
+                    current or "default")
+        if key == "agent":
+            return ("Main-session agent",
+                    [{"id": profile.name, "label": f"{profile.name} — {profile.description}"}
+                     for profile in self.registry.list()], current)
+        if key == "permission_mode":
+            modes = self.cyclable_permission_modes()
+            return ("Permissions", [option for option in [
+                {"id": "default", "label": "Default — workspace permissions and approvals"},
+                {"id": "acceptEdits", "label": "Accept edits — approve workspace file edits automatically"},
+                {"id": "plan", "label": "Plan — require plan approval before execution"},
+                {"id": "full", "label": "Full — unrestricted local tools and commands"},
+            ] if option["id"] in modes], current)
+        if key == "execution_profile":
+            return ("Execution profile",
+                    [{"id": name, "label": name} for name in ("fast", "standard", "deep")], current)
+        if key == "theme":
+            return ("Theme", [{"id": name, "label": name} for name in THEMES], current)
+        raise ValueError(f"Unknown setting: {key}")
+
+    async def _change_config(self, key: str) -> None:
+        """Config 标签：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器。
+
+        修改立即保存为用户设置并生效；取消选择器时不做改动。
+        """
+
+        from box_agent.cli_settings import saved_settings
+
+        if key == "model":
+            await self.dispatch("/model")
+            return
+        value = getattr(self.settings, key)
+        if isinstance(value, bool):
+            selected = not value
+        else:
+            selected = await self._pick(*self._config_options(key))
+            if selected is None:
+                return
+        with saved_settings({key: selected}, workspace=self.workspace):
+            await self.apply_setting(key, selected)
+
+    async def _settings_panel(self, initial: int) -> None:
+        """打开设置面板（ui.md §5.5）：Status、Config、Usage 三个标签；Config 修改后重新打开并停在 Config。"""
+
+        from box_agent.cli_input import PanelTab
+
+        while True:
+            tabs = [
+                PanelTab("Status", lines=self._status_lines()),
+                PanelTab("Config", values=config_rows(self.settings)),
+                PanelTab("Usage", lines=usage_lines(self.usage)),
+            ]
+            selected = await self.terminal.show_panel("Settings", tabs, initial=initial)
+            if selected is None:
+                return
+            initial = selected[0]
+            await self._change_config(selected[1])
+
+    async def _help_panel(self) -> None:
+        """打开 /help 面板（ui.md §5.5）：general、commands 与可用 Skill 时的 custom-commands。"""
+
+        from box_agent import __version__
+        from box_agent.cli_help import help_tabs
+
+        tabs = help_tabs(commands=COMMANDS, skills=self._custom_commands(), width=self._panel_width())
+        await self.terminal.show_panel(f"Box Agent {__version__}", tabs)
+
+    async def _todos_panel(self) -> None:
+        """打开只读的 Todos 面板：按 §4.7 的状态符号列出全部任务项（ui.md §5.5）。"""
+
+        from box_agent.cli_help import todos_tab
+
+        tab = todos_tab(self.todo_snapshot(), width=self._panel_width())
+        await self.terminal.show_panel("Todos", [tab])
+
+    def _custom_commands(self) -> list[dict[str, Any]]:
+        """列出当前会话可用 /<名称> 直接调用的 Skill。"""
+
+        loader = self.session.skill_loader
+        if loader is None:
+            return []
+        return [skill for skill in loader.list_skills_metadata()
+                if not skill["broken"] and skill.get("user_visible", True)]
+
+    def _panel_width(self) -> int:
+        """面板边框内的可用宽度，用于折行避免丢字。"""
+
+        return max(10, self.terminal.columns() - 4)
+
+    def _print_context_grid(self) -> None:
+        """打印 /context 的 10×10 网格与分类图例（ui.md §5.5）。"""
+
+        from box_agent import cli_theme
+        from box_agent.context_control import context_breakdown
+
+        theme = cli_theme.resolve_theme(self.settings.theme, stream=sys.stdout)
+        lines = context_view(context_breakdown(self.session), model=self.session.config.llm.model,
+                             width=self.terminal.columns(), theme=theme)
+        for line in lines:
+            print(line)
 
     async def _select_agent(self, name: str, *, scope: str | None = None) -> Path | None:
         from box_agent.agent_profiles import apply_agent_profile, validate_permission_mode
@@ -606,10 +753,18 @@ class CommandController:
                 raise ValueError("/debug-tool-call takes no arguments and only inspects the latest tool call")
             print_value(last_tool_call(self.session))
         elif command == "/help":
-            print("\nBox Agent commands")
-            for name, description in COMMANDS.items():
-                print(f"  {name:18} {description}")
-            print("\nInput: @file or @\"path with spaces\" · Ctrl+J newline · Esc interrupt · Ctrl+O details")
+            if not args and interactive_panels():
+                await self._help_panel()
+            else:
+                print("\nBox Agent commands")
+                for name, description in COMMANDS.items():
+                    print(f"  {name:18} {description}")
+                print("\nInput: @file or @\"path with spaces\" · Ctrl+J newline · Esc interrupt · Ctrl+O details")
+        elif command == "/todos":
+            if interactive_panels():
+                await self._todos_panel()
+            else:
+                await self._tool("todo_read", {})
         elif command == "/keybindings":
             for key, action in KEYBINDINGS.items():
                 print(f"  {key:30} {action}")
@@ -627,6 +782,14 @@ class CommandController:
                     await self.apply_setting("token_budget", int(args[1]))
                 else:
                     raise ValueError("Usage: /context auto on|off, threshold 0.8, or budget TOKENS")
+            if not args and interactive_panels() and command in {"/context", "/status", "/cost", "/usage"}:
+                if command == "/context":
+                    self._print_context_grid()
+                elif command == "/status":
+                    await self._settings_panel(0)
+                else:
+                    await self._settings_panel(2)
+                return CommandOutcome()
             status = context_status(self.session)
             if command == "/status":
                 status.update(session_id=self.session_id, workspace=str(self.workspace),
@@ -655,21 +818,28 @@ class CommandController:
             print(f"Output style: {args[0]}")
         elif command == "/model":
             from box_agent.cli_settings import save_settings
-            from box_agent.terminal_models import effort_options, model_options, prepare_model_selection, set_model
+            from box_agent.terminal_models import (
+                effort_options, gateway_model_options, model_options, prepare_model_selection, set_model,
+                uses_model_catalog,
+            )
             revision = args[1] if len(args) > 1 else None
             if args:
                 result = set_model(self.session, args[0], profile_revision=revision)
                 print_value(result)
                 self.remember_model(result)
             else:
-                options = model_options(self.session.config, self.session)
+                if uses_model_catalog(self.session):
+                    options = await gateway_model_options(self.session)
+                else:
+                    options = model_options(self.session.config, self.session)
                 current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
                 efforts = [item["id"] for item in effort_options(self.session)]
                 effort_choices = ["default", *efforts] if efforts else None
                 current_effort = (self.settings.effort or "default") if effort_choices else None
                 selection = await self.terminal.choose_model(
                     "Model",
-                    [(str(index), item["label"]) for index, item in enumerate(options)],
+                    [(str(index), item["label"] + (" ✔" if item["selected"] else ""))
+                     for index, item in enumerate(options)],
                     current=current,
                     effort_options=effort_choices,
                     current_effort=current_effort,
@@ -695,18 +865,40 @@ class CommandController:
                     print_value(result)
                     self.remember_model(result)
         elif command == "/effort":
+            from box_agent.cli_settings import saved_settings
             from box_agent.terminal_models import effort_options, set_effort
             options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]
             if len(options) == 1:
                 print("This model has no declared adjustable effort controls; provider default remains available.")
-            selected = args[0] if args else await self._pick("Reasoning effort", options, self.settings.effort or "default")
-            if selected:
-                print_value(set_effort(self.session, selected))
-                self.remember(effort=selected)
+            if args or not interactive_panels():
+                selected = args[0] if args else await self._pick("Reasoning effort", options, self.settings.effort or "default")
+                if selected:
+                    print_value(set_effort(self.session, selected))
+                    self.remember(effort=selected)
+            else:
+                selection = await self.terminal.choose_effort(
+                    "Reasoning effort",
+                    [(item["id"], item["label"]) for item in options],
+                    current=self.settings.effort or "default",
+                )
+                if selection is not None:
+                    if selection.save_default:
+                        with saved_settings(
+                            {"effort": None if selection.value == "default" else selection.value},
+                            workspace=self.workspace,
+                        ):
+                            result = set_effort(self.session, selection.value)
+                    else:
+                        result = set_effort(self.session, selection.value)
+                    print_value(result)
+                    self.remember(effort=selection.value)
         elif command in {"/agent", "/agents"}:
             return await self._agents(command, args)
         elif command in {"/settings", "/config"}:
             from box_agent.cli_settings import validate_settings, prepare_settings, save_settings, saved_settings, load_settings
+            if not args and interactive_panels():
+                await self._settings_panel(1)
+                return CommandOutcome()
             if not args or args == ["show"]:
                 print_value(asdict(self.settings))
             elif args[0] == "get" and len(args) == 2:
@@ -792,7 +984,9 @@ class CommandController:
         elif command in {"/plugins", "/plugin"}:
             return await self._plugins(args, tail)
         elif command == "/tasks":
-            if not args or args[0] in {"list", "show"}:
+            if not args and interactive_panels():
+                await self._todos_panel()
+            elif not args or args[0] in {"list", "show"}:
                 await self._tool("todo_read", {"todo_id": args[1]} if len(args) > 1 else {})
             elif args[0] == "add" and len(args) > 1:
                 current = await self._tool("todo_read", {}, display=False)
@@ -858,9 +1052,19 @@ class CommandController:
             self.attachments.clear()
             print("Attachments cleared")
         elif command == "/theme":
-            if len(args) != 1 or args[0] not in {"auto", "dark", "light", "plain"}:
+            if args:
+                if len(args) != 1 or args[0] not in THEMES:
+                    raise ValueError("Usage: /theme auto|dark|light|plain")
+                await self.apply_setting("theme", args[0])
+            elif interactive_panels():
+                from box_agent.cli_settings import saved_settings
+
+                selected = await self.terminal.choose("Theme", theme_choices(self.settings.theme), self.settings.theme)
+                if selected is not None:
+                    with saved_settings({"theme": selected}, workspace=self.workspace):
+                        await self.apply_setting("theme", selected)
+            else:
                 raise ValueError("Usage: /theme auto|dark|light|plain")
-            await self.apply_setting("theme", args[0])
         elif command == "/tool-details":
             self.renderer.toggle_details()
             self.remember(verbose=self.renderer.verbose)
@@ -968,6 +1172,16 @@ class CommandController:
                 selected = self.sessions.latest(self.workspace)
             elif args:
                 selected = args[0]
+            elif interactive_panels():
+                from box_agent.cli_resume import choose_session
+
+                def rename(session_id: str, title: str) -> None:
+                    self.sessions.rename(self.log if session_id == self.session_id else session_id, title)
+
+                selected = await choose_session(
+                    self.terminal, self.sessions, workspace=self.workspace,
+                    current=self.session_id, rename=rename,
+                )
             else:
                 choices = [{"id": item.session_id, "label": f"{item.title or item.session_id} · {item.turns} turns · {item.updated_at}"}
                            for item in self.sessions.list(workspace=self.workspace)]

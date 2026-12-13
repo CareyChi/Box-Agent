@@ -63,8 +63,17 @@ box_agent/
 | U07 | 权限对话、计划批准与选择器 | [ui.md](ui.md) §4.8、§4.7 计划批准、§3.1 选择器；编辑确认对话渲染 T01 的 `workspace_edit` 请求（操作类型、路径、diff），含“本会话允许全部编辑”选项，选择后经 L03 接口切换到 `acceptEdits`；涉及 `cli_input.py`、`cli_permissions.py`、`cli_commands.py` 与 `cli_renderer.py` 的计划批准提示 | pipe-input 测试：编辑确认两种操作的显示、选择会话允许后切到 `acceptEdits` 且后续编辑不再询问；数字键直选、↑/↓、Esc 等同拒绝、会话授权项的显隐、计划批准三选项的结果、选择器筛选 | ✔ 完成 |
 | U08 | 欢迎框与退出提示 | [ui.md](ui.md) §4.2 欢迎框、§4.9 退出提示；`cli.py` 把当前主题（`--theme`、用户设置、`/theme` 切换）传给渲染器与输入层，`/theme` 切换即时生效 | 进程测试断言欢迎框各行与退出行；窄终端下欢迎框宽度 | ✔ 完成 |
 | U09 | shell 模式 | [ui.md](ui.md) §3.1 的 `!`：输入框模式切换与显示；执行与写入上下文经终端宿主服务（[dev-core.md](dev-core.md) L04） | pipe-input 测试：进入与退出（空输入时 Esc、Backspace、Ctrl+U）、`! <命令>` 回显与输出折叠、不启动模型运行 | ✔ 完成 |
+| U10 | 通用列表选择器与标签面板 | [ui.md](ui.md) §3.1 选择器与标签面板：`cli_input.py` 的 `choose` 增加分组与按键提示，新增标签面板组件；不改各斜杠命令与模型选择器（U11–U13） | pipe-input 测试：分组显示与筛选后隐藏组名、跨组编号直选、按键提示的显隐、标签切换与选中项保留、只读页滚动与 Esc、60 列折行 | ✔ 完成 |
+| U11 | `/model` 与 effort 选择器 | [ui.md](ui.md) §5.5 | pipe-input 测试：当前项标记、提示行、effort 档位移动、保存默认与仅本会话、取消 | ✔ 完成 |
+| U12 | `/resume` 会话选择器 | [ui.md](ui.md) §5.5；消息数与预览由 `session_control` 提供 | 列表字段、目录切换、正文搜索、预览、重命名、恢复与取消 | ✔ 完成 |
+| U13 | 设置面板与 `/theme` | [ui.md](ui.md) §5.5；新建 `cli_panels.py` | 各标签内容、配置项修改落盘、主题选择与取消、非交互输出不变 | ✔ 完成 |
+| U15 | Ctrl+R 历史搜索 | [ui.md](ui.md) §5.5 | pipe-input 测试：逐级回溯、各接受与取消键、草稿恢复、无匹配 | 进行中 |
+| U16 | `/context` 与用量 | [ui.md](ui.md) §5.5 | 分类占用与总数一致、网格与图例、窄终端、累计用量 | ✔ 完成 |
+| U14 | 完整记录视图 | [ui.md](ui.md) §4.10：新建 `cli_transcript.py`（记录与全屏查看器），渲染器记录事件并复用展开渲染，`cli.py` 把 Ctrl+O 接到视图，权限对话出现时关闭视图 | 单测与 pipe-input 测试：记录内容与顺序、全部展开、时间与模型行、滚动与跟随、各关闭键、权限请求时关闭 | ✔ 完成 |
+| U17 | `/help`、`/todos`、`/tasks` 面板 | [ui.md](ui.md) §5.5；用 U10 的标签面板；`/tasks` 带子命令的行为不变 | 各标签内容、无 Skill 时不显示 `custom-commands`、任务项全部列出与空态、Esc 关闭、非交互输出不变 | ✔ 完成 |
+| U24 | 模型列表取自网关目录 | [ui.md](ui.md) §5.3 `/model`（修 [bugs.md](bugs.md) B33）：`terminal_models.py` 异步请求网关 `model_catalog` 并据此列表、切换与给出 effort 档位，`cli_commands.py` 接线 | 回环模拟服务单测：列表顺序与去重、当前模型不在目录、目录独有模型的切换与 effort、请求失败的提示、非网关服务商行为不变 | ✔ 完成 |
 
-- 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。
+- 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。U10 依赖 X14、X15。
 
 ## 4. 网页界面（W）
 

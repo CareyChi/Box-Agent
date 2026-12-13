@@ -9,9 +9,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from .agent_session import AgentSession
 from .config import Config, HOSTED_GATEWAY_API_KEY_PLACEHOLDER, derive_context_token_limit
 from .llm import LLMClient, SessionBoundLLM
+from .llm.base import HOSTED_AUTH_API_KEY_PLACEHOLDERS
 from .llm.model_profiles import (
     ModelProfileUnavailable,
     _profile_image_input,
@@ -116,6 +119,105 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
             "selected": True, "profile_revision": active_revision,
         })
     return rows
+
+
+MODEL_CATALOG_TIMEOUT = 10.0
+
+
+def uses_model_catalog(session: AgentSession) -> bool:
+    """当前客户端是托管小浣熊网关且用 Office 登录文件时，模型列表取自网关目录。"""
+    client = _client(session)
+    return client.api_base == RACCOON_API_BASE and bool(client.auth_file)
+
+
+def _catalog_chat_models(payload: Any) -> list[dict[str, Any]]:
+    """校验外部目录响应，保留 chat 类别全部模型与返回顺序，一个模型一行。"""
+    if not isinstance(payload, dict):
+        raise ValueError("Model catalog response is not an object")
+    if payload.get("code") != 0:
+        raise ValueError(
+            f"Model catalog request failed: code={payload.get('code')}, message={payload.get('message')}"
+        )
+    data = payload.get("data")
+    categories = data.get("categories") if isinstance(data, dict) else None
+    chat = (next((item for item in categories if isinstance(item, dict) and item.get("type") == "chat"), None)
+            if isinstance(categories, list) else None)
+    models = chat.get("models") if isinstance(chat, dict) else None
+    if not isinstance(models, list):
+        raise ValueError("Model catalog response has no chat category")
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in models:
+        if not isinstance(item, dict):
+            raise ValueError("Model catalog response has an invalid model entry")
+        name, description, params = item.get("model_name"), item.get("description"), item.get("params")
+        if not isinstance(name, str) or not name.strip() or not isinstance(description, str):
+            raise ValueError("Model catalog response has an invalid model entry")
+        if name in seen:
+            continue
+        seen.add(name)
+        rows.append({
+            "model_name": name, "description": description,
+            "raccoon_thinking": params.get("raccoon_thinking") if isinstance(params, dict) else None,
+        })
+    return rows
+
+
+async def _request_model_catalog(client: LLMClient) -> list[dict[str, Any]]:
+    """经原生认证流程异步请求网关 model_catalog。"""
+    headers = await client._client._auth_headers()
+    if client.api_key.strip() not in HOSTED_AUTH_API_KEY_PLACEHOLDERS:
+        # 非占位 API key 的路由在 SDK 请求里由 SDK 发送，这里照发。
+        headers["Authorization"] = f"Bearer {client.api_key}"
+    try:
+        async with httpx.AsyncClient(timeout=MODEL_CATALOG_TIMEOUT) as http:
+            response = await http.get(f"{client.api_base}/model_catalog", headers=headers)
+    except httpx.HTTPError as exc:
+        raise ValueError(f"Model catalog request failed: {exc}") from exc
+    if response.status_code != 200:
+        raise ValueError(f"Model catalog request failed: HTTP {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise ValueError("Model catalog response is not valid JSON") from exc
+    return _catalog_chat_models(payload)
+
+
+def _apply_catalog_capabilities(client: LLMClient, catalog: list[dict[str, Any]]) -> None:
+    """目录给出的 raccoon_thinking 写进当前传输的能力表。"""
+    capabilities = {entry["model_name"]: capability for entry in catalog
+                    if (capability := normalize_raccoon_thinking(entry["raccoon_thinking"])) is not None}
+    client._client.raccoon_thinking_models = {
+        **getattr(client._client, "raccoon_thinking_models", {}), **capabilities}
+
+
+async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
+    """按网关实时目录列出模型；当前模型不在目录时单独排在最前。"""
+    client = _client(session)
+    catalog = await _request_model_catalog(client)
+    session._terminal_model_catalog = catalog
+    _apply_catalog_capabilities(client, catalog)
+    current = client.model
+    active_revision = getattr(session, "_terminal_model_profile_revision", None)
+    provider = client.provider.value if isinstance(client.provider, LLMProvider) else client.provider
+    rows = [{
+        "id": entry["model_name"], "label": f"{entry['model_name']} · {entry['description']}",
+        "provider": provider, "selected": entry["model_name"] == current,
+        "profile_revision": active_revision if entry["model_name"] == current else None,
+    } for entry in catalog]
+    if not any(row["selected"] for row in rows):
+        rows.insert(0, {
+            "id": current, "label": current or "Gateway default", "provider": provider,
+            "selected": True, "profile_revision": active_revision,
+        })
+    return rows
+
+
+def model_completion_ids(config: Config, session: AgentSession) -> list[str]:
+    """`/model` 参数补全：网关路由只用本次会话最近一次取到的目录，未取过时不补全。"""
+    if uses_model_catalog(session):
+        return [entry["model_name"] for entry in getattr(session, "_terminal_model_catalog", ())]
+    return [entry["id"] for entry in model_options(config, session)]
 
 
 def _matching_profile(

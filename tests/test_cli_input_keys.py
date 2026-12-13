@@ -236,9 +236,10 @@ def test_ctrl_r_reverse_searches_input_history(tmp_path):
             pipe.send_text(entry + "\r")
             assert await asyncio.wait_for(pending, 2) == entry
 
+        # Ctrl+R 输入查询后按 Enter：接受当前匹配并提交
         pending = asyncio.create_task(terminal.read())
         await asyncio.sleep(0.05)
-        pipe.send_text("\x12alpha\r")
+        pipe.send_text("\x12alpha")
         await wait_until(lambda: terminal.session.default_buffer.text == "alpha build")
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == "alpha build"

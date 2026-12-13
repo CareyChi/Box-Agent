@@ -7,7 +7,7 @@ import pytest
 from box_agent.agent import Agent
 from box_agent.agent_session import AgentSession
 from box_agent.context_control import (
-    ControlledCompactEngine, compact_session, configure_context, context_run_options,
+    ControlledCompactEngine, compact_session, configure_context, context_breakdown, context_run_options,
     context_status, refresh_context_limit,
 )
 from box_agent.kernel.compact_engine import DefaultCompactEngine
@@ -312,3 +312,62 @@ async def test_offline_context_budget_benchmark(capsys):
     assert cumulative[-1]["selected_total"] < cumulative[-1]["native_total"]
     with capsys.disabled():
         print("\nCONTEXT_BENCHMARK=" + json.dumps(report, sort_keys=True))
+
+
+def test_context_breakdown_splits_categories_reserve_and_free(tmp_path):
+    from box_agent.tools.plan_tool import PlanReadTool, PlanStore
+
+    session, _ = session_at(tmp_path)
+    configure_context(session, compact_threshold=0.5)
+    without_tools = context_breakdown(session)
+    session.agent.tools["plan_read"] = PlanReadTool(PlanStore())
+    breakdown = context_breakdown(session)
+
+    used = breakdown["system_prompt"] + breakdown["tool_definitions"] + breakdown["messages"]
+    assert breakdown["input_limit"] == 80_000
+    assert breakdown["auto_compact_reserve"] == 40_000
+    assert breakdown["free"] == 40_000 - used
+    assert breakdown["messages"] == without_tools["messages"] > breakdown["system_prompt"] > 0
+    assert breakdown["tool_definitions"] > 0 and without_tools["tool_definitions"] == 0
+
+
+def test_context_breakdown_without_auto_compaction_reserves_nothing(tmp_path):
+    session, _ = session_at(tmp_path)
+    configure_context(session, auto_compact=False, compact_threshold=0.5)
+    breakdown = context_breakdown(session)
+    used = breakdown["system_prompt"] + breakdown["tool_definitions"] + breakdown["messages"]
+
+    assert breakdown["auto_compact_reserve"] == 0
+    assert used + breakdown["free"] == 80_000
+
+
+def test_context_breakdown_over_the_trigger_line_reserves_only_the_remaining_limit(tmp_path):
+    session, _ = session_at(tmp_path)
+    configure_context(session, compact_threshold=0.5, token_budget=40_000)
+    breakdown = context_breakdown(session)
+    used = breakdown["system_prompt"] + breakdown["tool_definitions"] + breakdown["messages"]
+
+    assert 20_000 < used < 40_000
+    assert breakdown["auto_compact_reserve"] == 40_000 - used
+    assert breakdown["free"] == 0
+    assert used + breakdown["auto_compact_reserve"] + breakdown["free"] == 40_000
+
+
+def test_context_breakdown_over_the_limit_sums_to_used(tmp_path):
+    session, _ = session_at(tmp_path)
+    configure_context(session, compact_threshold=0.5, token_budget=20_000)
+    breakdown = context_breakdown(session)
+    used = breakdown["system_prompt"] + breakdown["tool_definitions"] + breakdown["messages"]
+
+    assert used > 20_000
+    assert breakdown["auto_compact_reserve"] == 0
+    assert breakdown["free"] == 0
+    assert used + breakdown["auto_compact_reserve"] + breakdown["free"] == used
+
+
+def test_context_status_fields_stay_the_same(tmp_path):
+    session, _ = session_at(tmp_path)
+    assert set(context_status(session)) == {
+        "estimated_tokens", "input_limit", "context_window", "utilization", "messages", "auto_compact",
+        "threshold", "token_budget", "trigger_tokens", "usage",
+    }

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +18,11 @@ from box_agent.cli_commands import CommandController, PendingTerminalState
 from box_agent.cli_settings import CLISettings
 from box_agent.session_control import SessionService
 from tests.test_cli_experience_process import terminal_process
+from tests.test_cli_startup_attach import start_terminal
 from tests.test_terminal_extensions import plugin_package
+
+
+RESUME_TARGET_ID = "cli-" + "b" * 32
 
 
 @contextmanager
@@ -112,6 +118,112 @@ def test_pending_state_is_bound_to_the_logical_session_and_workspace(tmp_path, m
         with pytest.raises(ValueError, match="No previous user request"):
             asyncio.run(controller.dispatch("/retry"))
         assert "cleared 2 queued messages, 1 pending attachments, and draft/retry state" in capsys.readouterr().out
+
+
+def test_session_switch_keeps_the_current_permission_mode(start_terminal, monkeypatch):
+    from box_agent import cli
+
+    workspace, run = start_terminal
+    other = workspace.parent / "other"
+    other.mkdir()
+    calls = []
+    original = cli.run_agent
+
+    async def spy(*args, **kwargs):
+        calls.append(kwargs["cli_options"])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_agent", spy)
+    # 夹具里的终端替身没有草稿接口；待发状态的交接不是本用例的验证对象
+    monkeypatch.setattr(CommandController, "take_pending_input", lambda self: PendingTerminalState(
+        self.session_id, self.workspace.resolve(), (), (), "", None, ()))
+    run([], ["/permissions acceptEdits", f"/workspace {other}"])
+    # 启动时没有权限模式参数；切换工作区后沿用会话内切换到的模式
+    assert calls[0]["permission_mode"] is None
+    assert calls[1]["permission_mode"] == "acceptEdits"
+
+
+def test_resume_to_another_session_keeps_the_current_permission_mode(start_terminal, monkeypatch):
+    from box_agent import cli
+
+    workspace, run = start_terminal
+    calls = []
+    original = cli.run_agent
+
+    async def spy(*args, **kwargs):
+        calls.append(kwargs["cli_options"])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_agent", spy)
+    # 夹具里的终端替身没有草稿接口；待发状态的交接不是本用例的验证对象
+    monkeypatch.setattr(CommandController, "take_pending_input", lambda self: PendingTerminalState(
+        self.session_id, self.workspace.resolve(), (), (), "", None, ()))
+    _create_session(workspace, RESUME_TARGET_ID)
+    run([], ["/permissions acceptEdits", f"/resume {RESUME_TARGET_ID}"])
+    # 启动时没有权限模式参数；切到另一个会话后沿用会话内切换到的模式
+    assert calls[0]["permission_mode"] is None
+    assert calls[1]["permission_mode"] == "acceptEdits"
+
+
+def test_session_usage_accumulator_survives_a_same_session_reopen(start_terminal, monkeypatch):
+    workspace, run = start_terminal
+    controllers = _record_controllers(monkeypatch)
+    # 夹具里的终端替身没有草稿接口；待发状态的交接不是本用例的验证对象
+    monkeypatch.setattr(CommandController, "take_pending_input", lambda self: PendingTerminalState(
+        self.session_id, self.workspace.resolve(), (), (), "", None, ()))
+
+    run([], ["/hooks reload"])
+
+    assert len(controllers) == 2
+    # 同一会话重开：累计器沿用，重开前的用量不丢
+    assert controllers[1].usage is controllers[0].usage
+    assert controllers[1].usage.total.input_tokens == 100
+    assert controllers[1].usage.last.output_tokens == 10
+
+
+def test_session_usage_accumulator_resets_when_switching_to_another_session(start_terminal, monkeypatch):
+    workspace, run = start_terminal
+    controllers = _record_controllers(monkeypatch)
+    # 夹具里的终端替身没有草稿接口；待发状态的交接不是本用例的验证对象
+    monkeypatch.setattr(CommandController, "take_pending_input", lambda self: PendingTerminalState(
+        self.session_id, self.workspace.resolve(), (), (), "", None, ()))
+    _create_session(workspace, RESUME_TARGET_ID)
+
+    run([], [f"/resume {RESUME_TARGET_ID}"])
+
+    assert len(controllers) == 2
+    # 切到另一个会话：累计器重建，从零开始
+    assert controllers[1].usage is not controllers[0].usage
+    assert controllers[1].usage.total.input_tokens == 0
+    assert controllers[1].usage.last is None
+
+
+def _create_session(workspace: Path, session_id: str) -> None:
+    """在当前 BOX_AGENT_HOME 下建一个可被 /resume 选中的会话。"""
+
+    service = SessionService(Path(os.environ["BOX_AGENT_HOME"]) / "sessions")
+    opened = service.open_or_create(session_id, cwd=workspace, origin="cli")
+    opened.log.close()
+
+
+def _record_controllers(monkeypatch):
+    """记录每次重开新建的控制器，并在重开前模拟一次模型响应的用量。"""
+
+    import box_agent.cli_commands as cli_commands
+
+    controllers = []
+    original = cli_commands.CommandController
+
+    class Recording(original):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            controllers.append(self)
+            if len(controllers) > 1:
+                controllers[0].renderer.usage_reported({
+                    "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110})
+
+    monkeypatch.setattr(cli_commands, "CommandController", Recording)
+    return controllers
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY exercises native Hook reopen and active input")

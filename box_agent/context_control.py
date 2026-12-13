@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import inspect
+import json
 from typing import Any
 
 from .agent import AgentRunOptions
 from .cli_settings import CLISettings
 from .context_input import DefaultContextEngine
 from .kernel.compact_engine import DefaultCompactEngine
-from .kernel.context_engine import request_input_tokens
+from .kernel.context_engine import _local_message_tokens, context_text_counter, request_input_tokens
 from .kernel.context_types import CompactionInput, CompactionOutcome, project_ordered_history
 from .kernel.ports import CompactEnginePort
 from .llm.capabilities import bound_context_token_limit, model_context_window
@@ -189,6 +190,41 @@ def context_status(session: Any) -> dict[str, Any]:
         "threshold": policy.get("compact_threshold"), "token_budget": policy.get("token_budget"),
         "trigger_tokens": int(agent.token_limit * (policy.get("compact_threshold") or 1)),
         "usage": latest_usage.reported_usage() if latest_usage else None,
+    }
+
+
+def context_breakdown(session: Any) -> dict[str, int]:
+    """按类别做本地估算：系统提示词、工具定义、消息，以及自动压缩预留、空闲与上限。
+
+    三类之和即已用 token；自动压缩预留是上限中超出压缩触发线的部分，空闲是触发线以内的余量。
+    已用超过触发线时预留只取上限的剩余部分、空闲为 0，五类之和等于上限与已用中的较大者（ui.md §5.5）。
+    """
+
+    context, llm = _context(session)
+    agent = session.agent
+    projected = context.project_history(agent.messages)
+    count_text = context_text_counter(llm)
+    system = [message for message in projected if message.role == "system"]
+    history = [message for message in projected if message.role != "system"]
+    definitions = context.prepared_tools.definitions
+    system_tokens = sum(_local_message_tokens(message, count_text) for message in system)
+    message_tokens = sum(_local_message_tokens(message, count_text) for message in history)
+    tool_tokens = (
+        count_text(json.dumps([tool.to_openai_schema() for tool in definitions], ensure_ascii=False, default=str))
+        if definitions else 0
+    )
+    limit = agent.token_limit
+    policy = getattr(session, "context_policy", {})
+    threshold = policy.get("compact_threshold") if policy.get("auto_compact", True) else None
+    trigger = int(limit * threshold) if threshold is not None else limit
+    used = system_tokens + tool_tokens + message_tokens
+    return {
+        "input_limit": limit,
+        "system_prompt": system_tokens,
+        "tool_definitions": tool_tokens,
+        "messages": message_tokens,
+        "auto_compact_reserve": max(0, limit - max(used, trigger)),
+        "free": max(0, trigger - used),
     }
 
 

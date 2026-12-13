@@ -9,9 +9,9 @@ import shutil
 import sys
 import time
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, TextIO
 
-from box_agent import cli_theme
+from box_agent import cli_theme, cli_transcript
 from box_agent.cli_theme import Colors
 from box_agent.events import (
     AgentEvent,
@@ -45,6 +45,13 @@ from box_agent.utils.terminal_utils import (
 
 if TYPE_CHECKING:
     from box_agent.agent import Agent
+
+
+class UsageReporter(Protocol):
+    """usage 的接收方：主代理的响应更新累计与最近一次响应，子代理只更新累计。"""
+
+    def __call__(self, usage: dict[str, Any], *, main: bool = True) -> None:
+        ...
 
 
 async def render_agent_events(agent: Agent, events: AsyncIterator[AgentEvent]) -> str:
@@ -701,9 +708,19 @@ class TerminalRenderer:
         width: int | None = None,
         prefers_reduced_motion: bool = False,
         clock: Callable[[], float] | None = None,
+        output: TextIO | None = None,
+        transcript: cli_transcript.Transcript | None = None,
+        model_name: Callable[[], str] | None = None,
+        compaction_summary: Callable[[SummarizationEvent], str | None] | None = None,
     ) -> None:
         self.verbose = verbose
         self._width = width
+        self._output = output
+        self.transcript = transcript
+        self._model_name = model_name or (lambda: "")
+        self._compaction_summary = compaction_summary
+        # 每次模型响应报告的 usage 的接收方；渲染器只转发，累计由接收方负责。
+        self.usage_reported: UsageReporter | None = None
         self.prefers_reduced_motion = prefers_reduced_motion
         self._clock = clock or time.monotonic
         self.set_theme(theme, color=color)
@@ -793,9 +810,27 @@ class TerminalRenderer:
             blink=blink,
         )
 
-    def render_user_echo(self, text: str) -> None:
+    def set_output(self, output: TextIO | None) -> None:
+        """切换输出目标；None 表示写回标准输出。"""
+
+        self._output = output
+
+    def _print(self, *args: Any, **kwargs: Any) -> None:
+        if self._output is None:
+            print(*args, **kwargs)
+        else:
+            print(*args, file=self._output, **kwargs)
+
+    def _record(self, kind: str, payload: Any, *, summary: str | None = None, replayed: bool = False) -> None:
+        """按发生顺序把渲染器收到的原始数据写入完整记录（ui.md §4.10）。"""
+
+        if self.transcript is not None:
+            self.transcript.record(kind, payload, model=self._model_name(), summary=summary, replayed=replayed)
+
+    def render_user_echo(self, text: str, *, replayed: bool = False) -> None:
         """按 ui.md §4.4 回显用户消息：`> ` 前缀、续行缩进两格、`inactive` 色。"""
 
+        self._record(cli_transcript.ENTRY_USER, text, replayed=replayed)
         normalized = text.replace("\r\n", "\n").replace("\r", "\n")
         raw_lines = normalized.split("\n") if normalized else [""]
         content_width = max(10, self._terminal_width() - 2)
@@ -805,11 +840,12 @@ class TerminalRenderer:
             for segment in wrapped:
                 prefix = "> " if first else "  "
                 first = False
-                print(self._style(f"{prefix}{segment}", "inactive"))
+                self._print(self._style(f"{prefix}{segment}", "inactive"))
 
     def render_shell_command(self, command: str) -> None:
         """按 ui.md §3.1 回显 shell 模式命令：`! <命令>`（`bashBorder` 色）。"""
 
+        self._record(cli_transcript.ENTRY_SHELL_COMMAND, command)
         normalized = command.replace("\r\n", "\n").replace("\r", "\n")
         raw_lines = normalized.split("\n") if normalized else [""]
         content_width = max(10, self._terminal_width() - 2)
@@ -819,7 +855,7 @@ class TerminalRenderer:
             for segment in wrapped:
                 prefix = "! " if first else "  "
                 first = False
-                print(self._style(f"{prefix}{segment}", "bashBorder"))
+                self._print(self._style(f"{prefix}{segment}", "bashBorder"))
 
     def _render_shell_result_body(self, result: Any, *, expanded: bool = False) -> None:
         """按 ui.md §3.1 与 §4.6 渲染 shell 命令输出并按 3 行折叠。"""
@@ -838,7 +874,7 @@ class TerminalRenderer:
                     max_lines=_DEFAULT_COLLAPSED_LINES,
                     expanded=expanded,
                 )
-                print(self._style(f"{_RESULT_INDENT}{error_line}", "error"))
+                self._print(self._style(f"{_RESULT_INDENT}{error_line}", "error"))
             else:
                 self._emit_result_lines(
                     [error_line],
@@ -856,7 +892,7 @@ class TerminalRenderer:
                     max_lines=_DEFAULT_COLLAPSED_LINES,
                     expanded=expanded,
                 )
-                print(self._style(f"{_RESULT_INDENT}{error_line}", "error"))
+                self._print(self._style(f"{_RESULT_INDENT}{error_line}", "error"))
             else:
                 self._emit_result_lines(
                     [error_line],
@@ -886,6 +922,7 @@ class TerminalRenderer:
 
         if command is not None:
             self.render_shell_command(command)
+        self._record(cli_transcript.ENTRY_SHELL_RESULT, result)
         self._last_shell_result = result
         self._last_detail_kind = "shell"
         self._render_shell_result_body(
@@ -896,7 +933,8 @@ class TerminalRenderer:
     def render_shell_interrupted(self) -> None:
         """按 ui.md §4.4 输出 shell 命令被用户中断的提示。"""
 
-        print(self._style(f"{_RESULT_PREFIX}Interrupted by user", "error"))
+        self._record(cli_transcript.ENTRY_SHELL_INTERRUPTED, None)
+        self._print(self._style(f"{_RESULT_PREFIX}Interrupted by user", "error"))
 
     def _indicator_verb(self) -> str:
         if self._activity in _ACTIVITY_VERBS:
@@ -969,12 +1007,12 @@ class TerminalRenderer:
             self._assistant_started = True
         else:
             prefix = "  "
-        print(prefix + line)
+        self._print(prefix + line)
         self._last_line_blank = False
 
     def _emit_blank_line(self) -> None:
         if self._assistant_started and not self._last_line_blank:
-            print()
+            self._print()
             self._last_line_blank = True
 
     def _render_inline(self, text: str) -> str:
@@ -1204,7 +1242,7 @@ class TerminalRenderer:
             for segment in _wrap_ansi_text(raw_line, avail):
                 prefix = "● " if first else "  "
                 first = False
-                print(self._style(prefix + segment, "error"))
+                self._print(self._style(prefix + segment, "error"))
 
     def format_tool_call_line(
         self,
@@ -1461,12 +1499,12 @@ class TerminalRenderer:
                 prefix = _RESULT_PREFIX if first else _RESULT_INDENT
                 first = False
                 if token is not None:
-                    print(self._style(prefix + segment, token))
+                    self._print(self._style(prefix + segment, token))
                 else:
-                    print(prefix + segment)
+                    self._print(prefix + segment)
         if not expanded and max_lines is not None and len(lines) > max_lines:
             hidden = len(lines) - max_lines
-            print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+            self._print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
 
     def _extract_todo_items(
         self,
@@ -1520,10 +1558,10 @@ class TerminalRenderer:
                     )
                     visible_diff = diff_lines if expanded else diff_lines[:_DIFF_COLLAPSED_LINES]
                     for diff_line in visible_diff:
-                        print(_RESULT_INDENT + diff_line)
+                        self._print(_RESULT_INDENT + diff_line)
                     if not expanded and len(diff_lines) > _DIFF_COLLAPSED_LINES:
                         hidden = len(diff_lines) - _DIFF_COLLAPSED_LINES
-                        print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+                        self._print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
             return
 
         if tool_name in _TODO_WRITE_TOOLS:
@@ -1544,10 +1582,10 @@ class TerminalRenderer:
                 line_count = raw["total_lines"]
             else:
                 line_count = len(result.content.splitlines()) if result.content else 0
-            print(self._style(f"{_RESULT_PREFIX}Read {line_count} lines", "inactive"))
+            self._print(self._style(f"{_RESULT_PREFIX}Read {line_count} lines", "inactive"))
             if expanded and result.content:
                 for line in result.content.splitlines():
-                    print(_RESULT_INDENT + line)
+                    self._print(_RESULT_INDENT + line)
             return
 
         if tool_name in _WRITE_TOOLS:
@@ -1555,18 +1593,18 @@ class TerminalRenderer:
             written = args.get("content")
             if isinstance(written, str):
                 written_lines = written.splitlines()
-                print(self._style(f"{_RESULT_PREFIX}Wrote {len(written_lines)} lines to {path}", "inactive"))
+                self._print(self._style(f"{_RESULT_PREFIX}Wrote {len(written_lines)} lines to {path}", "inactive"))
                 visible = written_lines if expanded else written_lines[:_WRITE_PREVIEW_LINES]
                 avail = max(10, self._terminal_width() - 5)
                 for line in visible:
                     for segment in _wrap_ansi_text(line, avail):
-                        print(_RESULT_INDENT + segment)
+                        self._print(_RESULT_INDENT + segment)
                 if not expanded and len(written_lines) > _WRITE_PREVIEW_LINES:
                     hidden = len(written_lines) - _WRITE_PREVIEW_LINES
-                    print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+                    self._print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
                 return
             summary = f"Wrote 0 lines to {path}" if path else (result.content or "(No content)")
-            print(self._style(f"{_RESULT_PREFIX}{summary}", "inactive"))
+            self._print(self._style(f"{_RESULT_PREFIX}{summary}", "inactive"))
             return
 
         if tool_name in _EDIT_TOOLS:
@@ -1586,7 +1624,7 @@ class TerminalRenderer:
                 rejected=False,
                 unified_diff_text=unified_diff,
             )
-            print(
+            self._print(
                 self._style(
                     f"{_RESULT_PREFIX}Updated {path} with {additions} additions and {removals} removals",
                     "inactive",
@@ -1594,10 +1632,10 @@ class TerminalRenderer:
             )
             visible_diff = diff_lines if expanded else diff_lines[:_DIFF_COLLAPSED_LINES]
             for diff_line in visible_diff:
-                print(_RESULT_INDENT + diff_line)
+                self._print(_RESULT_INDENT + diff_line)
             if not expanded and len(diff_lines) > _DIFF_COLLAPSED_LINES:
                 hidden = len(diff_lines) - _DIFF_COLLAPSED_LINES
-                print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
+                self._print(self._style(f"{_RESULT_INDENT}… +{hidden} lines (ctrl+o to expand)", "inactive"))
             return
 
         if tool_name in _SEARCH_TOOLS:
@@ -1627,10 +1665,10 @@ class TerminalRenderer:
                     stripped = result.content.strip()
                     count = 0 if stripped in {"", "No matches found.", "No files found."} else len(stripped.splitlines())
                 summary = f"Found {count} lines"
-            print(self._style(f"{_RESULT_PREFIX}{summary}", "inactive"))
+            self._print(self._style(f"{_RESULT_PREFIX}{summary}", "inactive"))
             if expanded and result.content:
                 for line in result.content.splitlines():
-                    print(_RESULT_INDENT + line)
+                    self._print(_RESULT_INDENT + line)
             return
 
         text = result.content or ""
@@ -1656,7 +1694,7 @@ class TerminalRenderer:
         tool_id = result.tool_id or (start.tool_id if start is not None else None)
         args = start.arguments if start is not None else None
         status = "success" if result.success else "error"
-        print(
+        self._print(
             self.format_tool_call_line(
                 result.tool_name,
                 args,
@@ -1685,7 +1723,7 @@ class TerminalRenderer:
         all_ok = all(result.success for _, result in group)
         dot = self._style("●", "success" if all_ok else "error")
         label = self._style(f"Called {server} {len(group)} times", "text", bold=True)
-        print(f"{dot} {label}")
+        self._print(f"{dot} {label}")
 
     def toggle_details(self) -> None:
         self.verbose = not self.verbose
@@ -1694,7 +1732,7 @@ class TerminalRenderer:
         if self._thinking_buffer:
             full_thinking = "".join(self._thinking_buffer)
             for line in full_thinking.splitlines():
-                print(self._style(line, "inactive", italic=True))
+                self._print(self._style(line, "inactive", italic=True))
         if self._mcp_group:
             server = self._mcp_group_server or ""
             group = list(self._mcp_group)
@@ -1722,7 +1760,17 @@ class TerminalRenderer:
         if self.last_tool is not None:
             self._render_tool_result_body(self._last_tool_start, self.last_tool, expanded=True)
 
-    def render(self, event: AgentEvent) -> None:
+    def render(self, event: AgentEvent, *, replayed: bool = False) -> None:
+        summary_error: OSError | None = None
+        if self.transcript is not None and not isinstance(event, LLMOutputEvent):
+            summary = None
+            if isinstance(event, SummarizationEvent) and self._compaction_summary is not None:
+                try:
+                    summary = self._compaction_summary(event)
+                except OSError as exc:
+                    summary_error = exc
+            self._record(cli_transcript.ENTRY_EVENT, cli_transcript.recorded_event(event),
+                         summary=summary, replayed=replayed)
         if not isinstance(event, ContentEvent):
             self._flush()
         if not isinstance(
@@ -1747,12 +1795,12 @@ class TerminalRenderer:
                     self._thinking_finished = False
                 if event._header and not text:
                     if not self.verbose and not self._thinking_shown_collapsed:
-                        print(self._style("✻ Thinking…", "inactive", italic=True))
+                        self._print(self._style("✻ Thinking…", "inactive", italic=True))
                         self._thinking_shown_collapsed = True
                 elif text:
                     self._thinking_buffer.append(text)
                     if self.verbose:
-                        print(
+                        self._print(
                             self._style(text, "inactive", italic=True),
                             end="" if event._streaming else "\n",
                             flush=True,
@@ -1760,14 +1808,14 @@ class TerminalRenderer:
                         self._thinking = True
                         self._thinking_streaming_verbose = bool(event._streaming)
                     elif not self._thinking_shown_collapsed:
-                        print(self._style("✻ Thinking…", "inactive", italic=True))
+                        self._print(self._style("✻ Thinking…", "inactive", italic=True))
                         self._thinking_shown_collapsed = True
             case ContentEvent(content=text):
                 self._flush_mcp_group()
                 self.activity = "responding"
                 self._thinking_finished = True
                 if self._thinking_streaming_verbose:
-                    print()
+                    self._print()
                     self._thinking_streaming_verbose = False
                 if event._header:
                     pass
@@ -1810,7 +1858,7 @@ class TerminalRenderer:
                     plan = raw.get("plan")
                     if isinstance(plan, dict) and plan:
                         for line in self.format_plan_box(plan):
-                            print(line)
+                            self._print(line)
                     return
                 server_name = event.server_name or (start.server_name if start is not None else None)
                 tool_id = event.tool_id or (start.tool_id if start is not None else None)
@@ -1834,6 +1882,8 @@ class TerminalRenderer:
                 if usage:
                     self.usage = dict(usage)
                     self._update_tokens_from_usage(usage)
+                    if self.usage_reported is not None:
+                        self.usage_reported(usage)
             case TokenUsageEvent(total_tokens=total_tokens):
                 if total_tokens > 0:
                     self._total_tokens = total_tokens
@@ -1849,8 +1899,8 @@ class TerminalRenderer:
                     self._render_error_lines(message)
                 else:
                     before_tokens = before if before > 0 else api_tokens
-                    print(self._style("● Compacted conversation", "text"))
-                    print(
+                    self._print(self._style("● Compacted conversation", "text"))
+                    self._print(
                         self._style(
                             f"{_RESULT_PREFIX}{_format_token_count(before_tokens)} → "
                             f"{_format_token_count(after)} tokens (ctrl+o to see full summary)",
@@ -1863,13 +1913,13 @@ class TerminalRenderer:
                 plan = payload.get("plan") or {}
                 if plan and approval_state != "drafting":
                     for line in self.format_plan_box(plan):
-                        print(line)
+                        self._print(line)
                 if approval_state == "pending":
                     self.pending_plan = payload
                 else:
                     self.pending_plan = None
             case ArtifactEvent(filename=name, rel_path=path, size=size):
-                print(self._style(f"↳ {name} · {_format_size(size)} · {path}", "text"))
+                self._print(self._style(f"↳ {name} · {_format_size(size)} · {path}", "text"))
             case SubAgentEvent(event=inner, title=title, task_preview=preview):
                 self.activity = "running"
                 label = (title or preview)[:48]
@@ -1879,14 +1929,18 @@ class TerminalRenderer:
                         server_name=inner.server_name,
                         tool_id=inner.tool_id,
                     )
-                    print(self._style(f"  ┊ {label} · {inner_name}", "inactive"))
+                    self._print(self._style(f"  ┊ {label} · {inner_name}", "inactive"))
                 elif isinstance(inner, DoneEvent):
-                    print(self._style(f"  ┊ {label} · {inner.stop_reason.value}", "inactive"))
+                    self._print(self._style(f"  ┊ {label} · {inner.stop_reason.value}", "inactive"))
+                elif isinstance(inner, LLMOutputEvent) and inner.usage:
+                    # 子代理的模型调用计入会话累计，但不改“最近一次响应”。
+                    if self.usage_reported is not None:
+                        self.usage_reported(inner.usage, main=False)
             case PermissionRequestEvent(reason=reason):
                 self.activity = "approval required"
-                print(self._style(f"◇ {reason}", "warning"))
+                self._print(self._style(f"◇ {reason}", "warning"))
             case InjectedMessageEvent(content=text, user_visible=True):
-                print(self._style(f"↪ Steering accepted: {text[:120]}", "inactive"))
+                self._print(self._style(f"↪ Steering accepted: {text[:120]}", "inactive"))
             case ErrorEvent():
                 self._thinking_finished = True
                 if _is_context_limit_error(event):
@@ -1898,7 +1952,7 @@ class TerminalRenderer:
                 self._thinking_finished = True
                 if reason in {StopReason.CANCELLED, StopReason.INTERRUPTED} and self._pending_tools:
                     for pending in self._pending_tools.values():
-                        print(
+                        self._print(
                             self.format_tool_call_line(
                                 pending.tool_name,
                                 pending.arguments,
@@ -1914,13 +1968,15 @@ class TerminalRenderer:
                 self._assistant_started = False
                 self._last_line_blank = False
                 if reason in {StopReason.CANCELLED, StopReason.INTERRUPTED}:
-                    print(self._style("  ⎿  Interrupted by user", "error"))
+                    self._print(self._style("  ⎿  Interrupted by user", "error"))
                 elif reason == StopReason.MAX_TOKENS:
                     self._render_error_lines("Context limit reached · /compact or /clear to continue")
                 elif reason == StopReason.MAX_STEPS:
                     self._render_error_lines("Step limit reached · send a follow-up message to continue")
             case _:
                 pass
+        if summary_error is not None:
+            self._emit_result_lines([f"Error: {summary_error}"], token="error", expanded=True)
 
 
 __all__ = [

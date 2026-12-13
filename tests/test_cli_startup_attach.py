@@ -57,6 +57,13 @@ def start_terminal(tmp_path, monkeypatch, capsys):
             def set_busy(self, busy):
                 pass
 
+            def restore_draft(self, draft):
+                self.draft = draft
+
+            def take_draft(self):
+                draft, self.draft = getattr(self, "draft", ""), ""
+                return draft
+
             async def finish_read(self, task):
                 return await task if task is not None else None
 

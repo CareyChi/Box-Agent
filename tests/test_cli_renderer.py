@@ -452,3 +452,50 @@ def test_terminal_renderer_theme_param_and_no_color_env(capsys) -> None:
     assert "● bold code" in output
     assert "● boom" in output
     assert "  ⎿  Interrupted by user" in output
+
+
+def test_reported_response_usage_reaches_the_usage_panel() -> None:
+    from box_agent import cli
+    from box_agent.cli_panels import UsageAccumulator, usage_lines
+
+    usage = UsageAccumulator()
+    renderer = TerminalRenderer(color=False, output=io.StringIO())
+    renderer.usage_reported = lambda reported, *, main=True: cli._accumulate_usage(
+        usage, reported, main=main)
+    renderer.render(LLMOutputEvent(step=1, content="", usage={
+        "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110, "cached_tokens": 40}))
+    renderer.render(LLMOutputEvent(step=2, content="", usage={
+        "prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220}))
+    renderer.render(LLMOutputEvent(step=3, content="", usage=None))
+
+    assert usage_lines(usage) == [
+        "Session total: input 300 · output 30 · cache read 40",
+        "Last response: input 200 · output 20 · cache read not reported",
+    ]
+
+
+def test_subagent_usage_counts_into_the_session_total_only() -> None:
+    from box_agent import cli
+    from box_agent.cli_panels import UsageAccumulator, usage_lines
+
+    usage = UsageAccumulator()
+    renderer = TerminalRenderer(color=False, output=io.StringIO())
+    renderer.usage_reported = lambda reported, *, main=True: cli._accumulate_usage(
+        usage, reported, main=main)
+    renderer.render(LLMOutputEvent(step=1, content="", usage={
+        "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}))
+    renderer.render(SubAgentEvent(
+        parent_tool_call_id="p1",
+        task_preview="sub",
+        event=LLMOutputEvent(step=1, content="", usage={
+            "prompt_tokens": 50, "completion_tokens": 5, "total_tokens": 55}),
+        sub_agent_id="s1",
+        title="sub",
+    ))
+
+    # 子代理的用量计入会话累计，但“最近一次响应”仍指主代理
+    assert usage_lines(usage) == [
+        "Session total: input 150 · output 15 · cache read not reported",
+        "Last response: input 100 · output 10 · cache read not reported",
+    ]
+    assert renderer.usage["prompt_tokens"] == 100

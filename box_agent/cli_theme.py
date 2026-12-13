@@ -244,6 +244,7 @@ class Theme:
             "prompt": f"{self.hex('claude')} bold",
             "bottom-toolbar": "noreverse",
             "bottom-toolbar.text": self.hex("subtle"),
+            "selector-tab.current": f"{self.hex('suggestion')} reverse",
             "completion-menu": f"{self.hex('text')} bg:default",
             "completion-menu.completion": f"{self.hex('text')} bg:default",
             "completion-menu.completion.current": (

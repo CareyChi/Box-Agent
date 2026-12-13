@@ -17,7 +17,7 @@ from prompt_toolkit import patch_stdout
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from box_agent import __version__, cli, cli_input, cli_theme
+from box_agent import __version__, cli, cli_input, cli_theme, cli_transcript
 from box_agent.cli_commands import COMMANDS, CommandController
 from box_agent.cli_output import MachineOutput, TextOutput
 from box_agent.cli_renderer import TerminalRenderer
@@ -374,30 +374,32 @@ def test_compaction_summary_expansion_and_todo_snapshot(tmp_path, capsys):
     summary_file = tmp_path / "summary.txt"
     summary_file.write_text("line one\nline two", encoding="utf-8")
 
-    renderer = TerminalRenderer(color=False)
+    renderer = TerminalRenderer(
+        color=False,
+        transcript=cli_transcript.Transcript(),
+        compaction_summary=lambda event: cli._read_compaction_summary(session, event),
+    )
     event = SummarizationEvent(
         estimated_tokens=2000, api_tokens=2000, token_limit=4000,
         estimated_after=500, mode="summary", summary_path=str(summary_file),
     )
-    renderer.render(event)
-    capsys.readouterr()
-
     session = SimpleNamespace(agent=SimpleNamespace(messages=[]))
-    cli._toggle_terminal_details(renderer, session)
-    out = capsys.readouterr().out
-    assert "line one" in out
-    assert "line two" in out
+    renderer.render(event)
+    assert renderer.transcript.entries[-1].summary == "line one\nline two"
 
     # Also verify kernel summary_path ("shared") reading summary_body from compaction anchor
-    renderer2 = TerminalRenderer(color=False)
+    anchor = Message(role="user", content="wrapped", compaction_node="summary_head", summary_body="anchor summary text")
+    renderer2 = TerminalRenderer(
+        color=False,
+        transcript=cli_transcript.Transcript(),
+        compaction_summary=lambda event: cli._read_compaction_summary(
+            SimpleNamespace(agent=SimpleNamespace(messages=[anchor])), event),
+    )
     renderer2.render(SummarizationEvent(
         estimated_tokens=2000, api_tokens=2000, token_limit=4000,
         estimated_after=500, mode="summary", summary_path="shared",
     ))
-    capsys.readouterr()
-    anchor = Message(role="user", content="wrapped", compaction_node="summary_head", summary_body="anchor summary text")
-    cli._toggle_terminal_details(renderer2, SimpleNamespace(agent=SimpleNamespace(messages=[anchor])))
-    assert "anchor summary text" in capsys.readouterr().out
+    assert renderer2.transcript.entries[-1].summary == "anchor summary text"
 
     # Verify CommandController synchronous todo snapshot and panel formatting
     controller = CommandController(

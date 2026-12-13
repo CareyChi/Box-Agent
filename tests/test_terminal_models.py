@@ -1,5 +1,7 @@
 import json
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,6 +9,7 @@ import httpx
 import pytest
 from openai import AsyncOpenAI
 
+from box_agent import terminal_models
 from box_agent.agent_session import AgentSession
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig, derive_context_token_limit
 from box_agent.context_control import configure_context, context_run_options, context_status
@@ -19,20 +22,82 @@ from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_log import SessionLog
 from box_agent.terminal_auth import RACCOON_API_BASE, terminal_model_profile_path
 from box_agent.terminal_models import (
-    commit_model_selection, effort_options, model_options, prepare_model_selection, set_effort, set_model,
+    commit_model_selection, effort_options, gateway_model_options, model_completion_ids, model_options,
+    prepare_model_selection, set_effort, set_model, uses_model_catalog,
 )
 from box_agent.tools.base import Tool, ToolResult
 
 
-def make_session(tmp_path, *, model="gpt-5", api_base="https://api.openai.com/v1", provider="openai"):
-    config = Config(llm=LLMConfig(api_key="test-key", provider=provider, model=model, api_base=api_base, max_output_tokens=8000),
+def make_session(tmp_path, *, model="gpt-5", api_base="https://api.openai.com/v1", provider="openai",
+                 auth_file="", api_key="test-key"):
+    config = Config(llm=LLMConfig(api_key=api_key, provider=provider, model=model, api_base=api_base,
+                                  max_output_tokens=8000, auth_file=auth_file),
                     agent=AgentConfig(workspace_dir=str(tmp_path), enable_memory_extraction=False), tools=ToolsConfig(enable_mcp=False))
     raw = LLMClient(api_key=config.llm.api_key, provider=LLMProvider(provider), api_base=api_base,
-                    model=model, max_output_tokens=8000, context_window=180000, timeout=1200)
+                    model=model, max_output_tokens=8000, context_window=180000, timeout=1200, auth_file=auth_file)
     bound = SessionBoundLLM(raw)
     session = AgentSession.create(config=config, llm_client=bound, tools=[], system_prompt="Original Box system")
     session.session_llm = bound
     return session, raw
+
+
+def catalog_payload():
+    """虚构的网关目录响应：含非 chat 类别、不可见模型与重复条目。"""
+    thinking = {"managed": True, "supported": True, "can_disable": False,
+                "display_levels": [{"value": "level_1", "label": "Minimal"}, {"value": "level_5", "label": "Deep"}],
+                "default_level": "level_1"}
+    return {"code": 0, "biz_code": "OK", "message": "success", "data": {"categories": [
+        {"type": "embedding", "default_model": "fixture-embedding", "models": [
+            {"model_name": "fixture-embedding", "description": "Fixture embedding", "visible": True, "params": {}}]},
+        {"type": "chat", "default_model": "fixture-chat-a", "models": [
+            {"model_name": "fixture-chat-a", "description": "Fixture Chat A", "visible": True,
+             "params": {"raccoon_thinking": thinking, "context_window": 1000000, "max_tokens": 0}},
+            {"model_name": "fixture-chat-b", "description": "Fixture Chat B", "visible": False,
+             "params": {"raccoon_thinking": thinking, "context_window": 128000, "max_tokens": 0}},
+            {"model_name": "fixture-chat-a", "description": "Fixture Chat A duplicate", "visible": True, "params": {}},
+        ]},
+    ]}}
+
+
+@contextmanager
+def catalog_gateway(payload, *, status=200):
+    """回环地址上的目录模拟服务：记录请求并返回固定响应。"""
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.command, self.path, self.headers.get("Authorization")))
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        yield SimpleNamespace(origin=origin, base=f"{origin}/api/web/llm/v2", requests=requests)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def gateway_session(tmp_path, gateway, monkeypatch, *, model="fixture-retired"):
+    """把网关基址指向回环模拟服务，建立用 Office 登录文件的会话。"""
+    monkeypatch.setattr(terminal_models, "RACCOON_API_BASE", gateway.base)
+    monkeypatch.setenv("BOX_AGENT_LOCAL_GATEWAY_ORIGIN", gateway.origin)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    auth_file = tmp_path / "auth.json"
+    auth_file.parent.mkdir(parents=True, exist_ok=True)
+    auth_file.write_text('{"access_token": "fixture-access-token"}')
+    return make_session(tmp_path, model=model, api_base=gateway.base, auth_file=str(auth_file),
+                        api_key="box-agent-auth-json")
 
 
 def request_body(session):
@@ -637,3 +702,80 @@ async def test_startup_effort_validation_uses_inherited_selection_instead_of_yam
             assert session.config.model_dump() == before and session.session_llm.model == configured
     finally:
         await original.aclose()
+
+
+@pytest.mark.asyncio
+async def test_gateway_model_options_use_live_catalog_order_dedupe_and_current_model(tmp_path, monkeypatch):
+    with catalog_gateway(catalog_payload()) as gateway:
+        session, original = gateway_session(tmp_path, gateway, monkeypatch)
+        try:
+            assert model_completion_ids(session.config, session) == []
+            rows = await gateway_model_options(session)
+            assert gateway.requests == [("GET", "/api/web/llm/v2/model_catalog", "Bearer fixture-access-token")]
+            assert [row["id"] for row in rows] == ["fixture-retired", "fixture-chat-a", "fixture-chat-b"]
+            assert [row["label"] for row in rows] == [
+                "fixture-retired", "fixture-chat-a · Fixture Chat A", "fixture-chat-b · Fixture Chat B"]
+            assert [row["selected"] for row in rows] == [True, False, False]
+            assert model_completion_ids(session.config, session) == ["fixture-chat-a", "fixture-chat-b"]
+        finally:
+            await original.aclose()
+
+
+@pytest.mark.asyncio
+async def test_catalog_only_model_switches_with_catalog_effort_levels(tmp_path, monkeypatch):
+    with catalog_gateway(catalog_payload()) as gateway:
+        session, original = gateway_session(tmp_path, gateway, monkeypatch, model="fixture-chat-a")
+        try:
+            rows = await gateway_model_options(session)
+            assert [(row["id"], row["selected"]) for row in rows] == [("fixture-chat-a", True), ("fixture-chat-b", False)]
+            assert [row["id"] for row in effort_options(session)] == ["level_1", "level_5"]
+            prepared = await prepare_model_selection(session, "fixture-chat-b", effort="level_5")
+            receipt = prepared.commit()
+            await prepared.aclose()
+            assert receipt["model"] == "fixture-chat-b" and receipt["effort"] == "level_5"
+            assert receipt["profile_revision"] is None and receipt["route_changed"]
+            assert request_body(session)["model"] == "fixture-chat-b"
+            assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_5"}
+            assert {row["id"] for row in effort_options(session)} == {"level_1", "level_5"}
+            set_effort(session, "level_1")
+            assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_1"}
+        finally:
+            await original.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,payload,reason", [
+    (503, catalog_payload(), "HTTP 503"),
+    (200, {"code": 40001, "biz_code": "FAIL", "message": "fixture denied", "data": None}, "code=40001, message=fixture denied"),
+    (200, {"code": 0, "biz_code": "OK", "message": "success", "data": {"categories": []}}, "no chat category"),
+    (200, {"code": 0, "data": {"categories": [{"type": "chat", "models": [{"model_name": "fixture-x"}]}]}}, "invalid model entry"),
+])
+async def test_gateway_model_options_report_failures_without_local_fallback(tmp_path, monkeypatch, status, payload, reason):
+    with catalog_gateway(payload, status=status) as gateway:
+        session, original = gateway_session(tmp_path, gateway, monkeypatch)
+        try:
+            with pytest.raises(ValueError, match=reason) as failure:
+                await gateway_model_options(session)
+            assert "fixture-access-token" not in str(failure.value)
+            assert not hasattr(session, "_terminal_model_catalog")
+            assert model_completion_ids(session.config, session) == []
+            assert not hasattr(original._client, "raccoon_thinking_models")
+        finally:
+            await original.aclose()
+
+
+@pytest.mark.asyncio
+async def test_non_gateway_routes_keep_local_model_list(tmp_path, monkeypatch):
+    with catalog_gateway(catalog_payload()) as gateway:
+        monkeypatch.setattr(terminal_models, "RACCOON_API_BASE", gateway.base)
+        keyless, keyless_raw = make_session(tmp_path / "keyless", api_base=gateway.base)
+        other, other_raw = make_session(tmp_path / "other")
+        try:
+            assert not uses_model_catalog(keyless) and not uses_model_catalog(other)
+            assert gateway.requests == []
+            for session in (keyless, other):
+                assert model_completion_ids(session.config, session) == [
+                    row["id"] for row in model_options(session.config, session)]
+        finally:
+            await keyless_raw.aclose()
+            await other_raw.aclose()

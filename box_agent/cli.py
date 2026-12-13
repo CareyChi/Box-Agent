@@ -41,7 +41,7 @@ from prompt_toolkit.styles import Style
 from pydantic import ValidationError
 import yaml
 
-from box_agent import LLMClient, __version__
+from box_agent import LLMClient, __version__, cli_transcript
 from box_agent.agent_session import AgentSession
 from box_agent.agent_service import AgentService
 from box_agent.api import RunRequest, UserInput
@@ -57,6 +57,7 @@ from box_agent.agent_runtime import (
     build_permission_engine,
 )
 from box_agent.cli_renderer import Colors
+from box_agent.cli_panels import UsageAccumulator
 from box_agent.agent import (
     Agent,
     GoalState,
@@ -76,7 +77,7 @@ from box_agent.goal_runtime import (
 from box_agent.turn_runtime import sync_skill_cache_fingerprint_context
 from box_agent.llm.model_routing import resolve_model_client
 from box_agent.llm.task_budgets import SMALL_TASK_MAX_OUTPUT_TOKENS
-from box_agent.schema import LLMProvider, Message
+from box_agent.schema import LLMProvider, Message, TokenUsage
 from box_agent.session_trace import SessionTraceWriter, traced_session_turn
 from box_agent.payload_privacy import DiagnosticFormatter, private_payload_scope
 from box_agent.tools.base import Tool
@@ -2249,6 +2250,8 @@ async def run_agent(
     pending_input: "PendingTerminalState | None" = None,
     stream_input: bool = False,
     replay_history: bool = True,
+    transcript: cli_transcript.Transcript | None = None,
+    usage_accumulators: dict[str, UsageAccumulator] | None = None,
 ) -> int:
     """Run Agent in interactive or non-interactive mode.
 
@@ -2594,7 +2597,7 @@ async def run_agent(
             if terminal_settings is not None:
                 from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile, validate_permission_mode
                 from box_agent.context_control import configure_context
-                from box_agent.terminal_models import effort_options, set_effort, prepare_model_selection
+                from box_agent.terminal_models import prepare_model_selection, set_effort
                 from box_agent.cli_renderer import TerminalRenderer
 
                 await extensions.bind_skills(agent_session)
@@ -2616,14 +2619,15 @@ async def run_agent(
                 explicit_effort = cli_options.get("effort") is not None
                 model_selector = cli_options.get("model") is not None
                 profile_selector = cli_options.get("model_profile_revision") is not None
+                saved_effort = terminal_settings.effort
                 effort_applied = False
+                effort_fallback = False
                 if terminal_settings.model is not None or terminal_settings.model_profile_revision is not None:
-                    preserve_reset_effort = model_reset and not explicit_effort
                     prepared = await prepare_model_selection(
                         agent_session, None if profile_selector and not model_selector else terminal_settings.model,
                         profile_revision=terminal_settings.model_profile_revision,
-                        effort="default" if preserve_reset_effort else terminal_settings.effort or "default",
-                        effort_explicit=explicit_effort or not (model_selector or profile_selector or model_reset),
+                        effort=cli_options.get("effort") if explicit_effort else "default",
+                        effort_explicit=explicit_effort,
                         previous_selection=inherited_model_selection,
                     )
                     try:
@@ -2631,17 +2635,17 @@ async def run_agent(
                     finally:
                         await prepared.aclose()
                     terminal_settings = replace(terminal_settings, model=receipt["model"],
-                        model_profile_revision=receipt["profile_revision"],
-                        effort=terminal_settings.effort if preserve_reset_effort else
-                               None if receipt["effort"] == "default" else receipt["effort"])
-                    effort_applied = not preserve_reset_effort
-                if model_reset and terminal_settings.effort and not cli_options.get("effort"):
-                    available = {"default", *(choice["id"] for choice in effort_options(agent_session))}
-                    if terminal_settings.effort not in available:
-                        print(f"Effort {terminal_settings.effort!r} is unavailable for the inherited model; using provider default.")
+                        model_profile_revision=receipt["profile_revision"])
+                    effort_applied = explicit_effort
+                if explicit_effort and not effort_applied:
+                    # 命令行显式传入的档位：当前模型不支持时照旧报错退出。
+                    set_effort(agent_session, cli_options["effort"])
+                    effort_applied = True
+                if saved_effort and not effort_applied:
+                    # 保存的默认：当前模型不支持该档位时回落为模型默认并提示一行。
+                    if not _apply_startup_effort(agent_session, saved_effort):
+                        effort_fallback = True
                         terminal_settings = replace(terminal_settings, effort=None)
-                if terminal_settings.effort and not effort_applied:
-                    set_effort(agent_session, terminal_settings.effort)
                 if verify_api:
                     if not quiet:
                         print("Verifying the selected model...", end=" ", flush=True)
@@ -2660,11 +2664,17 @@ async def run_agent(
                 resolved_metadata = terminal_settings.to_dict()
                 if model_reset:
                     resolved_metadata["model_reset_pending"] = False
+                if effort_fallback and not model_reset:
+                    # 回落不改写会话元数据：已保存的用户默认原样保留，换回支持该档位的模型后继续生效。
+                    resolved_metadata.pop("effort", None)
                 session_service.record_metadata(session_log, resolved_metadata)
                 agent_session._terminal_settings = terminal_settings
                 agent_session.agent._cli_renderer = TerminalRenderer(
                     verbose=terminal_settings.verbose,
                     theme=terminal_settings.theme,
+                    transcript=transcript,
+                    model_name=lambda: agent_session.config.llm.model,
+                    compaction_summary=lambda event: _read_compaction_summary(agent_session, event),
                 )
                 if output is not None:
                     output.start(session_id=logical_session_id, workspace=str(workspace_dir),
@@ -3038,6 +3048,7 @@ async def run_agent(
                     save_goal=_save_cli_goal, mcp_task=mcp_task,
                     sandbox_mode=sandbox_mode, pending_input=pending_input,
                     attachments=attachments,
+                    usage_accumulators=usage_accumulators,
                 )
 
             # 9. Setup prompt_toolkit session
@@ -3548,10 +3559,10 @@ def _replay_resumed_session(agent, renderer) -> None:
         if not text:
             continue
         if role == "user":
-            renderer.render_user_echo(text)
+            renderer.render_user_echo(text, replayed=True)
         elif role == "assistant":
-            renderer.render(ContentEvent(content=text))
-            renderer.render(DoneEvent(StopReason.END_TURN, ""))
+            renderer.render(ContentEvent(content=text), replayed=True)
+            renderer.render(DoneEvent(StopReason.END_TURN, ""), replayed=True)
 
 
 def _read_compaction_summary(session, compaction) -> str | None:
@@ -3575,23 +3586,65 @@ def _read_compaction_summary(session, compaction) -> str | None:
     return None
 
 
-def _toggle_terminal_details(renderer, session) -> None:
-    """Ctrl+O 展开接线：压缩事件展开时读取摘要全文交给渲染器显示。"""
+def _accumulate_usage(accumulator, usage: dict[str, Any], *, main: bool = True) -> None:
+    """把一次响应报告的 usage 交给会话累计器（ui.md §5.5）。
 
-    if (not renderer.verbose
-            and getattr(renderer, "_last_detail_kind", None) == "compaction"
-            and getattr(renderer, "_last_compaction", None) is not None):
-        try:
-            summary = _read_compaction_summary(session, renderer._last_compaction)
-        except OSError as exc:
-            renderer.verbose = True
-            renderer._emit_result_lines([f"Error: {exc}"], token="error", expanded=True)
-            return
-        if summary:
-            renderer.verbose = True
-            renderer._emit_result_lines(summary.splitlines(), token="inactive", expanded=True)
-            return
-    renderer.toggle_details()
+    main=False 是子代理的模型调用：只计入会话累计，不改“最近一次响应”。
+    """
+
+    reported = TokenUsage(
+        prompt_tokens=usage["prompt_tokens"],
+        completion_tokens=usage["completion_tokens"],
+        total_tokens=usage["total_tokens"],
+        cache_read_input_tokens=usage.get("cached_tokens", 0),
+        cache_read_input_tokens_reported="cached_tokens" in usage,
+    )
+    if main:
+        accumulator.add(reported)
+    else:
+        accumulator.add_total(reported)
+
+
+def _session_usage_accumulator(
+    accumulators: dict[str, UsageAccumulator] | None,
+    session_id: str,
+    fallback: UsageAccumulator,
+) -> UsageAccumulator:
+    """按会话 ID 保留累计器：同一会话重开沿用旧累计，切到别的会话重新计数。"""
+
+    if accumulators is None:
+        return fallback
+    return accumulators.setdefault(session_id, fallback)
+
+
+def _apply_startup_effort(session, effort: str) -> bool:
+    """启动时应用设置里的 effort；当前模型不支持该档位时提示一行并回落。"""
+
+    from box_agent.terminal_models import effort_options, set_effort
+
+    if effort != "default" and effort not in {choice["id"] for choice in effort_options(session)}:
+        print(f"Effort {effort!r} is unavailable for the current model; using provider default.")
+        return False
+    set_effort(session, effort)
+    return True
+
+
+# 后台运行的记录视图任务：保存引用，避免运行中的任务被垃圾回收。
+_transcript_view_tasks: set[asyncio.Task] = set()
+
+
+def _open_transcript_view(renderer, terminal) -> None:
+    """Ctrl+O 接线：在后台任务里用 in_terminal 运行完整记录视图（ui.md §4.10）。"""
+
+    task = asyncio.get_running_loop().create_task(
+        cli_transcript.show_transcript(
+            renderer,
+            input=terminal.session.input,
+            output=terminal.session.output,
+        )
+    )
+    _transcript_view_tasks.add(task)
+    task.add_done_callback(_transcript_view_tasks.discard)
 
 
 async def _run_shell_mode_command(session, terminal, renderer, command: str) -> None:
@@ -3659,6 +3712,7 @@ async def _run_interactive_terminal(
     trace_writer, session_start, select_skills, filter_skills, save_goal,
     mcp_task, sandbox_mode: bool, pending_input: "PendingTerminalState | None" = None,
     attachments: tuple[str, ...] = (),
+    usage_accumulators: dict[str, UsageAccumulator] | None = None,
 ) -> int:
     from prompt_toolkit.patch_stdout import patch_stdout
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
@@ -3674,12 +3728,19 @@ async def _run_interactive_terminal(
     renderer = agent._cli_renderer
     terminal = TerminalInput(workspace=workspace_dir, history_path=state_path(".history"),
                              commands=COMMANDS, theme=settings.theme,
-                             toggle_details=lambda: _toggle_terminal_details(renderer, session),
+                             toggle_details=lambda: _open_transcript_view(renderer, terminal),
                              todo_panel_formatter=renderer.format_todo_panel,
                              indicator=renderer.indicator_fragments)
     controller = CommandController(session=session, workspace=workspace_dir, settings=settings,
                                    terminal=terminal, renderer=renderer, config_path=config_path,
                                    session_id=session_id, pending_input=pending_input)
+    # 恢复会话后任务项已进 store：同步一次快照，/todos 与 Ctrl+T 才能列出任务项。
+    await controller.sync_todos()
+    # 累计器按会话 ID 保留：同一会话重开沿用旧累计，切到别的会话重新计数。
+    controller.usage = _session_usage_accumulator(
+        usage_accumulators, session_id, controller.usage)
+    renderer.usage_reported = lambda usage, *, main=True: _accumulate_usage(
+        controller.usage, usage, main=main)
     async def _set_permission_mode(mode: str) -> None:
         try:
             await controller.apply_setting("permission_mode", mode)
@@ -3898,6 +3959,7 @@ async def _run_interactive_terminal(
                             await acleanup_skill_scratch_dir(session.skill_scratch_dir)
                 print()
                 if session.pending_plan_approval is not None and "/exit" not in controller.queued:
+                    await cli_transcript.close_active_view()
                     choice = await terminal.choose_plan_approval()
                     outcome = await apply_plan_approval_choice(choice, controller)
                     if outcome.prompt is not None:
@@ -3911,6 +3973,7 @@ async def _run_interactive_terminal(
                     if submitted is not None and submitted.strip():
                         controller.queued.append(submitted)
                 switch.pending_input = controller.take_pending_input()
+                switch.permission_mode = controller.settings.permission_mode
                 raise
             except (EOFError, KeyboardInterrupt):
                 break
@@ -4371,6 +4434,9 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     attachments = tuple(getattr(args, "attach", ()))
     pending_input = None
     replay_history = True
+    transcript = cli_transcript.Transcript()
+    # 会话累计器按会话 ID 保留：同一会话重开沿用旧累计，切到别的会话重新计数。
+    usage_accumulators: dict[str, UsageAccumulator] = {}
     while True:
         try:
             return asyncio.run(
@@ -4392,10 +4458,14 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 pending_input=pending_input,
                 stream_input=args.input_format == "stream-json",
                 replay_history=replay_history,
+                transcript=transcript,
+                usage_accumulators=usage_accumulators,
             )
         )
         except SessionSwitch as switch:
             replay_history = False
+            if switch.session_id != session_id:
+                transcript = cli_transcript.Transcript()
             session_id = switch.session_id
             if switch.config_file is not None:
                 config_path = switch.config_file
@@ -4406,7 +4476,8 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                        "allowed_tool_rules": args.allowed_tool_rules,
                        "disallowed_tool_rules": args.disallowed_tool_rules,
                        "max_turns": args.max_turns,
-                       "append_system_prompt": args.append_system_prompt}
+                       "append_system_prompt": args.append_system_prompt,
+                       "permission_mode": switch.permission_mode}
             initial_goal = None
             force_plan_start = False
             attachments = ()

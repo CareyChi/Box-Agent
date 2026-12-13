@@ -38,6 +38,21 @@ class SessionInfo:
         return {**asdict(self), "path": str(self.path)}
 
 
+# 会话列表预览的固定上限：最近的消息条数与单条消息的字符数
+PREVIEW_MESSAGE_LIMIT = 6
+PREVIEW_TEXT_LIMIT = 200
+
+
+@dataclass(frozen=True)
+class SessionEntry:
+    """会话列表条目：现有 SessionInfo、消息数、最近的用户与助手消息预览，以及标题与用户消息正文。"""
+
+    info: SessionInfo
+    message_count: int
+    preview: tuple[tuple[str, str], ...]
+    search_text: str
+
+
 def _metadata(events: list[dict[str, Any]]) -> dict[str, Any]:
     values: dict[str, Any] = {}
     for event in effective_events(events):
@@ -52,6 +67,55 @@ def _text(content: Any) -> str:
     if isinstance(content, list):
         return "\n".join(block.get("text", "") for block in content if isinstance(block, dict))
     return ""
+
+
+def normalized_cwd(workspace: str | Path) -> str:
+    """会话目录的比较键：与日志头中的 cwd 同一形式。"""
+
+    return os.path.normcase(os.path.abspath(os.fspath(workspace)))
+
+
+def _user_texts(active: list[dict[str, Any]]) -> list[str]:
+    """生效事件中的用户提示正文；运行时注入的消息不计。"""
+
+    texts: list[str] = []
+    for event in active:
+        if event.get("type") != "user/message":
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict) or data.get("source") == "runtime":
+            continue
+        texts.append(_text(data.get("content")))
+    return texts
+
+
+def _title(metadata: dict[str, Any], user_texts: list[str], session_id: str) -> str:
+    """标题取元数据或首条用户提示摘要。"""
+
+    return metadata.get("title") or next((text[:80] for text in user_texts if text), session_id)
+
+
+def _messages(active: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """生效事件中的用户与助手消息文本，按时间顺序；运行时注入的用户消息与空文本不计。"""
+
+    messages: list[tuple[str, str]] = []
+    for event in active:
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        if event.get("type") == "user/message" and data.get("source") != "runtime":
+            role, content = "user", data.get("content")
+        elif event.get("type") == "assistant/message":
+            # 会话日志是外部输入：助手事件缺少 message 字段时按无文本消息处理
+            message = data.get("message")
+            role = "assistant"
+            content = message.get("content") if isinstance(message, dict) else None
+        else:
+            continue
+        text = _text(content)
+        if text:
+            messages.append((role, text))
+    return messages
 
 
 class SessionService:
@@ -78,11 +142,19 @@ class SessionService:
 
     @staticmethod
     def _info(path: Path, header: dict[str, Any], events: list[dict[str, Any]]) -> SessionInfo:
+        """会话摘要：标题取元数据或首条用户提示；不读取助手消息正文。"""
+
         active = effective_events(events)
         metadata = _metadata(events)
-        user_texts = [_text(event["data"].get("content")) for event in active
-                      if event["type"] == "user/message" and event["data"].get("source") != "runtime"]
-        title = metadata.get("title") or next((text[:80] for text in user_texts if text), header["id"])
+        user_texts = _user_texts(active)
+        return SessionService._session_info(
+            path, header, events, active, metadata, _title(metadata, user_texts, header["id"]))
+
+    @staticmethod
+    def _session_info(
+        path: Path, header: dict[str, Any], events: list[dict[str, Any]],
+        active: list[dict[str, Any]], metadata: dict[str, Any], title: str,
+    ) -> SessionInfo:
         return SessionInfo(
             session_id=header["id"], title=title, cwd=header["cwd"],
             created_at=header["createdAt"],
@@ -91,12 +163,39 @@ class SessionService:
             agent=metadata.get("agent", "original"), model=metadata.get("model"), path=path,
         )
 
-    def _list(
-        self, root: Path, *, workspace: str | Path | None, query: str, limit: int,
-    ) -> list[SessionInfo]:
-        if type(limit) is not int or limit < 1:
+    @staticmethod
+    def _entry(
+        path: Path, header: dict[str, Any], events: list[dict[str, Any]], *, with_preview: bool,
+    ) -> SessionEntry:
+        """列表条目：摘要之外给出消息数、最近消息预览与搜索文本。"""
+
+        active = effective_events(events)
+        metadata = _metadata(events)
+        if with_preview:
+            messages = _messages(active)
+            user_texts = [text for role, text in messages if role == "user"]
+            message_count = len(messages)
+            preview = tuple((role, text[:PREVIEW_TEXT_LIMIT])
+                            for role, text in messages[-PREVIEW_MESSAGE_LIMIT:])
+        else:
+            user_texts = _user_texts(active)
+            message_count = 0
+            preview = ()
+        title = _title(metadata, user_texts, header["id"])
+        return SessionEntry(
+            info=SessionService._session_info(path, header, events, active, metadata, title),
+            message_count=message_count,
+            preview=preview,
+            search_text="\n".join((title, *user_texts)),
+        )
+
+    def _entries(
+        self, root: Path, *, workspace: str | Path | None, query: str, limit: int | None,
+        with_preview: bool,
+    ) -> list[SessionEntry]:
+        if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("Session list limit must be positive")
-        cwd = os.path.normcase(os.path.abspath(workspace)) if workspace is not None else None
+        cwd = normalized_cwd(workspace) if workspace is not None else None
         matches = []
         needle = query.casefold()
         for path in root.glob("*/session.jsonl"):
@@ -106,24 +205,36 @@ class SessionService:
                 continue
             if cwd is not None and header["cwd"] != cwd:
                 continue
-            active = effective_events(events)
-            info = self._info(path, header, events)
-            user_texts = [_text(event["data"].get("content")) for event in active
-                          if event["type"] == "user/message" and event["data"].get("source") != "runtime"]
-            if needle and needle not in "\n".join((info.session_id, info.title, *user_texts)).casefold():
+            entry = self._entry(path, header, events, with_preview=with_preview)
+            if needle and needle not in "\n".join((entry.info.session_id, entry.search_text)).casefold():
                 continue
-            matches.append(info)
-        return sorted(matches, key=lambda info: (info.updated_at, info.session_id), reverse=True)[:limit]
+            matches.append(entry)
+        matches.sort(key=lambda entry: (entry.info.updated_at, entry.info.session_id), reverse=True)
+        return matches if limit is None else matches[:limit]
+
+    def entries(
+        self, *, workspace: str | Path | None = None, query: str = "", limit: int | None = None,
+    ) -> list[SessionEntry]:
+        """会话列表条目：在 SessionInfo 之外提供消息数、最近消息预览与搜索文本；默认不限条数。"""
+
+        return self._entries(self.root, workspace=workspace, query=query, limit=limit,
+                             with_preview=True)
 
     def list(
         self, *, workspace: str | Path | None = None, query: str = "", limit: int = 50,
     ) -> list[SessionInfo]:
-        return self._list(self.root, workspace=workspace, query=query, limit=limit)
+        """会话列表：只读摘要信息，不提取消息正文。"""
+
+        return [entry.info for entry in self._entries(self.root, workspace=workspace, query=query,
+                                                      limit=limit, with_preview=False)]
 
     def deleted(
         self, *, workspace: str | Path | None = None, query: str = "", limit: int = 50,
     ) -> list[SessionInfo]:
-        return self._list(self.trash_root, workspace=workspace, query=query, limit=limit)
+        """回收站会话列表：只读摘要信息，不提取消息正文。"""
+
+        return [entry.info for entry in self._entries(self.trash_root, workspace=workspace,
+                                                      query=query, limit=limit, with_preview=False)]
 
     def exists(self, session_id: str, *, include_deleted: bool = False) -> bool:
         return self._path(session_id).is_file() or include_deleted and self._path(session_id, deleted=True).is_file()

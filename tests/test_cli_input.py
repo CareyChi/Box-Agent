@@ -247,7 +247,7 @@ def test_picker_filters_confirms_and_cancels_with_one_keypress(tmp_path):
 
 def test_permission_picker_uses_native_directory_grants(tmp_path):
     class Picker:
-        async def choose(self, *args):
+        async def choose(self, *args, **kwargs):
             return "session"
 
     store = GrantStore()
@@ -267,7 +267,7 @@ def test_permission_picker_uses_native_directory_grants(tmp_path):
 
 def test_escape_from_permission_picker_cancels_without_grant(tmp_path):
     class Picker:
-        async def choose(self, *args):
+        async def choose(self, *args, **kwargs):
             return None
 
     store = GrantStore()

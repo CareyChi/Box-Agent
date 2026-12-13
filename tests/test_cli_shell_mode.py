@@ -15,7 +15,7 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from box_agent import cli, cli_input, terminal_shell
+from box_agent import cli, cli_input, cli_transcript, terminal_shell
 from box_agent.cli_commands import COMMANDS
 from box_agent.cli_input import TerminalInput
 from box_agent.cli_renderer import TerminalRenderer
@@ -409,6 +409,15 @@ def test_interactive_cli_shell_mode_runs_command_without_starting_model(
     cmd = python_command("for i in range(1, 6): print(f'row-{i}')")
     terminal_cls = cli_input.TerminalInput
     shell_done = asyncio.Event()
+    viewed: list[str] = []
+
+    async def inspect_transcript_view() -> None:
+        """Ctrl+O 打开完整记录视图（§4.10）：核对全部展开的内容后关闭，再退出。"""
+
+        await wait_until(lambda: cli_transcript._active_view is not None)
+        viewed.extend(ANSI_ESCAPE_RE.sub("", line) for line in cli_transcript._active_view.visible_lines())
+        await cli_transcript.close_active_view()
+        pipe.send_text("/exit\r")
 
     class ScriptedTerminal(terminal_cls):
         def __init__(self, **kwargs):
@@ -421,7 +430,8 @@ def test_interactive_cli_shell_mode_runs_command_without_starting_model(
                 async def wrapped_shell(command):
                     await original_shell(command)
                     shell_done.set()
-                    pipe.send_text("\x0f/exit\r")
+                    pipe.send_text("\x0f")
+                    asyncio.get_running_loop().create_task(inspect_transcript_view())
 
                 kwargs["on_shell_command"] = wrapped_shell
             super().configure_host(**kwargs)
@@ -443,8 +453,9 @@ def test_interactive_cli_shell_mode_runs_command_without_starting_model(
     assert f"! {cmd[:30]}" in out
     assert "  ⎿  row-1" in out
     assert "… +2 lines (ctrl+o to expand)" in out
-    assert "     row-4" in out
-    assert "     row-5" in out
+    # Ctrl+O 打开完整记录视图：展开内容只在视图里，不写到主屏
+    assert "     row-4" not in out and "     row-5" not in out
+    assert "     row-4" in viewed and "     row-5" in viewed
 
 
 def test_shell_mode_uses_isolated_history_file_and_reverse_search(tmp_path):

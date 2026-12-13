@@ -1,5 +1,7 @@
 from contextlib import closing
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +14,7 @@ from box_agent.kernel.tool_messages import validate_tool_history
 from box_agent.events import DoneEvent, ErrorEvent, StopReason
 from box_agent.image_store import SessionImageStore
 from box_agent.schema import FunctionCall, Message, StreamEvent, ToolCall
+from box_agent import session_control
 from box_agent.session_control import SessionService
 from box_agent.session_log import SessionLog, SessionLogCorrupted, SessionLogInUseError, SessionLogWorkspaceMismatch
 
@@ -51,6 +54,99 @@ def test_inventory_search_rename_and_metadata_use_one_log(tmp_path):
         assert service.metadata(log)["title"] == "Research session"
     with pytest.raises(SessionLogWorkspaceMismatch):
         service.open("visible", cwd=tmp_path / "other")
+
+
+def test_entries_add_message_count_and_bounded_preview_without_changing_info(tmp_path):
+    service = SessionService(tmp_path / "sessions")
+    long_prompt = "Third prompt " + "x" * 300
+    with closing(SessionLog.create(service.root, session_id="listed", cwd=tmp_path)) as log:
+        add_turn(log, 1, "First prompt")
+        add_turn(log, 2, "Second prompt")
+        log.append("user/message", {"role": "user", "content": "runtime note", "source": "runtime"},
+                   surface_op="append")
+        add_turn(log, 3, long_prompt)
+        service.rename(log, "Named session")
+        entry, = service.entries(workspace=tmp_path)
+    # SessionInfo 字段与 /session list 输出不变
+    assert service.list(workspace=tmp_path) == [entry.info]
+    assert entry.info == service.info("listed")
+    # 消息数只计用户与助手消息；预览取最近 6 条，单条截断到固定长度
+    assert entry.message_count == 6
+    assert entry.preview == (
+        ("user", "First prompt"), ("assistant", "done"),
+        ("user", "Second prompt"), ("assistant", "done"),
+        ("user", long_prompt[:200]), ("assistant", "done"),
+    )
+    # 搜索文本是标题与用户消息正文，不含运行时注入的消息
+    assert entry.search_text == "\n".join(("Named session", "First prompt", "Second prompt", long_prompt))
+
+
+def test_entries_cover_every_session_while_session_list_keeps_its_limit(tmp_path):
+    """选择器条目覆盖范围内全部会话；`/session list` 的条数行为不变。"""
+
+    service = SessionService(tmp_path / "sessions")
+    base = 1_700_000_000_000
+    for index in range(55):
+        with closing(SessionLog.create(
+                service.root, session_id=f"many-{index:02d}", cwd=tmp_path)) as log:
+            timestamp = base - index * 1000
+            log.append("user/message", {"role": "user", "content": f"prompt {index}"},
+                       surface_op="append", timestamp_ms=timestamp)
+            log.append("turn/start", {"turn": 1}, timestamp_ms=timestamp)
+            log.append("assistant/message",
+                       {"turn": 1, "step": 1, "message": {"role": "assistant", "content": "done"}},
+                       surface_op="append", timestamp_ms=timestamp)
+            log.append("turn/end", {"turn": 1, "reason": "completed"}, timestamp_ms=timestamp)
+            log.flush()
+    entries = service.entries(workspace=tmp_path)
+    assert len(entries) == 55
+    assert entries[0].info.session_id == "many-00"
+    assert entries[-1].info.session_id == "many-54"
+    # /session list 仍按 50 条截断
+    assert len(service.list(workspace=tmp_path)) == 50
+
+
+def test_entries_tolerate_assistant_events_without_message_field(tmp_path):
+    """会话日志是外部输入：助手事件缺少 message 字段时按无文本消息处理。"""
+
+    service = SessionService(tmp_path / "sessions")
+    cwd = os.path.normcase(os.path.abspath(str(tmp_path)))
+    directory = service.root / sha256(b"broken").hexdigest()
+    directory.mkdir(parents=True)
+    records = [
+        {"type": "session", "id": "broken", "cwd": cwd, "createdAt": 1},
+        {"type": "user/message", "time": 2, "data": {"content": "hello", "source": "user"}},
+        {"type": "assistant/message", "time": 3, "data": {"turn": 1, "step": 1}},
+        {"type": "assistant/message", "time": 4,
+         "data": {"turn": 1, "step": 2, "message": "not a mapping"}},
+    ]
+    (directory / "session.jsonl").write_text(
+        "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+    entry, = service.entries(workspace=tmp_path)
+    assert entry.info.session_id == "broken"
+    assert entry.message_count == 1
+    assert entry.preview == (("user", "hello"),)
+    assert service.list(workspace=tmp_path) == [entry.info]
+
+
+def test_session_list_does_not_read_message_content(tmp_path, monkeypatch):
+    """`/session list` 路径只读摘要信息，不提取消息正文。"""
+
+    service = SessionService(tmp_path / "sessions")
+    with closing(SessionLog.create(service.root, session_id="plain", cwd=tmp_path)) as log:
+        add_turn(log, 1, "First prompt")
+
+    def forbidden(active):
+        raise AssertionError("会话列表不应读取消息正文")
+
+    monkeypatch.setattr(session_control, "_messages", forbidden)
+    info, = service.list(workspace=tmp_path)
+    assert info.session_id == "plain"
+    assert info.title == "First prompt"
+    assert service.search("First")[0].session_id == "plain"
+
+    monkeypatch.undo()
+    assert service.entries(workspace=tmp_path)[0].message_count == 2
 
 
 def test_fork_preserves_pairing_sequence_references_and_skill_assets(tmp_path):

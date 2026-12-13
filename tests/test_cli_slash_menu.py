@@ -60,6 +60,35 @@ def expected_prefix_matches(query: str) -> list[str]:
     return result
 
 
+def expected_matches(query: str) -> list[str]:
+    """按命令表顺序算出期望结果：前缀匹配在前，包含匹配在后（ui.md §3.2）。"""
+
+    def normalize(value: str) -> str:
+        return value.replace("-", "").replace("_", "").replace(":", "").lower()
+
+    targets = {}
+    for name, description in COMMANDS.items():
+        if "(alias for " in description:
+            targets[name] = description.split("(alias for ")[1].split(")")[0]
+    prefix: list[str] = []
+    contains: list[str] = []
+    for name in COMMANDS:
+        if name in targets:
+            continue
+        keys = [name] + [alias for alias, target in targets.items() if target == name]
+        ranks = []
+        for key in keys:
+            candidate = normalize(key.lstrip("/"))
+            if candidate.startswith(normalize(query)):
+                ranks.append(0)
+            elif normalize(query) in candidate:
+                ranks.append(1)
+        if not ranks:
+            continue
+        (prefix if 0 in ranks else contains).append(name)
+    return prefix + contains
+
+
 def test_slash_opens_menu_with_first_item_selected(tmp_path):
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe)
@@ -417,3 +446,35 @@ def test_moving_the_cursor_updates_the_menu(tmp_path):
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
+
+
+def test_todos_command_follows_help_in_the_slash_menu(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("/")
+        await wait_until(lambda: terminal._menu.open)
+        names = [item.name for item in terminal._menu.matches]
+        assert names[:2] == ["/help", "/todos"]
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_todos_is_listed_when_filtered_by_its_prefix(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.read())
+        await asyncio.sleep(0.05)
+        pipe.send_text("/to")
+        await wait_until(lambda: terminal._menu.open)
+        names = [item.name for item in terminal._menu.matches]
+        # 筛选先前缀匹配、再包含匹配（ui.md §3.2）
+        assert names == expected_matches("to")
+        assert "/todos" in names
+        assert "/stop" in names
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+

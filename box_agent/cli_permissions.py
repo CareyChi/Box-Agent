@@ -15,7 +15,7 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
-from . import cli_theme
+from . import cli_theme, cli_transcript
 from .cli_renderer import TerminalRenderer, tool_display_name
 from .tools.permissions import GrantStore
 from .utils import calculate_display_width, truncate_with_ellipsis
@@ -452,6 +452,9 @@ async def run_permission_dialog(
 
     if not options:
         return "reject"
+
+    # 视图打开时先关闭记录视图，再显示对话（ui.md §4.10）。
+    await cli_transcript.close_active_view()
 
     resolved_theme = theme or cli_theme.resolve_theme("auto", stream=output)
     selection = 0

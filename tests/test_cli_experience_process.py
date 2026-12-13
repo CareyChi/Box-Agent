@@ -419,10 +419,14 @@ def test_real_unchanged_model_does_not_hide_an_invalid_configured_effort(termina
     case["config"].write_text(yaml.safe_dump(config))
     saved = case["run"]("settings", "set", "effort", "high", input="")
     assert saved.returncode == 0, saved.stderr
-    refused = case["run"]("--agent", "original", *arguments, "-p", "must-not-use-invalid-effort",
+    started = case["run"]("--agent", "original", *arguments, "-p", "must-not-use-invalid-effort",
                           "--output-format", "json", input="")
-    assert refused.returncode != 0 and "Effort 'high' is unavailable" in refused.stderr
-    assert not case["requests"]
+    # 保存的默认不被启动模型支持：回落为模型默认并提示一行，不改写已保存的默认。
+    assert started.returncode == 0, started.stderr
+    assert "Effort 'high' is unavailable for the current model; using provider default." in started.stderr
+    assert len(case["requests"]) == 1
+    assert "reasoning_effort" not in case["requests"][-1]
+    assert json.loads((case["home"] / "config" / "cli-settings.json").read_text(encoding="utf-8"))["effort"] == "high"
 
 
 def test_real_local_commands_need_no_api_credentials(terminal_process, tmp_path):
