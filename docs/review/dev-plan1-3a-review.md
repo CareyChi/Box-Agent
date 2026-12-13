@@ -284,7 +284,7 @@ Host11、Hook3及CI3共17个源码/测试/CI候选路径无重叠，六份规范
 
 ### 5b1a0ab实际CI失败与同轮测试修复
 
-后续脱敏元数据已保存并全文回读为`5a2aa165f3ddeafcf6bfd9f5247d5f74bfe410e1`，绑定精确源5b及run49073869201；状态快照为06:08:55.810 UTC，日志领取另记在各job中。当前已确认9 success、4 failure、2 skipped、1 in_progress，13份成功/失败作业日志已取得；该对象持久保留的是摘要与取证事实，不保证raw日志在会话结束后仍可恢复，原始日志不公开。
+旧5b/run49073869201最终脱敏元数据已保存并全文回读为`49df3320803ae9c38c9dcd011c1df6fe6ffb2acd`（15397字节），于06:31:18.469 UTC封存。run为completed/cancelled，9 success、4 failure、2 skipped、1 cancelled；原`5a2aa165f3ddeafcf6bfd9f5247d5f74bfe410e1`保留为在途历史快照。13份成功/失败日志曾取得，以下四个失败作业的原计数和8个不同FAILED节点保持；该元数据不保证raw日志长期恢复，原始日志不公开，旧run不再查询。
 
 | 作业 | 原5b源码实际结果 |
 | --- | --- |
@@ -292,9 +292,9 @@ Host11、Hook3及CI3共17个源码/测试/CI候选路径无重叠，六份规范
 | Linux3.10，150953341468 | failure；8失败/17130通过/524跳过/2警告，813.91秒，exit1；未取得独立ACP汇总 |
 | Ubuntu terminal，150953414688 | failure；3失败/2235通过/30跳过/44警告，759.71秒，exit1 |
 | macOS terminal，150953414742 | failure；3失败/2232通过/33跳过/44警告，836.59秒，exit1 |
-| Windows完整terminal，150953414652 | 仍in_progress；无终态、最终计数或退出码，不计通过 |
+| Windows完整terminal，150953414652 | completed/cancelled，06:28:15 UTC结束；三次终态日志404，artifact=[]，无已取得的节点、最终计数、退出码或Annotations；取消原因未知 |
 
-此前131项Windows focused与57项Windows render成功保留为对应作业事实，不能抵消四个失败作业或外推完整Windows。四份失败日志合计17个失败实例、去重8个FAILED节点；它们是原五项审查修复后的真实CI反馈，不是新增8项审查发现，不增加编号、级别或审查轮次：
+此前131项Windows focused与57项Windows render成功保留为对应作业事实，不能抵消四个失败作业或外推完整Windows。Windows三次404的server UTC为06:28:51.5521563、06:29:44.5015523、06:31:02.8820175；没有由此确认取消原因。四份失败日志合计17个失败实例、去重8个FAILED节点；它们是原五项审查修复后的真实CI反馈，不是新增8项审查发现，不增加编号、级别或审查轮次：
 
 - `tests/test_cli_permission_dialogs.py::test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice`
 - `tests/test_cli_runtime_permission_switch.py::test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer`
@@ -321,4 +321,30 @@ Host11、Hook3及CI3共17个源码/测试/CI候选路径无重叠，六份规范
 | `tests/test_permission_rules_runtime.py` | `3848f4665ebd0a964b4e412cafa7eba7f36995d3` |
 | `tests/test_cli_experience_process.py` | `315805872af7d5d0233f0af0fcd070ffe6b88a12` |
 
-当前是五测试候选及四文档待统一普通提交、待新CI验收，尚未新推。本机仍offline，无本机编译、pytest、真实进程或同步结果；旧5b Windows完整作业继续由observer观察，新候选不能沿用5b的成功。原五项审查发现、b8锚点及评级保持，取得可定位失败须继续同轮修复，不复审、不启动3b或阶段三。
+提交前的五测试候选及四文档冻结记录保留，实际推送与当前CI见下一节；当时未执行本机编译、pytest、真实进程或同步。原五项审查发现、b8锚点及评级保持，同轮验证修复不增加审查轮次。
+
+### 同轮CI测试修复已提交05864da
+
+针对上一节8个不同CI失败节点，五测试文件及四文档已在单一普通提交[05864da00d69a5a8dd30e0908d099ac55aeb4efe](https://github.com/CareyChi/Box-Agent/commit/05864da00d69a5a8dd30e0908d099ac55aeb4efe)推送main；parent为`5b1a0ab445eebcd9883849fab37c001e084b95dc`，tree为`a91698480b47629e60398e3dbafdde21ccb1fd39`。GitHub实际190增/39删，9修改/0新增/0删除；远端9个blob及100644 mode与冻结清单逐项一致，其他条目保持。box_agent、.github、general_review及pyproject.toml对象与5b相同，产品源码、CI工作流和版本没有改变；CAS以预期parent、force:false成功。
+
+当前验收源为`05864da00d69a5a8dd30e0908d099ac55aeb4efe`，tree`a91698480b47629e60398e3dbafdde21ccb1fd39`；[CI49076366062](https://github.com/CareyChi/Box-Agent/actions/runs/49076366062)已核实精确源。最终脱敏收据`67b7460e75dcefafca2d50ed2524bd1b11df1e36`（10097字符）于07:06:20.734 UTC封存并全文回读：run为completed/cancelled，7 success、4 conditional skipped、1 cancelled，artifact=[]。
+
+| 当前05864da作业/测试段 | 已取得的实际结果 | 作业完成时间（UTC） |
+| --- | --- | --- |
+| Windows focused，150962610446 | success；131通过/1警告，112.35秒 | 06:30:50 |
+| Linux Python3.10主集，150962550375 | success；17138通过/524跳过/2警告，981.06秒 | 06:45:21 |
+| 同一Python3.10作业的独立ACP段 | 247通过/1跳过，12.78秒 | 同上 |
+| Linux Python3.12主集，150962550403 | success；17141通过/521跳过/4警告，924.62秒 | 06:44:25 |
+| 同一Python3.12作业的独立ACP段 | 247通过/1跳过，13.46秒 | 同上 |
+| Ubuntu terminal，150962610424 | success；2238通过/30跳过/44警告，597.06秒 | 06:38:47 |
+| macOS terminal，150962610418 | success；2235通过/33跳过/44警告，802.85秒 | 06:42:29 |
+| changes，150962550142 | success | 06:28:29 |
+| teamwork/local-ci，150962610476 | success | 06:29:17 |
+| Windows完整terminal，150962610426 | completed/cancelled；06:28:32 UTC开始；三次终态日志404 BlobNotFound，节点、最终计数、退出码、Annotations及取消原因未取得 | 07:03:32 |
+| render、ripgrep、export、windows-baseline | 条件skipped，共4作业，不计通过 | 已跳过 |
+
+两Linux主集与各自独立ACP分别记录，ACP段不另计作业；七个成功作业的完整日志均已取得并核实精确source05864da。旧5b的三个回调fixture错误及Python3.10五个取消cause链失败已在本次同范围实际运行中消除；不将旧源成功结果算作新源证据。Python3.12的四个warning为两项RequestsDependencyWarning依赖支持范围提示、两项tar解包弃用提示；日志未见ResourceWarning、unclosed、never awaited或未处理Task等已检查标记，不因此追加测试。
+
+Windows完整作业已取消，完整验证与整次CI未通过；该作业的FAILED/ERROR节点、最终计数、退出码、Annotations和具体取消原因均未取得，不能按时间或推送时序推断。三次终态日志均404、artifact为空，取证明细见[执行历史](dev-plan1-execution-record.md#05864da终态封存与3a验收处置d47h03)；run现已封存，不再查询或重跑。root按既有D47/H03完成3a本轮修复验收处置：五项正式问题已修，8个CI失败节点已在新源相同范围实际通过，Windows完整门禁继续单列未验证；不改变一般标准、CI范围或断言，不追加盲目诊断。后续取得具体失败仍须修复，不复审。原始日志只曾作为临时会话数据取得，脱敏元数据不承诺raw日志长期恢复；H04真实Office冒烟与H11本机验证/同步缺口保持。
+
+原五项审查发现、P1/P2计数及b8锚点保持；8个CI节点属于同轮验证修复，不增加发现编号或审查轮次。按D47/H03完成3a本轮修复验收处置后，3b已启动独立一轮完整只读审查，固定执行源码05864da；阶段三仍未开始。后续取得具体失败继续交原实现作者修复，不复审。
