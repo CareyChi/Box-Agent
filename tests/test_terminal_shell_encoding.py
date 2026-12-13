@@ -156,19 +156,21 @@ async def test_windows_powershell_keeps_implicit_last_command_failure(tmp_path, 
 @pytest.mark.parametrize(("body", "exit_code", "lines"), [
     ("Write-Output 'first'; return 'returned'; throw 'unreachable'", 0, ["first", "returned"]),
     ("begin { 'begin' } process { 'process' } end { Write-Error 'fixture failure' }", 1,
-     ["begin", "process"]),
+     ["begin"]),
     ("Write-Output 'before break'; break; throw 'unreachable'", 0, ["before break"]),
 ])
 async def test_windows_powershell_preserves_complete_script_control_flow(tmp_path, body, exit_code, lines):
     command = "using namespace System.Text\n" + body
     native = await _native_command(tmp_path, command)
     assert native.returncode == exit_code, native.stderr.decode("utf-8", errors="replace")
-    assert native.stdout.decode("ascii").splitlines() == lines
+    native_lines = native.stdout.decode("ascii").splitlines()
+    assert native_lines == lines
 
     actual, output = await _shared_consumer(tmp_path, "host_foreground", command)
 
     assert actual == native.returncode, output
     assert output.splitlines()[:len(lines)] == lines
+    assert output.splitlines().count("process") == native_lines.count("process")
     assert "unreachable" not in output
 
 
@@ -184,6 +186,9 @@ $state = [ordered]@{
     language = $ExecutionContext.SessionState.LanguageMode.ToString()
     profile = [string]$PROFILE
     profileAllHosts = $PROFILE.AllUsersAllHosts
+    profileAllUsersCurrentHost = $PROFILE.AllUsersCurrentHost
+    profileCurrentUserAllHosts = $PROFILE.CurrentUserAllHosts
+    profileCurrentUserCurrentHost = $PROFILE.CurrentUserCurrentHost
     environment = $env:BOX_AGENT_NATIVE_FIXTURE
     bootstrapPresent = $null -ne (Get-Variable boxRunner -ErrorAction SilentlyContinue)
 }
@@ -196,8 +201,10 @@ $state = [ordered]@{
     exit_code, output = await _shared_consumer(workspace, "host_foreground", command)
 
     assert exit_code == 0, output
-    assert json.loads(base64.b64decode(output)) == expected
-    assert expected["location"] == str(workspace)
+    actual = json.loads(base64.b64decode(output))
+    assert actual.pop("location") == str(workspace)
+    expected.pop("location")
+    assert actual == expected
     assert expected["environment"] == "inherited 目录" and expected["bootstrapPresent"] is False
 
 

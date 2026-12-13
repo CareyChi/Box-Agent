@@ -1157,12 +1157,20 @@ class _ShellProcessRunner:
             # A top-level pipeline retains the script's final $?; invoking a
             # nested ScriptBlock would turn an implicit failure into success.
             encoded_command = base64.b64encode(command.encode("utf-8")).decode("ascii")
+            encoded_cwd = base64.b64encode(
+                os.path.abspath(self.workspace_dir or os.curdir).encode("utf-8")
+            ).decode("ascii")
             powershell_command = (
                 "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n"
                 "$boxCommand = [System.Text.Encoding]::UTF8.GetString("
                 f"[Convert]::FromBase64String('{encoded_command}'));\n"
+                "$boxDirectory = [System.Text.Encoding]::UTF8.GetString("
+                f"[Convert]::FromBase64String('{encoded_cwd}'));\n"
                 "$boxRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($Host);\n"
                 "$boxRunner = [System.Management.Automation.PowerShell]::Create();\n"
+                "$boxInput = [System.Management.Automation.PSDataCollection[System.Management.Automation.PSObject]]::new();\n"
+                "$boxInput.EnumeratorNeverBlocks = $true;\n"
+                "$boxOutput = [System.Management.Automation.PSDataCollection[System.Management.Automation.PSObject]]::new();\n"
                 "$boxExitCode = 1; $boxFailure = $null;\n"
                 "try {\n"
                 "  $boxRunspace.ApartmentState = [System.Threading.Thread]::CurrentThread.GetApartmentState();\n"
@@ -1170,8 +1178,9 @@ class _ShellProcessRunner:
                 "  $boxRunspace.Open();\n"
                 "  $boxRunspace.SessionStateProxy.LanguageMode = $ExecutionContext.SessionState.LanguageMode;\n"
                 "  [void]$boxRunspace.SessionStateProxy.Path.SetLocation("
-                "[System.Management.Automation.WildcardPattern]::Escape($pwd.Path));\n"
-                "  $boxRunspace.SessionStateProxy.SetVariable('PROFILE', $PROFILE);\n"
+                "[System.Management.Automation.WildcardPattern]::Escape($boxDirectory));\n"
+                "  $boxRunspace.SessionStateProxy.PSVariable.Set("
+                "$ExecutionContext.SessionState.PSVariable.Get('PROFILE'));\n"
                 "  $boxRunner.Runspace = $boxRunspace;\n"
                 "  [void]$boxRunner.AddScript($boxCommand, $false);\n"
                 "  $boxRunner.Commands.Commands[0].MergeMyResults("
@@ -1182,7 +1191,7 @@ class _ShellProcessRunner:
                 "  $boxSettings.AddToHistory = $true;\n"
                 "  $boxSettings.ExposeFlowControlExceptions = $true;\n"
                 "  try {\n"
-                "    [void]$boxRunner.Invoke($null, $boxSettings);\n"
+                "    [void]$boxRunner.Invoke($boxInput, $boxOutput, $boxSettings);\n"
                 "    $boxExitCode = [int](-not $boxRunspace.SessionStateProxy.GetVariable('?'));\n"
                 "  } catch {\n"
                 "    $boxReason = $boxRunner.InvocationStateInfo.Reason;\n"
@@ -1194,7 +1203,9 @@ class _ShellProcessRunner:
                 "      $boxFailure = $boxReason.ErrorRecord;\n"
                 "    } else { $boxFailure = $_; }\n"
                 "  }\n"
-                "} finally { $boxRunner.Dispose(); $boxRunspace.Dispose(); }\n"
+                "} finally {\n"
+                "  $boxRunner.Dispose(); $boxInput.Dispose(); $boxOutput.Dispose(); $boxRunspace.Dispose();\n"
+                "}\n"
                 "if ($null -ne $boxFailure) {\n"
                 "  $boxDisplayedError = [System.Management.Automation.PSObject]::new($boxFailure);\n"
                 "  $boxDisplayedError.PSObject.Properties.Add("

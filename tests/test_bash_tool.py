@@ -308,7 +308,9 @@ async def test_bash_permission_check_filters_the_logged_command_preview(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bundled", [False, True])
 async def test_windows_spawn_logs_filter_command_before_the_preview_cut(tmp_path, monkeypatch, caplog, bundled):
-    tool = BashTool(workspace_dir=str(tmp_path))
+    workspace = tmp_path / "working [copy]'s 目录"
+    workspace.mkdir()
+    tool = BashTool(workspace_dir=str(workspace))
     tool.is_windows = True
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     tool._bundled_win_bash = "bash.exe" if bundled else None
@@ -326,9 +328,10 @@ async def test_windows_spawn_logs_filter_command_before_the_preview_cut(tmp_path
         assert command in spawn.call_args.args[-1]
     else:
         payloads = re.findall(r"\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]+)'\)", spawn.call_args.args[-1])
-        assert len(payloads) == 1
-        assert base64.b64decode(payloads[0], validate=True).decode("utf-8") == command
-        assert payloads[0] not in caplog.text
+        assert [base64.b64decode(payload, validate=True).decode("utf-8") for payload in payloads] == [
+            command, str(workspace),
+        ]
+        assert all(payload not in caplog.text for payload in payloads)
     assert spawn.call_args.kwargs["creationflags"] == subprocess.CREATE_NO_WINDOW
     assert spawn.call_args.kwargs["stdin"] == subprocess.DEVNULL
     assert spawn.call_args.kwargs["env"]["PATH"] == path

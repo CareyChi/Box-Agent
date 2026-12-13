@@ -493,6 +493,8 @@ Windows复用现有暂停创建、加入Job再恢复的归属机制；正常成�
 
 UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/module/assembly`等原本合法的语句仍在其独立脚本解析边界内执行，不能在同一解析单元中直接插入普通赋值前缀。共享前台、后台和宿主shell都保留原命令的返回码、异常、取消、路径与文件编码语义。
 
+工作目录以宿主传入启动器的绝对`cwd`为准，按字面路径设置，方括号、引号及Unicode不能被通配解析或被PowerShell启动时的PSHOME回退覆盖。独立执行上下文保留原`PROFILE`字符串与其既有路径扩展属性，只传递对象信息，不读取或写入profile文件。输入保持原`stdin=DEVNULL`的空外部输入语义，命名块的`process`次数与原生直接执行一致；原进程环境和Job归属保持（D51）。
+
 本节源码入口：规范目录 `terminal_commands.CommandSpec/canonical_command/split_command/command_entries`（`CommandSpec`（`box_agent/terminal_commands.py:10`）、`canonical_command`（`box_agent/terminal_commands.py:106`）、`split_command`（`box_agent/terminal_commands.py:111`）、`command_entries`（`box_agent/terminal_commands.py:116`））；目录管理 `normalize_directories/session_directories/add_session_directories`（`normalize_directories`（`box_agent/terminal_directories.py:11`）、`session_directories`（`box_agent/terminal_directories.py:32`）、`add_session_directories`（`box_agent/terminal_directories.py:45`））；复制与诊断 `copy_last_response/terminal_setup_report`（`copy_last_response`（`box_agent/terminal_utilities.py:156`）、`terminal_setup_report`（`box_agent/terminal_utilities.py:189`））。这些函数由现代和 legacy 入口消费，不另增 ACP 方法。
 
 ### 10.4 共享命令的宿主状态与只读Git
@@ -847,7 +849,7 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 | 持久化后发布及成功事件 | `_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1404`）；`SummarizationEvent.resource_shedding`（`box_agent/events.py:263`） |
 | 手动摘要意图与日志指标 | `_compact_session`（`box_agent/context_control.py:131`） |
 | 独立工具回合身份与按次绑定 | `ToolTurnContext`（`box_agent/tools/model_tool_context.py:21`）、`current_tool_turn_context`（`box_agent/tools/model_tool_context.py:45`）、`_ScopedModelToolIterator`（`box_agent/tools/model_tool_context.py:85`）；`run_agent_loop`（`box_agent/runtime.py:31`） |
-| 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:580`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2393`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2410`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2472`） |
+| 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:580`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2404`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2421`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2483`） |
 | CLI 与 ACP 的实际卸载事实 | `CliRenderer.render`（`box_agent/cli_renderer.py:96`）、`TerminalRenderer.render`（`box_agent/cli_renderer.py:1735`）；`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6237`） |
 
 固定大文件的本轮实际测量及测试结果记录于 [dev-plan1.md](dev-plan1.md) 的4a验收记录；该数值来自本地估算器，不代表服务商计费。
