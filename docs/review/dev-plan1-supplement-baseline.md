@@ -197,3 +197,13 @@ D43工作流只删除两处互斥条件并修改输入说明，五场景守卫�
 D45预算在监督器写入start后建立，外层uv/Python启动在此前；进程创建、同步WinAPI、普通文件IO及外层退出不由内部轮询统一中断。官方步骤超时在run执行前建立取消计时，故先记录D46，再仅增加现有full55分钟、terminal的Windows25分钟步骤属性，非Windows有效job限仍30。保留内部3300/1500秒、原run/选择/worker、失败上传与ACP补跑；给job结束前执行取证步骤提供机会，不承诺必得产物。外层取消可能先于内部124，且准备与收尾占用名义五分钟差额；runner主源的信号宽限不构成固定完成SLA，也不能当作当前挂点证据。
 
 最小实现已冻结：ci.yml只新增两行，现有五种触发与四种artifact outcome共9项通过（1.75秒）、exit0；PyYAML解析和结构核对exit0，删除两属性后结构相等、删除两行后原字节相等，42段run逐字保留。没有新增测试、没有重跑产品或101项组合；actionlint不可用且未安装，不声称其通过。后续以普通推送测试这项实际配置改动，当前第七全量继续留存。
+
+第七full job150886444283最终于02:53:58 UTC结束cancelled，整个49053065700亦为cancelled；[公开Annotations](https://github.com/CareyChi/Box-Agent/actions/runs/49053065700/job/150886444283)确认超过1小时最大执行时间。02:54:40快照仍将full测试步骤标为in_progress、上传pending，artifact为空；02:54:46首次终态日志返回BlobNotFound。尚无本轮监督事件链、失败节点或suite汇总，不能用旧轮15F/4E等代替。本轮仍是9d496823的D45执行配置，没有D46步骤外层计时；新普通447b1e5的Windows另行采集。
+
+## 12. D46终态与取证封存
+
+447b1e5的[普通CI49056493168](https://github.com/CareyChi/Box-Agent/actions/runs/49056493168)有13个成功作业及完整日志：Linux3.12主集17028通过/497跳过、ACP247/1；Linux3.10主集17025/500、ACP247/1；Ubuntu terminal2134/6、macOS2131/9，全部应执行辅助作业成功。Windows terminal job150897793494于03:03:32 UTC终态cancelled，[Annotations](https://github.com/CareyChi/Box-Agent/actions/runs/49056493168/job/150897793494)只确认超过30m0s的job上限；没有25分钟步骤超时或内部124的原始证据。
+
+03:04:05.6819836、03:04:57.5864962、03:05:53.5488749 UTC三次终态日志均为404 BlobNotFound；03:05:51 artifact仍为零，API测试步骤仍in_progress、上传pending。第七full的三次终态读取02:54:46.9406463、02:55:38.6945938、02:56:34.7887528也均404，零artifact。没有当前FAILED/ERROR节点、监督器阶段或Windows最终测试计数，不推断挂点，不复用第四轮15F/4E。
+
+当前授权连接提供单job日志与已有artifact ZIP下载，但没有完整run日志ZIP接口；网页日志需要登录，现有浏览器认证能力需要人工选择或输入，没有无人值守复用连接器身份的方式。没有请求登录或接管。两个run取证封存，具体Windows问题仍未定位。按D47将证据缺口保留为H03，继续其他已具备对应平台证据的后端工作；不更改Windows完整测试或其失败状态，不将工作流整体标为通过。
