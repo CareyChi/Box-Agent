@@ -49,7 +49,7 @@ box_agent/
 | X13 | token 效率做法 | 阅读 MiniMax Code，整理其减少 token 的做法（上下文裁剪、工具输出约束、缓存前缀稳定、压缩策略等），对照 Box-Agent 现状给出可移植项及预期收益的测量方法 | 清单附源码位置；主会话定取舍后在 dev-core.md 立任务 | ✔ 完成 |
 | X14 | 斜杠命令对照 | 逐个对照 Claude Code 内置斜杠命令与 Box-Agent `cli_commands.py` 的命令：名称、别名、参数、输出与行为；列出 Claude Code 有而 Box-Agent 缺失、两边同功能不同名、Box-Agent 独有的命令 | 每条附官方文档链接与 `文件:行号`；主会话据此补写 ui.md §6 并拆出 L05 | ✔ 完成 |
 | X15 | 次级按键与终端行为 | 对照 Claude Code 官方文档与 Box-Agent 现状：Ctrl+O 完整记录视图、Ctrl+R 历史搜索、Ctrl+G 外部编辑器、Ctrl+V 图片粘贴、Ctrl+B 后台运行、Ctrl+L、Ctrl+Z、Ctrl+_、Alt+T、vim 模式、首次信任对话、完成与待批准通知、终端标题 | 每项给 Claude Code 的表现（附官方文档链接）与 Box-Agent 源码位置；主会话据此补写 ui.md | ✔ 完成 |
-| X16 | 全文对照清单与后端证据 | 按ui.md §1–9及COMMANDS实际目录，建立每个独立行为的操作步骤、Claude Code期望（现有规范）、Box-Agent实际结果/证据、源码及测试位置、UI或环境缺口；刷新现有公开方法/事件/持久字段文档锚点。保留Box身份/Office/Python/ACP例外，不新增界面或功能 | 全文逐项覆盖含颜色令牌、按键、所有规范命令及别名、取消/失败与新K02/T04；命名稳定且证据可定位，静态阅读与实测分开；既有CI/定向结果按原SHA引用，不将运行中CI或5b用户自测当本轮界面实测；D08/H05缺口独立保留，D10不启动Claude Code | ✔ 完成（开发）；647项见ui-checklist，审查见dev-plan1 |
+| X16 | 全文对照清单与后端证据 | 按ui.md §1–9及COMMANDS实际目录，建立每个独立行为的操作步骤、Claude Code期望（现有规范）、Box-Agent实际结果/证据、源码及测试位置、UI或环境缺口；刷新现有公开方法/事件/持久字段文档锚点。保留Box身份/Office/Python/ACP例外，不新增界面或功能 | 全文逐项覆盖含颜色令牌、按键、所有规范命令及别名、取消/失败与新K02/T04；命名稳定且证据可定位，静态阅读与实测分开；既有CI/定向结果按原SHA引用，不将运行中CI或5b用户自测当本轮界面实测；D08/H05缺口独立保留，D10不启动Claude Code | ✔ 完成（开发）；647项一轮审查已结束，七项集中修复待完成；见dev-plan1及5a报告 |
 
 X10 本轮核对：三个参考已按登记提交浅检出到被忽略的 `reference/`，完整 SHA 与许可证见 [补充批次证据](review/dev-plan1-supplement-baseline.md) §3；登记与就位已完成。Windows `claw` 输入界面实测仍未执行，不能把登记完成视为该验收通过。
 
