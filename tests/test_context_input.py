@@ -389,6 +389,8 @@ async def test_context_projects_one_instruction_block_for_requests_budget_and_co
         assert len(budget) == len(messages)
         assert [message._surface_seq for message in budget] == [11, 12, 13, 14]
         assert budget[0] is messages[0] and budget[-1] is messages[-1]
+        assert [message._surface_seq for message in request.messages] == [11, 12, 14]
+        assert [message._surface_seq for message in request.context_messages] == [11, 12, 14]
         assert request.messages[0] is messages[0] and request.messages[2] is messages[3]
         without_system = await engine.aprepare_request(
             [messages[-1]], prepared_tools=prepared_tools, token_limit=20000,
@@ -464,3 +466,37 @@ async def test_final_request_removes_only_revoked_instruction_slots(tmp_path, mo
         request.messages, tools.definitions, llm=engine.llm, calibration=engine.token_calibration,
     )
     assert [message.model_dump() for message in messages] == canonical
+
+
+@pytest.mark.parametrize("structured", [False, True])
+async def test_skill_read_budget_uses_final_project_instruction_view(runtime, tmp_path, monkeypatch, structured):
+    from box_agent.kernel.context_engine import skill_reference_budget_chars
+    from box_agent.project_context import replace_project_instruction_block
+    from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions
+
+    removed = replace_project_instruction_block("", "revoked policy")
+    content = [{"type": "text", "text": removed}] if structured else removed
+    messages = [Message(role="system", content=[] if structured else ""),
+                Message(role="system", content=content), Message(role="user", content="task")]
+    engine = DefaultContextEngine()
+    engine.configure_run(skill_engine=runtime)
+    tools = prepare_tools([GetSkillTool(runtime.loader)])
+    budgets = []
+    read = engine.references.read
+
+    def observed_read(name, **arguments):
+        budgets.append(arguments["budget_chars"])
+        return read(name, **arguments)
+
+    monkeypatch.setattr(engine.references, "read", observed_read)
+    instructions = ProjectInstructionRuntime(tmp_path, home=tmp_path / "user")
+    with bind_project_instructions(instructions):
+        request = await engine.aprepare_request(messages, prepared_tools=tools, token_limit=5000)
+        expected = skill_reference_budget_chars(
+            request.context_messages, tools.definitions, 5000,
+            llm=engine.llm, calibration=engine.token_calibration,
+        )
+        result = engine.tool_reader("demo")
+    assert result.success and "METHOD_BODY" in result.model_context
+    assert len(request.context_messages) == 2 and request.context_messages[0] is messages[0]
+    assert budgets == [expected]

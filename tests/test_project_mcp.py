@@ -17,7 +17,7 @@ from mcp.shared.message import SessionMessage
 from box_agent.agent import Agent
 from box_agent.api import UserInput
 from box_agent.invocation_capabilities import InvocationCapabilities, bind_invocation_capabilities
-from box_agent.project_approvals import ProjectApprovalStore
+from box_agent.project_approvals import ApprovalChange, ProjectApprovalStore
 from box_agent.project_mcp import ProjectMCPError, ProjectMCPRuntime
 from box_agent.project_mcp import ProjectMCPEvents, bind_project_mcp, current_project_mcp
 from box_agent.settings_store import SettingsConflictError
@@ -650,3 +650,106 @@ async def test_resource_failure_redacts_the_actual_connection_configuration(tmp_
         await owner.close()
         if source != "owned":
             await connection.disconnect()
+
+
+@pytest.mark.parametrize("newer", ["none", "different_bytes", "same_bytes", "same_store_owner"])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_approval_cleanup_preserves_all_diagnostic_links_and_owners(tmp_path, monkeypatch, newer, cancel):
+    import box_agent.project_mcp as module
+
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    store = owner.approvals
+    snapshot, records, records_owner = owner.snapshot, store._records, store._records_owner
+    target = snapshot.entries[0].target()
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_io = module.run_session_io
+    candidates = 0
+    cancellations, cleanup_errors = [], []
+    original_cause = ValueError("MCP approval cancellation cause")
+    original_context = LookupError("MCP approval cancellation context")
+    cleanup_cause = OSError("MCP approval cleanup cause")
+    cleanup_context = RuntimeError("MCP approval cleanup context")
+    rollback = ApprovalChange.rollback
+
+    async def record_rollback(change):
+        try:
+            await rollback(change)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = cleanup_cause, cleanup_context
+            cleanup_errors.append(error)
+            raise
+
+    monkeypatch.setattr(ApprovalChange, "rollback", record_rollback)
+
+    async def hold_candidate(operation, *args, **kwargs):
+        nonlocal candidates
+        value = await original_io(operation, *args, **kwargs)
+        if getattr(operation, "__self__", None) is owner and getattr(operation, "__name__", "") == "_candidate":
+            candidates += 1
+            if candidates == 2:
+                entered.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError as error:
+                    error.__cause__, error.__context__ = original_cause, original_context
+                    cancellations.append(error)
+                    raise
+                raise ValueError("MCP approval candidate verification failed")
+        return value
+
+    monkeypatch.setattr(module, "run_session_io", hold_candidate)
+    task = asyncio.create_task(approve(owner))
+    replacement = None
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        written = store.path.read_bytes()
+        if newer != "none":
+            later = store if newer == "same_store_owner" else await ProjectApprovalStore.open(work)
+            await later.set_approved(target, newer != "different_bytes")
+            replacement = (store.path.read_bytes(), store.path.stat())
+            assert (replacement[0] == written) is (newer in {"same_bytes", "same_store_owner"})
+            if newer == "same_store_owner":
+                records, records_owner = store._records, store._records_owner
+        if cancel:
+            task.cancel()
+        else:
+            release.set()
+        expected = asyncio.CancelledError if cancel else (ValueError if newer == "none" else SettingsConflictError)
+        with pytest.raises(expected) as caught:
+            await asyncio.wait_for(task, 3)
+        assert task.cancelled() is cancel
+        assert owner.snapshot is snapshot and not owner.snapshot.entries[0].approved
+        assert not owner.connections
+        assert store._records is records and store._records_owner is records_owner
+        pending, seen, errors = [caught.value], set(), []
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            errors.append(error)
+            pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+        if cancel:
+            assert len(cancellations) == 1 and id(cancellations[0]) in seen
+            assert id(original_cause) in seen and id(original_context) in seen
+            if replacement is not None:
+                assert id(cleanup_cause) in seen and id(cleanup_context) in seen
+        if replacement is not None:
+            assert len(cleanup_errors) == 1 and id(cleanup_errors[0]) in seen
+            assert any(isinstance(error, SettingsConflictError) for error in errors)
+            content, identity = replacement
+            assert store.path.read_bytes() == content
+            current = store.path.stat()
+            assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+                identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+            )
+        else:
+            assert not cleanup_errors and not store.path.exists()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await owner.close()

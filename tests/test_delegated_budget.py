@@ -85,17 +85,18 @@ async def test_permission_attempt_releases_quota_and_retry_charges_once():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
-async def test_entered_failed_or_cancelled_execution_keeps_charge(failure):
+@pytest.mark.parametrize("failure,charged", [(RuntimeError, 1), (asyncio.CancelledError, 0)])
+async def test_execution_charge_requires_a_confirmed_outcome(failure, charged):
     class BrokenTool(CountingTool):
         async def execute(self):
+            self.calls += 1
             raise failure()
 
-    quota = DelegatedBudget(1)
+    tool, quota = BrokenTool(), DelegatedBudget(1)
     with bind_budgets((quota,)):
         with pytest.raises(failure):
-            await invoke_tool_once(BrokenTool(), {})
-    assert quota.used == 1
+            await invoke_tool_once(tool, {})
+    assert tool.calls == 1 and quota.used == charged
     assert current_budgets() == ()
 
 

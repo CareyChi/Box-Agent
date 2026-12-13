@@ -14,7 +14,7 @@ from typing import Any
 from .mcp_configuration import mcp_configuration_path, read_mcp_configuration
 from .project_approvals import ApprovalTarget, ProjectApprovalStore, config_fingerprint
 from .session_log import run_session_io
-from .settings_store import SettingsConflictError
+from .settings_store import SettingsConflictError, _link_cleanup_diagnostics
 from .tools import mcp_loader as loader
 from .tools.mcp_apps import McpAppError, tool_visibility
 from .tools.mcp_config_format import expand_mcp_config, redact_mcp_diagnostic, validate_server_config, validate_server_name
@@ -482,17 +482,21 @@ class ProjectMCPRuntime:
                     if entry.approved and not entry.config.get("disabled") and entry.name not in self.connections:
                         await self.reconnect(entry.name)
                 return self.list()
-            except BaseException as error:
+            except asyncio.CancelledError as error:
+                cancellation = error
+                previous_links = (error.__cause__, error.__context__)
+            except BaseException:
                 if change is not None and not published:
-                    try:
-                        await change.rollback()
-                    except BaseException as cleanup_error:
-                        if isinstance(error, asyncio.CancelledError):
-                            if error.__cause__ is not None:
-                                cleanup_error.__context__ = error.__cause__
-                            raise error from cleanup_error
-                        raise
+                    await change.rollback()
                 raise
+
+            if change is not None and not published:
+                try:
+                    await change.rollback()
+                except BaseException as cleanup_error:
+                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
+                    raise cancellation from cleanup_error
+            raise cancellation
 
     async def call_tool(self, tool, arguments, options, *, on_dispatch=None):
         connection = self.get_connection(tool.server_name)

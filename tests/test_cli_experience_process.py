@@ -1048,7 +1048,8 @@ def test_real_invalid_commands_and_rejected_permission_save_keep_terminal_usable
         blocked = case["home"] / "settings.json"
         blocked.mkdir(parents=True)
         child.send("/permissions default full\r")
-        child.expect("Is a directory")
+        child.expect("Expected a regular file")
+        assert blocked.is_dir()
         blocked.rmdir()
         child.send("/status\r")
         child.expect('"permission_mode": "default"')

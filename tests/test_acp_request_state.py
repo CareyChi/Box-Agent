@@ -317,8 +317,8 @@ async def test_host_error_before_send_cancellation_does_not_leave_unretrieved_fu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finish", ["reply", "cancel_last"])
-async def test_shared_permission_rpc_stays_live_until_last_waiter_finishes(tmp_path, finish):
+@pytest.mark.parametrize("finish", ["reply", "reply_session", "cancel_last"])
+async def test_serialized_permission_rpc_releases_cancelled_owner_before_next_call(tmp_path, finish):
     from acp.schema import RequestPermissionResponse
     from box_agent.acp import _PermissionNegotiator
     from box_agent.tools.permissions import GrantStore
@@ -336,20 +336,25 @@ async def test_shared_permission_rpc_stays_live_until_last_waiter_finishes(tmp_p
         grants = GrantStore()
         negotiator = _PermissionNegotiator(Host(), "a", grants)
         params = {"scope": "filesystem", "requested_scope": "user_home",
-                  "path": str(tmp_path), "reason": "Read test directory"}
+                  "path": str(tmp_path), "operation": "read", "reason": "Read test directory"}
         first = asyncio.create_task(negotiator.negotiate(params))
         second = asyncio.create_task(negotiator.negotiate(params))
         wire = await asyncio.wait_for(link.sent.get(), 2)
+        first_future = link.connection._pending[wire["id"]]
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
+        assert first_future.cancelled()
         assert not second.done()
-        assert list(link.connection._pending) == [wire["id"]]
-        future = link.connection._pending[wire["id"]]
-        if finish == "reply":
-            await link.reply(wire["id"], result={"outcome": {"outcome": "selected", "optionId": "approve"}})
+        next_wire = await asyncio.wait_for(link.sent.get(), 2)
+        assert next_wire["id"] != wire["id"]
+        assert list(link.connection._pending) == [next_wire["id"]]
+        future = link.connection._pending[next_wire["id"]]
+        if finish in {"reply", "reply_session"}:
+            option = "approve_session" if finish == "reply_session" else "approve"
+            await link.reply(next_wire["id"], result={"outcome": {"outcome": "selected", "optionId": option}})
             assert await asyncio.wait_for(second, 2) is True
-            assert grants.has_filesystem_dir_grant(tmp_path.resolve())
+            assert grants.has_filesystem_dir_grant(tmp_path.resolve()) is (finish == "reply_session")
         else:
             settled = asyncio.Event()
             future.add_done_callback(lambda _: settled.set())

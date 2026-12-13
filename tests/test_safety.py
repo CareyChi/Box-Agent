@@ -1216,6 +1216,29 @@ def test_scope_keeps_safe_joined_quoted_operand(tmp_path, leading):
     assert detect_scope_escape(command, str(workspace), posix=True) is None
 
 
+@pytest.mark.parametrize(
+    ("following", "unsafe"),
+    [
+        ("python_file", True),
+        ("sed_file", True),
+        ("option_path", True),
+        ("awk_program", False),
+    ],
+)
+def test_scope_joined_operand_preserves_secondary_language_and_option_checks(tmp_path, following, unsafe):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    trailers = {
+        "python_file": f"""python -c 'open("{workspace.as_posix()} sibling/secret.txt").read()'""",
+        "sed_file": "sed -n 'r /outside/secret.txt' records.csv",
+        "option_path": "compiler -I/outside/include",
+        "awk_program": """awk '$1 ~ /literal/body/ {print "match"}' records.csv""",
+    }
+    command = f'cat /dev/null "{workspace.as_posix()}/"' + "'folder/file with spaces.txt'"
+    result = detect_scope_escape(f"{command}; {trailers[following]}", str(workspace), posix=True)
+    assert (result is not None) is unsafe
+
+
 def test_scope_checks_variable_expansion_with_adjacent_literal_suffix(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

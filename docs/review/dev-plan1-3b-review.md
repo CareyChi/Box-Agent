@@ -293,3 +293,82 @@ Agent/Session六处文本冲突保留3c的输入身份、有效历史幂等、�
 | Windows focused选择 | 72参数，267项实际收集；30个测试文件触发路径均匹配 | 已合入45个候选节点和3个reload-owner节点；收集不等于原生Windows执行 |
 
 首轮12个失败均已定位并修复：一处实际shell扫描回归，十一处测试夹具接缝；原失败结果保留，没有弱化断言或增加跳过。全部源码及测试只做这一轮集中修复，未开启第二轮审查。3b里程碑立即更新完成并与源码正常推送，后续接4a。最终提交CI仍须按其精确HEAD记录，旧运行和本机结果不替代平台执行。
+
+
+## D66 候选接续与已定位门禁修复
+
+`98b2f5d50ba06fd419e3acbbf8b0ff27a7996243`先行发布D66与交接，执行源仍为b74。冻结manifest `fa4130fdbdeef981b2ce2c7cb9efb6890d33609a`全文19939字节，Git blob及集合指纹 `f2f5e28e12a2c66d75f8ed52a756b3768ee2507618e4765a1854c67f244e6e52`均实算核对。37产品、29测试中48条与b74相同，18条不同；18个候选均逐一核对SHA与字节数并读取完整差异。以下是已完成审查的候选整合，不新增审查轮次，不把48条对象一致当作新的语义审查。
+
+### 18条差异裁决
+
+| 路径 | 类型 | 裁决与证据 |
+|---|---|---|
+| `box_agent/agent.py` | keep_b74_newer_3c | 候选 pure guard 与现源等价；其余会删除 3c 已接受输入登记、队列回调、准备归属和关闭锁等。保留 b74。 |
+| `box_agent/agent_session.py` | keep_b74_newer_3c | 候选使用旧输入准备字段并删除 Agent 关闭资源接线；b74 已保留每操作 Future 和未绑定服务 fallback，同时完成 3c 生命周期。保留 b74。 |
+| `box_agent/cli_commands.py` | keep_b74_newer_3c | 候选会恢复旧 split/regex MCP 解析并删除 3c JSON-aware 完整参数验证。保留 b74。 |
+| `box_agent/context_input.py` | necessary_candidate_product_increment | 仅移植 _read_reference 的最终请求预算投影，复用 b74 _project_request_history；其余原位置映射、canonical 和请求投影保留。 |
+| `box_agent/kernel/loop.py` | equivalent_formatting | 仅空行和 fire_step_end 调用排版变化。保留 b74。 |
+| `box_agent/project_instructions.py` | equivalent_diagnostic_wording | 仅 Cannot expand / Cannot resolve imported instruction path 的消息文字变化，错误码、来源、行号和行为不变。保留与当前测试一致的 b74。 |
+| `box_agent/project_mcp.py` | current_source_integration_fix_not_candidate_replacement | 旧候选撤销 3c on_dispatch 实际发送分类、连接级资源脱敏和原取消保护，不可覆盖。另在 b74 当前 manage 依 D58/D66 最小补齐退出取消 except 后 rollback 与完整诊断链连接。 |
+| `box_agent/session_assembly.py` | keep_b74_newer_3c | 候选读取 Session 上不存在的直接 auto_compact/compact_threshold 属性；b74 已从真实 context_policy 映射构建子类型策略。保留 b74。 |
+| `box_agent/tools/safety.py` | necessary_candidate_product_increment | b74 单行 slash 边界修正会遗漏已审候选附着选项 -I/outside/include 的 secondary fallback；既有四参数对照 b74 1F/3P，候选 4P。整合精确 e933f836 实现，仅遮蔽已解析且许可的简单文件命令完整词，保留语言/选项 fallback。 |
+| `box_agent/tools/sub_agent_tool.py` | keep_b74_newer_3c | 候选仅检查继承 invocation 对 checkpoint 的许可，并以工具名判断 skill 可读；会删除 b74 类型/请求 checkpoint 上限、真实技能读取能力检查及最终 child_tools 快照约束。保留 3c 全部实现。 |
+| `tests/test_context_input.py` | necessary_candidate_test_increment | 只摘取两条 seq=[11,12,14] 断言，保留 b74 string/list 空 system、metadata、canonical 全部回归；添加两参数真实 Skill 读取预算回归。 |
+| `tests/test_project_instruction_review.py` | test_wording_only_keep_current_pair | 仅配合候选旧错误文字的 regex 变化；当前产品/测试已一致，不单边移植。 |
+| `tests/test_project_mcp.py` | current_source_integration_regression_not_candidate_replacement | 候选只删除 b74 3c 的 13 参数回归及其导入；完整保留。另追加 8 参数 D58 双链/owner/CAS/普通错误回归，未删除原线程取消用例。 |
+| `tests/test_project_services.py` | candidate_test_only_increment | 移植项目/本地参数化、严格批准读取观察、活动命名空间选择、无关 Hook 与批准读取失败的测试增量；保留现有产品行为。root 确认已应用且包含在 82P 集成组。 |
+| `tests/test_run_api.py` | keep_b74_3c_fixture | 候选只删除 fake _accepted_inputs 初始化，会破坏已修 3c fixture。保留 b74。 |
+| `tests/test_run_lifetime.py` | keep_b74_3c_fixture | 候选断言采用旧 _input_prepare_* 私有名；b74 已对应 3c _input_preparation_*，行为断言不减少。保留 b74。 |
+| `tests/test_safety.py` | necessary_candidate_test_increment | 移植既有四参数 secondary-language/option 断言，直接证明 option_path 旧失败与候选修复；原全部测试和 skip 保留。 |
+| `tests/test_sdk.py` | keep_b74_3c_fixture | profile 局部变量提取等价，删除 fake _accepted_inputs 会破坏 3c；保留已处合法 profile/workspace 的现测试及所有授权断言。 |
+
+
+### 当前源修复
+
+实际接续四处产品接缝：Skill读取预算复用最终请求投影；安全扫描仅遮蔽已验证的完整文件参数，仍识别附着选项与二级语言里的外部路径；MCP取消退出原except后执行既有rollback，再连接原取消与清理的全部cause/context；Bash在没有absolute扫描结果但已有真实relative解析结果时继续逐路径检查权限，保留系统根噪声与不可验证拒绝。后者的变量解析不授予权限，运行时文件写入仍拒绝，读操作仍按实际scope批准。
+
+安全候选的四条既有参数对b74为1失败/3通过，漏判的是`-I/outside/include`；同参数对精确候选为4通过。MCP新增八参数先在原执行源得到3失败/5通过，失败的三个后写取消分支会丢失原context；修复保留取消对象、两支完整诊断、磁盘后写、live owner、CAS及普通错误语义，不新增Task。Windows原focused失败仅因测试把所有外部路径拒绝都假设为无批准请求：现在硬拒绝分支明确固定不可升级决策，另用真实home内外部路径检验完整升级请求；全部保留零进程、零执行回执和私有标记不序列化断言。
+
+b74原全量结束前没有修改执行源码或测试，终态时工作树为空。之后正常快进两份98b文档并应用修复，没有丢弃并发文档，也没有用旧候选覆盖3c。
+
+### b74完整门禁原结果与分类
+
+原命令为`bash general_review/ci/test.sh`，仅增加仓库外PPT stderr观测插件；主集67失败、17620通过、501跳过、51警告，890.27秒，exit 1。日志SHA-256为`877ba00a6195242be9b612a02f516b66fb0f128e1fcb3edf18fd4cfe7600abb2`，67条失败栈全部保留。脚本遇主集失败退出，原脚本后续ACP段未执行；下方独立ACP回归另列。
+
+| 数量 | 失败范围 | 已确认原因与处理 |
+| --- | --- | --- |
+| 18 | PPT design_plan 5、design_recovery 13 | 每条失败均关联同nodeid的原始JSON+颜色warning，严格解析报Extra data；按下节修复测试环境污染。 |
+| 12 | Windows基线观察器自身测试 | root为取证设置的PYTEST_PLUGINS被隔离子pytest继承，但子环境重建PYTHONPATH后无法导入仓库外捕获模块。属于本次观测接线干扰；无捕获插件运行原完整模块27通过，产品及观察器源码不改。 |
+| 27 | 13内核启动、14渲染生命周期 | H07宿主能力限制；内核stderr含ip_resolver EPERM，渲染控制通道失败及其未产生日志/产物后果保留。两版同源Linux CI没有这些失败，未修改安全设置或增加skip。 |
+| 4 | managed_soffice权限 | Bash在已得到带读写角色的relative路径后仍提前报不可验证，未进入原权限检查。修复此接缝，保留运行时写入拒绝与外部读取审批，四原节点通过。 |
+| 2 | 文件变更回执 | FIFO旧测试期待替换，现行D58要求拒绝特殊目标；改为限时拒绝、保留原inode/设备/模式及FIFO空内容。Append旧测试在已不用的Path.read_bytes处注入P，实际未执行；移到真实前像读取后，仍严格得到APX且不认领外部字节，并断言注入恰好一次。产品文件工具未改。 |
+| 2 | ACP请求所有权 | 旧测试要求两个独立调用共用prompt与批准。按D57验证取消旧RPC释放其future，下一调用使用独立RPC；同时保留仅本次不留目录grant、显式session留grant、取消后无pending。 |
+| 1 | 子代理预算 | 旧测试把未完成的取消当作确认执行。按D60检查真实进入一次，普通异常确认一次，取消归还未确认额度；原取消与scope清理断言保留。 |
+| 1 | 真实CLI拒绝保存 | D58现行普通文件检查文字已变，旧PTY仍等待Is a directory。使用实际regular-file拒绝文字，并检验目录保留、会话权限不变、可继续对话和重开。 |
+
+### B32已定位并修复
+
+当前Node为v24.24.0。`tests/test_acp_session_storage.py`中的真实`InProcessKernelManager.start_kernel()`调用ipykernel的`ZMQInteractiveShell.init_environment`，向pytest进程写入FORCE_COLOR等六键；关闭kernel后不恢复。继承的NO_COLOR=1与FORCE_COLOR=1让Node在已输出的错误JSON后追加自身warning。只执行JSON输出的最小Node程序也能复现，原脚本并未生成第二个JSON对象。
+
+最终观测文件共234条子进程返回，219条含颜色warning，涉及59个节点；这些不等于失败数量。实际18个失败均找到同nodeid、非零退出及JSON+warning原文，18条pytest栈均为Extra data。修复仅在该真实kernel测试登记并恢复TERM、CLICOLOR、FORCE_COLOR、CLICOLOR_FORCE、PAGER、GIT_PAGER六键的原值和存在性；NO_COLOR不动，不全量回滚环境，不屏蔽warning，不改vendor或JSON断言。正常产品factory只创建隔离的JupyterKernelSession；保留InProcess类的直接调用不因此宣称也已隔离。
+
+同一pytest进程依次运行候选真实kernel节点和两PPT模块，没有xdist：58通过、3跳过、1警告，114.80秒，exit 0；另有真实kernel→Node探针证明六键及NO_COLOR恢复，错误响应整个stderr可严格解析。退出时原IPython SQLite只读atexit traceback保留，未改变退出码。应用到仓库的fixture与已验证候选逐字节一致。B32从未修复缺陷表移除，H08保留历史证据并注明本次关闭。
+
+### 集中修复的验证
+
+| 范围 | 实际结果 | 边界 |
+| --- | --- | --- |
+| native权限、安全、shell路径、MCP、managed_soffice五完整模块及六Bash节点 | 初次365通过/1跳过/4失败；修复Bash后571通过/1跳过，9.07秒 | 16个依赖SHA前后相同；四个原managed失败和MCP八参数均通过。 |
+| ACP请求、预算、context_input、project_services、真实CLI拒绝节点 | 82通过、1警告，13.92秒 | 包含D66预算和pure guard候选增量，CLI原进程场景通过。 |
+| 文件回执与文件大小门 | 88通过、1取消选择，12.94秒 | 唯一未选为原全量已停在H07内核启动的nested[True]；源文件未加skip，其他参数正常执行。六个依赖SHA前后相同。 |
+| 原Windows观察器模块，无捕获插件 | 27通过，19.23秒 | 解除root取证插件的子pytest导入干扰，不修改门禁实现。 |
+| 独立ACP离线集 | 247通过、1跳过，14.63秒 | 真实离线假服务，不调用模型；原full脚本未到此段，两者分开记录。 |
+| B32顺序污染回归 | 58通过、3跳过，114.80秒 | 来源与上节一致，不重复计数。 |
+
+各版本、范围和重叠组不相加为全量通过。CI新增节点接线与本次构建结果在当前进度记录；后续精确源CI尚须取得实际结果。
+
+### 原b74 CI证据
+
+[run49125442980](https://github.com/CareyChi/Box-Agent/actions/runs/49125442980)两个Linux主集均失败：Python3.10为9失败/17551通过/532跳过/2警告（737.89秒），Python3.12为9失败/17554通过/529跳过/3警告（789.74秒）；九个节点一致，都是上表managed_soffice四项、文件回执两项、ACP两项和预算一项，脚本后续ACP段均未执行。Ubuntu terminal为3失败/2463通过/34跳过/44警告（637.23秒），macOS为3失败/2460通过/37跳过/44警告（871.29秒），共同失败是CLI旧文字及文件回执两项。Windows focused为1失败/266通过/1警告（124.91秒）；此原始失败不改写为本次源码已经原生通过。Windows terminal在2026-12-13 15:27:40 UTC仍运行，未预填终态。
+
+上述修复属于既有3b/3c审查的集中整合与已定位验收修正。两批里程碑保持完成；4a完整审查尚未完成，依§1.8在新执行源门禁通过后接续。

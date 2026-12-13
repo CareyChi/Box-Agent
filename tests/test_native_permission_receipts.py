@@ -139,8 +139,12 @@ async def test_missing_search_path_remains_ordinary_failure(workspace, forbidden
     assert forbidden_processes == []
 
 
-@pytest.mark.parametrize("gate", ["control", "builtin", "permission", "legacy", "unverifiable", "cleanup"])
-async def test_bash_native_path_refusal_has_no_receipt_or_process(workspace, forbidden_processes, gate):
+@pytest.mark.parametrize("gate", [
+    "control", "builtin", "permission", "home-escalation", "legacy", "unverifiable", "cleanup",
+])
+async def test_bash_native_path_refusal_has_no_receipt_or_process(
+    workspace, monkeypatch, forbidden_processes, gate,
+):
     options = {"workspace_dir": str(workspace), "allow_full_access": False}
     arguments = {}
     if gate in {"control", "builtin"}:
@@ -151,13 +155,21 @@ async def test_bash_native_path_refusal_has_no_receipt_or_process(workspace, for
             target = options["builtin_skills_dir"] / "SKILL.md"
             expected = "BUILTIN_SKILL_READ_ONLY:"
         command = f'echo changed > "{target.as_posix()}"'
-    elif gate in {"permission", "legacy"}:
+    elif gate in {"permission", "home-escalation", "legacy"}:
         target = workspace.parent / "outside.txt"
         target.write_text("preserve outside input", encoding="utf-8")
         command = f'cat "{target.as_posix()}"'
-        expected = "Access denied" if gate == "permission" else "Command blocked:"
-        if gate == "permission":
-            options["permission_engine"] = permission_engine(workspace)
+        expected = "Command blocked:" if gate == "legacy" else "Access denied"
+        if gate != "legacy":
+            engine = permission_engine(workspace)
+            if gate == "permission":
+                monkeypatch.setattr(
+                    engine, "_compute_escalation",
+                    lambda resolved, current_scope, *, requested_path: None,
+                )
+            else:
+                engine._home_dir = workspace.parent.resolve()
+            options["permission_engine"] = engine
     elif gate == "unverifiable":
         command, expected = "cd / && pwd", "Cannot verify path permissions"
         options["permission_engine"] = permission_engine(workspace)
@@ -168,7 +180,21 @@ async def test_bash_native_path_refusal_has_no_receipt_or_process(workspace, for
     tool = BashTool(**options)
     result, receipts = await invoke(tool, {"command": command, **arguments})
     assert_refused(result, receipts, forbidden_processes)
-    assert expected in result.error and result.permission_request is None
+    if gate == "home-escalation":
+        assert expected in result.error
+        assert result.permission_request == {
+            "type": "permission_request",
+            "scope": "filesystem",
+            "requested_scope": "user_home",
+            "path": str(target),
+            "operation": "read",
+            "reason": "Path is outside session_workspace",
+            "temporary_supported": True,
+            "persistent_supported": True,
+            "persistent_label": "始终允许此目录",
+        }
+    else:
+        assert expected in result.error and result.permission_request is None
 
 
 @pytest.mark.parametrize("command,expected", [

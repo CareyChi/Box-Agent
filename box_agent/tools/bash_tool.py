@@ -2011,6 +2011,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 from .permissions import (
                     FILESYSTEM_READ,
                     FILESYSTEM_WRITE,
+                    _SYSTEM_ROOT_NOISE,
                     expand_inline_shell_path_variables,
                     extract_absolute_paths,
                     extract_relative_shell_paths,
@@ -2045,7 +2046,9 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
 
                 # CONSERVATIVE: if an escape pattern has no extractable path,
                 # deny it rather than silently allowing an unverifiable command.
-                if escape_reason and not abs_paths:
+                if escape_reason and not abs_paths and all(
+                    path in _SYSTEM_ROOT_NOISE for path in relative_paths
+                ):
                     result = BashOutputResult(
                         success=False,
                         error=(

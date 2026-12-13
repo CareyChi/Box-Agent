@@ -362,6 +362,13 @@ jobs:
           tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback
           tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots
           tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh
+          tests/test_safety.py::test_scope_joined_operand_preserves_secondary_language_and_option_checks
+          tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners
+          tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view
+          tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call
+          tests/test_delegated_budget.py::test_execution_charge_requires_a_confirmed_outcome
+          tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes
+          tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope
   code-search:
     name: ripgrep
     needs: changes

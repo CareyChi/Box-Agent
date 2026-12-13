@@ -20,6 +20,7 @@ from .shell_inspection import (
     ShellInspection,
     ShellInvocation,
     ShellRedirection,
+    _RAW_SHELL_WORD_RE,
     _shell_script_indices,
     inspect_shell_command,
     mask_data_heredoc_bodies,
@@ -1091,7 +1092,7 @@ def _extract_path_token(
 # Excludes URL schemes (://path) and protocol-relative (//host) patterns.
 _ABS_PATH_SCAN_RE = re.compile(
     r'''(?:"(/(?!/)[^"$`\r\n]*)"|'(/(?!/)[^'\r\n]*)')'''
-    r'''|(?<![^\s;|&<>(){}\[\]"'=,])(/(?!/)(?:\\ |[^\s;|&"'])+)'''
+    r'''|(?<![:/])(/(?!/)(?:\\ |[^\s;|&"'])+)'''
 )
 
 # Windows drive-letter absolute path scanner. Must be at a token boundary
@@ -1136,7 +1137,7 @@ def _path_is_safe(path: str, workspace_dir: str | None) -> bool:
 
 
 def _command_has_unsafe_paths(
-    command: str, workspace_dir: str | None, *, posix: bool,
+    command: str, workspace_dir: str | None, *, posix: bool, inspection: ShellInspection,
 ) -> bool:
     """Scan *command* for absolute paths that are not /dev/ and not in workspace.
 
@@ -1165,6 +1166,34 @@ def _command_has_unsafe_paths(
             posix=posix,
         ),
     )
+    # Consume complete checked file operands, not their quoted path fragments.
+    # Program and pattern arguments retain the existing inline-file fallback.
+    for invocation in inspection.invocations:
+        if invocation.indirect or _normalized_executable(invocation.executable) not in {
+            "cat", "less", "head", "tail", "type", "get-content", "gc", "cd",
+            "cp", "mv", "ln", "copy", "move", "copy-item", "move-item",
+        }:
+            continue
+        segment = invocation.raw_segment
+        if cleaned.count(segment) != 1:
+            continue
+        words = tuple(_RAW_SHELL_WORD_RE.finditer(segment))
+        if tuple(word.group() for word in words) != invocation.raw_words:
+            continue
+        masked = list(segment)
+        for index, argument in enumerate(invocation.arguments):
+            try:
+                value = invocation.resolve_argument(index, argument)
+            except ValueError:
+                continue
+            absolute = (posix and value.startswith("/") and not value.startswith("//")) or re.match(
+                r"^[A-Za-z]:[\\/]", value,
+            )
+            if absolute and _path_is_safe(value, workspace_dir):
+                word = words[invocation.executable_index + 1 + index]
+                masked[word.start():word.end()] = " " * (word.end() - word.start())
+        cleaned = cleaned.replace(segment, "".join(masked), 1)
+
     for m in _WIN_ABS_PATH_SCAN_RE.finditer(cleaned):
         p = m.group(1) or m.group(2) or m.group(3)
         if not _path_is_safe(p, workspace_dir):
@@ -1263,7 +1292,9 @@ def detect_scope_escape(
             # before skipping — prevents bypass via mixed paths like
             # ``cat /dev/null /etc/passwd``.
             if path_token and _path_is_safe(path_token, workspace_dir):
-                if not _command_has_unsafe_paths(command, workspace_dir, posix=posix):
+                if not _command_has_unsafe_paths(
+                    command, workspace_dir, posix=posix, inspection=inspection,
+                ):
                     continue  # all paths in command are safe
                 # Fall through — other unsafe paths exist
 

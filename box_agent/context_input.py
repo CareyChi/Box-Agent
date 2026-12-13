@@ -396,8 +396,8 @@ class DefaultContextEngine:
         definitions = self.prepared_tools.definitions if self.prepared_tools is not None else ()
         pending = ([Message(role="user", source="runtime", content=list(self._pending_followup_blocks))]
                    if self._pending_followup_blocks else [])
-        context_messages = self._drop_stale_memory(
-            self.project_history([*self._history, *envelopes, *self._extra_messages, *pending]))
+        context_messages = self._project_request_history(
+            [*self._history, *envelopes, *self._extra_messages, *pending])
         # Budget the same optional input projection as the next model request.
         if self._input_guard is not None and self.prepared_tools is not None:
             context_messages = self._input_guard.project_messages(
