@@ -87,6 +87,7 @@ X16 定位基线为 `714f972`。下列类名、方法名、字段及行号经源
 - 一个 Skill 是一个目录，含 `SKILL.md`（YAML 前言给出名称与描述）及其引用的脚本与资源。
 - 内置 Skill 在 `box_agent/skills/`，由 `_manifest.json` 登记，清单由 `scripts/generate_skills_manifest.py` 生成。第三方来源的 Skill 在 `THIRD_PARTY_NOTICES.md` 中声明。
 - 用户级 Skill 在 `<home>/skills/`，项目级在工作区 `.box-agent/skills/`；终端的安装、启停与卸载见 [ui.md](ui.md) §6。
+- `/skills list`、`/skills show NAME` 读取原生管理目录，可展示禁用定义并准确给出 disabled / `available:false`；查看不激活Skill，不新增执行选择、Skill日志或对话。可调用范围和Agent ceiling继续约束 `/skills use`、显式 `/NAME` 及模型消费，管理查看不等于执行授权（D75、5A-UI-06）。
 
 ## 6. 插件包
 
@@ -533,6 +534,18 @@ ACP交出旧state前，须保留本session ID与workspace拥有的权限、命�
 | 结果 | `{type:"result",session_id,...RunResult,exit_code,...任务汇总}`；未创建运行时基础结果为 `{status:"error"/"completed",final_content:""}`。任务汇总字段与退出码含义见 §3，stream-json 多轮输入每轮各自输出一次 result | `MachineOutput.finish`（`box_agent/cli_output.py:93`）、`MachineOutput.finish_turn`（`box_agent/cli_output.py:103`） |
 
 SDK 与 CLI 已有验证入口为 `test_sdk_client_starts_and_completes_a_run`（`tests/test_sdk.py:71`）（启动/结果）、`test_sdk_result_only_run_uses_permission_callback`（`tests/test_sdk.py:104`）（仅结果消费时权限）、`test_sdk_client_exposes_handle_for_streaming_and_control`（`tests/test_sdk.py:137`）（流/控制）、`test_sdk_handle_pauses_and_resumes_before_the_next_kernel_action`（`tests/test_sdk.py:152`）（暂停恢复）、`test_sdk_permission_response_controls_real_file_access`（`tests/test_sdk.py:173`）（真实文件权限），以及 `test_json_has_one_result_and_no_event_or_terminal_prefix`（`tests/test_cli_output.py:12`）（单 JSON）、`test_ndjson_is_the_public_event_protocol`（`tests/test_cli_output.py:27`）（NDJSON 公共事件）。ACP、SDK 与 CLI 分享内核运行结果，但协议字段命名、停止原因和表现层通知不是同一套对象，消费方须按各自表格读取。
+
+### 9.5 最终请求投影与持久记录（D75）
+
+主请求仍先追加并flush `request/header` 与 `request/context`。这份header保存准备阶段的投影；新内核context带 `headerSeq` 指向本请求的原准备头。最后资格复核只在记忆被撤销、system实际改变时追加另一条 `request/header`，其 `data.replacesHeaderSeq` 指向被替代的准备头seq，turn、step、config和tools保持，system取移除记忆后的完整内容。修订复用原请求context，不新增模型轮次、工具调用或资源计量；正常未变更请求不增加header或异步等待。事件只追加，旧JSONL字节仍为原样前缀，canonical history不回写。
+
+`replacesHeaderSeq` 与 `headerSeq` 都属于同一个SessionLog的seq域，修订只覆盖同turn/step的准备头。审计读取先按这一关系排除被替代头，再排除被同turn的 `turn/end.undispatchedHeaderSeq` 标记的最终头；修订后的取消标记指向新头，原头仍经替代关系识别为未发送的准备事实。原始 `events` / `events_of_type` 继续返回全部物理记录。没有修订字段的旧日志保持原读取语义；未结束或崩溃中断且没有发送回执的日志仍属发送状态未知，不能仅凭准备头宣称provider已读取，记忆恢复继续按原保守规则冻结空快照。child持有独立日志，不借父seq；现有fork复制完整事件前缀、export复制原始字节，原seq关系保持。
+
+内部可选 `PreparedContext.prepare_dispatch() -> bool` 只同步复核记忆资格并在失效时移除本请求的记忆，不pin快照、不写日志；true表示已发生这种单调移除。内核仅在true分支持久化修订头，然后复核取消。之后原 `on_dispatch` 再同步执行最终claim；从该检查到provider首次读取没有await。新增等待只发生在投影已经不含记忆的分支，后来的撤销不能使已去除的记忆再次失效；等待期间取消或写入失败不执行claim、不冻结可选preload，也不调用provider。
+
+provider前原主header/context或新增修订头的append/flush失败均保持零provider调用；取消保留本请求 `undispatched_header_seq` 归属，不因失败重试模型。可选memory `stage_ignorable` 及兼容persist回调仍按原异步路径工作，不替代任何主日志耐久门；既有IO取消、异常链与shield收束保持。内核必须直接在最终派发接缝补这条门，普通Hook或事件消费者不能改写已准备的请求记录。
+
+实际读取者同步：`SessionMemoryHistory._read_snapshot` 先排除被修订头，再应用未发送标记；原生委派状态脚本按同请求唯一未被替代头读取工具schema，不把修订当第二次provider调用。回归在provider入口冻结不可变system并读取真实磁盘，证明有效最终头在首次读取前已耐久；同时覆盖修订门取消/失败、最后撤销、父/子热更新、重开、旧字节前缀与canonical历史。不新增公开RPC、配置、版本或执行循环。
 
 ## 10. 终端命令服务
 

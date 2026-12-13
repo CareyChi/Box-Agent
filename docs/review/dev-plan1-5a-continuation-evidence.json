@@ -1,0 +1,461 @@
+{
+  "schema_version": 1,
+  "repository": "CareyChi/Box-Agent",
+  "kind": "same-round 5a continuation closure and concentrated-fix specification",
+  "review_source": "f857728cdffa0c6732b7f8e5585509d2776529da",
+  "review_tree": "a049b42ae16a3f777f963895346f66aa3eaaba16",
+  "review_execution_source": "802f8e34a82e03590bdccab69a2ccd7ea05d1d60",
+  "base_commit": "bd873906b5e2de5df97c539c939ff71e807eefeb",
+  "base_tree": "f83b7772c64029011fdb12c1ab027a5a0f88f96f",
+  "same_formal_round": true,
+  "new_formal_review": false,
+  "groups": [
+    {
+      "name": "records",
+      "complete": true,
+      "primary": [
+        {
+          "path": "docs/decisions.md",
+          "blob": "1f05927c0ff0d5233e5d7663bb6303b4f172d60b",
+          "mode": "100644"
+        },
+        {
+          "path": "docs/dev-plan1.md",
+          "blob": "71edbc4bdf6b7574de655901787a8b0aa8950027",
+          "mode": "100644"
+        },
+        {
+          "path": "docs/dev-ui.md",
+          "blob": "951a7937c567a31eb26a3f8b3089388b284dc3e8",
+          "mode": "100644"
+        },
+        {
+          "path": "docs/milestones.md",
+          "blob": "45eda379579a5ad42dc03841d40747509c0ad76d",
+          "mode": "100644"
+        }
+      ],
+      "report": {
+        "name": "records-report.md",
+        "bytes": 9736,
+        "sha256": "e92279afb7ef54aabd9f317ac2ced99d6c1773bcd6e49b7a1bca8233026888ba"
+      },
+      "method": "全文843行、四份原始5a patch及恢复增量、实际状态与消费者；无独立发现"
+    },
+    {
+      "name": "data",
+      "complete": true,
+      "primary": [
+        {
+          "path": "docs/data-model.md",
+          "blob": "1f3eed7dab6c26544a398ccfd343f314131669ad",
+          "mode": "100644"
+        },
+        {
+          "path": "docs/review/dev-plan1-supplement-baseline.md",
+          "blob": "b02a65c051d816628ff0ed82f29f092e2453e799",
+          "mode": "100644"
+        }
+      ],
+      "report": {
+        "name": "data-report.md",
+        "bytes": 7819,
+        "sha256": "3bf10d97d5fc1e3f9045d1db7df181d9a2f677b02ec496f41fd950808501844c"
+      },
+      "method": "全文628行及全部历史；实际后端/CLI/ACP/SDK读段。既有P0原DATA-01归中央DATA-02"
+    },
+    {
+      "name": "interfaces",
+      "complete": true,
+      "primary": [
+        {
+          "path": "docs/interfaces.md",
+          "blob": "14d911335a663aa349ab103607030138d4379570",
+          "mode": "100644"
+        },
+        {
+          "path": "box_agent/kernel/loop.py",
+          "blob": "8ae03d03e3587f418078b69fce305a780da7116c",
+          "mode": "100644"
+        },
+        {
+          "path": "tests/test_project_services.py",
+          "blob": "1c1aa26f4de2254c66018783576cae6bc3df3f05",
+          "mode": "100644"
+        }
+      ],
+      "report": {
+        "name": "5a-interfaces-review-report.md",
+        "bytes": 16478,
+        "sha256": "225b977490c2c3714eab5447289a0049109fda73798d910a74e13bcc377b230f"
+      },
+      "method": "接口全文964行及完整可逆历史；714完整patch、当前loop改动函数和真实消费者；project_services全文716行。原IF-01归中央IFACE-02"
+    },
+    {
+      "name": "ui",
+      "complete": true,
+      "primary": [
+        {
+          "path": "docs/ui.md",
+          "blob": "8e602eddf73a4e75531c875d6ab7b4ef8f67cbc3",
+          "mode": "100644"
+        },
+        {
+          "path": "docs/ui-checklist.md",
+          "blob": "9c021cd355549216034b44bc3d534373c17e9ddd",
+          "mode": "100644"
+        },
+        {
+          "path": "box_agent/cli_commands.py",
+          "blob": "7044ac5458207cd280d7ae281e34200bc67b3683",
+          "mode": "100644"
+        },
+        {
+          "path": "tests/test_cli_experience_process.py",
+          "blob": "11ca9bd3999a4958e50a7cd5d3108f9665010225",
+          "mode": "100644"
+        }
+      ],
+      "report": {
+        "name": "5a-ui-review-report.md",
+        "bytes": 17745,
+        "sha256": "469ebb422153677be74f5b2aee496042523935ccca3d8c0620dc0b9a37bd4870"
+      },
+      "method": "两文档全文1263行/647项；714完整patch、当前改动函数及消费者，非整个巨大host/test重审；UI-01同根归并、原UI-02归中央UI-06"
+    }
+  ],
+  "primary_count": 13,
+  "remaining_primary": 0,
+  "published_sources": {
+    "report_commit": "2296010d458ad053f288705d396f94c14a616256",
+    "original_report_blob": "dff226a00546f8ed00ab1c612212b92f63d9f963",
+    "preserved_current_report_prefix": "ab9f8fe9c4439f6dd4a1d92518b55169fe2d0b20",
+    "preserved_evidence_blobs": [
+      "efae5617d6704860a74a1bb6f0fdc6e36e056a1c",
+      "e2dfa80625cb151ad918d5f97adcd3929bf2bbda",
+      "774167d50da4e4a545dbd6711b96cfc4b7c2c348"
+    ],
+    "seven_published_fixes": "4b1af944bf7c9d1ab0d04ac4d9a53fe3443e7d82",
+    "current_fix_evidence_blob": "94fe0f2f692e262f618f17dfc9cafc1aea0c2aeb",
+    "preserved_global_scope_blob": "21e2735271464e796b8398dc45cf43a05682ffae",
+    "progress_checkpoint": "bd873906b5e2de5df97c539c939ff71e807eefeb"
+  },
+  "mapping": {
+    "duplicate_ui01_counted_once": true,
+    "additional": [
+      {
+        "group": "data",
+        "original": "5A-DATA-01",
+        "central": "5A-DATA-02",
+        "severity": "P0"
+      },
+      {
+        "group": "interfaces",
+        "original": "5A-IF-01",
+        "central": "5A-IFACE-02",
+        "severity": "P2"
+      },
+      {
+        "group": "ui",
+        "original": "5A-UI-02",
+        "central": "5A-UI-06",
+        "severity": "P3"
+      }
+    ],
+    "unchanged_public_names": [
+      "DATA-01=默认目录P3",
+      "UI-02=资源详情验收P2",
+      "UI-03=离线/slash语法P3"
+    ],
+    "withdrawn_private_count_candidate": "UI03的145/144占位示例计数候选已撤回，与公开UI-03无关"
+  },
+  "finding_counts": {
+    "total": 10,
+    "P0": 1,
+    "P1": 1,
+    "P2": 3,
+    "P3": 5
+  },
+  "all_P3_chosen_for_correction": true,
+  "additional_findings": [
+    {
+      "id": "5A-DATA-02",
+      "source_group": "data",
+      "original_id": "5A-DATA-01",
+      "severity": "P0",
+      "origin": "existing",
+      "source": "f857728cdffa0c6732b7f8e5585509d2776529da",
+      "locations": [
+        "box_agent/memory.py:362-369",
+        "box_agent/memory.py:847-903",
+        "box_agent/memory.py:415-439",
+        "box_agent/tools/memory_tool.py:232-303"
+      ],
+      "trigger": "真实MemoryWriteTool两次成功追加context/_project：首次ORION已落盘却不被默认read/search看见，第二次LYCHEE覆盖ORION；普通project对照保留两者。",
+      "cause": "slug接受前导下划线而list_topics宽泛过滤_*.md；read_all漏旧记录，append分组全量覆写原文件。",
+      "decision": "合法_*.md参加枚举/读取/追加合并/索引，_index.json按精确类型排除；不事后拒绝既有合法名称替代修复。",
+      "status": "product_fix_not_yet_published",
+      "probe": {
+        "exit_code": 0,
+        "wall_seconds": 1.851172257,
+        "real_product_api": true,
+        "synthetic_temporary_data": true,
+        "pytest": false,
+        "pre_post_full_hash_not_claimed": true
+      }
+    },
+    {
+      "id": "5A-IFACE-02",
+      "source_group": "interfaces",
+      "original_id": "5A-IF-01",
+      "severity": "P2",
+      "origin": "integration",
+      "source": "f857728cdffa0c6732b7f8e5585509d2776529da",
+      "locations": [
+        "box_agent/kernel/loop.py:2053",
+        "box_agent/kernel/loop.py:2037-2096",
+        "box_agent/kernel/loop.py:2120-2177",
+        "box_agent/kernel/loop.py:204-228",
+        "box_agent/context_input.py:485-504",
+        "box_agent/memory.py:3370-3394"
+      ],
+      "trigger": "真实SessionLog的request/context flush期间撤销身份；最后on_dispatch正确移除记忆，已持久header.system仍含撤销前内容。",
+      "impact": "实际请求审计不等于实际发送；未证明记忆泄漏或canonical replay损坏。",
+      "probe": {
+        "exit_code": 0,
+        "wall_seconds": 2.221589727,
+        "source": "f857728cdffa0c6732b7f8e5585509d2776529da",
+        "case": "revoke_before_dispatch",
+        "model_calls": 1,
+        "request_headers": 1,
+        "result_status": "completed",
+        "header_equals_actual": false,
+        "header_has_fixture_profile": true,
+        "actual_has_fixture_profile": false,
+        "header_length": 3709,
+        "actual_length": 3040,
+        "provider_entry_snapshot_is_immutable": true,
+        "durable_header_equals_saved": true,
+        "durable_header_equals_actual": false
+      },
+      "required_boundaries": [
+        "准备头与最终dispatch明确区分",
+        "JSONL旧字节前缀及canonical保持",
+        "最后同步撤销有效且首读前不新增失效窗口",
+        "主append/flush失败零provider调用",
+        "cancel_before_dispatch零调用与undispatched_header_seq归属保持",
+        "optional stage_ignorable不替代主耐久门",
+        "具体最小记录/消费者合同先行"
+      ],
+      "status": "product_fix_not_yet_published"
+    },
+    {
+      "id": "5A-UI-06",
+      "source_group": "ui",
+      "original_id": "5A-UI-02",
+      "severity": "P3",
+      "origin": "new acceptance wording",
+      "source": "f857728cdffa0c6732b7f8e5585509d2776529da",
+      "locations": [
+        "docs/ui-checklist.md:761",
+        "docs/ui-checklist.md:805",
+        "box_agent/cli_commands.py:1207-1218",
+        "box_agent/terminal_extensions.py:439-470",
+        "tests/test_terminal_extensions.py:391-418"
+      ],
+      "trigger": "disabled Skill的管理show可以展示正文并available:false，零激活；执行ceiling继续约束use/显式/模型调用。",
+      "decision": "只修正两条清单及管理/执行边界文字，保留原生产行为。",
+      "status": "documentation_corrected_in_this_checkpoint",
+      "test_read_but_not_run": "test_skill_show_returns_body_and_native_availability_without_activating",
+      "runtime_change": false
+    }
+  ],
+  "published_seven_dispositions": [
+    {
+      "id": "5A-UI-01",
+      "severity": "P1",
+      "disposition": "fixed",
+      "scope": "legacy live-session policy retained; both adapters and both clears exercised against real next provider request"
+    },
+    {
+      "id": "5A-IFACE-01",
+      "severity": "P2",
+      "disposition": "fixed_documentation",
+      "scope": "business vs JSON-RPC error layers with exact wire examples; no product protocol change"
+    },
+    {
+      "id": "5A-UI-02",
+      "severity": "P2",
+      "disposition": "fixed_acceptance_record",
+      "scope": "X16 claim corrected; actual old-summary Ctrl+O UI behavior remains explicitly pending U14/H10 outside this backend batch"
+    },
+    {
+      "id": "5A-DATA-01",
+      "severity": "P3",
+      "disposition": "fixed_documentation"
+    },
+    {
+      "id": "5A-UI-03",
+      "severity": "P3",
+      "disposition": "fixed_documentation"
+    },
+    {
+      "id": "5A-UI-04",
+      "severity": "P3",
+      "disposition": "fixed_documentation"
+    },
+    {
+      "id": "5A-UI-05",
+      "severity": "P3",
+      "disposition": "fixed_help_and_documentation"
+    }
+  ],
+  "validation": {
+    "interface": {
+      "python": "3.10",
+      "source": "f857728cdffa0c6732b7f8e5585509d2776529da",
+      "nodes": [
+        "tests/test_project_services.py::test_instruction_refresh_projects_current_text_without_rewriting_history",
+        "tests/test_project_services.py::test_child_request_headers_follow_instruction_refresh_between_steps"
+      ],
+      "passed": 2,
+      "warnings": 1,
+      "seconds": 2.37,
+      "exit_code": 0,
+      "warning": "禁用cacheprovider后的cache_dir未知配置提示",
+      "not_new_fix_result": true,
+      "earlier_mutable_reference_probe": {
+        "exit_code": 0,
+        "seconds": 2.13,
+        "stronger_immutable_disk_probe_supersedes": true
+      },
+      "private_setup_failures": {
+        "count": 2,
+        "reason": "home/profile隔离夹具校验",
+        "product_changed": false,
+        "not_pass_count": true
+      }
+    },
+    "ui": {
+      "real_component_clear_probe_exit": 0,
+      "not_full_CLI_or_provider_test": true,
+      "pytest_attempt": {
+        "executed_tests": 0,
+        "exit_code": 1,
+        "error": "No module named pytest",
+        "scope": "当次默认Python；不代表隔离venv缺依赖"
+      }
+    },
+    "published_clear_fix": {
+      "source": "4b1af944bf7c9d1ab0d04ac4d9a53fe3443e7d82",
+      "receipt": "774167d50da4e4a545dbd6711b96cfc4b7c2c348",
+      "python312": {
+        "passed": 8,
+        "warnings": 2,
+        "seconds": 30.54,
+        "exit_code": 0
+      },
+      "python310": {
+        "passed": 8,
+        "seconds": 33.8,
+        "exit_code": 0
+      },
+      "binding_inputs": 9,
+      "publisher_did_not_rerun": true
+    },
+    "no_cross_cohort_pass_summing": true,
+    "no_new_full_suite_or_build": true
+  },
+  "artifact_hashes": [
+    {
+      "name": "data-report.md",
+      "bytes": 7819,
+      "sha256": "3bf10d97d5fc1e3f9045d1db7df181d9a2f677b02ec496f41fd950808501844c"
+    },
+    {
+      "name": "data-ledger.md",
+      "bytes": 7408,
+      "sha256": "5288972dc61e922ef52975914619acfa3ee6b09634ee9b2d32907ef016f86130"
+    },
+    {
+      "name": "records-report.md",
+      "bytes": 9736,
+      "sha256": "e92279afb7ef54aabd9f317ac2ced99d6c1773bcd6e49b7a1bca8233026888ba"
+    },
+    {
+      "name": "records-ledger.md",
+      "bytes": 10332,
+      "sha256": "96a0eae3412e344a8473d1a890ec7ed5e7de4de6b2129b7e750edfdb0159f1b3"
+    },
+    {
+      "name": "5a-ui-review-report.md",
+      "bytes": 17745,
+      "sha256": "469ebb422153677be74f5b2aee496042523935ccca3d8c0620dc0b9a37bd4870"
+    },
+    {
+      "name": "5a-ui-review-manifest.json",
+      "bytes": 1458,
+      "sha256": "28fcbd593540316ce68080ccb78f5bb7dc57fe30991ce76b5508bbec7d3a3a7e"
+    },
+    {
+      "name": "5a-interfaces-review-report.md",
+      "bytes": 16478,
+      "sha256": "225b977490c2c3714eab5447289a0049109fda73798d910a74e13bcc377b230f"
+    },
+    {
+      "name": "verification.json",
+      "bytes": 3849,
+      "sha256": "7212d6f418bb7cd1163302032a61e319ba889f255499fd0a026131319b1431fa"
+    },
+    {
+      "name": "final-receipt.json",
+      "bytes": 1169,
+      "sha256": "c10570c8298809f44b786ff82e2f4d495323b634e2294c748c4f014d61108073"
+    },
+    {
+      "name": "5a-ui-review-ledger.json",
+      "bytes": 797692,
+      "sha256": "00cde83c234841ee9d81846111adda02e52750234bc92e79e9672d1c19adb994"
+    },
+    {
+      "name": "5a-interfaces-review-ledger.json",
+      "bytes": 33697,
+      "sha256": "cb04b8c995ad4eb488e7cb2033ad2920657ce8e2836a1cc175aa67d8cea80222"
+    }
+  ],
+  "coverage_limits": {
+    "checklist_rows": 647,
+    "canonical": 80,
+    "aliases": 15,
+    "management": 19,
+    "all_large_hosts_audited": false,
+    "whole_backend_review_started": false,
+    "raw_private_logs_uploaded": false,
+    "large_ledgers_reuploaded": false,
+    "physical_UI_or_Office_verified": false
+  },
+  "current_status": {
+    "review_closed": true,
+    "published_seven_retained": true,
+    "additional_source_fixes_not_published": [
+      "5A-DATA-02",
+      "5A-IFACE-02"
+    ],
+    "skill_wording_corrected": true,
+    "batch_fully_fixed": false,
+    "global_review_started": false,
+    "user_5b_unchanged": true,
+    "existing_mac_retry_job": 151196007342,
+    "no_new_rerun": true,
+    "existing_mac_retry_state": "cancelled; published bd873906 says no pytest final summary; no new query in this checkpoint"
+  },
+  "execution_base_commit": "4b1af944bf7c9d1ab0d04ac4d9a53fe3443e7d82",
+  "preimplementation_contracts": {
+    "decisions": "60a2b4b8d778471a4740eced1d50c632e1155d72",
+    "data_model": "caa10833874eecaf180f27fd4eeef0dfafa9d729",
+    "interfaces": "4a957e0cb8cd2b8b826c9de651c0a2606b94365c",
+    "detail_patch_local_git_hash": "3c7d48e87ef1cbf627ba7da923f97e8ebdea8d9f",
+    "written_before_source": true,
+    "full_remote_readback": true
+  }
+}

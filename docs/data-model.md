@@ -202,12 +202,14 @@ D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后�
 | `tool/call` | turn/step/callId/name/arguments，可选tool_id/server_name | `ToolMessageCommitter.record_call`（`box_agent/kernel/tool_messages.py:33`） |
 | `input/contract`、`tools/contract` | 分别为schemaVersion:1及工具接口version；必要特性标记不设ignorable | `SessionLog._append_message_event`（`box_agent/session_log.py:1013`）、`SessionLog.bind_tool_interface_version`（`box_agent/session_log.py:493`） |
 | `input/adopted` | id/fingerprint/files，表示实际请求已接纳的文件版本，不是仅解析成功 | `DefaultContextEngine._prepare_request`（`box_agent/context_input.py:512`） |
-| `request/header` | turn/step/header；header含config(provider/model及可选maxOutputTokens)、system、tools。system应记录本次实际送模投影，不能用旧canonical指令替代 | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`SubAgentTool._run_batch_files_impl`（`box_agent/tools/sub_agent_tool.py:1299`） |
-| `request/context` | turn/step/provider/model及可选tokenLimit/reactiveRetry/autoMemoryContext/skillReferences/imageContext/inputContext；独立图片上下文记录也可只含imageContext | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`DefaultContextEngine`（`box_agent/context_input.py:96`） |
+| `request/header` | turn/step/header，可增replacesHeaderSeq指同日志同turn/step的被替代准备头；header含config(provider/model及可选maxOutputTokens)、system、tools。排除被替代与未发送记录后，最终system对应本次实际送模投影，不能用旧canonical指令或被替代准备头替代 | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`SubAgentTool._run_batch_files_impl`（`box_agent/tools/sub_agent_tool.py:1299`） |
+| `request/context` | turn/step/provider/model及可选headerSeq/tokenLimit/reactiveRetry/autoMemoryContext/skillReferences/imageContext/inputContext；新内核headerSeq指原准备头，后续header修订复用该请求context；独立图片上下文记录也可只含imageContext | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`DefaultContextEngine`（`box_agent/context_input.py:96`） |
 | `goal/change`、`plan/write`、`todo/write`、`skill/change` | 分别以goal、plan、todos、skills保存该组件的原生对象；Skill引用正文沿会话skill-references快照恢复 | `Agent`（`box_agent/agent.py:468`）、`PlanWriteTool.execute`（`box_agent/tools/plan_tool.py:286`）、`TodoWriteTool.execute`（`box_agent/tools/todo_tool.py:683`）、`SkillRuntime`（`box_agent/skill_runtime.py:28`） |
 | `compaction/start`、`compaction/summary`、`compaction/end` | 当前start/end使用format:2与turn/step；start含estimatedBefore/tokenLimit；end含mode、切点/摘要范围及估算、重试/降级信息，可带resource_shedding。summary为兼容摘要记录，不等同新用户输入 | `_run_agent_loop_impl`（`box_agent/kernel/loop.py:681`）、`compact_session`（`box_agent/context_control.py:112`）、`KNOWN_EVENT_TYPES`（`box_agent/session_log.py:110`） |
 | `surface/reset`、`session/end-seed` | 前者含reason，重置活动投影而不删除原事件；后者是恢复边界保留标记 | `SessionLog.reset_surface`（`box_agent/session_log.py:1501`）、`SessionLog.prepare_resume`（`box_agent/session_log.py:1764`） |
 | `subagent/descriptor` | version:1/mode:"one-shot"/provider:"local"，可含label和delegation；delegation持有本次实际类型/能力/模型快照，父引用不替代child日志 | `SubAgentTool._create_child_session_log`（`box_agent/tools/sub_agent_tool.py:323`） |
+
+D75（5A-IFACE-02）的最终记忆撤销只追加同类型header修订：`replacesHeaderSeq`指同SessionLog、同turn/step的原准备头seq，完整header保留config/tools并替换system；context的`headerSeq`继续指原准备头，修订复用该context。读取时先排除被替代头，再应用同turn的`undispatchedHeaderSeq`；修订门后取消时该标记指修订头，两条记录均不能算作已发送。无修订的旧日志沿原语义；崩溃且缺少发送回执仍为未知，不推断成功。原始事件API保留全部物理记录，canonical history和已有JSONL字节前缀保持；child独立seq域，现有完整前缀fork及原样export保留关系。仅单调移除分支在provider前追加/flush修订，失败或取消零调用；可选preload在之后最终claim才选择，`stage_ignorable`不替代主日志门。具体顺序、消费者与兼容边界见interfaces §9.5。
 
 `Message.input_facts` 的当前输入格式仍为schemaVersion=1，以下增量字段可以共存；旧输入缺省字段不从新的文件或远端资源推测补写。
 
@@ -278,7 +280,7 @@ assistant消息可附 `contextUsage:{version,route,history,tools,requestOnly,con
 }
 ```
 
-`topic` 转小写，空白与文件名不安全字符折叠为 `-`，去掉首尾连字符，最长 64 字符，空结果为 `general`；保留中文等非 ASCII 字符。一次全量主题写入会删除已无记录的非下划线主题文件；定向写入只修改涉及主题。源码：`_TOPIC_SLUG_FORBIDDEN_RE`（`box_agent/memory.py:315`）、`_slugify_topic`（`box_agent/memory.py:325`）、`TopicStore.write_all`（`box_agent/memory.py:415`）、`TopicStore.write_topics`（`box_agent/memory.py:441`）。
+`topic` 转小写，空白与文件名不安全字符折叠为 `-`，去掉首尾连字符，最长 64 字符，空结果为 `general`；保留中文等非 ASCII 字符。合法前导下划线不是保留域：已经接受的 `_*.md` 与普通主题同样参加枚举、读取、追加合并、搜索路由及索引；内部 `_index.json` 仅按精确文件类型排除，不能扩大为全部下划线文件。一次全量主题写入会删除已无记录的合法主题文件；定向写入只修改涉及主题。兼容读取既有已接受名称，不通过事后拒绝或重命名代替正文保全（D75、5A-DATA-02）。源码：`_TOPIC_SLUG_FORBIDDEN_RE`（`box_agent/memory.py:315`）、`_slugify_topic`（`box_agent/memory.py:325`）、`TopicStore.write_all`（`box_agent/memory.py:415`）、`TopicStore.write_topics`（`box_agent/memory.py:441`）。
 
 ### 5.3 经验与纠错记录
 

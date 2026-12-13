@@ -758,7 +758,7 @@ CI即时状态只引用 `docs/dev-plan1.md`，本清单不另维护“当前全�
 | X16-6.1-015 | §6.1 CUA | disable后再status | 真实禁用并清理本次服务 | S/A：reconcile、manager.close、close_pending、disabled状态〔E10〕 | 物理设备状态未测 |
 | X16-6.1-016 | §6.1 CUA | start，分别已就绪/驱动不可用 | 走真实启动/准备，失败报告实际状态 | S/A：既有CUA manager/adapter路径〔E10〕 | 不声称本轮启动成功 |
 | X16-6.1-017 | §6.1 CUA | probe可达/不可达端点 | 真实探测，不因配置有地址判ready | S/A：adapter.ready与失败结果〔E10〕 | 本机桌面端点H05 |
-| X16-6.1-018 | §6.1 Skill | `/skills list` | 读取有效原生目录与来源 | S/A：当前loader与有效可调用范围；限制Agent不能借list/use扩大〔E02、E10〕 | U18管理呈现M |
+| X16-6.1-018 | §6.1 Skill | `/skills list` | 读取原生管理目录与来源，可展示禁用项及真实disabled/available状态 | 源码/既有回归定义：管理目录使用include_disabled；查看不激活Skill，可调用范围和Agent ceiling另约束use、显式及模型调用〔E02、E10〕 | U18管理呈现M |
 | X16-6.1-019 | §6.1 Skill | `install DIR --scope user/project`；非法包/内置同名 | 校验再复制，保留内置名，不执行任意安装声明 | S/A：manage_extension与Skill校验；真实项目Skill生命周期进程〔E10，进程:1581〕 | 本轮不安装真实第三方包 |
 | X16-6.1-020 | §6.1 Skill | `uninstall NAME`，再查目录/当前会话 | 从指定来源移除，重装配实际范围 | S/A：原服务删除与同ID重开，待发状态交接〔E10、E07〕 | M；不删除其他scope定义 |
 | X16-6.1-021 | §6.1 Skill | 改文件后`reload` | 显式重新读取，保持同ID与历史 | S/A：shared loader重装配，显式旧调用兼容〔E10、E07〕 | 无新增热加载面板 |
@@ -802,7 +802,7 @@ CI即时状态只引用 `docs/dev-plan1.md`，本清单不另维护“当前全�
 | X16-6.1-059 | §6.1 instructions | 改/清空已激活来源，再进行父/子请求或手动compact | 按hash刷新；空源零额外prompt；删除旧managed块不改原history | S/A/R：多system/block、空图与child/compact；714f972实际request/header同步当前投影，父两轮及child两请求持久验证〔E12、E11、E21，R5a-fix〕 | canonical history及已写旧字节不回写；无UI新增 |
 | X16-6.1-060 | §6.1 instructions | 非UTF-8、过大文件、symlink重定向或忙时write | 保留可修复诊断/ID；拒绝半图及非法修改 | S/A：读身份复核、stable ID、idle门及明确机器错误〔E12〕 | 不以错误内容继续发模型 |
 | X16-6.1-061 | §6.1 memory | `/memory review`，分别local/nonlocal backend、空候选 | 保留原生候选晋升审阅；非local不能冒充成功 | S/A：原local manager候选/mark_proposed/negotiator路径〔E12〕 | 审阅物理界面M；不等于instructions编辑 |
-| X16-6.1-062 | §6.1 Skill | `/skills show NAME`，不存在或被范围排除的名称 | 查看真实有效Skill定义，不能绕过当前可见范围 | S/A：原loader/extension查询与Agent限制〔E02、E10〕 | 无新增详情面板 |
+| X16-6.1-062 | §6.1 Skill | `/skills show NAME`，包括禁用或不存在的名称 | 管理查看可返回禁用定义并标记available:false；不存在沿既有错误，不激活、不新增Skill日志或对话 | 源码/既有回归定义：test_skill_show_returns_body_and_native_availability_without_activating；use、显式及模型调用仍受可调用范围/Agent ceiling约束〔E02、E10〕 | 无新增详情面板；当前未重跑该回归 |
 
 ### §6.2 项目工作流与本地操作
 
