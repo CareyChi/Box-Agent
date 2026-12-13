@@ -1268,3 +1268,78 @@ async def test_model_reset_rollback_preserves_later_file_and_metadata_owners(
     )
     assert reopening.pending_input is pending
     assert reopening.settled and not reopening.activation.committed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail", [
+    "remove same --scope project extra", "remove same --scope projec",
+    "remove same --scope", "remove same --scope user --scope project",
+    "remove same extra", "remove", "get same extra", "list same", "status same",
+    "enable same extra", "disable same extra", "reconnect same extra",
+    'add new {"command":"fixture"} --scope project extra',
+    'add new {"command":"fixture"} --scope user --scope project',
+])
+async def test_mcp_invalid_arguments_preserve_both_configurations(native_settings_controller, monkeypatch, tail):
+    controller = native_settings_controller
+    user = Path(os.environ["BOX_AGENT_HOME"]) / "user-mcp.json"
+    project = controller.workspace / ".mcp.json"
+    monkeypatch.setenv("BOX_AGENT_USER_MCP_CONFIG_PATH", str(user))
+    original = json.dumps({"mcpServers": {"same": {"command": "fixture"}}, "extension": True}).encode()
+    for path in (user, project):
+        path.write_bytes(original)
+
+    with pytest.raises(ValueError, match="Usage: /mcp"):
+        await controller.dispatch("/mcp " + tail)
+
+    assert user.read_bytes() == original
+    assert project.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_mcp_valid_scope_mutates_only_selected_configuration(native_settings_controller, monkeypatch):
+    controller = native_settings_controller
+    user = Path(os.environ["BOX_AGENT_HOME"]) / "user-mcp.json"
+    project = controller.workspace / ".mcp.json"
+    monkeypatch.setenv("BOX_AGENT_USER_MCP_CONFIG_PATH", str(user))
+    original = json.dumps({"mcpServers": {"same": {"command": "fixture"}}, "extension": True}).encode()
+    for path in (user, project):
+        path.write_bytes(original)
+
+    await controller.dispatch("/mcp remove same --scope project")
+    assert json.loads(project.read_text()) == {"mcpServers": {}, "extension": True}
+    assert user.read_bytes() == original
+    project.write_bytes(original)
+    await controller.dispatch("/mcp remove same")
+    assert json.loads(user.read_text()) == {"mcpServers": {}, "extension": True}
+    assert project.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_mcp_add_preserves_json_and_explicit_file(native_settings_controller, monkeypatch):
+    controller = native_settings_controller
+    user = Path(os.environ["BOX_AGENT_HOME"]) / "user-mcp.json"
+    monkeypatch.setenv("BOX_AGENT_USER_MCP_CONFIG_PATH", str(user))
+    config = {"command": "fixture", "args": ["--scope project", "O'Brien", r"C:\fixture"]}
+    await controller.dispatch("/mcp add literal " + json.dumps(config) + " --scope project")
+    project = controller.workspace / ".mcp.json"
+    assert json.loads(project.read_text())["mcpServers"]["literal"] == config
+    config_file = controller.workspace / "server config.json"
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    await controller.dispatch('/mcp add from-file @"server config.json" --scope user')
+    assert json.loads(user.read_text())["mcpServers"]["from-file"] == config
+
+
+@pytest.mark.parametrize("tail,action,name,scope", [
+    ("", "status", "", "user"), ("--scope project", "status", "", "project"),
+    ("status --scope user", "status", "", "user"), ("list --scope project", "list", "", "project"),
+    ("get fixture --scope project", "get", "fixture", "project"),
+    ("enable fixture --scope project", "enable", "fixture", "project"),
+    ("disable fixture", "disable", "fixture", "user"),
+    ("reconnect fixture", "reconnect", "fixture", "user"),
+])
+def test_mcp_interactive_actions_parse_complete_arguments(tmp_path, tail, action, name, scope):
+    from box_agent.cli_commands import parse_interactive_mcp_arguments
+
+    assert parse_interactive_mcp_arguments(tail, workspace=tmp_path) == {
+        "action": action, "name": name, "scope": scope, "server_config": None,
+    }

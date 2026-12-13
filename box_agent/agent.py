@@ -14,6 +14,7 @@ import logging
 import sys
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -595,6 +596,8 @@ class Agent:
         self.cancel_event: Optional[asyncio.Event] = None
         self.inject_queue: asyncio.Queue[Any] = InjectionManager()
         self.inject_queue.prepare_input = self.prepare_injected_input
+        self.inject_queue.accept_input = self._remember_accepted_input
+        self._input_queues = {self.inject_queue}
         self._permission_negotiator = None  # set by CLI/ACP when permission engine is active
         self._proposal_negotiator = None  # set by CLI/ACP to handle MemoryProposalEvent
         self._hooks = hooks
@@ -608,6 +611,13 @@ class Agent:
         self.memory_promotion_hit_threshold = memory_promotion_hit_threshold
         self.memory_promotion_cooldown_days = memory_promotion_cooldown_days
         self._deprecated_artifact_root_warned = False
+        self._closed = False
+        self._closing = False
+        self._close_lock = asyncio.Lock()
+        self._input_preparation_task: asyncio.Task | None = None
+        self._input_preparation_finished: asyncio.Future | None = None
+        self._input_preparations: dict[asyncio.Future, asyncio.Task] = {}
+        self._accepted_inputs: dict[str, dict[str, Any]] = {}
 
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
 
@@ -748,6 +758,11 @@ class Agent:
         """Restore durable session facts without writing new history."""
         self._pending_skill_restore = []
         self.messages[:] = [self.messages[0], *projection.messages]
+        self._accepted_inputs.clear()
+        for queue in self._input_queues:
+            queue.begin_run(discard_pending=True)
+        for message in self.messages:
+            self._remember_accepted_input(message.input_facts)
         self._pending_tool_restore_notice = self.mcp_tool_exposure is not None and any(
             message.name == "tool_descriptions" or
             bool(message.tool_calls)
@@ -1079,24 +1094,88 @@ class Agent:
     def accepted_input(self, value):
         if not value.input_id:
             return None
-        for message in self.messages:
-            record = message.input_facts
+        history = getattr(self.session_log, "history_messages", None)
+        if callable(history):
+            records = (message.input_facts for _, message, _ in history())
+        elif (events := getattr(self.session_log, "events", None)) is not None:
+            from .session_history import effective_events
+            from .session_log import project_history_messages
+            records = (message.input_facts for _, message, _ in
+                       project_history_messages(effective_events(events)))
+        else:
+            records = (*self._accepted_inputs.values(), *(message.input_facts for message in self.messages))
+        for record in records:
             if record is not None and record.get("id") == value.input_id:
                 if record.get("fingerprint") != value.fingerprint():
                     raise ValueError("TURN_IDEMPOTENCY_CONFLICT")
                 return record
         return None
 
+    def _remember_accepted_input(self, record):
+        if (record is not None and not callable(getattr(self.session_log, "history_messages", None))
+                and getattr(self.session_log, "events", None) is None):
+            self._accepted_inputs[record["id"]] = deepcopy(record)
+
+    def _require_input_open(self):
+        if self._closed or self._closing:
+            raise RuntimeError("agent is closed")
+
+    @contextmanager
+    def _input_preparation(self, *, exclusive=True):
+        self._require_input_open()
+        if exclusive and self._input_preparation_task is not None:
+            raise RuntimeError("agent is preparing another input")
+        task = asyncio.current_task()
+        finished = asyncio.get_running_loop().create_future()
+        self._input_preparations[finished] = task
+        if exclusive:
+            self._input_preparation_task = task
+            self._input_preparation_finished = finished
+        try:
+            yield
+        finally:
+            del self._input_preparations[finished]
+            if exclusive:
+                self._input_preparation_task = None
+                self._input_preparation_finished = None
+            finished.set_result(None)
+
     async def aclose(self):
-        from .session_log import run_session_io
         if self.active_tool_run_context is not None:
             raise RuntimeError("Close the active Agent run before closing its resources")
+        if asyncio.current_task() in self._input_preparations.values():
+            raise RuntimeError("Close the Agent after its input preparation has finished")
+        async with self._close_lock:
+            if self._closed:
+                return
+            await self._close_input_preparation()
+            await self._close_resources()
+
+    async def _close_input_preparation(self):
+        pending = tuple(self._input_preparations.items())
+        if asyncio.current_task() in self._input_preparations.values():
+            raise RuntimeError("Close the Agent after its input preparation has finished")
+        cancel = not self._closing
+        self._closing = True
+        if cancel:
+            for task in set(task for _, task in pending):
+                task.cancel()
+        for finished, _ in pending:
+            await asyncio.shield(finished)
+        for queue in self._input_queues:
+            queue.end_run()
+
+    async def _close_resources(self):
+        from .session_log import run_session_io
+        if self._closed:
+            return
         if runtime := getattr(self, "project_mcp", None):
             await runtime.close()
         if hooks := getattr(self, "command_hooks", None):
             await hooks.close()
         if store := getattr(self, "input_resource_store", None):
             await run_session_io(store.close)
+        self._closed = True
 
     def _bind_project_mcp(self) -> None:
         runtime = self.project_mcp
@@ -1140,6 +1219,17 @@ class Agent:
                                 input_facts: dict[str, Any] | None = None,
                                 _submit_hook: bool = True, _prepared_input=None,
                                 _command_invocation=None, _explicit_skill_invocation=False) -> None:
+        with self._input_preparation():
+            await self._aadd_user_message(content, image_content=image_content,
+                image_source=image_source, image_context_eligible=image_context_eligible,
+                host_connector_status=host_connector_status, input_facts=input_facts,
+                _submit_hook=_submit_hook, _prepared_input=_prepared_input,
+                _command_invocation=_command_invocation, _explicit_skill_invocation=_explicit_skill_invocation)
+
+    async def _aadd_user_message(self, content, *, image_content=None, image_source="user_upload",
+                                 image_context_eligible=True, host_connector_status=None, input_facts=None,
+                                 _submit_hook=True, _prepared_input=None, _command_invocation=None,
+                                 _explicit_skill_invocation=False):
         from .api.input import UserInput
         from .input_preparation import aprepare_user_input
         value = UserInput.text(content) if isinstance(content, str) else content
@@ -1223,6 +1313,7 @@ class Agent:
                          host_connector_status: str | None = None,
                          input_facts: dict[str, Any] | None = None) -> None:
         """Add a user message and materialize selected Skills beside it."""
+        self._require_input_open()
         if _prepared_project_input.get() is not self:
             from .api.input import UserInput
             from .custom_commands import load_command_catalog
@@ -1286,6 +1377,7 @@ class Agent:
                 self.messages[:] = original_messages
                 self._session_surface_replay_failed = True
                 raise
+        self._remember_accepted_input(user_message.input_facts)
         if materialized:
             skill_messages = []
             for _name, skill_content in materialized:
@@ -1349,6 +1441,8 @@ class Agent:
         if any(message.image_refs for message in messages) and self.session_log is not None:
             self._persist_unlogged_messages(turn=self._next_session_turn(), step=None)
             self.session_log.flush()
+        for message in self.messages:
+            self._remember_accepted_input(message.input_facts)
         return len(messages)
 
     def set_goal(
@@ -1493,10 +1587,12 @@ class Agent:
         at the next step boundary. Call on the agent's owning event loop.
         """
         from .injections import submit_user_input
+        self._require_input_open()
         return submit_user_input(content, agent=self, queue=self.inject_queue)
 
     async def ainject(self, content):
         from .injections import asubmit_user_input
+        self._require_input_open()
         return await asubmit_user_input(content, agent=self, queue=self.inject_queue)
 
     def set_permission_negotiator(self, negotiator: Any | None) -> None:
@@ -1523,6 +1619,9 @@ class Agent:
             self.session_log.append("surface/reset", {"reason": "agent.clear_history"})
             self.session_log.flush()
         del self.messages[1:]
+        self._accepted_inputs.clear()
+        for queue in self._input_queues:
+            queue.begin_run(discard_pending=True)
         self.image_context.reset()
         self.context_resource_ledger.rotate_epoch()
         return removed

@@ -21,6 +21,7 @@ class _Agent:
 
     def __init__(self) -> None:
         self.messages: list[Message] = []
+        self._accepted_inputs = {}
         self.workspace_dir = "."
         self.session_log = None
 

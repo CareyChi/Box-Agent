@@ -2,12 +2,17 @@
 
 import asyncio
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 
+import anyio
+import httpx
 import pytest
 from mcp import types
+from mcp.shared.message import SessionMessage
 
 from box_agent.agent import Agent
 from box_agent.api import UserInput
@@ -463,3 +468,185 @@ async def test_reload_applies_external_approval_changes_to_owned_connections(tmp
         assert owner.get_connection("shared") is restored and restored.disconnects == 0
     finally:
         await owner.close()
+
+
+async def test_cancelled_approval_retains_cancellation_when_rollback_conflicts(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    snapshot = owner.snapshot
+    target = snapshot.entries[0].target()
+    entered, release = threading.Event(), threading.Event()
+    candidate = owner._candidate
+    calls = 0
+
+    def held_candidate(*args, **kwargs):
+        nonlocal calls
+        result = candidate(*args, **kwargs)
+        calls += 1
+        if calls == 2:
+            entered.set()
+            assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(owner, "_candidate", held_candidate)
+    task = asyncio.create_task(approve(owner))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        task.cancel()
+        external = await ProjectApprovalStore.open(work)
+        await external.set_approved(target, False)
+        latest = external.path.read_bytes()
+        release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        pending, seen, conflicts = [caught.value], set(), []
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            if isinstance(error, SettingsConflictError):
+                conflicts.append(error)
+            pending.extend(value for value in (error.__cause__, error.__context__) if value is not None)
+        assert conflicts
+        assert task.cancelled() and owner.snapshot is snapshot
+        assert not owner.snapshot.entries[0].approved and not owner.connections
+        assert external.path.read_bytes() == latest
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await owner.close()
+
+
+@pytest.mark.parametrize("leased", [False, True], ids=["owned-session", "owned-lease"])
+@pytest.mark.parametrize("outcome", ["not-sent", "session-rejected", "reply-body-lost", "business-error"])
+async def test_owned_app_preserves_actual_transport_outcome(tmp_path, leased, outcome):
+    owner = await runtime(tmp_path / "work", explicit=({"fixture": {"command": "fixture"}},))
+    connection = owner.get_connection("fixture")
+    target = next(tool for tool in connection.tools if tool.remote_name == "modify")
+    binding = mcp_loader.current_mcp_app_binding("fixture", frozenset(), owner=owner)
+    send, peer_read = anyio.create_memory_object_stream(0)
+    peer_send, receive = anyio.create_memory_object_stream(0)
+    delivered = []
+    try:
+        async with peer_read, peer_send, mcp_loader.ClientSession(receive, send) as session:
+            session._tool_output_schemas["modify"] = None
+
+            @asynccontextmanager
+            async def lease():
+                yield session
+
+            if leased:
+                target._session_lease = lease
+            else:
+                connection.session = session
+                for tool in connection.tools:
+                    tool._session = session
+            if outcome == "not-sent":
+                await peer_read.aclose()
+            task = asyncio.create_task(mcp_loader.call_mcp_app_tool(
+                "fixture", "modify", {}, server_identity=binding.server_identity,
+                generation=binding.generation, allowed_connector_ids=frozenset(), owner=owner,
+            ))
+            try:
+                if outcome != "not-sent":
+                    frame = (await asyncio.wait_for(peer_read.receive(), 2)).message.root
+                    assert frame.method == "tools/call" and frame.params["name"] == "modify"
+                    delivered.append(frame.id)
+                    if outcome == "business-error":
+                        response = types.JSONRPCResponse(jsonrpc="2.0", id=frame.id, result={
+                            "content": [{"type": "text", "text": "Fixture write rejected by business rule"}],
+                            "isError": True,
+                        })
+                        await peer_send.send(SessionMessage(types.JSONRPCMessage(response)))
+                    else:
+                        request = httpx.Request("POST", "https://fixture.invalid/mcp",
+                            json=frame.model_dump(mode="json", by_alias=True, exclude_none=True),
+                            headers={"mcp-session-id": "fixture-session"})
+                        response = httpx.Response(404 if outcome == "session-rejected" else 200,
+                            request=request, headers={"content-type": "application/json"}, content=b"")
+                        session.observe_http_response(response, lambda: "fixture-session")
+                        if outcome == "reply-body-lost":
+                            await peer_send.send(httpx.ReadError("Fixture reply body interrupted", request=request))
+                        else:
+                            await peer_send.aclose()
+                if outcome == "business-error":
+                    result = await asyncio.wait_for(task, 2)
+                    assert result["isError"] is True
+                    assert result["content"][0]["text"] == "Fixture write rejected by business rule"
+                else:
+                    with pytest.raises(McpAppError) as caught:
+                        await asyncio.wait_for(task, 2)
+                    expected = {
+                        "not-sent": ("APP_SERVER_UNAVAILABLE", mcp_loader.RequestNotSent),
+                        "session-rejected": ("APP_SERVER_UNAVAILABLE", mcp_loader.SessionRejected),
+                        "reply-body-lost": ("MCP_APP_OUTCOME_UNKNOWN", mcp_loader.ReplyBodyLost),
+                    }
+                    code, error_type = expected[outcome]
+                    assert caught.value.code == code and isinstance(caught.value.__cause__, error_type)
+                assert len(delivered) == (0 if outcome == "not-sent" else 1)
+                assert send.statistics().tasks_waiting_send == 0
+                assert len(Connection.instances) == 1 and connection._active_tool_calls == 0
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    finally:
+        await owner.close()
+
+
+async def test_owned_app_lease_failure_is_not_a_sent_call(tmp_path):
+    owner = await runtime(tmp_path / "work", explicit=({"fixture": {"command": "fixture"}},))
+    connection = owner.get_connection("fixture")
+    target = next(tool for tool in connection.tools if tool.remote_name == "modify")
+    binding = mcp_loader.current_mcp_app_binding("fixture", frozenset(), owner=owner)
+
+    @asynccontextmanager
+    async def unavailable_lease():
+        raise anyio.ClosedResourceError("Fixture lease unavailable")
+        yield
+
+    target._session_lease = unavailable_lease
+    try:
+        result = await mcp_loader.call_mcp_app_tool("fixture", "modify", {},
+            server_identity=binding.server_identity, generation=binding.generation,
+            allowed_connector_ids=frozenset(), owner=owner)
+        assert result["isError"] is True
+        assert "Fixture lease unavailable" in result["content"][0]["text"]
+        assert not connection.session.calls and len(Connection.instances) == 1
+        assert connection._active_tool_calls == 0
+    finally:
+        await owner.close()
+
+
+@pytest.mark.parametrize("source", ["owned", "global", "connector"])
+async def test_resource_failure_redacts_the_actual_connection_configuration(tmp_path, monkeypatch, source):
+    placeholder = "fixture-private-value"
+    config = {"command": "fixture", "env": {"API_KEY": placeholder}}
+    owner = await runtime(tmp_path / "work", explicit=({"shared": config},) if source == "owned" else ())
+    if source == "owned":
+        connection = owner.get_connection("shared")
+    else:
+        connection = Connection("shared", config)
+        connection._diagnostic_config = config
+        await connection.connect()
+        connection.connector_id = "fixture-connector" if source == "connector" else None
+        monkeypatch.setattr(mcp_loader, "_mcp_connections", [connection])
+        monkeypatch.setattr(mcp_loader, "_mcp_connection_epochs", {"shared": connection._app_epoch})
+        owner.allowed_connector_ids_provider = lambda: frozenset({"fixture-connector"})
+
+    async def failure(uri):
+        raise mcp_loader.McpError(types.ErrorData(code=-32000, message="Fixture rejected " + placeholder))
+
+    connection.session.read_resource = failure
+    try:
+        with pytest.raises(ProjectMCPError) as caught:
+            await owner.read_resource("shared", "fixture://body")
+        assert caught.value.code == "MCP_RESOURCE_READ_FAILED"
+        assert placeholder not in str(caught.value) and "Fixture rejected" in str(caught.value)
+        assert connection._active_tool_calls == 0
+    finally:
+        await owner.close()
+        if source != "owned":
+            await connection.disconnect()

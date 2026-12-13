@@ -274,8 +274,8 @@ def _parse_definition(path: Path, scope: str) -> CommandDefinition:
             if not isinstance(raw_rules, list) or any(not isinstance(rule, str) for rule in raw_rules):
                 raise ValueError("allowed-tools must be a string or a string array")
             allowed = tuple(rule.text for rule in parse_tool_rules(raw_rules))
-    except (ValueError, yaml.YAMLError) as error:
-        message = str(error) if not isinstance(error, yaml.YAMLError) else "Invalid YAML frontmatter"
+    except (ValueError, yaml.YAMLError, RecursionError) as error:
+        message = str(error) if isinstance(error, ValueError) else "Invalid YAML frontmatter"
         raise CommandError("COMMAND_FRONTMATTER_INVALID", message) from error
     return CommandDefinition(path.stem.casefold(), fields.get("description", ""),
                              fields.get("argument-hint", ""), scope, str(path), sha256(raw).hexdigest(),

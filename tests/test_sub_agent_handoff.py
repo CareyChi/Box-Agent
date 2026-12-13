@@ -110,7 +110,8 @@ async def test_child_deadline_preserves_committed_work_and_only_resumes_pending_
                 yield StreamEvent(type="finish", finish_reason="tool_use", tool_calls=[
                     invoke(
                         "slow", "sub_agent", task="Produce two files.",
-                        required_tools=["write_file"], write_scope=["output"],
+                        required_tools=["write_file", "sub_agent_checkpoint"] if structured else ["write_file"],
+                        write_scope=["output"],
                         **({"work_items": initial_items} if structured else {}),
                     ),
                     invoke("sibling", "sub_agent", task="Independent sibling", required_tools=[]),

@@ -713,19 +713,19 @@ import目标的构造、expanduser或resolve失败均转成带父来源sourceId�
 
 共享 `ProjectMCPRuntime` 持有项目及显式会话来源，向当前会话和子代理提供只读复合目录。工具调用、延迟发现、重连、网络恢复、资源读取与关闭都按连接所有者查找。已有MCP Apps绑定与服务器身份消费方也必须匹配所属实例，不得经同名global来源替代；普通资源协议仍与Apps分开。不得通过替换全局同名定义或修改共享 Tool 的 generation 实现覆盖；关闭会话仅关闭它拥有的连接。项目同名配置不能借用用户层凭据、credentialRef 或已连接实例。
 
-初次装配时，若项目或显式来源无法解析/验证且没有既有有效快照，本Session的MCP目录与绑定进入 `MCP_CONFIGURATION_INVALID` 状态。不能把错误来源当空配置后回退同名全局服务器；实际工具调用、普通资源及Apps消费均应拒绝此Session的MCP使用，宿主诊断/修复入口及非MCP功能保留，其他Session不受影响。显式reload成功后恢复；已有有效快照的reload失败则保留原快照与归属，并报告错误，不发布部分更新。缺少可选项目文件仍是合法空来源。
+初次装配时，若项目或显式来源无法解析/验证且没有既有有效快照，本Session的MCP目录与绑定进入 `MCP_CONFIGURATION_INVALID` 状态。不能把错误来源当空配置后回退同名全局服务器；实际工具调用、普通资源及Apps消费均应拒绝此Session的MCP使用，宿主诊断/修复入口及非MCP功能保留，其他Session不受影响。显式reload成功后恢复；已有有效快照的reload失败则保留原快照与归属，并报告错误，不发布部分更新。缺少可选项目文件仍是合法空来源。type/transport的非法容器或非字符串值按共享配置验证报错，不让TypeError逃逸为整个会话启动失败。
 
 用户/宿主管理MCP配置属于宿主控制输入，其已解析路径加入 §12 的直接控制路径保护。默认、acceptEdits、plan 下，模型文件写入或原生 `mcp_config` 的 add/update/remove/enable/disable 等持久变更返回 `HOST_CONTROL_PROTECTED`，引导宿主使用 `/mcp`、离线命令或ACP管理入口；list、inspect_browser及已有会话set_browser_mode行为保持。原生工具绑定当前会话自己的权限/模式，不改共享基实例；无明确full授权不启用持久写入。显式full保留原有广泛写能力；项目approve仍只能由宿主调用。此检查沿D33已声明的直接操作边界，不宣称任意同UID程序的OS隔离。
 
 项目 discovery 只解析并报告 pending，不启动命令或连接远端。宿主 approve/enable 用 §12 的私有批准服务批准当前配置指纹，配置变化必须重新批准；显式 CLI 来源代表本次宿主选择，不写回磁盘。已有会话持有来源快照，同 ID 内部重开继承，不因普通模型轮次或另一组件的 reload 扩大来源。撤销/关闭不允许新调用继续使用已隐藏的来源；在途调用按原所有者完成或取消，不能移交到同名的新实例。
 
-`${VAR}` 只在建立运行副本时展开，支持配置字符串中的替换；磁盘和管理结果保留占位，缺失变量仅报告变量名。连接错误与诊断不得带出展开后的环境、headers 或凭据。连接参数、原生认证与已有 timeout 语义保留；普通资源专用服务器按 `resources` capability 接入，不强制调用它没有声明的 `list_tools`。
+`${VAR}` 只在建立运行副本时展开，支持配置字符串中的替换；磁盘和管理结果保留占位，缺失变量仅报告变量名。连接错误与诊断不得带出展开后的环境、headers 或凭据。连接参数、原生认证与已有 timeout 语义保留；普通资源专用服务器按 `resources` capability 接入，不强制调用它没有声明的 `list_tools`。普通资源错误按实际发起该请求的connection诊断配置脱敏，借用global与connector连接同样适用；不使用随后同名替换连接的配置。会话自有App调用按实际session/lease发送证据保留未发送、明确拒绝和结果未知的区别，丢失回复不伪装成已完成业务错误，也不自动重放。
 
 ### 15.2 宿主管理
 
 离线命令为 `box-agent mcp add NAME JSON [--scope user|project]`、`list`、`get NAME`、`remove NAME`。JSON 为单个服务器对象文本；`@FILE` 为显式 UTF-8 JSON 文件输入，禁止将普通字符串路径悄悄当 JSON。scope 默认 user，project 使用当前明确工作区。离线管理不需要模型凭据，不启动模型或 MCP 服务器。写入使用同一路径的锁与原子替换，保留其他服务器及无关顶层扩展字段；服务器已知字段仍按原生验证规则检查。
 
-交互 `/mcp` 保留 status/add/remove/enable/disable/reconnect，增加 list/get 与 `--scope user|project`。用户 scope 保留原行为；项目 enable 批准当前指纹并接入当前会话，disable 撤销当前批准，reconnect 只操作所属连接。只读操作可在运行时进行，变更需会话空闲；保存、批准、连接分别报告，不把配置落盘当作连接成功。
+交互 `/mcp` 保留 status/add/remove/enable/disable/reconnect，增加 list/get 与 `--scope user|project`。用户 scope 保留原行为；项目 enable 批准当前指纹并接入当前会话，disable 撤销当前批准，reconnect 只操作所属连接。只读操作可在运行时进行，变更需会话空闲；用户和项目scope均使用共享配置变更门，输入准备期间也为忙，等待锁后复核。保存、批准、连接分别报告，不把配置落盘当作连接成功。交互命令先验证完整action参数和末尾可选scope，非法/缺值/重复旗标与多余参数在写入前拒绝，不回退到user。JSON原文中的引号、反斜杠和scope字样保持数据含义；含空格的显式@FILE使用引号。
 
 新增 ACP 扩展（线上方法名前置 `_`）：
 
@@ -742,13 +742,13 @@ CLI 与 ACP 共用配置/会话服务，不注册为模型工具。list/get/stat
 
 读取使用普通 MCP resources API，不调用 Apps 资源专用入口绕过绑定验证。拒绝 `ui://` 以及协议元数据标明的 App-only 资源。没有资源 capability、未知服务器、未批准来源、缺失资源及非法返回均明确报错，不发起替代网络读取。连接器来源继续受宿主当前选择范围限制，普通资源引用不能绕过该选择；来源存在但当前不允许读取时返回 `MCP_RESOURCE_NOT_ALLOWED`。
 
-一次输入最多 16 个资源引用（按出现次数）；同一 server/URI 去重读取。每项文本 UTF-8 最多 1 MiB，整次最终投影中的资源文本按出现次数累计最多 4 MiB，不能因读取去重而重复展开突破上限。每项解码 blob 最多 8 MiB，整次去重读取的各资源返回内容累计最多 16 MiB；不同URI返回同一哈希也计入载荷总量，磁盘哈希去重不抵扣读取限额。重复引用同URI不重复计读取字节；图像的实际投影次数仍计入既有图片数量及请求预算。先检查编码长度再解码。每次资源请求最多 30 秒，整次资源准备最多 60 秒；取消停止本次读取并清理未接纳的临时资源，不关闭别的会话连接。一个引用的多条内容也纳入上述总量。超限报错，不截断正文或悄悄丢弃内容。
+一次输入最多 16 个资源引用（按出现次数）；同一 server/URI 去重读取。每项文本 UTF-8 最多 1 MiB，整次最终投影中的资源文本按出现次数累计最多 4 MiB，不能因读取去重而重复展开突破上限。每项解码 blob 最多 8 MiB，整次去重读取的各资源返回内容（UTF-8文本与解码后二进制合计）累计最多 16 MiB；不同URI返回同一哈希也计入载荷总量，磁盘哈希去重不抵扣读取限额。重复引用同URI不重复计读取字节；图像的实际投影次数仍计入既有图片数量及请求预算。先检查编码长度再解码。每次资源请求最多 30 秒，整次资源准备最多 60 秒；取消停止本次读取并清理未接纳的临时资源，不关闭别的会话连接。一个引用的多条内容也纳入上述总量。超限报错，不截断正文或悄悄丢弃内容。
 
 文本冻结为实际返回正文；合法图像复用已有图片格式、尺寸及总数量验证。其他 blob 保存为会话拥有、按内容摘要命名的不可变附件，返回可恢复的附件引用及 MIME/大小/摘要，URI 或返回名称不能决定本机路径。文件只读能力只覆盖本输入实际保存的哈希文件，不能为附件开放整个会话目录；用户提供的 `UserInput.context` 不能自行构造宿主已批准的资源事实。这里限制的是本次资源输入新增的授权；既有工作区、明确附加目录和显式full路径权限继续按原策略生效。不能因为另一个Session拥有某附件，就撤销调用方原本已具备的文件读取权限，也不新增跨Session的全局资源根deny表。不同owner的资源store、冻结事实与新grant互不串用，不将这些逻辑归属宣称为独立文件系统沙箱。持久 Session 使用会话 sidecar，恢复时检查内容摘要；现有会话fork须复制实际引用的owned附件并绑定新会话归属，保留原输入指纹和内容，不依赖旧会话目录持续存在，也不继承其额外目录授权；没有原生 SessionLog 的直接 SDK Agent 使用本 Agent 拥有的临时资源目录，关闭时释放，不宣称可跨进程恢复；通用 SessionStorePort 不要求磁盘 path，不能把实现该端口的其他存储误当成原生日志目录。
 
 共享顺序为：检查原始请求身份和已接受重放 → 新请求解析/冻结命令 → 解析有效输入中的资源 → UserPromptSubmit → 接纳与持久化。已经接受的重放在前两步之间结束，不能先重读变化的定义或网络。同步低层输入 API 遇到需要这些异步准备的输入应明确要求使用异步入口，不能悄悄跳过。
 
-全部资源成功且拥有者仍有效后才接纳输入。输入事实分别保留原请求指纹、引用来源与冻结内容/附件摘要；已接纳同 ID 的同指纹重放不再次访问服务器，也不因远端变动重写历史。同 ID 不同指纹仍报冲突。接纳前失败可重试，但不能拼接两次读取的部分结果。资源投影和普通附件授权相互独立；内容仍是用户引入的外部数据，不成为系统指令或权限批准。
+全部资源成功且拥有者仍有效后才接纳输入。输入事实分别保留原请求指纹、引用来源与冻结内容/附件摘要；已接纳同 ID 的同指纹重放不再次访问服务器，也不因远端变动重写历史。同 ID 不同指纹仍报冲突。接纳前失败可重试，但不能拼接两次读取的部分结果。MCP图片与已有直接图片、本地文件图片的索引在成功冻结时统一保持实际对应，失败不部分修改。直接Agent与Session关闭均先收束已有输入准备，关闭后不得再接受输入事实或授予资源能力。资源投影和普通附件授权相互独立；内容仍是用户引入的外部数据，不成为系统指令或权限批准。
 
 
 ### 15.4 字段与实现定位
@@ -785,7 +785,7 @@ YAML 前言仅支持：
 | `allowed-tools` | 字符串数组或单字符串；复用 Tool(specifier) 规则及括号外逗号/空白分隔。省略继承，显式 `[]` 或空字符串表示无工具；数组中的空项、null、非字符串非法 |
 | `model` | 非空字符串，按当前/宿主授权自动路由候选验证；省略继承 |
 
-重复 YAML 键、未知字段、错误类型、非法/空名称、过大文件与名称冲突均提供明确诊断。列表提供 name、description、argumentHint、source、revision、diagnostics；ACP 标准 `available_commands_update` 只发布可实际调用的自定义任务命令，不把 `/copy` 等本地管理入口宣称为 ACP 能力。本轮仅提供这些数据，不新增 U/W 面板。
+重复 YAML 键、未知字段、错误类型、非法/空名称、过大文件与名称冲突均提供明确诊断。单文件YAML解析深度失败记COMMAND_FRONTMATTER_INVALID，保留该坏定义遮蔽语义而不阻断其他合法定义和普通输入。列表提供 name、description、argumentHint、source、revision、diagnostics；ACP 标准 `available_commands_update` 只发布可实际调用的自定义任务命令，不把 `/copy` 等本地管理入口宣称为 ACP 能力。本轮仅提供这些数据，不新增 U/W 面板。
 
 ### 16.2 展开与执行
 
@@ -804,7 +804,7 @@ model 只允许当前绑定或宿主已授权自动路由池；手动锁定时�
 
 ### 16.3 冻结事实与ACP发布字段
 
-`CommandInvocation.snapshot()`（`CommandInvocation.snapshot`（`box_agent/custom_commands.py:110`））保存以下纯JSON字段：`schemaVersion:1,name,source:{scope,path},revision,originalFingerprint,originalInput,expandedInput,model,allowedTools`。两份Input均为`{blocks,context,input_id}`；model为字符串或null，allowedTools为字符串数组或null，空数组与null的能力语义按§16.1。反序列化校验字段集合、版本和原输入指纹，不能把新的快照当作已经接受的输入记录。
+`CommandInvocation.snapshot()`（`CommandInvocation.snapshot`（`box_agent/custom_commands.py:110`））保存以下纯JSON字段：`schemaVersion:1,name,source:{scope,path},revision,originalFingerprint,originalInput,expandedInput,model,allowedTools`。冻结内容不覆盖本次宿主input_id；快照先于宿主分配ID而为null时可绑定本次身份，两份非空身份冲突明确拒绝。接受身份从有效历史取得，正常压缩不丢失幂等记录，reset和历史修订仍按原时间线撤销事实。只实现最小写入Port而不提供原历史读取的Store、以及无日志Agent，在当前实例内保留接受事实，不宣称能从压缩表面跨实例恢复被省略的身份。两份Input均为`{blocks,context,input_id}`；model为字符串或null，allowedTools为字符串数组或null，空数组与null的能力语义按§16.1。反序列化校验字段集合、版本和原输入指纹，不能把新的快照当作已经接受的输入记录。
 
 CLI `CommandOutcome.command_invocation`与宿主`explicit_skill_invocation`位于`CommandOutcome`（`box_agent/cli_commands.py:53`）、`CommandOutcome.command_invocation`（`box_agent/cli_commands.py:60`）；显式Skill入口在`CommandController._skills`（`box_agent/cli_commands.py:1181`）。共享原身份判断为`AgentService.start`（`box_agent/agent_service.py:45`），可调用目录与准备服务为`invocable_command_catalog`（`box_agent/input_preparation.py:42`）、`aprepare_user_input`（`box_agent/input_preparation.py:66`），异步补充输入为`asubmit_user_input`（`box_agent/injections.py:181`）。
 
@@ -821,10 +821,10 @@ CLI `CommandOutcome.command_invocation`与宿主`explicit_skill_invocation`位�
 | `model` | 当前绑定或宿主授权自动池；保持父手动锁，使用局部 client，两个策略均生效 |
 | `effort` | 按实际模型能力验证，局部克隆保留 SessionBoundLLM 的 session/turn/client-info；省略继承，显式 default 清互斥字段并恢复真正 provider 默认 thinking |
 | `execution_profile` | 两策略均应用于独立消息与 Skill 副本；fast 减少可选/自动正文预载并限制可选研究 Skill，standard/deep 不能解除父限制 |
-| `auto_compact`、`compact_threshold` | 仅 general_loop，使用每 child 独立的压缩引擎与阈值状态；关闭压缩后预算不足明确停止。batch_files 明确提供非 null 压缩设置时报不兼容，保持一次 generate 与完整原文件预算，不暗中摘要 |
+| `auto_compact`、`compact_threshold` | 仅 general_loop，省略/null读取父会话当前context_policy，显式值仅覆盖本child；使用每 child 独立的压缩引擎与阈值状态；关闭压缩后预算不足明确停止。batch_files 明确提供非 null 压缩设置时报不兼容，保持一次 generate 与完整原文件预算，不暗中摘要 |
 | `permission_mode` | 明确提供非 null 值时本期报不支持独立子模式；省略或原格式允许的 null 继承父真实权限。child 不是独立 AgentSession，不能仅改字符串声称已获得完整 default/plan/full 生命周期 |
 
-fast 有 reader 时可使用 Skill 引用；batch 或没有 reader 时，明确选定的 Skill 仍提供完整正文并按原模型预算检查，不额外编造正文上限、截断内容或仅因 fast 拒绝整条策略。可选 Skill 选择复用原显式选择规则，但任何父能力上限始终有效。类型的工具声明不会自动改变 write_scope、目录授权或写操作审批。
+fast 仅在最终reader能力能实际读取所选Skill及其依赖时可使用 Skill 引用；reader名称存在但路径specifier、Skill访问范围或文件权限不允许时使用完整正文，不扩大reader权限。batch 或没有 reader 时，明确选定的 Skill 仍提供完整正文并按原模型预算检查，不额外编造正文上限、截断内容或仅因 fast 拒绝整条策略。可选 Skill 选择复用原显式选择规则，但任何父能力上限始终有效。类型的工具声明不会自动改变 write_scope、目录授权或写操作审批。
 
 模型/effort/执行策略的纯逻辑放中立层，或由外层注入工厂，不让 tools 反向依赖终端控制层。既有 general_loop 与 batch_files 两条策略均使用实际局部模型预算；兄弟 child 与父状态互不覆盖。
 
@@ -840,7 +840,7 @@ fast 有 reader 时可使用 Skill 引用；batch 或没有 reader 时，明确�
 | 局部模型绑定及纯值快照 | `InvocationModelBinding`（`box_agent/llm/invocation_policy.py:70`）、`bind_invocation_model`（`box_agent/llm/invocation_policy.py:120`） |
 | 调用能力交集、真实参数与快照 | `InvocationCapabilities`（`box_agent/invocation_capabilities.py:22`）、`InvocationCapabilities.check_invocation`（`box_agent/invocation_capabilities.py:48`）、`InvocationCapabilities.snapshot`（`box_agent/invocation_capabilities.py:61`） |
 
-模型纯值快照为`model,provider,context_window,max_output_tokens,effort,thinking_enabled,default_thinking_enabled`，不保存live client。work_items所需checkpoint能力不兼容时为`CAPABILITY_CONSTRAINT_CONFLICT`，在子模型启动前拒绝；原无调用上限的委派行为保持。
+模型纯值快照为`model,provider,context_window,max_output_tokens,effort,thinking_enabled,default_thinking_enabled`，不保存live client。work_items所需checkpoint属于child-owned工具，显式合法声明不要求父工具表拥有该实例；类型tools、显式required_tools与当前调用上限都须允许它，空集合没有豁免。实际工具与descriptor/handoff快照均包含通过验证的checkpoint。能力不兼容时为`CAPABILITY_CONSTRAINT_CONFLICT`，在子模型启动前拒绝；原无调用上限的委派行为保持。
 
 ## 18. 文件与对话检查点
 

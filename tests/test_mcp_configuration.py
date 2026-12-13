@@ -56,6 +56,38 @@ def test_json_file_is_explicit_and_protected_names_are_not_replaced(tmp_path):
     assert not (tmp_path / ".mcp.json").exists()
 
 
+@pytest.mark.parametrize("field", ["type", "transport"])
+@pytest.mark.parametrize("value", [[], {}, None, 1])
+def test_non_string_transport_is_a_configuration_error(tmp_path, field, value):
+    with pytest.raises(ValueError, match=f"Unsupported MCP {field}"):
+        manage_mcp_configuration(tmp_path, "add", scope="project", name="fixture",
+            config={"command": "fixture", field: value})
+    assert not (tmp_path / ".mcp.json").exists()
+
+
+@pytest.mark.parametrize(("field", "value"), [("type", []), ("transport", {})])
+async def test_invalid_project_transport_does_not_prevent_non_mcp_input(tmp_path, field, value):
+    work = tmp_path / "work"
+    work.mkdir()
+    source = work / ".mcp.json"
+    source.write_text(json.dumps({"mcpServers": {"fixture": {"command": "fixture", field: value}}}), encoding="utf-8")
+    config = Config(llm=LLMConfig(api_key="fixture"), agent=AgentConfig(enable_memory=False),
+                    tools=ToolsConfig(enable_mcp=False, enable_skills=False))
+    session = await AgentSession.open(config=config,
+        options=SessionOptions(profile="cli", workspace_dir=work),
+        host=HostBindings(llm_client=Model(), tools=[], system_prompt="Fixed policy."))
+    try:
+        status = session.project_mcp.list()
+        assert status["diagnostics"] and not status["servers"]
+        await session.add_user_input("Ordinary input remains available")
+        assert session.agent.messages[-1].input_facts["blocks"][0]["text"] == "Ordinary input remains available"
+        source.write_text('{"mcpServers": {}}', encoding="utf-8")
+        await session.project_mcp.manage("reload", is_idle=lambda: True)
+        assert not session.project_mcp.list()["diagnostics"]
+    finally:
+        await session.aclose()
+
+
 @pytest.mark.parametrize("action", ["add", "update", "remove", "enable", "disable"])
 async def test_default_native_mutations_fail_before_resolving_storage(monkeypatch, action):
     def forbidden():

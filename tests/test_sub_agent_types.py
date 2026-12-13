@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 
 import httpx
@@ -10,18 +11,25 @@ from openai import AsyncOpenAI
 import pytest
 
 from box_agent.agent_profiles import AgentRegistry
+from box_agent.agent_session import AgentSession
 from box_agent.agent_types import ChildParentPolicy
+from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+from box_agent.context_control import configure_context
 from box_agent.invocation_capabilities import (
     InvocationCapabilities, bind_invocation_capabilities, current_invocation_capabilities,
 )
 from box_agent.llm import LLMClient, SessionBoundLLM
 from box_agent.llm.invocation_policy import bind_invocation_model, bind_invocation_model_context
-from box_agent.schema import LLMProvider, LLMResponse, StreamEvent
+from box_agent.schema import FunctionCall, LLMProvider, LLMResponse, StreamEvent, ToolCall
+from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_log import SessionLog
 from box_agent.tools.base import Tool, ToolResult
+from box_agent.tools.engine.execution import invoke_tool_once
 from box_agent.tools.file_tools import ReadTool, WriteTool
+from box_agent.tools.permissions import CapabilityPolicy, PermissionEngine
 from box_agent.tools.skill_loader import SkillLoader
 from box_agent.tools.skill_tool import GetSkillTool
+from box_agent.tools.sub_agent_handoff import CHECKPOINT_TOOL
 from box_agent.tools.sub_agent_tool import SubAgentTool
 
 
@@ -79,6 +87,69 @@ async def test_work_items_require_checkpoint_within_invocation_ceiling_before_mo
         result = await tool.execute(task="Inspect", work_items=[{"id": "one", "task": "Inspect evidence"}])
     assert not result.success and "CAPABILITY_CONSTRAINT_CONFLICT" in result.error
     assert "sub_agent_checkpoint" in result.error and model.requests == []
+
+
+@pytest.mark.parametrize("declared,requested", [
+    ([], None), (["read_file"], None), ([CHECKPOINT_TOOL], []),
+    ([], [CHECKPOINT_TOOL]), (None, ["read_file"]),
+])
+async def test_work_items_require_checkpoint_in_type_and_explicit_selection(tmp_path, declared, requested):
+    registry = define(tmp_path, tools=declared)
+    model = FixtureModel()
+    tool = SubAgentTool(llm=model, parent_tools={"read_file": ReadTool(str(tmp_path))})
+    tool.set_agent_type_provider(registry.resolve_type)
+    result = await tool.execute(task="Inspect", agent_type="worker", required_tools=requested,
+                                work_items=[{"id": "one", "task": "Inspect evidence"}])
+    assert not result.success
+    assert result.raw_output["code"] == "CAPABILITY_CONSTRAINT_CONFLICT"
+    assert result.raw_output["tool"] == CHECKPOINT_TOOL
+    assert model.requests == []
+
+
+@pytest.mark.parametrize("selection", ["type", "request", "both", "legacy"])
+async def test_legal_checkpoint_selection_executes_and_records_actual_capabilities(tmp_path, selection):
+    class CheckpointModel(FixtureModel):
+        async def generate_stream(self, messages, **kwargs):
+            self.requests.append((deepcopy(messages), kwargs))
+            if len(self.requests) == 1:
+                yield StreamEvent(type="finish", finish_reason="tool_use", tool_calls=[
+                    ToolCall(id="checkpoint", type="function", function=FunctionCall(
+                        name=CHECKPOINT_TOOL, arguments={"item_id": "one", "summary": "Verified evidence."},
+                    )),
+                ])
+            else:
+                yield StreamEvent(type="text", delta="done")
+                yield StreamEvent(type="finish", finish_reason="stop")
+
+    model = CheckpointModel()
+    tool = SubAgentTool(llm=model, parent_tools={}, workspace_dir=str(tmp_path))
+    arguments = {}
+    if selection in {"type", "both"}:
+        registry = define(tmp_path, tools=[CHECKPOINT_TOOL])
+        tool.set_agent_type_provider(registry.resolve_type)
+        arguments["agent_type"] = "worker"
+    if selection in {"request", "both"}:
+        arguments["required_tools"] = [CHECKPOINT_TOOL]
+    parent = SessionLog.create(tmp_path / "sessions", session_id="parent-checkpoint", cwd=tmp_path)
+    tool.set_parent_session_log(parent)
+    child = None
+    try:
+        with bind_invocation_capabilities(InvocationCapabilities.from_rules(tmp_path, (CHECKPOINT_TOOL,))):
+            result = await tool.execute(task="Inspect", work_items=[{"id": "one", "task": "Inspect evidence"}],
+                                        **arguments)
+        assert result.success, result.error
+        assert len(model.requests) == 2
+        assert any(message.role == "tool" and "Checkpoint recorded for one." in message.content
+                   for message in model.requests[1][0])
+        actual_tools = sorted(item.name for item in model.requests[0][1]["tools"])
+        assert actual_tools == result.raw_output["resolved_tools"] == [CHECKPOINT_TOOL]
+        child = SessionLog.open(tmp_path / "sessions", session_id=result.raw_output["child_session_id"], cwd=tmp_path)
+        descriptor = next(event["data"] for event in child.events if event["type"] == "subagent/descriptor")
+        assert descriptor["delegation"]["capabilities"] == {"tools": actual_tools, "skills": []}
+    finally:
+        if child is not None:
+            child.close()
+        parent.close()
 
 
 async def test_two_strategies_use_isolated_real_model_requests_and_parent_policy(tmp_path, monkeypatch):
@@ -208,6 +279,49 @@ async def test_nullable_type_uses_original_defaults_and_parent_compaction_policy
     assert "Investigate the relevant dependencies" in seen[0]["messages"][1].content
 
 
+async def test_managed_session_compaction_policy_is_inherited_by_actual_child_loops(tmp_path, monkeypatch):
+    define(tmp_path, "omitted", tools=[])
+    define(tmp_path, "nullable", tools=[], auto_compact=None, compact_threshold=None)
+    define(tmp_path, "override", tools=[], auto_compact=True, compact_threshold=0.7)
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+    model = FixtureModel()
+    tool = SubAgentTool(llm=model, parent_tools={}, workspace_dir=str(tmp_path))
+    config = Config(llm=LLMConfig(api_key="fixture"), agent=AgentConfig(enable_memory=False),
+                    tools=ToolsConfig(enable_mcp=False, enable_skills=False))
+    session = await AgentSession.open(
+        config=config, options=SessionOptions(profile="python", workspace_dir=tmp_path),
+        host=HostBindings(llm_client=model, tools=[tool], system_prompt="Fixture system contract."),
+    )
+    engines = {}
+    original = tool._run_general_loop
+
+    async def capture(**kwargs):
+        engines[kwargs["title"]] = kwargs["compact_engine"]
+        return await original(**kwargs)
+
+    monkeypatch.setattr(tool, "_run_general_loop", capture)
+    try:
+        configure_context(session, auto_compact=False, compact_threshold=0.25)
+        parent_state = session._context_threshold_state
+        results = await asyncio.gather(*(
+            tool.execute(task="Inspect the fixture", title=name, agent_type=name)
+            for name in ("omitted", "nullable", "override")
+        ))
+        assert all(result.success for result in results), [result.error for result in results]
+        assert len(model.requests) == 3
+        for name in ("omitted", "nullable"):
+            assert engines[name].auto_compact is False
+            assert engines[name].compact_threshold == 0.25
+        assert engines["override"].auto_compact is True
+        assert engines["override"].compact_threshold == 0.7
+        assert len({id(engine.threshold_state) for engine in engines.values()}) == 3
+        assert all(engine.threshold_state is not parent_state for engine in engines.values())
+        assert session.context_policy == {"auto_compact": False, "compact_threshold": 0.25, "token_budget": None}
+        assert session._context_threshold_state is parent_state
+    finally:
+        await session.aclose()
+
+
 @pytest.mark.parametrize("setting", [{"permission_mode": "default"}, {"permission_mode": "plan"},
                                       {"auto_compact": False}, {"compact_threshold": 0.5}])
 async def test_batch_rejects_unsupported_nonnull_child_lifecycle_controls(tmp_path, setting):
@@ -262,6 +376,81 @@ async def test_fast_profile_uses_references_only_with_reader_and_never_truncates
     if read_mode == "reader":
         assert "Read the assigned Skills before applying their steps" in text
     assert not parent_get.blocked_skill_names
+
+
+@pytest.mark.parametrize("access", ["all", "specifier", "directory", "dependency"])
+async def test_fast_references_require_actual_read_access_to_the_entire_skill_closure(tmp_path, access):
+    work = tmp_path / "work"
+    work.mkdir()
+    root = (tmp_path if access == "directory" else work) / "skills"
+    paths = {}
+    for name, dependency in (("method", "required_skills: [evidence]\n"), ("evidence", "")):
+        path = root / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: {name}\ndescription: Fixture method\n{dependency}---\n{name.upper()}_BODY_REQUIRED\n")
+        paths[name] = path
+    loader = SkillLoader(root)
+    loader.discover_skills()
+    registry = define(work, tools=["read_file"], skills=["method"], execution_profile="fast")
+    reader = ReadTool(workspace_dir=str(work), permission_engine=PermissionEngine(
+        CapabilityPolicy(filesystem_scope="session_workspace"), work,
+    ))
+
+    class ReadingModel(FixtureModel):
+        async def generate_stream(self, messages, **kwargs):
+            self.requests.append((deepcopy(messages), kwargs))
+            if len(self.requests) == 1:
+                yield StreamEvent(type="finish", finish_reason="tool_use", tool_calls=[
+                    ToolCall(id=name, type="function", function=FunctionCall(
+                        name="read_file", arguments={"path": str(path)},
+                    )) for name, path in paths.items()
+                ])
+            else:
+                yield StreamEvent(type="text", delta="done")
+                yield StreamEvent(type="finish", finish_reason="stop")
+
+    model = ReadingModel()
+    tool = SubAgentTool(llm=model, parent_tools={reader.name: reader}, workspace_dir=str(work))
+    tool.set_agent_type_provider(registry.resolve_type)
+    tool.set_skill_provider(lambda: loader)
+    read_rule = {"specifier": "Read(data/**)", "dependency": "Read(skills/method/**)"}.get(access, "Read")
+    with bind_invocation_capabilities(InvocationCapabilities.from_rules(work, ("sub_agent", read_rule))):
+        result = await invoke_tool_once(tool, {"task": "Apply the complete assigned method", "agent_type": "worker"})
+    assert result.success, result.error
+    assert len(model.requests) == 2
+    initial = str(model.requests[0][0])
+    for name in paths:
+        assert (f"{name.upper()}_BODY_REQUIRED" in initial) is (access != "all")
+    assert ("Read the assigned Skills before applying their steps" in initial) is (access == "all")
+    tool_messages = [message.content for message in model.requests[1][0] if message.role == "tool"]
+    assert len(tool_messages) == 2
+    assert any(message.startswith("Error:") for message in tool_messages) is (access != "all")
+    if access == "all":
+        assert all(any(f"{name.upper()}_BODY_REQUIRED" in message for message in tool_messages) for name in paths)
+    assert [item.name for item in model.requests[0][1]["tools"]] == ["read_file"]
+
+
+@pytest.mark.parametrize("execution_profile", ["fast", "standard"])
+async def test_unreadable_skill_references_fail_before_model_when_full_bodies_exceed_budget(tmp_path, execution_profile):
+    directory = tmp_path / "skills" / "large"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(
+        "---\nname: large\ndescription: Large method\n---\n" + "REQUIRED_METHOD_LINE\n" * 5000,
+    )
+    loader = SkillLoader(tmp_path / "skills")
+    loader.discover_skills()
+    registry = define(tmp_path, tools=["read_file"], skills=["large"], execution_profile=execution_profile)
+    model = FixtureModel()
+    tool = SubAgentTool(llm=model, parent_tools={"read_file": ReadTool(str(tmp_path))},
+                        token_limit=3000, workspace_dir=str(tmp_path))
+    tool.set_agent_type_provider(registry.resolve_type)
+    tool.set_skill_provider(lambda: loader)
+    with bind_invocation_capabilities(InvocationCapabilities.from_rules(tmp_path, ("Read(data/**)",))):
+        result = await tool.execute(task="Apply the complete method", agent_type="worker")
+    assert not result.success
+    assert result.raw_output["code"] == "SKILL_REFERENCE_BUDGET_EXCEEDED"
+    assert result.raw_output["has_skill_reader"] is False
+    assert model.requests == []
 
 
 async def test_standard_type_cannot_remove_parent_skill_restrictions_and_invalid_lists_are_structured(tmp_path):
@@ -342,7 +531,7 @@ async def test_handoff_freezes_type_roots_and_capability_specifiers_and_is_singl
         (directory / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Fixture\n{dependency}---\n{name} method")
     loader = SkillLoader(skill_root)
     loader.discover_skills()
-    registry = define(tmp_path, tools=["read_file"], skills=["review"], instructions="Frozen original method.")
+    registry = define(tmp_path, tools=["read_file", CHECKPOINT_TOOL], skills=["review"], instructions="Frozen original method.")
     reader = ReadTool(workspace_dir=str(tmp_path))
     tool = SubAgentTool(llm=FixtureModel(), parent_tools={reader.name: reader}, workspace_dir=str(tmp_path))
     tool.set_agent_type_provider(registry.resolve_type)
@@ -361,6 +550,8 @@ async def test_handoff_freezes_type_roots_and_capability_specifiers_and_is_singl
     original, _ = tool._pending_handoffs[reference]
     snapshot = original["_snapshot"]
     assert original["skills"] == ["review"]
+    assert original["required_tools"] == ["read_file", CHECKPOINT_TOOL]
+    assert snapshot["capabilities"]["tools"] == sorted(captured[0][0]["child_tools"]) == ["read_file", CHECKPOINT_TOOL]
     assert set(snapshot["capabilities"]["skills"]) == {"review", "evidence"}
     assert snapshot["agent_type"]["instructions"] == "Frozen original method."
     assert snapshot["invocation_capabilities"] == ceiling.snapshot()
@@ -384,7 +575,7 @@ async def test_handoff_freezes_type_roots_and_capability_specifiers_and_is_singl
 
 
 async def test_handoff_does_not_restore_currently_revoked_tool(tmp_path, monkeypatch):
-    registry = define(tmp_path, tools=["read_file"])
+    registry = define(tmp_path, tools=["read_file", CHECKPOINT_TOOL])
     parent_tools = {"read_file": ReadTool(workspace_dir=str(tmp_path))}
     tool = SubAgentTool(llm=FixtureModel(), parent_tools=parent_tools)
     tool.set_agent_type_provider(registry.resolve_type)
@@ -400,13 +591,42 @@ async def test_handoff_does_not_restore_currently_revoked_tool(tmp_path, monkeyp
     assert not result.success and result.raw_output["code"] == "REQUIRED_TOOL_NOT_FOUND"
 
 
+@pytest.mark.parametrize("checkpoint_allowed", [False, True])
+async def test_handoff_revalidates_current_checkpoint_ceiling(tmp_path, monkeypatch, checkpoint_allowed):
+    registry = define(tmp_path, tools=[CHECKPOINT_TOOL])
+    model = FixtureModel()
+    tool = SubAgentTool(llm=model, parent_tools={})
+    tool.set_agent_type_provider(registry.resolve_type)
+    original = tool._run_general_loop
+
+    async def wrapup(**kwargs):
+        return kwargs["wrapup_result"]()
+
+    monkeypatch.setattr(tool, "_run_general_loop", wrapup)
+    first = await tool.execute(task="Inspect", agent_type="worker", work_items=[{"id": "one", "task": "Inspect"}])
+    reference = first.raw_output["resume_from"]
+    frozen = tool._pending_handoffs[reference][0]["_snapshot"]
+    assert frozen["capabilities"] == {"tools": [CHECKPOINT_TOOL], "skills": []}
+    monkeypatch.setattr(tool, "_run_general_loop", original)
+    rules = (CHECKPOINT_TOOL,) if checkpoint_allowed else ()
+    with bind_invocation_capabilities(InvocationCapabilities.from_rules(tmp_path, rules)):
+        result = await tool.execute(task="Continue", resume_from=reference)
+    assert result.success is checkpoint_allowed, result.error
+    assert len(model.requests) == int(checkpoint_allowed)
+    if checkpoint_allowed:
+        assert [item.name for item in model.requests[0][1]["tools"]] == [CHECKPOINT_TOOL]
+    else:
+        assert result.raw_output["code"] == "CAPABILITY_CONSTRAINT_CONFLICT"
+    assert reference not in tool._pending_handoffs
+
+
 @pytest.mark.parametrize("new_limits", [None, (64000, 8000), (16000, 1000)], ids=["revoked", "larger", "smaller"])
 async def test_handoff_revalidates_model_authorization_and_cannot_expand_frozen_budgets(tmp_path, monkeypatch, new_limits):
     raw = LLMClient(api_key="fictional-key", provider=LLMProvider.OPENAI, model="gpt-5",
                     api_base="https://api.openai.com/v1", max_output_tokens=8000, context_window=96000)
     parent = SessionBoundLLM(raw, reasoning_effort="high")
     parent.set_auto_model_candidates([{"model": "gpt-5.1", "contextWindow": 32000, "maxTokens": 2000}])
-    registry = define(tmp_path, model="gpt-5.1", effort="low", tools=[])
+    registry = define(tmp_path, model="gpt-5.1", effort="low", tools=[CHECKPOINT_TOOL])
     tool = SubAgentTool(llm=parent, parent_tools={})
     tool.set_agent_type_provider(registry.resolve_type)
     tool.set_parent_policy_provider(lambda: ChildParentPolicy(thinking_enabled=True, default_thinking_enabled=False))

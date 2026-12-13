@@ -211,7 +211,7 @@ T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存�
 | `images, image_result, image_tool` | images引用既有SessionImageStore元数据；后两项保存附件工具的实际文字/结果，不把重新解析当作已执行 | `Agent._prepare_input_attachments`（`box_agent/agent.py:1185`）、`Agent.add_user_message`（`box_agent/agent.py:1221`） |
 | `kind, policy` | 补充输入可用kind:"user_supplement"；policy由宿主准备路径附turn_hints、local_reply、goal_objective等实际策略，不能借UserInput.context授权 | `submit_user_input`（`box_agent/injections.py:133`）、`Agent.add_user_message`（`box_agent/agent.py:1221`）、`AgentService.start`（`box_agent/agent_service.py:45`） |
 
-原始输入身份先去重，再冻结命令和资源，最后接纳并持久化；已接受重放不再次读取定义或远端。保存路径和运行顺序见 interfaces §15.3–16.3。动态项目指令的有效system保存在实际请求记录中，未写回已接受用户输入。
+原始输入身份先去重，再冻结命令和资源，最后接纳并持久化；冻结快照不改宿主输入ID，接受记录查询有效历史而不只查当前模型上下文，压缩保留、reset/历史修订按原时间线撤销。已接受重放不再次读取定义或远端。保存路径和运行顺序见 interfaces §15.3–16.3。动态项目指令的有效system保存在实际请求记录中，未写回已接受用户输入。
 
 ### 4.4 可忽略扩展与恢复元数据
 

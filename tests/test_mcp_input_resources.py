@@ -225,6 +225,29 @@ async def test_decoded_blob_and_aggregate_limits(resources):
     assert not saved_files(store)
 
 
+@pytest.mark.parametrize("text_first", [False, True])
+@pytest.mark.parametrize("over_limit", [False, True], ids=["16-MiB", "17-MiB"])
+async def test_text_and_blobs_share_the_decoded_payload_limit(resources, text_first, over_limit):
+    workspace, _, _, store, _ = resources
+    record, images = prepared("@docs:fixture://mixed", workspace)
+    text = text_resource("t" * MAX_RESOURCE_TEXT)
+    contents = [blob_resource(b"a" * MAX_RESOURCE_BLOB),
+                blob_resource(b"b" * (MAX_RESOURCE_BLOB if over_limit else MAX_RESOURCE_BLOB - MAX_RESOURCE_TEXT))]
+    contents.insert(0 if text_first else len(contents), text)
+    runtime = ResourceRuntime({("docs", "fixture://mixed"): {"contents": contents}})
+    before = deepcopy(record)
+    if over_limit:
+        with mcp_error("MCP_RESOURCE_LIMIT"):
+            await freeze_mcp_resources(record, images, runtime=runtime, store=store)
+        assert record == before and images == []
+    else:
+        batch = await freeze_mcp_resources(record, images, runtime=runtime, store=store)
+        assert len(batch.references) == 2
+        assert len(record["mcpResources"][0]["contents"]) == 3
+        await batch.discard()
+    assert not saved_files(store)
+
+
 async def test_repeated_blob_uri_is_counted_once_but_distinct_uris_do_not_get_hash_discount(resources):
     workspace, _, _, store, _ = resources
     content = blob_resource(b"a" * MAX_RESOURCE_BLOB)
@@ -358,6 +381,59 @@ async def test_valid_images_keep_exact_bytes_and_inline_indices(resources, forma
     await batch.discard()
 
 
+async def test_mixed_inline_file_and_mcp_images_keep_their_projected_occurrences(tmp_path, monkeypatch):
+    from box_agent.agent_session import AgentSession
+    from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+    from box_agent.input_context import project_user_message
+    from box_agent.input_images import ImageAttachmentContext
+    from box_agent.session_context import HostBindings, SessionOptions
+    from tests.test_command_entrypoints import Model
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+
+    def colored(color):
+        output = BytesIO()
+        Image.new("RGB", (3, 2), color).save(output, format="PNG")
+        return output.getvalue()
+
+    inline, local, remote = [colored(color) for color in ((0, 255, 0), (255, 0, 0), (0, 0, 255))]
+    path = work / "red.png"
+    path.write_bytes(local)
+    config = Config(llm=LLMConfig(api_key="fixture"), agent=AgentConfig(enable_memory=False),
+                    tools=ToolsConfig(enable_mcp=False, enable_skills=False))
+    session = await AgentSession.open(config=config,
+        options=SessionOptions(profile="cli", workspace_dir=work),
+        host=HostBindings(llm_client=Model(), tools=[], system_prompt="Fixed policy."))
+    runtime = ResourceRuntime({("docs", "fixture://blue"): {"contents": [blob_resource(remote, mime="image/png")]}})
+
+    async def prepare_local(paths, text):
+        assert paths == [str(path)]
+        return ImageAttachmentContext("Local red attachment", [{"type": "input_image", "media_type": "image/png",
+            "data": base64.b64encode(local).decode()}])
+
+    monkeypatch.setattr(session.agent.project_mcp, "read_resource", runtime.read_resource)
+    try:
+        monkeypatch.setattr(session.agent, "_input_image_preparer", prepare_local, raising=False)
+        value = UserInput((
+            {"type": "image", "mimeType": "image/png", "data": base64.b64encode(inline).decode()},
+            {"type": "resource_link", "uri": path.as_uri(), "name": "red.png", "mimeType": "image/png"},
+            {"type": "text", "text": "Compare @docs:fixture://blue with @docs:fixture://blue"},
+        ), input_id="mixed-images")
+        await session.add_user_input(value)
+        message = next(message for message in session.agent.messages if message.input_facts)
+        record = message.input_facts
+        assert record["resourceImages"] == {path.as_uri(): 2}
+        assert [image["sha256"] for image in record["images"]] == [sha256(raw).hexdigest() for raw in (inline, remote, local)]
+        projected = project_user_message(message).content
+        ids = [part["imageId"] for part in projected if part["type"] == "input_image_reference"]
+        assert ids == [record["images"][index]["imageId"] for index in (0, 2, 1, 1)]
+        assert runtime.calls == [("docs", "fixture://blue")]
+    finally:
+        await session.aclose()
+
+
 @pytest.mark.parametrize(("raw", "mime"), [(b"not an image", "image/png"), (image_bytes(), "image/jpeg"), (image_bytes(), "image/webp")])
 async def test_invalid_image_content_and_mime_are_rejected(resources, raw, mime):
     workspace, _, _, store, _ = resources
@@ -389,7 +465,12 @@ async def test_image_occurrence_limit_includes_duplicates_and_existing_images(re
 
 async def test_failure_after_an_image_leaves_no_partial_input_or_files(resources):
     workspace, _, _, store, _ = resources
-    record, images = prepared("@docs:fixture://image @docs:fixture://fail", workspace)
+    path = workspace / "local.png"
+    path.write_bytes(image_bytes())
+    record, images = prepared(UserInput((
+        {"type": "resource_link", "uri": path.as_uri(), "name": "local.png", "mimeType": "image/png"},
+        {"type": "text", "text": "@docs:fixture://image @docs:fixture://fail"},
+    )), workspace)
     before = deepcopy(record)
     runtime = ResourceRuntime({
         ("docs", "fixture://image"): {"contents": [blob_resource(image_bytes(), mime="image/png")]},

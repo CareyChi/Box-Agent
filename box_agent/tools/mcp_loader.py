@@ -1377,7 +1377,14 @@ class MCPTool(Tool):
                             model_context.max_output_tokens
                         )
                 if self._mcp_owner is not None:
-                    result = await self._mcp_owner.call_tool(self, call_arguments, call_options)
+                    def dispatched(session):
+                        nonlocal awaiting_session_reply
+                        awaiting_session_reply = session
+
+                    result = await self._mcp_owner.call_tool(
+                        self, call_arguments, call_options, on_dispatch=dispatched,
+                    )
+                    awaiting_session_reply = None
                 elif self._session_lease is not None:
                     async with self._session_lease() as leased_session:
                         if (

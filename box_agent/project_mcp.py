@@ -482,24 +482,37 @@ class ProjectMCPRuntime:
                     if entry.approved and not entry.config.get("disabled") and entry.name not in self.connections:
                         await self.reconnect(entry.name)
                 return self.list()
-            except BaseException:
+            except BaseException as error:
                 if change is not None and not published:
-                    await change.rollback()
+                    try:
+                        await change.rollback()
+                    except BaseException as cleanup_error:
+                        if isinstance(error, asyncio.CancelledError):
+                            if error.__cause__ is not None:
+                                cleanup_error.__context__ = error.__cause__
+                            raise error from cleanup_error
+                        raise
                 raise
 
-    async def call_tool(self, tool, arguments, options):
+    async def call_tool(self, tool, arguments, options, *, on_dispatch=None):
         connection = self.get_connection(tool.server_name)
         if tool not in connection.tools or tool._session is not connection.session:
             raise ProjectMCPError("MCP_BINDING_EXPIRED", "MCP tool belongs to an earlier connection")
+
+        async def call(session):
+            loader.check_mcp_app_dispatch()
+            if on_dispatch is not None:
+                on_dispatch(session)
+            return await session.call_tool(tool.remote_name, arguments=arguments, **options)
+
         connection._active_tool_calls += 1
         connection._tool_calls_drained.clear()
         rejected = None
         try:
-            loader.check_mcp_app_dispatch()
             if tool._session_lease is not None:
                 async with tool._session_lease() as session:
-                    return await session.call_tool(tool.remote_name, arguments=arguments, **options)
-            return await connection.session.call_tool(tool.remote_name, arguments=arguments, **options)
+                    return await call(session)
+            return await call(connection.session)
         except loader.SessionRejected as error:
             rejected = error
         finally:
@@ -578,7 +591,8 @@ class ProjectMCPRuntime:
         except (ProjectMCPError, asyncio.CancelledError):
             raise
         except Exception as error:
-            raise ProjectMCPError("MCP_RESOURCE_READ_FAILED", self.redact(name, error)) from None
+            message = redact_mcp_diagnostic(error, connection._diagnostic_config)
+            raise ProjectMCPError("MCP_RESOURCE_READ_FAILED", message) from None
         finally:
             connection._active_tool_calls -= 1
             if connection._active_tool_calls == 0:

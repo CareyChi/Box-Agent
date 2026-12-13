@@ -311,6 +311,28 @@ def _compaction_format(event: dict[str, Any], current: int | None) -> int | None
     return current
 
 
+def project_history_messages(
+    events: list[dict[str, Any]], *, checkpoint: Callable[[], None] | None = None,
+) -> list[tuple[int, Message, dict[str, Any]]]:
+    """Project original messages from an effective timeline without compacted copies."""
+    history = []
+    compaction_format = None
+    for event in events:
+        if checkpoint is not None:
+            checkpoint()
+        kind, data = event["type"], event["data"]
+        compaction_format = _compaction_format(event, compaction_format)
+        if kind == "surface/reset":
+            history.clear()
+        elif (compaction_format != 1 and kind in _SURFACE_MESSAGE_TYPES
+              and event.get("surfaceOp") == "append" and not data.get("surfaceDerived")):
+            data = deepcopy(data)
+            payload = data if kind == "user/message" else data["message"]
+            if payload.get("compaction_node") is None:
+                history.append((event["seq"], Message.model_validate(payload), data))
+    return history
+
+
 def _message_image_ids(data: dict[str, Any]) -> tuple[str, ...]:
     refs = data.get("images")
     if not isinstance(refs, list):
@@ -1287,24 +1309,9 @@ class SessionLog:
         checkpoint: Callable[[], None] | None = None,
     ) -> list[tuple[int, Message, dict[str, Any]]]:
         """Replay original effective history, excluding model compaction copies."""
-        history = []
-        compaction_format = None
         if events is None:
             events = self._active_events(checkpoint=checkpoint)
-        for event in events:
-            if checkpoint is not None:
-                checkpoint()
-            kind, data = event["type"], event["data"]
-            compaction_format = _compaction_format(event, compaction_format)
-            if kind == "surface/reset":
-                history.clear()
-            elif (compaction_format != 1 and kind in _SURFACE_MESSAGE_TYPES
-                  and event.get("surfaceOp") == "append" and not data.get("surfaceDerived")):
-                data = deepcopy(data)
-                payload = data if kind == "user/message" else data["message"]
-                if payload.get("compaction_node") is None:
-                    history.append((event["seq"], Message.model_validate(payload), data))
-        return history
+        return project_history_messages(events, checkpoint=checkpoint)
 
     def surface_sequences(self, messages: list[Message]) -> tuple[int, ...]:
         """Resolve a projected history prefix to durable seqs, or omit an ambiguous mapping."""

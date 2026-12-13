@@ -104,6 +104,9 @@ class AgentSession:
         self.agent.code_checkpoints = self.code_checkpoints
         if isinstance(self.inject_queue, InjectionManager):
             self.inject_queue.prepare_input = getattr(self.agent, "prepare_injected_input", None)
+            if isinstance(self.agent, Agent):
+                self.inject_queue.accept_input = self.agent._remember_accepted_input
+                self.agent._input_queues.add(self.inject_queue)
         self._run_handle = AgentRunHandle(self)
         self.plugin_session: PluginSession | None = None
         self._owns_plugin_runtime = False
@@ -499,7 +502,7 @@ class AgentSession:
         """Finish the active run, then release only this session's resources."""
         if self._input_preparation_task is asyncio.current_task():
             raise RuntimeError("Close the session after its input preparation has finished")
-        async with self._close_lock:
+        async with self._close_lock, (self.agent._close_lock if isinstance(self.agent, Agent) else nullcontext()):
             if self._closed:
                 return
             self._closing = True
@@ -545,6 +548,8 @@ class AgentSession:
                         self._active_run_finished = None
                     if cleanup_error is not None:
                         raise cleanup_error
+            if close_input := getattr(self.agent, "_close_input_preparation", None):
+                await close_input()
             try:
                 if getattr(self, "_command_session_started", False):
                     self._command_session_started = False
@@ -557,13 +562,16 @@ class AgentSession:
                     runtime = self.plugin_session.runtime
                     if self._owns_plugin_runtime and not runtime._closing:
                         await runtime.aclose()
-                elif self.command_hooks is not None:
-                    await self.command_hooks.close()
-                if self.plugin_session is None and self.project_mcp is not None:
-                    await self.project_mcp.close()
-                if store := getattr(self.agent, "input_resource_store", None):
-                    from .session_log import run_session_io
-                    await run_session_io(store.close)
+                if isinstance(self.agent, Agent):
+                    await self.agent._close_resources()
+                else:
+                    if self.plugin_session is None and self.command_hooks is not None:
+                        await self.command_hooks.close()
+                    if self.plugin_session is None and self.project_mcp is not None:
+                        await self.project_mcp.close()
+                    if store := getattr(self.agent, "input_resource_store", None):
+                        from .session_log import run_session_io
+                        await run_session_io(store.close)
                 self._closed = True
                 self.turn_active = False
 

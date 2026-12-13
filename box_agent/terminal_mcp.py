@@ -10,6 +10,7 @@ import shutil
 import sys
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -201,7 +202,8 @@ async def manage_mcp(
     if not name or any(char.isspace() for char in name):
         raise ValueError("MCP server name must not be empty or contain whitespace")
     _idle(session)
-    async with _management_lock:
+    from .session_control import session_configuration_change
+    async with _management_lock, (session_configuration_change(session) if session is not None else nullcontext()):
         path = _user_path(config)
         if action == "reconnect":
             resolved = resolve_mcp_sources(_sources(config))

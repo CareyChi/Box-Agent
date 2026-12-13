@@ -444,6 +444,7 @@ class SubAgentTool(EventEmittingTool):
     def _typed_delegation(
         self, arguments: dict[str, Any], parent_tools: dict[str, Tool],
         definition: AgentTypeDefinition | None,
+        *, checkpoint_tool: SubAgentCheckpointTool | None = None,
     ) -> tuple[DelegationSpec, dict[str, Tool]] | CapabilityFailure:
         selected = dict(arguments)
         if definition is not None:
@@ -473,6 +474,21 @@ class SubAgentTool(EventEmittingTool):
             return CapabilityFailure("CAPABILITY_CONSTRAINT_CONFLICT",
                                      "Requested tools exceed the Agent type or inherited invocation ceiling", False,
                                      details={"tools": outside, "denied_reason": "inherited_capability_ceiling"})
+        if checkpoint_tool is not None:
+            reason = None
+            if not self._type_allows_tool(definition, checkpoint_tool):
+                reason = "agent_type_capability_ceiling"
+            elif not ceiling.allows_tool(checkpoint_tool):
+                reason = "invocation_capability_ceiling"
+            elif "required_tools" not in parsed.defaults_applied and CHECKPOINT_TOOL not in parsed.required_tools:
+                reason = "requested_capability_ceiling"
+            if reason is not None:
+                return CapabilityFailure(
+                    "CAPABILITY_CONSTRAINT_CONFLICT",
+                    "Assigned work items require sub_agent_checkpoint within the selected child tool capabilities.",
+                    False, details={"tool": CHECKPOINT_TOOL, "denied_reason": reason},
+                )
+            parsed = replace(parsed, required_tools=tuple(sorted({*parsed.required_tools, CHECKPOINT_TOOL})))
         return parsed, eligible
 
     def _resolve_skill_loader(self) -> Any | None:
@@ -716,6 +732,29 @@ class SubAgentTool(EventEmittingTool):
             Message(role="user", content=user_content),
         ]
 
+    @staticmethod
+    def _can_read_skill_references(
+        bundle: ResolvedCapabilityBundle, child_tools: dict[str, Tool], *, catalog: Any,
+    ) -> bool:
+        from .file.read_tool import ReadTool
+
+        ceiling = current_invocation_capabilities()
+        skill_reader = child_tools.get("get_skill")
+        file_reader = child_tools.get("read_file")
+        for skill in bundle.skills:
+            if (isinstance(skill_reader, GetSkillTool)
+                    and ceiling.check_invocation(skill_reader, {"skill_name": skill.name}) is None
+                    and skill_reader.check_access(skill.name, catalog=catalog, refresh=False) is None):
+                continue
+            if not isinstance(file_reader, ReadTool) or skill.skill_path is None:
+                return False
+            path = file_reader._resolve_file_path(str(skill.skill_path))
+            if ceiling.check_invocation(file_reader, {"path": str(path)}) is not None:
+                return False
+            if file_reader._validate_readable_file(path, str(path)) is not None:
+                return False
+        return True
+
     def _bounded_explicit_messages(
         self,
         spec: DelegationSpec,
@@ -726,8 +765,11 @@ class SubAgentTool(EventEmittingTool):
         token_limit: int,
         checkpoint_context: str = "",
         execution_profile: str = "standard",
+        skill_catalog: Any = None,
     ) -> list[Message] | CapabilityFailure:
-        can_read = spec.strategy == "general_loop" and bool({"get_skill", "read_file"} & set(child_tools))
+        can_read = spec.strategy == "general_loop" and self._can_read_skill_references(
+            bundle, child_tools, catalog=skill_catalog,
+        )
         messages = self._explicit_messages(
             spec, bundle, checkpoint_context=checkpoint_context, execution_profile=execution_profile,
             include_skill_bodies=not (execution_profile == "fast" and can_read),
@@ -1772,11 +1814,18 @@ class SubAgentTool(EventEmittingTool):
                              auto_compact=policy.auto_compact if definition.auto_compact is None else definition.auto_compact,
                              compact_threshold=(policy.compact_threshold if definition.compact_threshold is None
                                                 else definition.compact_threshold))
+        handoff = SubAgentHandoff(
+            items or (), completed=dict(_previous_handoff.completed) if _previous_handoff else {},
+            artifacts=dict(_previous_handoff.artifacts) if _previous_handoff else {},
+        )
+        checkpoint_tool = SubAgentCheckpointTool(handoff) if items else None
         original_arguments = {
             "task": task, "title": title, "skills": skills, "required_tools": required_tools,
             "files": files, "write_scope": write_scope, "budget": budget, "agent_type": agent_type,
         }
-        selection = self._typed_delegation(original_arguments, parent_tools, definition)
+        selection = self._typed_delegation(
+            original_arguments, parent_tools, definition, checkpoint_tool=checkpoint_tool,
+        )
         if isinstance(selection, CapabilityFailure):
             return self._failure_result(selection)
         parsed, live_tools = selection
@@ -1862,11 +1911,6 @@ class SubAgentTool(EventEmittingTool):
             "invocation_capabilities": current_invocation_capabilities().snapshot(),
         }
 
-        handoff = SubAgentHandoff(
-            items or (), completed=dict(_previous_handoff.completed) if _previous_handoff else {},
-            artifacts=dict(_previous_handoff.artifacts) if _previous_handoff else {},
-        )
-
         def finish_handoff(code: str, message: str, *, allow_resume: bool = True) -> ToolResult:
             reference = None
             if not allow_resume:
@@ -1906,8 +1950,10 @@ class SubAgentTool(EventEmittingTool):
                         code=exc.code, message=exc.message, retryable=True, details=exc.details,
                     ), parsed)
             skill_loader = validation.catalog
+        parent_spec = (replace(parsed, required_tools=tuple(name for name in parsed.required_tools if name != CHECKPOINT_TOOL))
+                       if checkpoint_tool is not None else parsed)
         resolved = CapabilityResolver().resolve(
-            parsed,
+            parent_spec,
             parent_tools=live_tools,
             skill_loader=skill_loader,
             refresh_skills=False,
@@ -1917,18 +1963,12 @@ class SubAgentTool(EventEmittingTool):
         )
         if isinstance(resolved, CapabilityFailure):
             return self._failure_result(resolved, parsed)
+        if checkpoint_tool is not None:
+            resolved = replace(resolved, spec=parsed,
+                               tools=dict(sorted({**resolved.tools, CHECKPOINT_TOOL: checkpoint_tool}.items())))
         scope_failure = self._validate_skill_scope(resolved, parent_tools, catalog=skill_loader)
         if scope_failure is not None:
             return self._failure_result(scope_failure, parsed)
-        if _frozen_snapshot is not None and _frozen_snapshot.get("capabilities") is not None:
-            original_caps = _frozen_snapshot["capabilities"]
-            if (set(resolved.resolved_tool_names) - set(original_caps["tools"])
-                    or set(resolved.resolved_skill_names) - set(original_caps["skills"])):
-                return self._failure_result(CapabilityFailure(
-                    "CAPABILITY_CONSTRAINT_CONFLICT", "The handoff cannot acquire capabilities absent from its original snapshot", False,
-                ), parsed)
-        child_snapshot["capabilities"] = {"tools": list(resolved.resolved_tool_names),
-                                           "skills": list(resolved.resolved_skill_names)}
         child_tools = self._apply_write_scopes(self._scope_skill_tools(resolved), parsed)
         checkpoint_context = ""
         if definition is not None and definition.instructions.strip():
@@ -1948,15 +1988,6 @@ class SubAgentTool(EventEmittingTool):
                     tool.blocked_skill_names = frozenset(tool.blocked_skill_names) | FAST_OPTIONAL_SKILLS
                     tool.explicitly_allowed_skill_names = set(tool.explicitly_allowed_skill_names or ()) | selected_skills
         if items:
-            checkpoint_tool = SubAgentCheckpointTool(handoff)
-            if not current_invocation_capabilities().allows_tool(checkpoint_tool):
-                return self._failure_result(CapabilityFailure(
-                    code="CAPABILITY_CONSTRAINT_CONFLICT",
-                    message="Assigned work items require sub_agent_checkpoint within the invocation tool ceiling.",
-                    retryable=False,
-                    details={"tool": CHECKPOINT_TOOL, "denied_reason": "invocation_capability_ceiling"},
-                ), parsed)
-            child_tools[CHECKPOINT_TOOL] = checkpoint_tool
             checkpoint_context += (
                 "\n\n## Assigned work items\n"
                 "Use the task brief as context and execute only the work items below. "
@@ -1969,6 +2000,14 @@ class SubAgentTool(EventEmittingTool):
                     "Reuse these results as data. Do not redo their work.\n"
                     + json.dumps(_previous_handoff.completed, ensure_ascii=False)
                 )
+        if _frozen_snapshot is not None and _frozen_snapshot.get("capabilities") is not None:
+            original_caps = _frozen_snapshot["capabilities"]
+            if (set(child_tools) - set(original_caps["tools"])
+                    or set(resolved.resolved_skill_names) - set(original_caps["skills"])):
+                return self._failure_result(CapabilityFailure(
+                    "CAPABILITY_CONSTRAINT_CONFLICT", "The handoff cannot acquire capabilities absent from its original snapshot", False,
+                ), parsed)
+        child_snapshot["capabilities"] = {"tools": sorted(child_tools), "skills": list(resolved.resolved_skill_names)}
         if _parallel_window is not None and _parallel_window.wrapping_up():
             _parallel_window.notify_wrapup()
             return wrapup_result()
@@ -2006,6 +2045,7 @@ class SubAgentTool(EventEmittingTool):
             parsed, resolved, child_tools, llm=child_llm, token_limit=token_limit,
             checkpoint_context=checkpoint_context,
             execution_profile=policy.execution_profile,
+            skill_catalog=skill_loader,
         )
         if isinstance(messages, CapabilityFailure):
             return self._failure_result(messages, parsed)
