@@ -134,11 +134,21 @@ async def test_project_controls_and_hooks_use_real_acp_stdio_and_session_scope(t
         assert await probe.request("session/close", {"sessionId": first}) == {}
         assert (await call("permissions/rules", peer))["entries"] == peer_rules["entries"]
         assert await probe.request("session/close", {"sessionId": peer}) == {}
+        loaded = await probe.request("session/load", {
+            "sessionId": first, "cwd": str(first_work), "mcpServers": [],
+        })
+        assert loaded["_meta"]["replayed"] is True
+        assert await probe.request("session/close", {"sessionId": first}) == {}
 
         events = [json.loads(line) for line in marker.read_text(encoding="utf-8").splitlines()]
         assert [event["event"] for event in events] == [
             "SessionStart", "SessionStart", "UserPromptSubmit", "SessionEnd", "SessionEnd",
+            "SessionStart", "SessionEnd",
         ]
+        assert events[-2]["payload"]["reason"] == "resume"
+        assert events[2]["payload"]["inputId"] == "blocked-project-hook"
+        assert events[2]["payload"]["inputFingerprint"]
+        assert all(event["runId"] == "" for event in events)
         for workspace in (first_work, peer_work):
             matching = [event for event in events if Path(event["workspace"]).resolve() == workspace.resolve()]
             assert len({event["sessionId"] for event in matching}) == 1

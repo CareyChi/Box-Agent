@@ -314,6 +314,54 @@ jobs:
           tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write
           tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input
           tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes
+          tests/test_special_file_io.py::test_windows_nul_is_not_an_ordinary_file
+          tests/test_special_file_io.py::test_windows_nul_settings_are_not_empty_configuration
+          tests/test_special_file_io.py::test_actual_descriptor_type_is_checked_even_when_named_path_is_regular
+          tests/test_special_file_io.py::test_open_time_directory_replacement_is_rejected_without_truncation
+          tests/test_special_file_io.py::test_cli_instruction_input_retains_existing_size_limit
+          tests/test_special_file_io.py::test_native_file_permission_refusal_is_private
+          tests/test_special_file_io.py::test_retained_write_transaction_preserves_permission_refusal_marker
+          tests/test_settings_store.py::test_rollback_open_error_is_conflict_only_with_changed_target
+          tests/test_settings_store.py::test_rollback_descriptor_identity_is_rechecked_before_reading
+          tests/test_safety.py::test_scope_checks_complete_mixed_quote_operands
+          tests/test_safety.py::test_scope_keeps_safe_joined_quoted_operand
+          tests/test_safety.py::test_scope_checks_variable_expansion_with_adjacent_literal_suffix
+          tests/test_safety.py::test_scope_checks_complete_mixed_quote_redirection
+          tests/test_invocation_permission_receipts.py::test_one_call_approval_does_not_leak_to_another_request
+          tests/test_invocation_permission_receipts.py::test_one_call_accumulates_distinct_exact_permission_gates
+          tests/test_invocation_permission_receipts.py::test_nested_and_parallel_calls_do_not_inherit_a_continuation
+          tests/test_invocation_permission_receipts.py::test_callback_failure_cannot_repeat_execution_or_replace_a_tool_exception
+          tests/test_command_hook_notifications.py::test_batch_native_permission_gate_has_only_confirmed_post_hooks
+          tests/test_command_hook_notifications.py::test_parent_and_parallel_children_keep_permission_notification_identity
+          tests/test_permission_rules_runtime.py::test_manage_receipt_cleanup_preserves_cancel_and_newer_writer
+          tests/test_run_lifetime.py::test_session_close_settles_owned_input_io_before_end
+          tests/test_run_lifetime.py::test_close_retains_committed_input_without_publishing_a_run
+          tests/test_run_lifetime.py::test_close_releases_project_services_created_before_binding
+          tests/test_acp_project_lifecycle.py::test_acp_failed_reopen_retains_snapshot_until_retry_or_explicit_close
+          tests/test_project_services.py::test_sync_sdk_file_input_requires_async_admission_before_project_projection
+          tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_concurrent_calls_only_reuse_explicit_session_approval
+          tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_cancelling_one_permission_call_does_not_cancel_another
+          tests/test_permission_negotiation.py::TestACPConversationPermissionBroker::test_saved_exact_rule_does_not_authorize_another_workspace_write
+          tests/test_run_api.py::test_stop_wait_preserves_input_owned_by_the_current_run
+          tests/test_acp_project_lifecycle.py::test_acp_stop_wait_consumes_only_live_run_injections
+          tests/test_project_services_process.py::test_project_controls_and_hooks_use_real_acp_stdio_and_session_scope
+          tests/test_project_instructions.py::test_overlapping_roots_keep_every_authorized_ancestor
+          tests/test_project_instruction_edits.py::test_cancelled_write_never_rolls_back_an_external_edit
+          tests/test_email_tool.py::test_nonfull_attachment_protects_host_controls_without_permission_engine
+          tests/test_email_tool.py::test_full_attachment_keeps_existing_host_control_exception
+          tests/test_email_tool.py::test_attachment_discovers_destination_rules_before_creating_directories
+          tests/test_control_paths.py::test_windows_jupyter_audit_rejects_missing_control_case_alias
+          tests/test_command_hooks.py::test_cancelled_hook_management_retains_diagnostics_and_newer_writer
+          tests/test_native_permission_receipts.py::test_bash_native_path_refusal_has_no_receipt_or_process
+          tests/test_native_permission_receipts.py::test_bash_real_execution_result_gets_exactly_one_receipt
+          tests/test_permission_rules_runtime.py::test_approval_rollback_preserves_later_live_publication
+          tests/test_permission_rules_runtime.py::test_repeated_approval_rollback_preserves_new_empty_publication
+          tests/test_permission_rules_runtime.py::test_cancelled_approval_write_retains_both_diagnostic_branches
+          tests/test_command_hook_notifications.py::test_parallel_batch_invocations_keep_context_without_event_queues
+          tests/test_shell_path_arguments.py::test_python_source_recognition_keeps_real_shell_arguments
+          tests/test_permission_rules_manage.py::test_successful_reload_adopts_disk_version_before_stale_receipt_rollback
+          tests/test_permission_rules_manage.py::test_failed_reload_keeps_approval_and_runtime_snapshots
+          tests/test_permission_rules_manage.py::test_cancelled_reload_never_publishes_a_partial_refresh
   code-search:
     name: ripgrep
     needs: changes

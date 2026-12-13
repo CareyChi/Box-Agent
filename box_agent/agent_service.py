@@ -116,8 +116,7 @@ class AgentService:
         )
         if isinstance(permission_broker, PermissionBroker):
             permission_broker.set_event_sink(handle.publish)
-        # No await between the ownership check and runner reservation: another
-        # start cannot append history or replace this handle in that interval.
+        # add_user_input reserves the session before its first await.
         if request.user_input is not None or request.user_message is not None:
             from .api.input import UserInput
             value = request.user_input or UserInput.text(request.user_message, input_id=request.run_id)
@@ -142,6 +141,9 @@ class AgentService:
             grant_store = getattr(session, "grant_store", None)
             if grant_store is not None:
                 grant_store.clear_prompt_grants()
+        if getattr(session, "_closed", False) or getattr(session, "_closing", False):
+            raise RuntimeError("agent session is closed")
+        # No await between this lifecycle check and handle publication.
         # ACP can own a wider prompt spanning preparation and continuations.
         # Its cancellation must survive starting an inner protocol run.
         if not getattr(session, "turn_active", False):

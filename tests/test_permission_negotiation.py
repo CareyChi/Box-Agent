@@ -168,13 +168,16 @@ class MockNegotiator:
         scope = permission_request.get("scope", "")
         requested_scope = permission_request.get("requested_scope", "")
 
-        # Dedup via grant store (same as real negotiator)
-        if self._store and self._store.has_grant(scope, requested_scope):
-            return True
+        if self._store:
+            if scope == "filesystem" and permission_request.get("path"):
+                if self._store.has_filesystem_dir_grant(Path(permission_request["path"]).resolve()):
+                    return True
+            elif self._store.has_grant(scope, requested_scope):
+                return True
 
         self.rpc_count += 1
         if self._grant and self._store:
-            self._store.add_grant(scope, requested_scope, self._grant_scope)
+            return self._store.apply_permission_grant(permission_request, self._grant_scope)
         return self._grant
 
 
@@ -460,11 +463,10 @@ class TestNegotiationInCore:
     """Integration tests: negotiation + retry in run_agent_loop."""
 
     @pytest.mark.asyncio
-    async def test_prompt_grant_allows_then_clears(
+    async def test_once_approval_only_allows_current_invocation(
         self, workspace, engine, grant_store, outside_file
     ):
-        """Approve (prompt scope) → tool retries + succeeds.
-        After clear_prompt_grants, same check fails again."""
+        """One approval completes its retry without authorizing another call."""
         negotiator = MockNegotiator(grant=True, grant_scope="prompt")
         negotiator.attach_store(grant_store)
 
@@ -492,7 +494,8 @@ class TestNegotiationInCore:
         perm_events = [e for e in events if isinstance(e, PermissionRequestEvent)]
         assert len(perm_events) == 0
 
-        # Clear prompt grants — same permission now fails
+        assert not engine.check(FILESYSTEM_READ, {"path": outside_file}).allowed
+        assert not grant_store.has_filesystem_dir_grant(Path(outside_file))
         grant_store.clear_prompt_grants()
         assert not grant_store.has_grant("filesystem", "user_home")
 
@@ -518,8 +521,9 @@ class TestNegotiationInCore:
         # Simulate next prompt: clear prompt grants
         grant_store.clear_prompt_grants()
 
-        # Session grant still active
-        assert grant_store.has_grant("filesystem", "user_home")
+        # The explicit directory grant survives the next prompt.
+        assert grant_store.has_filesystem_dir_grant(Path(outside_file))
+        assert engine.check(FILESYSTEM_READ, {"path": outside_file}).allowed
 
     @pytest.mark.asyncio
     async def test_denial_returns_tool_error_not_fatal(
@@ -585,13 +589,12 @@ class TestNegotiationInCore:
         assert dones[0].stop_reason == StopReason.END_TURN
 
     @pytest.mark.asyncio
-    async def test_dedup_single_rpc_for_same_scope(
-        self, workspace, engine, grant_store, outside_file
+    @pytest.mark.parametrize("grant_scope,expected_prompts", [("prompt", 3), ("session", 1)])
+    async def test_repeated_calls_only_reuse_explicit_session_grants(
+        self, workspace, engine, grant_store, outside_file, grant_scope, expected_prompts,
     ):
-        """Three tool calls needing same permission → only 1 RPC, 2 cache hits."""
-        negotiator = MockNegotiator(grant=True, grant_scope="prompt")
+        negotiator = MockNegotiator(grant=True, grant_scope=grant_scope)
         negotiator.attach_store(grant_store)
-
         tool = PermDeniedTool(engine, outside_file)
         llm = _llm_with_three_tool_calls("read_outside", {"path": outside_file})
 
@@ -600,17 +603,11 @@ class TestNegotiationInCore:
             max_steps=10, permission_negotiator=negotiator,
         ))
 
-        results = [e for e in events if isinstance(e, ToolCallResult)]
-        assert len(results) == 3
-        # All succeeded (first via RPC grant, next two via grant store cache in engine)
-        assert all(r.success for r in results)
-
-        # negotiate() was only called ONCE: the first tool call returned permission_request,
-        # then the grant was recorded. Subsequent tool calls succeed directly because the
-        # PermissionEngine checks the grant store and returns allowed=True.
-        # This is more efficient than calling the negotiator 3 times.
-        assert negotiator.negotiate_count == 1
-        assert negotiator.rpc_count == 1
+        results = [event for event in events if isinstance(event, ToolCallResult)]
+        assert len(results) == 3 and all(result.success for result in results)
+        assert negotiator.negotiate_count == negotiator.rpc_count == expected_prompts
+        assert tool._call_count == 3 + expected_prompts
+        assert engine.check(FILESYSTEM_READ, {"path": outside_file}).allowed is (grant_scope == "session")
 
 
 class TestLegacyPermissionEvent:
@@ -643,7 +640,10 @@ class TestLegacyPermissionEvent:
 
 class TestACPConversationPermissionBroker:
     @pytest.mark.asyncio
-    async def test_identical_concurrent_requests_share_one_host_prompt(self, tmp_path):
+    @pytest.mark.parametrize("option,expected_prompts", [("approve", 2), ("approve_session", 1)])
+    async def test_concurrent_calls_only_reuse_explicit_session_approval(
+        self, tmp_path, option, expected_prompts,
+    ):
         from acp.schema import AllowedOutcome, RequestPermissionResponse
         from box_agent.acp import _PermissionNegotiator
 
@@ -653,39 +653,45 @@ class TestACPConversationPermissionBroker:
         release_prompt = asyncio.Event()
 
         class Connection:
-            def __init__(self):
-                self.calls = 0
+            calls = 0
+            active = 0
+            max_active = 0
 
             async def request_permission(self, session_id, tool_call, options, **meta):
-                request = RequestPermissionRequest(session_id=session_id, tool_call=tool_call, options=options, field_meta=meta or None)
+                RequestPermissionRequest(session_id=session_id, tool_call=tool_call,
+                                         options=options, field_meta=meta or None)
                 self.calls += 1
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
                 prompt_started.set()
-                await release_prompt.wait()
-                return RequestPermissionResponse(
-                    outcome=AllowedOutcome(
-                        outcome="selected",
-                        optionId="approve",
+                try:
+                    await release_prompt.wait()
+                    return RequestPermissionResponse(
+                        outcome=AllowedOutcome(outcome="selected", optionId=option),
                     )
-                )
+                finally:
+                    self.active -= 1
 
         connection = Connection()
         store = GrantStore()
         negotiator = _PermissionNegotiator(connection, "session-1", store)
-        request = {
-            "scope": "filesystem",
-            "requested_scope": "user_home",
-            "path": str(target),
-            "reason": "Read Downloads",
-        }
-
+        request = {"scope": "filesystem", "requested_scope": "user_home",
+                   "path": str(target), "operation": "read", "reason": "Read Downloads"}
         first = asyncio.create_task(negotiator.negotiate(request))
         second = asyncio.create_task(negotiator.negotiate(dict(request)))
-        await prompt_started.wait()
-        release_prompt.set()
-
-        assert await asyncio.gather(first, second) == [True, True]
-        assert connection.calls == 1
-        assert store.has_filesystem_dir_grant(target.resolve())
+        try:
+            await asyncio.wait_for(prompt_started.wait(), 2)
+            assert connection.calls == 1
+            release_prompt.set()
+            assert await asyncio.wait_for(asyncio.gather(first, second), 2) == [True, True]
+            assert connection.calls == expected_prompts and connection.max_active == 1
+            assert store.has_filesystem_dir_grant(target.resolve()) is (option == "approve_session")
+        finally:
+            release_prompt.set()
+            for task in (first, second):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
 
     @pytest.mark.asyncio
     async def test_concurrent_safety_requests_remain_one_shot(self):
@@ -722,53 +728,119 @@ class TestACPConversationPermissionBroker:
         assert connection.calls == 2
 
     @pytest.mark.asyncio
-    async def test_shared_prompt_survives_one_waiter_cancellation_and_stops_after_last(
-        self,
-        tmp_path,
+    @pytest.mark.parametrize("cancelled_request", ["active", "queued"])
+    async def test_cancelling_one_permission_call_does_not_cancel_another(
+        self, tmp_path, cancelled_request,
     ):
+        from acp.schema import AllowedOutcome, RequestPermissionResponse
         from box_agent.acp import _PermissionNegotiator
 
-        target = tmp_path / "Downloads"
-        target.mkdir()
-        prompt_started = asyncio.Event()
-        prompt_cancelled = asyncio.Event()
+        started = [asyncio.Event(), asyncio.Event()]
+        release = asyncio.Event()
+        cancelled = []
+
+        class Connection:
+            calls = 0
+
+            async def request_permission(self, session_id, tool_call, options, **meta):
+                RequestPermissionRequest(session_id=session_id, tool_call=tool_call,
+                                         options=options, field_meta=meta or None)
+                index = self.calls
+                self.calls += 1
+                started[index].set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    cancelled.append(index)
+                    raise
+                return RequestPermissionResponse(
+                    outcome=AllowedOutcome(outcome="selected", optionId="approve"),
+                )
+
+        connection = Connection()
+        store = GrantStore()
+        negotiator = _PermissionNegotiator(connection, "session-1", store)
+        request = {"scope": "filesystem", "requested_scope": "user_home",
+                   "path": str(tmp_path), "operation": "read", "reason": "Read outside"}
+        first = asyncio.create_task(negotiator.negotiate(request))
+        second = asyncio.create_task(negotiator.negotiate(dict(request)))
+        try:
+            await asyncio.wait_for(started[0].wait(), 2)
+            target, survivor = (first, second) if cancelled_request == "active" else (second, first)
+            target.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await target
+            if cancelled_request == "active":
+                await asyncio.wait_for(started[1].wait(), 2)
+                assert cancelled == [0] and connection.calls == 2
+            else:
+                assert cancelled == [] and connection.calls == 1
+            assert not survivor.done()
+            release.set()
+            assert await asyncio.wait_for(survivor, 2)
+            assert not store.has_filesystem_dir_grant(tmp_path)
+        finally:
+            release.set()
+            for task in (first, second):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+
+    async def test_saved_exact_rule_does_not_authorize_another_workspace_write(self, tmp_path, monkeypatch):
+        import json
+        from acp.schema import AllowedOutcome, RequestPermissionResponse
+        from box_agent.acp import _PermissionNegotiator
+        from box_agent.tools.engine.execution import invocation_tool_rules
+        from tests.test_project_services import open_session
+
+        session, _, workspace = await open_session(tmp_path, monkeypatch)
+        store = session.grant_store or GrantStore()
+        writer = session.agent.tools["write_file"]
+        writer.confirm_workspace_edits = True
 
         class Connection:
             def __init__(self):
-                self.calls = 0
+                self.requests = []
 
             async def request_permission(self, session_id, tool_call, options, **meta):
-                request = RequestPermissionRequest(session_id=session_id, tool_call=tool_call, options=options, field_meta=meta or None)
-                self.calls += 1
-                prompt_started.set()
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    prompt_cancelled.set()
+                request = RequestPermissionRequest(session_id=session_id, tool_call=tool_call,
+                                                   options=options, field_meta=meta or None)
+                self.requests.append(dict(request.tool_call.raw_input))
+                option = "approve_rule" if len(self.requests) == 1 else "reject"
+                assert option in {item.option_id for item in options}
+                return RequestPermissionResponse(
+                    outcome=AllowedOutcome(outcome="selected", optionId=option),
+                )
 
         connection = Connection()
-        negotiator = _PermissionNegotiator(connection, "session-1", GrantStore())
-        request = {
-            "scope": "filesystem",
-            "requested_scope": "user_home",
-            "path": str(target),
-            "reason": "Read Downloads",
-        }
+        negotiator = _PermissionNegotiator(connection, session.agent.session_id, store)
 
-        first = asyncio.create_task(negotiator.negotiate(request))
-        second = asyncio.create_task(negotiator.negotiate(dict(request)))
-        await prompt_started.wait()
+        async def write(path, content):
+            token = invocation_tool_rules.set(session.permission_rules.invocation_rules())
+            try:
+                result, _ = await invoke_tool_with_permissions(
+                    writer, {"path": path, "content": content}, permission_negotiator=negotiator,
+                )
+                return result
+            finally:
+                invocation_tool_rules.reset(token)
 
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        assert second.done() is False
-        assert connection.calls == 1
-
-        second.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await second
-        await prompt_cancelled.wait()
+        try:
+            assert (await write("a.txt", "first approved content")).success
+            assert (workspace / "a.txt").read_text(encoding="utf-8") == "first approved content"
+            assert not store.has_grant("workspace_edit", "workspace_edit")
+            refused = await write("b.txt", "must not be written")
+            assert not refused.success and not (workspace / "b.txt").exists()
+            assert len(connection.requests) == 2
+            assert all(request["scope"] == "workspace_edit" for request in connection.requests)
+            assert connection.requests[0]["suggested_rule"] != connection.requests[1]["suggested_rule"]
+            saved = json.loads((workspace / ".box-agent/settings.local.json").read_text(encoding="utf-8"))
+            assert saved["permissions"]["allow"] == [connection.requests[0]["suggested_rule"]]
+            assert (await write("a.txt", "same exact rule")).success
+            assert (workspace / "a.txt").read_text(encoding="utf-8") == "same exact rule"
+            assert len(connection.requests) == 2
+        finally:
+            await session.aclose()
 
 
 class TestSafetyPermissionNegotiation:

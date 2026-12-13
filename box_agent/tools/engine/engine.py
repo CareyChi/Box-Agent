@@ -61,7 +61,9 @@ from .call_contracts import (
     ToolCallRecord, ToolExecutionOptions, ToolRunContext, ToolStepControl, ToolStepSummary,
 )
 from .contracts import PreparedTools
-from .execution import PermissionChainCompleted, _policy_decision_payload, stream_tool_permission_chain
+from .execution import (
+    PermissionChainCompleted, _policy_decision_payload, stream_tool_permission_chain, tool_result_was_executed,
+)
 from .preparation import prepare_tools
 from .results import ToolResultPipelineInput, process_tool_result
 from .scheduler import (
@@ -488,6 +490,10 @@ class DefaultToolEngine:
                         )
                     ),
                     on_retry=lambda retry: self._log_result(call, retry),
+                    notify_permission=(lambda request: context.hook_dispatch.observe(
+                        self._hook_context(call, control.step, "permission.requested",
+                                           type="permission_request", request=request),
+                    )) if context.hook_dispatch is not None else None,
                 )) as records:
                     async for record in records:
                         if isinstance(record, PermissionChainCompleted):
@@ -511,11 +517,7 @@ class DefaultToolEngine:
                 bash = self._tools.get("bash")
                 if isinstance(bash, BashTool):
                     bash.owned_file_cleanup.record(raw["path"], sha256=raw["sha256"])
-        call.executed = bool(
-            call.invoked and not result.permission_request
-            and not result._invocation_rejected
-            and (result.raw_output or {}).get("code") not in {"INVALID_TOOL_SCHEMA", "INVALID_TOOL_ARGUMENTS"}
-        )
+        call.executed = bool(call.invoked and tool_result_was_executed(result))
         if control.result_transform is not None:
             result = control.result_transform(call.name, result)
         with bind_tool_cancellation(context.is_cancelled):

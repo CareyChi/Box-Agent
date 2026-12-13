@@ -1,12 +1,14 @@
 import asyncio
+from dataclasses import fields
+import inspect
 import json
 import threading
 
 import pytest
 
 from box_agent.permission_rules import PermissionRuleEvents, PermissionRulesRuntime
-from box_agent.project_approvals import ProjectApprovalStore
-from box_agent.settings_store import SettingsConflictError, settings_path, update_settings
+from box_agent.project_approvals import ApprovalChange, ProjectApprovalStore
+from box_agent.settings_store import SettingsConflictError, SettingsWrite, settings_path, update_settings
 from box_agent.tools.engine.execution import invocation_tool_rules
 
 
@@ -117,6 +119,143 @@ async def test_cancel_during_owned_write_settles_and_rolls_back(tmp_path, monkey
     assert not store.path.exists()
 
 
+def test_approval_receipt_keeps_public_constructor_and_fields():
+    names = ["store", "write", "previous", "published"]
+    assert list(inspect.signature(ApprovalChange).parameters) == names
+    assert [item.name for item in fields(ApprovalChange)] == names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_approved", [False, True])
+@pytest.mark.parametrize("later_approved", [False, True])
+async def test_approval_rollback_preserves_later_live_publication(tmp_path, first_approved, later_approved):
+    runtime, store, _, _ = await runtime_at(tmp_path, permissions={"allow": ["Write"]})
+    target = runtime.snapshot.entries[0].target()
+    if not first_approved:
+        await store.set_approved(target, True)
+    earlier = await store.set_approved(target, first_approved)
+    await store.set_approved(target, later_approved)
+    later_records = store._records
+    content, identity = store.path.read_bytes(), store.path.stat()
+
+    with pytest.raises(SettingsConflictError):
+        await earlier.rollback()
+
+    assert store._records is later_records
+    assert store.is_approved(target) is later_approved
+    assert store.path.read_bytes() == content
+    current = store.path.stat()
+    assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+        identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+    )
+
+
+@pytest.mark.asyncio
+async def test_repeated_approval_rollback_preserves_new_empty_publication(tmp_path):
+    runtime, store, _, _ = await runtime_at(tmp_path, permissions={"allow": ["Write"]})
+    target = runtime.snapshot.entries[0].target()
+    await store.set_approved(target, True)
+    original_records = store._records
+    earlier = await store.set_approved(target, False)
+    await earlier.rollback()
+    assert store._records is original_records
+    assert store.is_approved(target)
+
+    await store.set_approved(target, False)
+    later_records = store._records
+    content, identity = store.path.read_bytes(), store.path.stat()
+    with pytest.raises(SettingsConflictError):
+        await earlier.rollback()
+
+    assert store._records is later_records
+    assert not store.is_approved(target)
+    assert store.path.read_bytes() == content
+    current = store.path.stat()
+    assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+        identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+async def test_cancelled_approval_write_retains_both_diagnostic_branches(tmp_path, monkeypatch, same_bytes):
+    import box_agent.project_approvals as module
+
+    runtime, store, home, workspace = await runtime_at(tmp_path, permissions={"allow": ["Write"]})
+    target = runtime.snapshot.entries[0].target()
+    original_records = store._records
+    entered, release = threading.Event(), threading.Event()
+    run_io = module.run_session_io
+    rollback = SettingsWrite.rollback
+    held = False
+    cancellations = []
+    original_cause = ValueError("approval write cause")
+    original_context = LookupError("approval write context")
+    cleanup_cause = OSError("approval rollback cause")
+    cleanup_context = RuntimeError("approval rollback context")
+
+    async def hold_persist(operation, *args, **kwargs):
+        nonlocal held
+        if operation.__name__ == "persist" and not held:
+            held = True
+
+            def completed_write():
+                value = operation(*args, **kwargs)
+                entered.set()
+                assert release.wait(5)
+                return value
+
+            try:
+                return await run_io(completed_write)
+            except asyncio.CancelledError as error:
+                cancellations.append(error)
+                error.__cause__, error.__context__ = original_cause, original_context
+                raise
+        return await run_io(operation, *args, **kwargs)
+
+    def record_rollback(write):
+        try:
+            return rollback(write)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = cleanup_cause, cleanup_context
+            raise
+
+    monkeypatch.setattr(module, "run_session_io", hold_persist)
+    monkeypatch.setattr(SettingsWrite, "rollback", record_rollback)
+    task = asyncio.create_task(store.set_approved(target, True))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        later = await ProjectApprovalStore.open(workspace, home=home)
+        await later.set_approved(target, same_bytes)
+        content, identity = store.path.read_bytes(), store.path.stat()
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await asyncio.wait_for(task, 5)
+        assert task.cancelled() and len(cancellations) == 1
+        pending, seen = [caught.value], set()
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+        assert all(id(error) in seen for error in (
+            cancellations[0], original_cause, original_context, cleanup_cause, cleanup_context,
+        ))
+        assert store._records is original_records
+        assert store.path.read_bytes() == content
+        current = store.path.stat()
+        assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+            identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+        )
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_event_binding_ends_at_yield_and_allows_other_task_close(tmp_path):
     runtime, _, _, _ = await runtime_at(tmp_path)
@@ -138,6 +277,7 @@ async def test_event_binding_ends_at_yield_and_allows_other_task_close(tmp_path)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("conflict_at", ["leaf", "settings", "both"])
 async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_path, monkeypatch, conflict_at):
+    import box_agent.permission_rules as rules_module
     import box_agent.project_approvals as approvals_module
 
     runtime, store, home, workspace = await runtime_at(tmp_path, permissions={"ask": ["Read(secret)"]})
@@ -150,6 +290,29 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
     original_io = approvals_module.run_session_io
     held = False
     candidates = 0
+    primary_cancellations = []
+    original_cause = ValueError("rule save cause")
+    original_context = LookupError("rule save context")
+    cleanup_diagnostics = []
+    rollback = SettingsWrite.rollback
+
+    async def record_io(operation, *args, **kwargs):
+        try:
+            return await original_io(operation, *args, **kwargs)
+        except asyncio.CancelledError as error:
+            if not primary_cancellations:
+                primary_cancellations.append(error)
+                error.__cause__, error.__context__ = original_cause, original_context
+            raise
+
+    def record_rollback(write):
+        try:
+            return rollback(write)
+        except SettingsConflictError as error:
+            cause, context = OSError("rollback cause"), RuntimeError("rollback context")
+            cleanup_diagnostics.extend((cause, context))
+            error.__cause__, error.__context__ = cause, context
+            raise
 
     async def hold_approval_receipt(operation, *args, **kwargs):
         nonlocal held
@@ -162,8 +325,8 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
                 assert release.wait(5)
                 return value
 
-            return await original_io(completed_write)
-        return await original_io(operation, *args, **kwargs)
+            return await record_io(completed_write)
+        return await record_io(operation, *args, **kwargs)
 
     def hold_prepublication(generation):
         nonlocal candidates
@@ -174,9 +337,12 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
             assert release.wait(5)
         return value
 
+    monkeypatch.setattr(rules_module, "run_session_io", record_io)
+    monkeypatch.setattr(SettingsWrite, "rollback", record_rollback)
     if conflict_at in {"leaf", "both"}:
         monkeypatch.setattr(approvals_module, "run_session_io", hold_approval_receipt)
     else:
+        monkeypatch.setattr(approvals_module, "run_session_io", record_io)
         monkeypatch.setattr(runtime, "_candidate", hold_prepublication)
     cancellations = []
 
@@ -220,7 +386,10 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
             if isinstance(error, SettingsConflictError):
                 conflicts.append(error)
             pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
-        assert id(cancellations[0]) in seen
+        assert id(cancellations[0]) in seen and id(primary_cancellations[0]) in seen
+        assert id(original_cause) in seen and id(original_context) in seen
+        assert len(cleanup_diagnostics) == 2 * len(newer)
+        assert all(id(error) in seen for error in cleanup_diagnostics)
         assert len(conflicts) == len(newer)
         assert all(any(str(target) in str(error) for error in conflicts) for target in newer)
         for target, (content, identity) in newer.items():
@@ -237,4 +406,100 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
     finally:
         release.set()
         task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["none", "same_bytes", "different_bytes"])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_manage_receipt_cleanup_preserves_cancel_and_newer_writer(tmp_path, monkeypatch, newer, cancel):
+    import box_agent.permission_rules as module
+
+    runtime, store, home, workspace = await runtime_at(tmp_path, permissions={"allow": ["Write"]})
+    snapshot, records = runtime.snapshot, store._records
+    entry = snapshot.entries[0]
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_io = module.run_session_io
+    candidates = 0
+    original_cancel = []
+    previous_cause = RuntimeError("earlier cancellation cause")
+    previous_context = ValueError("earlier cancellation context")
+    cleanup_cause = OSError("approval rollback cause")
+    cleanup_context = LookupError("approval rollback context")
+    rollback = ApprovalChange.rollback
+
+    async def record_rollback(change):
+        try:
+            await rollback(change)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = cleanup_cause, cleanup_context
+            raise
+
+    monkeypatch.setattr(ApprovalChange, "rollback", record_rollback)
+
+    async def hold_candidate(operation, *args, **kwargs):
+        nonlocal candidates
+        value = await original_io(operation, *args, **kwargs)
+        if getattr(operation, "__self__", None) is runtime and getattr(operation, "__name__", "") == "_candidate":
+            candidates += 1
+            if candidates == 2:
+                entered.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError as error:
+                    error.__cause__ = previous_cause
+                    error.__context__ = previous_context
+                    original_cancel.append(error)
+                    raise
+                raise ValueError("candidate verification failed")
+        return value
+
+    monkeypatch.setattr(module, "run_session_io", hold_candidate)
+    task = asyncio.create_task(runtime.manage("approve", entry_id=entry.id,
+        expected_fingerprint=entry.fingerprint, is_idle=lambda: True))
+    replacement = None
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        written = store.path.read_bytes()
+        if newer != "none":
+            later = await ProjectApprovalStore.open(workspace, home=home)
+            await later.set_approved(entry.target(), newer == "same_bytes")
+            replacement = (store.path.read_bytes(), store.path.stat())
+            assert (replacement[0] == written) is (newer == "same_bytes")
+        if cancel:
+            task.cancel()
+        else:
+            release.set()
+        expected = asyncio.CancelledError if cancel else (ValueError if newer == "none" else SettingsConflictError)
+        with pytest.raises(expected) as caught:
+            await asyncio.wait_for(task, 3)
+        assert task.cancelled() is cancel
+        assert runtime.snapshot is snapshot and store._records is records
+        pending, seen, errors = [caught.value], set(), []
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            errors.append(error)
+            pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+        if cancel:
+            assert len(original_cancel) == 1 and id(original_cancel[0]) in seen
+            assert id(previous_cause) in seen and id(previous_context) in seen
+            if replacement is not None:
+                assert id(cleanup_cause) in seen and id(cleanup_context) in seen
+        if replacement is not None:
+            assert any(isinstance(error, SettingsConflictError) for error in errors)
+            content, identity = replacement
+            assert store.path.read_bytes() == content
+            current = store.path.stat()
+            assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+                identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+            )
+        else:
+            assert not store.path.exists()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
         await asyncio.gather(task, return_exceptions=True)

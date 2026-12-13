@@ -20,6 +20,7 @@ from .shell_inspection import (
     ShellInspection,
     ShellInvocation,
     ShellRedirection,
+    _shell_script_indices,
     inspect_shell_command,
     mask_data_heredoc_bodies,
     mask_openssl_subject_args,
@@ -28,6 +29,7 @@ from .shell_inspection import (
 )
 from .python_shell_inspection import mask_python_non_path_literals
 
+from box_agent.regular_files import open_regular_file
 from box_agent.user_paths import state_path
 from box_agent.resource_paths import bundled_resource_dir
 
@@ -549,6 +551,30 @@ _SED_SUBST_RE = re.compile(
     re.VERBOSE,
 )
 
+
+def inspect_shell_path_arguments(
+    command: str,
+    *,
+    environment: Mapping[str, str] | None = None,
+    posix: bool,
+) -> ShellInspection:
+    """Inspect complete path words while excluding supported language text."""
+    sanitized = _SED_SUBST_RE.sub(
+        lambda match: " " * len(match.group()),
+        mask_openssl_subject_args(
+            mask_readonly_awk_programs(
+                mask_readonly_sed_programs(
+                    mask_python_non_path_literals(
+                        mask_data_heredoc_bodies(command, posix=posix), posix=posix,
+                    ),
+                    posix=posix,
+                )
+            ),
+            posix=posix,
+        ),
+    )
+    return inspect_shell_command(sanitized, environment=environment, posix=posix)
+
 # /dev/ special files that are safe to redirect to / read from.
 # Only sinks and standard streams — NOT unbounded sources like
 # /dev/zero, /dev/random, /dev/urandom which can OOM via communicate().
@@ -1065,7 +1091,7 @@ def _extract_path_token(
 # Excludes URL schemes (://path) and protocol-relative (//host) patterns.
 _ABS_PATH_SCAN_RE = re.compile(
     r'''(?:"(/(?!/)[^"$`\r\n]*)"|'(/(?!/)[^'\r\n]*)')'''
-    r'''|(?<![:/])(/(?!/)(?:\\ |[^\s;|&"'])+)'''
+    r'''|(?<![^\s;|&<>(){}\[\]"'=,])(/(?!/)(?:\\ |[^\s;|&"'])+)'''
 )
 
 # Windows drive-letter absolute path scanner. Must be at a token boundary
@@ -1177,6 +1203,35 @@ def detect_scope_escape(
     Returns:
         A reason string if escape is detected, or None if the command looks safe.
     """
+    inspection = inspect_shell_path_arguments(
+        command, environment=os.environ if environment is None else environment, posix=posix,
+    )
+
+    def outside(value: str) -> bool:
+        if value.startswith("-") and "=" in value:
+            value = value.split("=", 1)[1]
+        if value == "~" or value.startswith("~/"):
+            value = _resolve_home_dir(environment) + value[1:]
+        absolute = (posix and value.startswith("/") and not value.startswith("//")) or re.match(
+            r"^[A-Za-z]:[\\/]", value,
+        )
+        return bool(absolute) and not _path_is_safe(value, workspace_dir)
+
+    for invocation in inspection.invocations:
+        if _normalized_executable(invocation.executable) in {
+            "echo", "printf", "write-output", "write-host",
+        }:
+            continue
+        script_words = _shell_script_indices(invocation)
+        for index, argument in enumerate(invocation.arguments):
+            if invocation.executable_index + 1 + index in script_words:
+                continue
+            if outside(invocation.expand_argument(index, argument)):
+                return "command references an absolute path outside the workspace"
+    for redirect in inspection.redirections:
+        if not redirect.operator.startswith("<<") and outside(redirect.expand_target()):
+            return "redirect to absolute path outside the workspace"
+
     # Strip sed/perl substitution bodies first so their `s/.../.../`
     # regex literals can't be mis-read as redirects, `cat /…` reads, etc.
     # Replace with same-length spaces so all downstream string indices
@@ -1266,7 +1321,7 @@ def backup_file(file_path: Path) -> Path | None:
     """Backup a file to the global trash directory before modification.
 
     Copies the file to ~/.box-agent/trash/{timestamp}/{original_path}.
-    Uses shutil.copy2 to preserve file metadata.
+    Copies through ordinary file descriptors and preserves file metadata.
 
     Args:
         file_path: The file to backup (must exist).
@@ -1276,19 +1331,19 @@ def backup_file(file_path: Path) -> Path | None:
     """
     try:
         resolved = file_path.resolve()
-        if not resolved.exists() or not resolved.is_file():
-            return None
-
-        timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
-        # Preserve original path structure under trash dir
-        # e.g., /home/user/project/foo.py → ~/.box-agent/trash/2024-01-01_120000_000000/home/user/project/foo.py
-        relative = Path(*resolved.parts[1:])
-        if resolved.drive:
-            drive = re.sub(r"[^A-Za-z0-9_.-]", "_", resolved.drive)
-            relative = Path(drive) / relative
-        backup_path = TRASH_DIR / timestamp / relative
-        backup_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(resolved, backup_path)
+        with open_regular_file(resolved) as source:
+            timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
+            # Preserve original path structure under trash dir.
+            relative = Path(*resolved.parts[1:])
+            if resolved.drive:
+                drive = re.sub(r"[^A-Za-z0-9_.-]", "_", resolved.drive)
+                relative = Path(drive) / relative
+            backup_path = TRASH_DIR / timestamp / relative
+            backup_path.parent.mkdir(parents=True, exist_ok=True)
+            with open_regular_file(backup_path, "ab") as destination:
+                destination.truncate(0)
+                shutil.copyfileobj(source, destination)
+            shutil.copystat(resolved, backup_path)
         return backup_path
     except Exception:
         # Backup is best-effort; don't block the operation

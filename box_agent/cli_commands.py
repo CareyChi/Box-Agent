@@ -1270,6 +1270,7 @@ class CommandController:
 
     async def _instructions(self, args):
         from .session_control import manage_project_instructions
+        from .regular_files import open_regular_file
         from .session_log import run_session_io
         action = args[0] if args else "list"
         if action == "list" and len(args) <= 1:
@@ -1281,7 +1282,7 @@ class CommandController:
             if not path.is_absolute():
                 path = self.workspace / path
             def read_content():
-                with path.open("rb") as stream:
+                with open_regular_file(path) as stream:
                     content = stream.read(64 * 1024 + 1)
                 if len(content) > 64 * 1024:
                     raise ValueError("Project instruction input exceeds 64 KiB")

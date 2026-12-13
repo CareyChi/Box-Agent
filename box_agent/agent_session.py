@@ -113,6 +113,7 @@ class AgentSession:
         self._closed = False
         self._closing = False
         self._close_lock = asyncio.Lock()
+        self._preparing_input = False
         self._active_run_task: asyncio.Task | None = None
         self._active_run_finished: asyncio.Future | None = None
         self._input_preparation_task: asyncio.Task | None = None
@@ -501,7 +502,7 @@ class AgentSession:
     async def aclose(self) -> None:
         """Finish the active run, then release only this session's resources."""
         if self._input_preparation_task is asyncio.current_task():
-            raise RuntimeError("Close the session after its input preparation has finished")
+            raise RuntimeError("cannot close a session from its own input preparation")
         async with self._close_lock, (self.agent._close_lock if isinstance(self.agent, Agent) else nullcontext()):
             if self._closed:
                 return
@@ -565,10 +566,13 @@ class AgentSession:
                 if isinstance(self.agent, Agent):
                     await self.agent._close_resources()
                 else:
-                    if self.plugin_session is None and self.command_hooks is not None:
-                        await self.command_hooks.close()
-                    if self.plugin_session is None and self.project_mcp is not None:
-                        await self.project_mcp.close()
+                    if self.plugin_session is None:
+                        hooks = self.command_hooks or getattr(self.agent, "command_hooks", None)
+                        if hooks is not None:
+                            await hooks.close()
+                        project_mcp = self.project_mcp or getattr(self.agent, "project_mcp", None)
+                        if project_mcp is not None:
+                            await project_mcp.close()
                     if store := getattr(self.agent, "input_resource_store", None):
                         from .session_log import run_session_io
                         await run_session_io(store.close)

@@ -29,7 +29,7 @@ from ..llm.task_budgets import SMALL_TASK_MAX_OUTPUT_TOKENS, cap_auxiliary_clien
 from ..llm.token_estimator import estimate_text_tokens
 from ..schema import Message
 from ..schema.schema import RequestUsageSnapshot, TokenUsage
-from ..session_log import SessionLog, run_session_io, run_session_write
+from ..session_log import SessionLog, SessionLogDurabilityError, run_session_io, run_session_write
 from ..tools.base import Tool, ToolResult
 from ..tools.engine.contracts import ToolDefinitionView
 from .context_types import CompactedHistoryProjector, CompactionOutcome, CompactionPlan, RequestInputMeasurement
@@ -1527,6 +1527,8 @@ async def _maybe_summarize(
             })
             if not isinstance(decision, BeforeCompactDecision):
                 raise ValueError("PreCompact must return BeforeCompactDecision")
+        except SessionLogDurabilityError:
+            raise
         except Exception as exc:
             decision = BeforeCompactDecision(False, str(exc) or type(exc).__name__, "HOOK_EXECUTION_FAILED")
         if not decision.allowed:

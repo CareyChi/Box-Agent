@@ -263,10 +263,12 @@ if not getattr(_box_guard_sys, "_box_agent_write_guard_installed", False):
                 for protected in getattr(_box_guard_sys, "_box_agent_host_controls", ()):
                     for root in (protected, _box_guard_os.path.realpath(protected)):
                         try:
-                            common = _box_guard_os.path.commonpath((target, root))
+                            normalized_target = _box_guard_os.path.normcase(target)
+                            normalized_root = _box_guard_os.path.normcase(root)
+                            common = _box_guard_os.path.commonpath((normalized_target, normalized_root))
                         except ValueError:
                             continue
-                        if common == root or (operation != "write" and common == target):
+                        if common == normalized_root or (operation != "write" and common == normalized_target):
                             raise PermissionError(f"HOST_CONTROL_PROTECTED: {{path!r}} is host settings or approval state")
         if not _box_agent_path_is_writable(path):
             raise PermissionError(

@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import closing
+from dataclasses import replace
 import json
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from box_agent.agent import Agent
 from box_agent.api.input import UserInput
 from box_agent.context_control import compact_session
+from box_agent.composition import standalone_tool_hooks
 from box_agent.events import DoneEvent, ErrorEvent, StopReason
 from box_agent.injections import InjectionKind, InjectionManager, InjectionStatus, MessageInjection
 from box_agent.input_preparation import prepare_user_input
@@ -17,7 +19,7 @@ from box_agent.project_context import replace_project_instruction_block
 from box_agent.project_instructions import ProjectInstructionError, ProjectInstructionRuntime, bind_project_instructions
 from box_agent.runtime import run_agent_loop
 from box_agent.schema import LLMResponse, Message, StreamEvent
-from box_agent.session_log import SessionLog, run_session_write
+from box_agent.session_log import SessionLog, SessionLogDurabilityError, run_session_write
 from box_agent.tools.base import ToolResult
 from box_agent.tools.file_tools import ReadTool
 from box_agent.tools.request_user_input_tool import RequestUserInputTool
@@ -431,3 +433,40 @@ async def test_manual_compaction_refreshes_instruction_graph_before_summary(tmp_
         assert "Current preservation instruction." in system and "Old instruction." not in system
         assert session.agent.messages[0].model_dump() == original[0]
     assert not session.turn_active
+
+
+async def test_hook_bus_durability_error_reaches_real_compact_engine_unchanged(tmp_path, monkeypatch):
+    runtime = await runtime_at(tmp_path, definition("PreCompact", "unused command"))
+    provider = TextModel()
+    history = _history()
+    original = [message.model_dump() for message in history]
+    failure = SessionLogDurabilityError("canonical log fsync failed")
+    observed = []
+
+    async def fail_durability(entry, payload, **kwargs):
+        observed.append((entry.event, payload))
+        raise failure
+
+    def unexpected_summary(_):
+        pytest.fail("Durability failure must stop before summary or fallback")
+
+    monkeypatch.setattr(runtime, "_execute", fail_durability)
+    try:
+        async with standalone_tool_hooks({"llm": provider, "tools": {}, "hooks": [runtime.provider()]}) as bus:
+            async def before_compact(payload):
+                return await bus.before_compact(replace(
+                    bus.context, event="context.before_compact", payload=payload,
+                ))
+
+            with pytest.raises(SessionLogDurabilityError) as failed:
+                await DefaultCompactEngine().compact_if_needed(CompactionInput(
+                    tuple(history), 20000, provider, force=True,
+                    before_summary=unexpected_summary, before_compact_async=before_compact,
+                ))
+        assert failed.value is failure
+        assert len(observed) == 1 and observed[0][0] == "PreCompact"
+        assert observed[0][1]["cutIndex"] > 1
+        assert not provider.calls
+        assert [message.model_dump() for message in history] == original
+    finally:
+        await runtime.close()

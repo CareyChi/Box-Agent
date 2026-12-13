@@ -38,7 +38,7 @@ async def test_unexpandable_import_keeps_session_and_host_repair_available(tmp_p
         read = await runtime.read_source(source["id"])
         assert read["content"] == source_path.read_text(encoding="utf-8")
         assert read["editable"] and read["revision"]
-        with pytest.raises(ProjectInstructionError, match="Cannot resolve imported instruction path"):
+        with pytest.raises(ProjectInstructionError, match="Cannot expand instruction import"):
             await session.add_user_input("blocked input")
         assert len(session.agent.messages) == 1
         await runtime.write_source(source["id"], "repaired source", expected_revision=read["revision"])

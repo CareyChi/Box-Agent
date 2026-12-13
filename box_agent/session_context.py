@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, TYPE_CHECKING, TypedDict
+from typing import Any, Callable, Literal, TYPE_CHECKING, TypedDict
 from uuid import uuid4
 
 from .config import Config
@@ -27,6 +27,9 @@ class SessionOptions:
     token_limit: int | None = None
     utility: bool = False
     resume_session_log: bool = field(default=False, kw_only=True)
+    project_service_start_reason: Literal["startup", "resume", "reconfigure"] | None = field(
+        default=None, kw_only=True,
+    )
     code_checkpoints: bool = field(default=False, kw_only=True)
     profile: str = "python"
     # 会话级记忆身份覆盖；None 表示继承进程配置，空字符串表示 default。
@@ -53,6 +56,10 @@ class SessionOptions:
     shell_python_path: str | None = None
     follow_up_suggestions_enabled: bool = False
     state: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.project_service_start_reason not in (None, "startup", "resume", "reconfigure"):
+            raise ValueError("project_service_start_reason must be startup, resume, reconfigure, or None")
 
 
 @dataclass(slots=True)

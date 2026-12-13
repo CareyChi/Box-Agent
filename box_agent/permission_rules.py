@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .project_approvals import ApprovalTarget, ProjectApprovalStore, config_fingerprint
 from .session_log import run_session_io
-from .settings_store import SettingsConflictError, read_settings_layers, update_settings
+from .settings_store import SettingsConflictError, _link_cleanup_diagnostics, read_settings_layers, update_settings
 from .tools.engine.execution import InvocationToolRules
 from .tools.tool_rules import ToolRule, parse_tool_rules
 
@@ -161,18 +161,23 @@ class PermissionRulesRuntime:
                 if not is_idle():
                     raise RuntimeError("Session became active before rule publication")
                 self.snapshot = candidate
-            except BaseException as error:
+            except asyncio.CancelledError as error:
+                cancellation = error
+                previous_links = (error.__cause__, error.__context__)
+            except BaseException:
                 if change is not None:
-                    try:
-                        await change.rollback()
-                    except BaseException as cleanup_error:
-                        if isinstance(error, asyncio.CancelledError):
-                            if error.__cause__ is not None:
-                                cleanup_error.__context__ = error.__cause__
-                            raise error from cleanup_error
-                        raise
+                    await change.rollback()
                 raise
-            return self.list()
+            else:
+                return self.list()
+
+            if change is not None:
+                try:
+                    await change.rollback()
+                except BaseException as cleanup_error:
+                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
+                    raise cancellation from cleanup_error
+            raise cancellation
 
     async def save_rule(self, rule: str, expected_generation: int) -> bool:
         parsed = parse_tool_rules((rule,))
@@ -210,28 +215,31 @@ class PermissionRulesRuntime:
                 self.snapshot = PermissionRulesSnapshot(candidate.generation, (*previous, added),
                                                         self.snapshot.diagnostics)
                 return True
-            except BaseException as error:
+            except asyncio.CancelledError as error:
+                cancellation = error
+                previous_links = (error.__cause__, error.__context__)
+            except BaseException:
                 try:
                     if change is not None:
-                        try:
-                            await change.rollback()
-                        except BaseException as cleanup_error:
-                            if isinstance(error, asyncio.CancelledError):
-                                if error.__cause__ is not None:
-                                    cleanup_error.__context__ = error.__cause__
-                                raise error from cleanup_error
-                            raise
+                        await change.rollback()
                 finally:
                     if written is not None:
-                        try:
-                            await run_session_io(written.rollback)
-                        except BaseException as cleanup_error:
-                            if isinstance(error, asyncio.CancelledError):
-                                if error.__cause__ is not None:
-                                    cleanup_error.__context__ = error.__cause__
-                                raise error from cleanup_error
-                            raise
+                        await run_session_io(written.rollback)
                 raise
+
+            if change is not None:
+                try:
+                    await change.rollback()
+                except BaseException as cleanup_error:
+                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
+                    cancellation.__cause__ = cleanup_error
+            if written is not None:
+                try:
+                    await run_session_io(written.rollback)
+                except BaseException as cleanup_error:
+                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
+                    cancellation.__cause__ = cleanup_error
+            raise cancellation
 
 
 class PermissionRuleEvents:

@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
+import io
 import json
 import logging
 import math
 import os
 import re
+import stat
 import threading
 import time
 import uuid
@@ -21,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from ..events import ProgressEvent
 from ..model_history import is_model_history_placeholder
+from ..regular_files import NonRegularFileError, open_regular_file
 from .file_change_receipts import (
     FileChangeReceiptMixin,
     abefore_write,
@@ -82,13 +85,22 @@ def _binary_file_error(file_path: Path) -> str | None:
             )
         return f"Cannot read binary file '{file_path.name}' with read_file."
     try:
-        with file_path.open("rb") as stream:
+        with open_regular_file(file_path) as stream:
             sample = stream.read(8_192)
     except OSError:
         return None
     if b"\x00" in sample:
         return f"Cannot read binary file '{file_path.name}' with read_file."
     return None
+
+
+def _require_regular_target(target: Path) -> None:
+    try:
+        status = target.stat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(status.st_mode):
+        raise NonRegularFileError(target)
 
 
 def _resolve_from_active_root(
@@ -261,15 +273,19 @@ class SearchFilesTool(EventEmittingTool):
                 tool_name=self.name,
             )
             if not decision.allowed:
-                return ToolResult(
+                result = ToolResult(
                     success=False,
                     error=decision.reason,
                     permission_request=decision.permission_request,
                 )
+                result._invocation_rejected = True
+                return result
         elif not self.allow_full_access:
             error = validate_path_in_workspace(search_path, self.workspace_dir)
             if error:
-                return ToolResult(success=False, error=error)
+                result = ToolResult(success=False, error=error)
+                result._invocation_rejected = True
+                return result
         return None
 
     def _can_inspect_home_path_candidates(self) -> bool:
@@ -414,13 +430,14 @@ class SearchFilesTool(EventEmittingTool):
                 if context > 0:
                     # Context rendering needs neighbouring lines, but remains
                     # bounded to one file rather than retaining the whole tree.
-                    lines = file_path.read_text(
-                        encoding="utf-8", errors="replace"
-                    ).splitlines()
+                    with open_regular_file(file_path) as source:
+                        lines = source.read().decode("utf-8", errors="replace").splitlines()
                     line_source = enumerate(lines)
                 else:
                     lines = None
-                    stream = file_path.open(encoding="utf-8", errors="replace")
+                    stream = io.TextIOWrapper(
+                        open_regular_file(file_path), encoding="utf-8", errors="replace",
+                    )
                     line_source = enumerate(stream)
 
                 try:
@@ -521,7 +538,7 @@ class SearchFilesTool(EventEmittingTool):
                 search_path.resolve() == user_home
                 and self.workspace_dir.resolve() != user_home
             ):
-                return ToolResult(
+                result = ToolResult(
                     success=False,
                     error=(
                         "BROAD_HOME_SEARCH_BLOCKED: Recursive search from the entire user "
@@ -530,6 +547,8 @@ class SearchFilesTool(EventEmittingTool):
                         "(for example ~/Desktop); ask for the location only if it is unknown."
                     ),
                 )
+                result._invocation_rejected = True
+                return result
             denied = self._permission_error(search_path)
             if denied:
                 return denied
@@ -902,9 +921,13 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
     def _permission_error(self, target: Path) -> ToolResult | None:
         from .control_paths import control_write_error
         if not self.allow_full_access and (error := control_write_error(target)):
-            return ToolResult(success=False, error=error)
+            result = ToolResult(success=False, error=error)
+            result._invocation_rejected = True
+            return result
         if error := builtin_skill_write_error(target, self._builtin_skills_dir):
-            return ToolResult(success=False, error=error)
+            result = ToolResult(success=False, error=error)
+            result._invocation_rejected = True
+            return result
         if self._perm:
             decision = self._perm.check(
                 capability="filesystem.write",
@@ -912,20 +935,24 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
                 tool_name=self.name,
             )
             if not decision.allowed:
-                return ToolResult(
+                result = ToolResult(
                     success=False,
                     error=decision.reason,
                     permission_request=decision.permission_request,
                 )
+                result._invocation_rejected = True
+                return result
         elif not self.allow_full_access:
             error = validate_path_in_workspace(target, self.workspace_dir)
             if error:
-                return ToolResult(success=False, error=error)
+                result = ToolResult(success=False, error=error)
+                result._invocation_rejected = True
+                return result
         return None
 
     @staticmethod
     def _write_bytes(path: Path, data: bytes, *, append: bool) -> None:
-        with path.open("ab" if append else "wb") as stream:
+        with (open_regular_file(path, "ab") if append else path.open("xb")) as stream:
             written = stream.write(data)
             if written != len(data):
                 raise OSError(
@@ -937,7 +964,7 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
     @staticmethod
     def _restore_temporary_size(path: Path, size: int) -> None:
         """Roll a failed append back to the last accepted byte boundary."""
-        with path.open("r+b") as stream:
+        with open_regular_file(path, "r+b") as stream:
             stream.truncate(size)
             stream.flush()
             os.fsync(stream.fileno())
@@ -945,7 +972,7 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
     @staticmethod
     def _sha256_file(path: Path) -> str:
         digest = hashlib.sha256()
-        with path.open("rb") as stream:
+        with open_regular_file(path) as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
         return digest.hexdigest()
@@ -1215,7 +1242,8 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
         if error := self._permission_error(state.target):
             return self._active_result(state, error)
         try:
-            assembled_content = state.temporary.read_text(encoding="utf-8")
+            with open_regular_file(state.temporary) as source:
+                assembled_content = source.read().decode("utf-8")
         except UnicodeError as exc:
             return self._discarded_result(
                 state,
@@ -1241,8 +1269,10 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
         digest = self._sha256_file(state.temporary)
         target = self._workspace_edit_path(state.target)
         if target is not None:
+            with open_regular_file(state.temporary) as source:
+                proposed = source.read()
             confirmation = self._confirm_workspace_edit(
-                target, read_workspace_edit_before(target), state.temporary.read_bytes(),
+                target, read_workspace_edit_before(target), proposed,
             )
             if confirmation is not None:
                 state.confirmation_chunk_index = state.next_index - 1
@@ -1253,7 +1283,8 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             self._discard(state)
             raise
         original = read_workspace_edit_before(state.target) or b""
-        written = state.temporary.read_bytes()
+        with open_regular_file(state.temporary) as source:
+            written = source.read()
         backup_path = backup_file(state.target)
         created = False
         try:
@@ -1262,6 +1293,7 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             # normal atomic replacement without granting cleanup ownership.
             os.link(state.temporary, state.target)
         except OSError:
+            _require_regular_target(state.target)
             os.replace(state.temporary, state.target)
         else:
             state.temporary.unlink()
@@ -1375,6 +1407,8 @@ class WriteTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             state = self._pending.get(target)
             if error := self._permission_error(target):
                 return self._active_result(state, error) if state is not None else error
+            if not cancel:
+                _require_regular_target(target)
             from .instruction_access import instruction_access
             if not cancel and (error := await instruction_access(target, for_write=True)):
                 return self._active_result(state, error) if state is not None else error
@@ -1629,10 +1663,14 @@ class AppendTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
 
             from .control_paths import control_write_error
             if not self.allow_full_access and (error := control_write_error(file_path)):
-                return ToolResult(success=False, error=error)
+                result = ToolResult(success=False, error=error)
+                result._invocation_rejected = True
+                return result
 
             if error := builtin_skill_write_error(file_path, self._builtin_skills_dir):
-                return ToolResult(success=False, error=error)
+                result = ToolResult(success=False, error=error)
+                result._invocation_rejected = True
+                return result
 
             if self._perm:
                 decision = self._perm.check(
@@ -1641,15 +1679,19 @@ class AppendTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
                     tool_name=self.name,
                 )
                 if not decision.allowed:
-                    return ToolResult(
+                    result = ToolResult(
                         success=False,
                         error=decision.reason,
                         permission_request=decision.permission_request,
                     )
+                    result._invocation_rejected = True
+                    return result
             elif not self.allow_full_access:
                 error = validate_path_in_workspace(file_path, self.workspace_dir)
                 if error:
-                    return ToolResult(success=False, content="", error=error)
+                    result = ToolResult(success=False, content="", error=error)
+                    result._invocation_rejected = True
+                    return result
 
             from .instruction_access import instruction_access
             if error := await instruction_access(file_path, for_write=True):
@@ -1662,8 +1704,9 @@ class AppendTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             if size_error:
                 return ToolResult(success=False, content="", error=size_error)
 
-            existed = file_path.exists()
-            original = file_path.read_bytes() if existed else b""
+            previous = read_workspace_edit_before(file_path)
+            existed = previous is not None
+            original = previous if previous is not None else b""
             existing = original.decode("utf-8")
             bypass_error = detect_pptx_self_check_bypass(
                 str(file_path), f"{existing}\n{content}"
@@ -1689,8 +1732,8 @@ class AppendTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             await acapture_before_bytes(file_path, original if existed else None)
             backup_file(file_path)
             file_path.parent.mkdir(parents=True, exist_ok=True)
-            with file_path.open("a", encoding="utf-8") as f:
-                f.write(content)
+            with open_regular_file(file_path, "ab") as stream:
+                stream.write(content.replace("\n", os.linesep).encode("utf-8"))
             result = ToolResult(
                 success=True,
                 content=f"Successfully appended to {file_path}",
@@ -1791,9 +1834,13 @@ class EditTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             # Path validation
             from .control_paths import control_write_error
             if not self.allow_full_access and (error := control_write_error(file_path)):
-                return ToolResult(success=False, error=error)
+                result = ToolResult(success=False, error=error)
+                result._invocation_rejected = True
+                return result
             if error := builtin_skill_write_error(file_path, self._builtin_skills_dir):
-                return ToolResult(success=False, error=error)
+                result = ToolResult(success=False, error=error)
+                result._invocation_rejected = True
+                return result
             if self._perm:
                 decision = self._perm.check(
                     capability="filesystem.write",
@@ -1801,27 +1848,31 @@ class EditTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
                     tool_name=self.name,
                 )
                 if not decision.allowed:
-                    return ToolResult(
+                    result = ToolResult(
                         success=False,
                         error=decision.reason,
                         permission_request=decision.permission_request,
                     )
+                    result._invocation_rejected = True
+                    return result
             elif not self.allow_full_access:
                 error = validate_path_in_workspace(file_path, self.workspace_dir)
                 if error:
-                    return ToolResult(success=False, content="", error=error)
+                    result = ToolResult(success=False, content="", error=error)
+                    result._invocation_rejected = True
+                    return result
 
             from .instruction_access import instruction_access
             if error := await instruction_access(file_path, for_write=True):
                 return error
-            if not file_path.exists():
+            original = read_workspace_edit_before(file_path)
+            if original is None:
                 return ToolResult(
                     success=False,
                     content="",
                     error=f"File not found: {path}",
                 )
 
-            original = file_path.read_bytes()
             content = original.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
             placeholder_error = _model_history_placeholder_error(old_str, new_str)
@@ -1867,8 +1918,10 @@ class EditTool(WorkspaceEditConfirmationMixin, FileChangeReceiptMixin, Tool):
             # Backup before editing
             backup_file(file_path)
 
-            file_path.write_text(new_content, encoding="utf-8")
             written = new_content.replace("\n", os.linesep).encode("utf-8")
+            with open_regular_file(file_path, "r+b") as stream:
+                stream.write(written)
+                stream.truncate()
 
             return file_change_result(
                 ToolResult(

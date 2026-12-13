@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -12,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .regular_files import NonRegularFileError, open_regular_file
 from .session_log import SessionLogInUseError, _acquire_writer_lock, _release_writer_lock
 from .user_paths import box_agent_home
 
@@ -25,6 +28,26 @@ class SettingsLayer:
 
 class SettingsConflictError(RuntimeError):
     """A newer settings write prevents restoring an earlier version."""
+
+
+def _link_cleanup_diagnostics(
+    error: BaseException,
+    cleanup_error: BaseException,
+    previous_links: tuple[BaseException | None, BaseException | None],
+) -> None:
+    """Keep cleanup and earlier diagnostics reachable after cancellation is re-raised."""
+    pending = list(reversed((cleanup_error, *previous_links, error.__cause__, error.__context__)))
+    diagnostics = []
+    seen = {id(error)}
+    while pending:
+        diagnostic = pending.pop()
+        if diagnostic is None or id(diagnostic) in seen:
+            continue
+        seen.add(id(diagnostic))
+        diagnostics.append(diagnostic)
+        pending.extend((diagnostic.__context__, diagnostic.__cause__))
+    for index, diagnostic in enumerate(diagnostics):
+        diagnostic.__context__ = diagnostics[index + 1] if index + 1 < len(diagnostics) else None
 
 
 def settings_path(workspace: str | Path, *, scope: str = "user", home: Path | None = None) -> Path:
@@ -41,11 +64,8 @@ def legacy_settings_path(*, home: Path | None = None) -> Path:
 
 
 def read_settings_file(path: Path) -> dict[str, Any]:
-    try:
-        content = path.read_bytes()
-    except FileNotFoundError:
-        return {}
-    return _decode(path, content)
+    content, _ = _snapshot(path)
+    return {} if content is None else _decode(path, content)
 
 
 def _decode(path: Path, content: bytes) -> dict[str, Any]:
@@ -104,14 +124,53 @@ def _settings_lock(path: Path) -> Iterator[None]:
         _release_writer_lock(handle)
 
 
-def _snapshot(path: Path) -> tuple[bytes | None, tuple[int, ...] | None]:
+def _snapshot(
+    path: Path, *, expected_identity: tuple[int, ...] | None = None,
+) -> tuple[bytes | None, tuple[int, ...] | None]:
+    def changed() -> OSError | SettingsConflictError:
+        if expected_identity is not None:
+            return SettingsConflictError(
+                f"Settings changed after activation started; newer contents kept: {path}"
+            )
+        return OSError(errno.EAGAIN, "Settings changed while being read", str(path))
+
+    if expected_identity is not None:
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            return None, None
+        if not stat.S_ISREG(current.st_mode) or _file_identity(current) != expected_identity:
+            raise changed()
     try:
-        with path.open("rb") as handle:
-            content = handle.read()
-            stat = os.fstat(handle.fileno())
+        handle = open_regular_file(path)
     except FileNotFoundError:
         return None, None
-    return content, _file_identity(stat)
+    except OSError as error:
+        if expected_identity is not None:
+            try:
+                current = path.lstat()
+            except FileNotFoundError:
+                raise changed() from error
+            if (isinstance(error, NonRegularFileError)
+                    or not stat.S_ISREG(current.st_mode)
+                    or _file_identity(current) != expected_identity):
+                raise changed() from error
+        raise
+    with handle:
+        opened = os.fstat(handle.fileno())
+        identity = _file_identity(opened)
+        if expected_identity is not None and identity != expected_identity:
+            raise changed()
+        content = handle.read(opened.st_size + 1)
+        if len(content) != opened.st_size or _file_identity(os.fstat(handle.fileno())) != identity:
+            raise changed()
+        try:
+            current = path.lstat() if expected_identity is not None else path.stat()
+        except FileNotFoundError as error:
+            raise changed() from error
+        if not stat.S_ISREG(current.st_mode) or _file_identity(current) != identity:
+            raise changed()
+    return content, identity
 
 
 @dataclass(frozen=True)
@@ -124,7 +183,7 @@ class SettingsWrite:
     def rollback(self) -> None:
         """Restore this write only while its exact file version is still current."""
         with _settings_lock(self.path):
-            if _snapshot(self.path) != (self._written, self._identity):
+            if _snapshot(self.path, expected_identity=self._identity) != (self._written, self._identity):
                 raise SettingsConflictError(f"Settings changed after activation started; newer contents kept: {self.path}")
             if self._previous is None:
                 self.path.unlink()

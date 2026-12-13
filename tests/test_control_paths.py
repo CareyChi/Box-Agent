@@ -110,3 +110,29 @@ def test_full_kernel_binding_omits_only_the_new_control_restriction(control_home
     code = _kernel_write_guard_setup_code(control_home, protect_controls=False)
     assert "_box_guard_sys._box_agent_host_controls = []" in code
     assert control_home / "config" / "mcp.json" in host_control_paths()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires native Windows case-insensitive path semantics")
+@pytest.mark.parametrize("relative", [
+    "settings.json", "config/cli-settings.json", "config/mcp.json", "host-control",
+])
+def test_windows_jupyter_audit_rejects_missing_control_case_alias(control_home, relative):
+    target = control_home / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    alias = target.with_name(target.name.upper())
+    assert not target.exists() and not alias.exists()
+    code = _kernel_write_guard_setup_code(control_home.parent)
+    action = (f"__import__('os').mkdir({str(alias)!r})" if relative == "host-control" else
+              f"open({str(alias)!r}, 'w').write('must stay absent')")
+    code += (
+        f"\ntry:\n    {action}\n"
+        "except PermissionError as error:\n"
+        "    assert str(error).startswith('HOST_CONTROL_PROTECTED:'), str(error)\n"
+        "    print(str(error))\n"
+        "else:\n"
+        "    raise AssertionError('missing control case alias was writable')\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "HOST_CONTROL_PROTECTED" in result.stdout
+    assert not target.exists() and not alias.exists()

@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from box_agent.command_hooks import CommandHookError, CommandHookRuntime
+from box_agent.command_hooks import CommandHookError, CommandHookRuntime, parse_command_hook_entries
 from box_agent.command_hook_process import CommandProcessResult, run_command_hook
 from box_agent.composition import standalone_tool_hooks
 from box_agent.kernel.hook_types import ResultText
 from box_agent.project_approvals import ProjectApprovalStore
-from box_agent.settings_store import SettingsConflictError
+from box_agent.settings_store import SettingsConflictError, SettingsLayer
 
 
 def command_script(tmp_path, body, name="hook"):
@@ -416,3 +416,121 @@ async def test_runtime_close_awaits_its_owned_execution(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await dispatch
     assert not runtime._tasks
+
+
+@pytest.mark.parametrize("selection", ["fallback", "empty", "current"])
+def test_pure_hook_parser_uses_only_selected_namespace(tmp_path, monkeypatch, selection):
+    import box_agent.command_hooks as command_hooks
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("The pure parser must not read settings or approval storage")
+
+    monkeypatch.setattr(command_hooks, "read_settings_layers", unexpected)
+    monkeypatch.setattr(ProjectApprovalStore, "is_approved", unexpected)
+    legacy = definition("Notification", "legacy command") if selection == "fallback" else []
+    user = ({"theme": "dark"} if selection == "fallback" else
+            {"hooks": {} if selection == "empty" else definition("Notification", "current command")})
+    layers = [
+        SettingsLayer("legacy_user", tmp_path / "legacy.json", {"hooks": legacy}),
+        SettingsLayer("user", tmp_path / "user.json", user),
+        SettingsLayer("project", tmp_path / "project.json", {"hooks": definition("Stop", "project command")}),
+        SettingsLayer("local", tmp_path / "local.json", {"hooks": definition("Stop", "local command")}),
+    ]
+    before = json.dumps([layer.values for layer in layers], sort_keys=True)
+    entries = parse_command_hook_entries(iter(layers))
+    expected_user = {"fallback": ["legacy command"], "empty": [], "current": ["current command"]}[selection]
+    assert [entry.command for entry in entries] == [*expected_user, "project command", "local command"]
+    assert [entry.approved for entry in entries] == [True] * len(expected_user) + [False, False]
+    assert [entry.scope for entry in entries[-2:]] == ["project", "local"]
+    assert json.dumps([layer.values for layer in layers], sort_keys=True) == before
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("entry_id,fingerprint", [
+    (None, "0" * 64), ("", "0" * 64), (17, "0" * 64),
+    ("entry", None), ("entry", "0" * 63), ("entry", "G" * 64),
+])
+async def test_hook_approval_invalid_parameter_shapes_remain_value_errors(tmp_path, entry_id, fingerprint):
+    runtime = await runtime_at(tmp_path, definition("SessionStart", "echo approved"), "project")
+    original = runtime.snapshot
+    try:
+        with pytest.raises(ValueError, match="entry ID and valid fingerprint"):
+            await runtime.manage("approve", entry_id=entry_id, expected_fingerprint=fingerprint, is_idle=lambda: True)
+        assert runtime.snapshot is original and not runtime.approvals.path.exists()
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+async def test_cancelled_hook_management_retains_diagnostics_and_newer_writer(tmp_path, monkeypatch, same_bytes):
+    import box_agent.command_hooks as command_hooks
+    from box_agent.project_approvals import ApprovalChange
+    from box_agent.settings_store import _write_bytes
+
+    runtime = await runtime_at(tmp_path, definition("SessionStart", "echo approved"), "project")
+    original = runtime.snapshot
+    entry, = original.entries
+    run_io = command_hooks.run_session_io
+    rollback = ApprovalChange.rollback
+    entered, blocked = asyncio.Event(), asyncio.Event()
+    calls = 0
+    cancellations = []
+    old_cause = ValueError("original cancellation cause")
+    old_context = OSError("original cancellation context")
+    cleanup_cause = ValueError("rollback cause")
+    cleanup_context = OSError("rollback context")
+
+    async def hold_recheck(function, *args, **kwargs):
+        nonlocal calls
+        if function is command_hooks._entries:
+            calls += 1
+            if calls == 2:
+                entered.set()
+                try:
+                    await blocked.wait()
+                except asyncio.CancelledError as error:
+                    cancellations.append(error)
+                    error.__cause__, error.__context__ = old_cause, old_context
+                    raise
+        return await run_io(function, *args, **kwargs)
+
+    async def record_rollback(change):
+        try:
+            await rollback(change)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = cleanup_cause, cleanup_context
+            raise
+
+    monkeypatch.setattr(command_hooks, "run_session_io", hold_recheck)
+    monkeypatch.setattr(ApprovalChange, "rollback", record_rollback)
+    task = asyncio.create_task(runtime.manage(
+        "approve", entry_id=entry.id, expected_fingerprint=entry.fingerprint, is_idle=lambda: True,
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        path = runtime.approvals.path
+        external = path.read_bytes() if same_bytes else b'{"version": 1, "entries": []}\n'
+        await asyncio.to_thread(_write_bytes, path, external)
+        replacement_inode = path.stat().st_ino
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as failed:
+            await task
+        assert task.cancelled() and len(cancellations) == 1
+        pending, reachable = [failed.value], {}
+        while pending:
+            error = pending.pop()
+            if id(error) in reachable:
+                continue
+            reachable[id(error)] = error
+            pending.extend(link for link in (error.__cause__, error.__context__) if link is not None)
+        assert id(cancellations[0]) in reachable
+        assert all(id(error) in reachable for error in (old_cause, old_context, cleanup_cause, cleanup_context))
+        assert any(isinstance(error, SettingsConflictError) and "newer contents kept" in str(error)
+                   for error in reachable.values())
+        assert runtime.snapshot is original
+        assert path.read_bytes() == external and path.stat().st_ino == replacement_inode
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await runtime.close()

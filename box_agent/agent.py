@@ -1328,13 +1328,16 @@ class Agent:
                 needs_async = any(entry.event == "UserPromptSubmit" and entry.approved
                                   for entry in hooks.snapshot.entries)
             else:
-                from .command_hooks import _entries
-                from .project_approvals import ProjectApprovalStore
-                from .user_paths import box_agent_home
-                home = box_agent_home().resolve()
-                approvals = ProjectApprovalStore.load(self.workspace_dir, home=home)
-                needs_async = any(entry.event == "UserPromptSubmit" and entry.approved
-                                  for entry in _entries(self.workspace_dir.resolve(), home, approvals))
+                from .command_hooks import parse_command_hook_entries
+                from .settings_store import read_settings_layers
+                entries = tuple(entry for entry in
+                                parse_command_hook_entries(read_settings_layers(self.workspace_dir))
+                                if entry.event == "UserPromptSubmit")
+                needs_async = any(entry.approved for entry in entries)
+                if not needs_async and entries:
+                    from .project_approvals import ProjectApprovalStore
+                    approvals = ProjectApprovalStore.load(self.workspace_dir)
+                    needs_async = any(approvals.is_approved(entry.target) for entry in entries)
             if needs_async:
                 raise ValueError("UserPromptSubmit command hooks require aadd_user_input")
         self._restore_session_surface_after_replay_failure()

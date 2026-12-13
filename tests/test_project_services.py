@@ -29,12 +29,12 @@ class TextModel:
     def __init__(self):
         self.calls = []
 
-    async def generate_stream(self, messages, **kwargs):
+    async def generate_stream(self, messages, tools=None, **kwargs):
         self.calls.append([message.model_copy(deep=True) for message in messages])
         yield StreamEvent(type="text", delta="Complete.")
         yield StreamEvent(type="finish", finish_reason="stop")
 
-    async def generate(self, messages, **kwargs):
+    async def generate(self, messages, tools=None, **kwargs):
         return LLMResponse(content="Complete.", finish_reason="stop")
 
 
@@ -72,8 +72,10 @@ async def test_session_lifecycle_prompt_and_internal_continuation_hooks(tmp_path
     hooks = {event: definition(event, command)[event]
              for event in ("SessionStart", "SessionEnd", "UserPromptSubmit")}
     session, _, _ = await open_session(tmp_path, monkeypatch, settings={"hooks": hooks})
+    from box_agent.api.input import UserInput
+    value = UserInput.text("用户输入", input_id="initial-input")
     try:
-        await session.add_user_input("用户输入")
+        await session.add_user_input(value)
         await session.agent.aadd_user_message("internal continuation", _submit_hook=False)
         assert len(session.agent.messages) == 3
     finally:
@@ -82,6 +84,9 @@ async def test_session_lifecycle_prompt_and_internal_continuation_hooks(tmp_path
     events = [json.loads(line) for line in marker.read_text(encoding="utf-8").splitlines()]
     assert [item["event"] for item in events] == ["SessionStart", "UserPromptSubmit", "SessionEnd"]
     assert events[1]["payload"]["text"] == "用户输入"
+    assert events[1]["payload"]["inputId"] == value.input_id
+    assert events[1]["payload"]["inputFingerprint"] == value.fingerprint()
+    assert all(item["runId"] == "" for item in events)
     assert events[0]["payload"]["reason"] == "startup"
     assert events[-1]["payload"]["reason"] == "close"
 
@@ -502,3 +507,103 @@ async def test_child_request_headers_follow_instruction_refresh_between_steps(tm
             await session.aclose()
     finally:
         log.close()
+
+
+@pytest.mark.parametrize("legacy_hooks,user_values,error", [
+    (definition("UserPromptSubmit", "legacy-unused"), {"hooks": {}}, None),
+    (None, {"hooks": {}}, None),
+    (definition("UserPromptSubmit", "legacy-unused"), {}, "aadd_user_input"),
+    ({}, {"hooks": None}, "Invalid command Hook event mapping"),
+])
+async def test_fresh_sync_sdk_uses_selected_hook_namespace(
+    tmp_path, monkeypatch, legacy_hooks, user_values, error,
+):
+    from box_agent.agent import Agent
+    from box_agent.api.input import UserInput
+
+    home, work = tmp_path / "home", tmp_path / "workspace"
+    (home / "config").mkdir(parents=True)
+    work.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    (home / "config" / "cli-settings.json").write_text(
+        json.dumps({"hooks": legacy_hooks}), encoding="utf-8",
+    )
+    (home / "settings.json").write_text(json.dumps(user_values), encoding="utf-8")
+    calls = record_command_hooks(monkeypatch)
+    agent = Agent(llm_client=TextModel(), system_prompt="Selected Hook namespace.",
+                  tools=[], workspace_dir=str(work), enable_builtin_tools=False)
+    try:
+        value = UserInput.text("fresh input", input_id="fresh-input")
+        if error is not None:
+            with pytest.raises(ValueError, match=error):
+                agent.add_user_input(value)
+            assert agent.accepted_input(value) is None
+            assert len(agent.messages) == 1
+        else:
+            agent.add_user_input(value)
+            assert agent.accepted_input(value)["id"] == "fresh-input"
+        if error != "Invalid command Hook event mapping":
+            await agent._ensure_project_services()
+            initialized = UserInput.text("initialized input", input_id="initialized-input")
+            if error is not None:
+                with pytest.raises(ValueError, match=error):
+                    agent.add_user_input(initialized)
+                assert agent.accepted_input(initialized) is None
+            else:
+                agent.add_user_input(initialized)
+                assert agent.accepted_input(initialized)["id"] == "initialized-input"
+        assert calls == []
+    finally:
+        await agent.aclose()
+
+
+async def test_sync_sdk_file_input_requires_async_admission_before_project_projection(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from box_agent.agent import Agent
+    from box_agent.api.input import UserInput
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+    work = tmp_path / "workspace"
+    local = work / "nested"
+    local.mkdir(parents=True)
+    source = local / "data.txt"
+    source.write_text("fixture data", encoding="utf-8")
+    (local / "AGENTS.md").write_text("NESTED_INPUT_RULE: preserve the source.", encoding="utf-8")
+    model = TextModel()
+    agent = Agent(llm_client=model, system_prompt="File input admission.",
+                  tools=[], workspace_dir=str(work), enable_builtin_tools=False)
+    value = UserInput((
+        {"type": "text", "text": "Use this file."},
+        {"type": "resource_link", "name": "data.txt", "uri": source.as_uri(), "mimeType": "text/plain"},
+    ), input_id="file-input")
+    try:
+        with pytest.raises(ValueError, match="aadd_user_input"):
+            agent.add_user_input(value)
+        assert agent.accepted_input(value) is None
+        assert len(agent.messages) == 1 and model.calls == []
+
+        await agent.aadd_user_input(value)
+        accepted = deepcopy(agent.accepted_input(value))
+        assert accepted["context"]["files"][0]["path"] == str(source.resolve())
+        events = [event async for event in agent.run_events()]
+        assert events and len(model.calls) == 1
+        assert sum("NESTED_INPUT_RULE" in message.content for message in model.calls[0]) == 1
+        source.unlink()
+        count = len(agent.messages)
+        agent.add_user_input(value)
+        assert len(agent.messages) == count
+        assert agent.accepted_input(value) == accepted
+        agent.add_user_message("plain text remains available")
+        assert agent.messages[-1].content == "plain text remains available"
+    finally:
+        await agent.aclose()
+
+
+def test_project_service_event_reason_is_keyword_only_and_validated():
+    from inspect import Parameter, signature
+
+    field = signature(SessionOptions).parameters["project_service_start_reason"]
+    assert field.kind is Parameter.KEYWORD_ONLY and field.default is None
+    for invalid in ("close", "", [], 1):
+        with pytest.raises(ValueError, match="project_service_start_reason"):
+            SessionOptions(project_service_start_reason=invalid)

@@ -248,8 +248,77 @@ async def test_cancelled_atomic_write_settles_and_rolls_back_without_blocking_lo
     assert "original" in (await runtime.snapshot_for_request()).prompt
 
 
+@pytest.mark.parametrize("external", [b"external editor", b"our change"], ids=["different-bytes", "same-bytes"])
+async def test_cancelled_write_never_rolls_back_an_external_edit(tmp_path, monkeypatch, external):
+    from box_agent.settings_store import SettingsConflictError, SettingsWrite
+
+    runtime = _runtime(tmp_path)
+    path = runtime.workspace / "AGENTS.md"
+    path.write_bytes(b"original")
+    source = await _source(runtime, path)
+    committed, release = Event(), Event()
+    write_bytes = instructions._write_bytes
+    run_io = instructions.run_session_io
+    rollback = SettingsWrite.rollback
+    cancellations = []
+    prior_diagnostic = ValueError("original operation diagnostic")
+    prior_context = LookupError("original operation context")
+    rollback_diagnostic = OSError("rollback diagnostic")
+    rollback_context = RuntimeError("rollback context")
+
+    async def record_cancellation(function, *args, **kwargs):
+        try:
+            return await run_io(function, *args, **kwargs)
+        except asyncio.CancelledError as error:
+            cancellations.append(error)
+            error.__cause__, error.__context__ = prior_diagnostic, prior_context
+            raise
+
+    def record_rollback(write):
+        try:
+            rollback(write)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = rollback_diagnostic, rollback_context
+            raise
+
+    def held_write(target, content):
+        identity = write_bytes(target, content)
+        committed.set()
+        assert release.wait(5)
+        return identity
+
+    monkeypatch.setattr(instructions, "run_session_io", record_cancellation)
+    monkeypatch.setattr(SettingsWrite, "rollback", record_rollback)
+    monkeypatch.setattr(instructions, "_write_bytes", held_write)
+    task = asyncio.create_task(runtime.write_source(source.id, "our change", expected_revision=source.revision))
+    try:
+        assert await asyncio.to_thread(committed.wait, 5)
+        await asyncio.to_thread(write_bytes, path, external)
+        replacement_inode = path.stat().st_ino
+        task.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError) as failed:
+        await task
+    assert task.cancelled() and len(cancellations) == 1
+    pending, reachable = [failed.value], {}
+    while pending:
+        error = pending.pop()
+        if id(error) in reachable:
+            continue
+        reachable[id(error)] = error
+        pending.extend(link for link in (error.__cause__, error.__context__) if link is not None)
+    assert id(cancellations[0]) in reachable
+    assert all(id(error) in reachable for error in (
+        prior_diagnostic, prior_context, rollback_diagnostic, rollback_context,
+    ))
+    assert any(isinstance(error, SettingsConflictError) and "newer contents kept" in str(error)
+               for error in reachable.values())
+    assert path.read_bytes() == external and path.stat().st_ino == replacement_inode
+
+
 @pytest.mark.parametrize("cleanup_failure", ["conflict", "io"])
-async def test_cancelled_write_never_rolls_back_an_external_edit(tmp_path, monkeypatch, cleanup_failure):
+async def test_cancelled_write_retains_cleanup_failure_and_external_content(tmp_path, monkeypatch, cleanup_failure):
     runtime = _runtime(tmp_path)
     path = runtime.workspace / "AGENTS.md"
     path.write_bytes(b"original")

@@ -29,6 +29,8 @@ import re
 import stat
 import sys
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -39,16 +41,17 @@ from pydantic import BaseModel
 from box_agent.user_paths import state_path
 from box_agent.resource_paths import bundled_resource_dir
 from .safety import _SED_SUBST_RE as _SAFETY_SED_SUBST_RE
-from .safety import builtin_skill_write_error
+from .safety import builtin_skill_write_error, inspect_shell_path_arguments
 from .shell_inspection import (
     UNRESOLVED_DIRECTORY,
+    _shell_script_indices,
     inspect_shell_command,
     mask_data_heredoc_bodies,
     mask_openssl_subject_args,
     mask_readonly_awk_programs,
     mask_readonly_sed_programs,
 )
-from .python_shell_inspection import mask_python_non_path_literals
+from .python_shell_inspection import mask_python_non_path_literals, python_source_argument_index
 
 if TYPE_CHECKING:
     from box_agent.config import Config
@@ -59,6 +62,51 @@ log = logging.getLogger(__name__)
 FILESYSTEM_READ = "filesystem.read"
 FILESYSTEM_WRITE = "filesystem.write"
 MEMORY_OPENCLAW_IMPORT = "memory.openclaw_import"
+
+
+@dataclass(frozen=True)
+class InvocationPermissionGrant:
+    scope: str
+    requested_scope: str
+    path: Path | None = None
+    operation: str = ""
+
+
+_invocation_grants: ContextVar[tuple[InvocationPermissionGrant, ...]] = ContextVar(
+    "invocation_permission_grants", default=(),
+)
+
+
+def permission_request_grant(request: Mapping[str, object]) -> InvocationPermissionGrant | None:
+    """Capture the requested target before awaiting its host decision."""
+    scope = str(request.get("scope") or "")
+    requested_scope = str(request.get("requested_scope") or "")
+    if not scope or not requested_scope:
+        return None
+    if scope == "filesystem":
+        operation = request.get("operation")
+        path = request.get("path")
+        if operation not in {"read", "write"} or not isinstance(path, str) or not path:
+            return None
+        return InvocationPermissionGrant(scope, requested_scope, Path(path).expanduser().resolve(), operation)
+    return InvocationPermissionGrant(scope, requested_scope)
+
+
+@contextmanager
+def bind_invocation_permission_grants(grants: tuple[InvocationPermissionGrant, ...]):
+    token = _invocation_grants.set(grants)
+    try:
+        yield
+    finally:
+        _invocation_grants.reset(token)
+
+
+def _invocation_permission_granted(scope: str, requested_scope: str = "", *,
+                                   path: Path | None = None, operation: str = "") -> bool:
+    return any(grant.scope == scope and (
+        grant.path == path and grant.operation == operation if scope == "filesystem"
+        else grant.requested_scope == requested_scope
+    ) for grant in _invocation_grants.get())
 
 
 @dataclass(frozen=True)
@@ -445,10 +493,10 @@ class PermissionEngine:
         if tool_name == "bash" and self._is_bash_product_path(path):
             return PermissionDecision(allowed=True)
 
-        # Directory-level grants take precedence over scope checks. These are
-        # recorded by the negotiator after the user approves a permission
-        # request; subsequent reads under the granted directory must succeed
-        # without another round-trip.
+        if _invocation_permission_granted("filesystem", path=resolved, operation=operation):
+            return PermissionDecision(allowed=True)
+
+        # Explicit host directory grants retain their configured lifetime.
         if self._grant_store and self._grant_store.has_filesystem_dir_grant(resolved):
             return PermissionDecision(allowed=True)
 
@@ -489,6 +537,7 @@ class PermissionEngine:
                 "scope": "filesystem",
                 "requested_scope": escalation,
                 "path": str(path),
+                "operation": operation,
                 "reason": f"Path is outside {scope}",
                 "temporary_supported": True,
                 "persistent_supported": True,
@@ -598,7 +647,8 @@ class PermissionEngine:
     def _check_memory_openclaw(self) -> PermissionDecision:
         if self._policy.openclaw_import_enabled:
             return PermissionDecision(allowed=True)
-        # Check grant store override
+        if _invocation_permission_granted("memory", "openclaw_import"):
+            return PermissionDecision(allowed=True)
         if self._grant_store and self._grant_store.has_grant("memory", "openclaw_import"):
             return PermissionDecision(allowed=True)
         return PermissionDecision(
@@ -622,12 +672,12 @@ class GrantStore:
     * Capability grants — keyed by ``(scope, requested_scope)`` tuples, e.g.
       ``("memory", "openclaw_import")``. Used for non-filesystem capabilities
       (and as a legacy back-compat path for ``("filesystem", "user_home")``).
-    * Filesystem directory grants — resolved ``Path`` objects. Recorded by the
-      ACP negotiator after the user approves a filesystem request, so
-      subsequent reads under the same directory bypass the prompt.
+    * Filesystem directory grants — resolved ``Path`` objects, recorded for
+      explicit session approval or by the host's grant APIs.
 
-    Prompt grants are cleared between prompts; session grants persist for the
-    ACP session lifetime.
+    Explicit host prompt grants are cleared between prompts. Ordinary one-call
+    decisions live only in the invocation continuation; session grants persist
+    for the session lifetime.
     """
 
     def __init__(self) -> None:
@@ -734,7 +784,7 @@ class GrantStore:
     def apply_permission_grant(
         self, request: Mapping[str, object], grant_scope: str,
     ) -> bool:
-        """Apply an approved host decision with the requested scope and lifetime."""
+        """Validate one-call decisions or record an explicit session grant."""
         if grant_scope not in {"prompt", "session"}:
             return False
         support_key = "temporary_supported" if grant_scope == "prompt" else "persistent_supported"
@@ -749,14 +799,16 @@ class GrantStore:
         if scope == "filesystem" and path:
             try:
                 resolved = Path(path).expanduser().resolve()
-                directory = resolved if resolved.is_dir() else resolved.parent
-                self.add_filesystem_dir_grant(directory, grant_scope)
+                if grant_scope == "session":
+                    directory = resolved if resolved.is_dir() else resolved.parent
+                    self.add_filesystem_dir_grant(directory, grant_scope)
             except (OSError, RuntimeError, ValueError):
                 return False
             return True
         if not scope or not requested_scope:
             return False
-        self.add_grant(scope, requested_scope, grant_scope)
+        if grant_scope == "session":
+            self.add_grant(scope, requested_scope, grant_scope)
         return True
 
 
@@ -1023,10 +1075,9 @@ def extract_relative_shell_paths(
     """
     initial = Path(workspace_dir or Path.cwd()).resolve()
     environment = {**(os.environ if environment is None else environment), "PWD": str(initial)}
-    inspection = inspect_shell_command(
+    inspection = inspect_shell_path_arguments(
         _mask_windows_cmd_switches(command), environment=environment, posix=posix,
     )
-    absolute_paths = set(extract_absolute_paths(command, environment=environment, posix=posix))
     paths: dict[str, bool] = {}
     directories: dict[tuple[str, ...], tuple[Path, ...]] = {(): (initial,)}
     # These builtins cannot create a missing directory. Avoid inventing a
@@ -1077,9 +1128,10 @@ def extract_relative_shell_paths(
             return
         path = Path(value)
         if path.is_absolute() or value.startswith("/"):
-            # Preserve the absolute scanner's language-specific exclusions
-            # (sed/awk programs, PDF keys, etc.) when assigning operand roles.
-            if absolute and (force or value in absolute_paths):
+            if absolute and (force or (
+                value not in _SYSTEM_ROOT_NOISE
+                and value not in {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
+            )):
                 paths[value] = paths.get(value, False) or write
             return
         if value.startswith("~") and not path_operand:
@@ -1135,13 +1187,15 @@ def extract_relative_shell_paths(
             )
         soffice_output = False
         soffice_outdir = False
+        script_indices = _shell_script_indices(invocation)
+        python_index = python_source_argument_index(invocation, inspection)
         for index, argument in enumerate(invocation.arguments):
-            if index == symbolic_target:
+            word_index = invocation.executable_index + 1 + index
+            if index == symbolic_target or word_index in script_indices or word_index == python_index:
                 continue
             expanded = invocation.expand_argument(index, argument)
             soffice_argument = argument in _SOFFICE_REFERENCES
             if soffice_argument:
-                word_index = invocation.executable_index + 1 + index
                 raw = invocation.raw_words[word_index] if word_index < len(invocation.raw_words) else None
                 expanded = _expand_soffice_fallback(argument, expanded, raw, invocation.known_variables)
             if soffice:

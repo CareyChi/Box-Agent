@@ -378,22 +378,34 @@ def _python_invocation(invocation, inspection):
     return bool(_PYTHON.fullmatch(executable.rsplit('/', 1)[-1])) and 'PATH' not in inspection.assigned_variables
 
 
+def python_source_argument_index(invocation, inspection) -> int | None:
+    """Return the complete word index of a recognized Python -c program."""
+    if inspection.ambiguous_regions or inspection.substitutions:
+        return None
+    if not _python_invocation(invocation, inspection):
+        return None
+    words = invocation.words
+    index = invocation.executable_index + 1
+    while index < len(words) and words[index] in {'-u', '-B', '-I', '-S', '-E'}:
+        index += 1
+    if index < len(words) and words[index] == '-c' and index + 1 < len(words):
+        return index + 1
+    return None
+
+
 def _python_sources(command, *, posix: bool):
     inspection = inspect_shell_command(command, posix=posix)
     if inspection.ambiguous_regions or inspection.substitutions:
         return
     for invocation in inspection.invocations:
-        if not _python_invocation(invocation, inspection):
+        index = python_source_argument_index(invocation, inspection)
+        if index is None:
             continue
         words = invocation.words
-        index = invocation.executable_index + 1
-        while index < len(words) and words[index] in {'-u', '-B', '-I', '-S', '-E'}:
-            index += 1
-        if index < len(words) and words[index] == '-c' and index + 1 < len(words):
-            raw = invocation.raw_words[index + 1]
-            if raw and raw[:1] in {"'", '"'} and raw[-1:] == raw[:1] and raw[1:-1] == words[index + 1] and command.count(raw) == 1:
-                if raw[0] == "'" or not any(ch in raw for ch in '$`\\'):
-                    yield command.index(raw) + 1, words[index + 1]
+        raw = invocation.raw_words[index]
+        if raw and raw[:1] in {"'", '"'} and raw[-1:] == raw[:1] and raw[1:-1] == words[index] and command.count(raw) == 1:
+            if raw[0] == "'" or not any(ch in raw for ch in '$`\\'):
+                yield command.index(raw) + 1, words[index]
     heredocs = [r for r in inspection.redirections if r.operator in {'<<', '<<-'}]
     if len(heredocs) != 1:
         return

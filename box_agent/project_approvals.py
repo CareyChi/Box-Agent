@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .session_log import run_session_io
-from .settings_store import SettingsWrite, _decode, _settings_lock, _snapshot, _write_bytes
+from .settings_store import SettingsConflictError, SettingsWrite, _decode, _link_cleanup_diagnostics, _settings_lock, _snapshot, _write_bytes
 from .user_paths import box_agent_home
 
 
@@ -40,11 +40,22 @@ class ApprovalChange:
     previous: tuple[dict[str, str], ...]
     published: tuple[dict[str, str], ...]
 
+    def __post_init__(self) -> None:
+        self._previous_owner = self.store._records_owner
+        self._published_owner = object()
+
     async def rollback(self) -> None:
         async with self.store._lock:
-            await run_session_io(self.write.rollback)
-            if self.store._records is self.published:
-                self.store._records = self.previous
+            if self.store._records_owner is not self._published_owner:
+                raise SettingsConflictError(
+                    f"Project approvals changed after activation started; newer snapshot kept: {self.store.path}"
+                )
+            try:
+                await run_session_io(self.write.rollback)
+            finally:
+                if self.store._records_owner is self._published_owner:
+                    self.store._records = self.previous
+                    self.store._records_owner = self._previous_owner
 
 
 class ProjectApprovalStore:
@@ -52,6 +63,7 @@ class ProjectApprovalStore:
         self.workspace = workspace.resolve()
         self.path = path
         self._records = records
+        self._records_owner = object()
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -91,6 +103,7 @@ class ProjectApprovalStore:
             records = await run_session_io(self._read_records, self.path)
             yield ProjectApprovalStore(self.workspace, self.path, records)
             self._records = records
+            self._records_owner = object()
 
     def is_approved(self, target: ApprovalTarget) -> bool:
         return target.record(self.workspace) in self._records
@@ -127,16 +140,23 @@ class ProjectApprovalStore:
             previous = self._records
             try:
                 await run_session_io(persist)
-            except BaseException as error:
+            except asyncio.CancelledError as error:
+                cancellation = error
+                previous_links = (error.__cause__, error.__context__)
+            except BaseException:
                 if written is not None:
-                    try:
-                        await run_session_io(written.rollback)
-                    except BaseException as cleanup_error:
-                        if isinstance(error, asyncio.CancelledError):
-                            if error.__cause__ is not None:
-                                cleanup_error.__context__ = error.__cause__
-                            raise error from cleanup_error
-                        raise
+                    await run_session_io(written.rollback)
                 raise
-            self._records = records
-            return ApprovalChange(self, written, previous, records)
+            else:
+                change = ApprovalChange(self, written, previous, records)
+                self._records = records
+                self._records_owner = change._published_owner
+                return change
+
+            if written is not None:
+                try:
+                    await run_session_io(written.rollback)
+                except BaseException as cleanup_error:
+                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
+                    raise cancellation from cleanup_error
+            raise cancellation

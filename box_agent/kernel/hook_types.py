@@ -19,11 +19,11 @@ HookKind = Literal["observer", "before_tool", "result_text", "before_finish", "b
 HookEventName = Literal[
     "run.started", "step.started", "llm.responded", "tool.before_execution",
     "tool.after_execution", "tool.finished", "step.finished", "run.error", "run.finished",
-    "run.before_finish", "context.before_compact",
+    "run.before_finish", "context.before_compact", "permission.requested",
 ]
 OBSERVER_EVENTS = frozenset({
     "run.started", "step.started", "llm.responded", "tool.finished",
-    "step.finished", "run.error", "run.finished",
+    "step.finished", "run.error", "run.finished", "permission.requested",
 })
 
 

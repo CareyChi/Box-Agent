@@ -244,6 +244,24 @@ class DefaultContextEngine:
                 if not is_memory_history_message(message)
                 or (memory is not None and not system_memory and memory.accepts(message))]
 
+    def _project_request_history(self, messages: list[Message]) -> list[Message]:
+        """Drop revoked instruction slots after carrying the original log positions."""
+        from .project_context import PROJECT_INSTRUCTIONS_START
+        from .project_instructions import current_project_instructions
+
+        projected = project_ordered_history(messages, self.project_history)
+        if current_project_instructions() is not None:
+            def managed(message: Message) -> bool:
+                if isinstance(message.content, str):
+                    return PROJECT_INSTRUCTIONS_START in message.content
+                return any(block.get("type") == "text"
+                           and PROJECT_INSTRUCTIONS_START in block.get("text", "")
+                           for block in message.content)
+
+            projected = [view for original, view in zip(messages, projected, strict=True)
+                         if not (view.role == "system" and not view.content and managed(original))]
+        return self._drop_stale_memory(projected)
+
     def project_history(self, messages: list[Message]) -> list[Message]:
         """Effective rules for budgeting/compaction, without reference delivery."""
         return self._project_visible(messages)
@@ -401,11 +419,14 @@ class DefaultContextEngine:
         return self.references.source_names([*messages, *extra, *((transient,) if transient is not None else ())])
 
     async def aprepare_request(self, messages: list[Message], **arguments: Any) -> PreparedContext:
-        from .project_instructions import current_project_instructions, project_request_messages
+        from .project_instructions import current_project_instructions, project_instruction_messages
 
-        messages = await project_request_messages(messages)
         if instructions := current_project_instructions():
-            self._project_instruction_prompt = instructions.snapshot.prompt
+            snapshot = await instructions.snapshot_for_request()
+            self._project_instruction_prompt = snapshot.prompt
+            if not any(message.role == "system" for message in messages):
+                messages = project_instruction_messages(messages, snapshot.prompt)
+        messages = list(messages)
         if self._local_memory_refresh is not None:
             from .memory import arefresh_local_memory
 
@@ -510,8 +531,7 @@ class DefaultContextEngine:
         request_tail = (transient_message,) if transient_message is not None else ()
         from .correction import prepare_correction_context
         available = skill_reference_budget_chars(
-            self._drop_stale_memory(project_ordered_history(
-                [*history, *memory_updates, *extra_messages, *request_tail], self.project_history)),
+            self._project_request_history([*history, *memory_updates, *extra_messages, *request_tail]),
             prepared_tools.definitions, max(0, token_limit - max(0, transient_tokens)), output_tokens, llm=self.llm,
             calibration=self.token_calibration,
         )
@@ -533,8 +553,7 @@ class DefaultContextEngine:
         self._transient_reserve_tokens = (max(
             0, self._transient_tokens - transient_input_tokens,
         ) if transient_message is not None else 0)
-        context_messages = self._drop_stale_memory(
-            project_ordered_history([*history, *memory_updates, *extra_messages], self.project_history))
+        context_messages = self._project_request_history([*history, *memory_updates, *extra_messages])
         if self._input_guard is not None:
             context_messages = self._input_guard.project_messages(
                 context_messages, tools=prepared_tools, token_limit=token_limit,

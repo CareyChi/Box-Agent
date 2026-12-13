@@ -601,7 +601,9 @@ async def prepare_project_services(session: Any, resources: SessionResources) ->
         ))
     agent._agent_type_provider_bound = True
     resources.cleanup.push_async_callback(session.command_hooks.close)
-    await session.command_hooks.require("SessionStart", {"reason": reason})
+    await session.command_hooks.require(
+        "SessionStart", {"reason": options.project_service_start_reason or reason},
+    )
     session._command_session_started = True
 
 

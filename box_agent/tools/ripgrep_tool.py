@@ -19,6 +19,7 @@ from subprocess import list2cmdline
 from typing import TYPE_CHECKING, Any, Mapping
 
 from .base import Tool, ToolResult
+from .instruction_access import instruction_access
 from .process_cleanup import await_cleanup, start_cleanup
 from .safety import validate_path_in_workspace
 
@@ -396,15 +397,19 @@ class _RipgrepTool(Tool):
                 tool_name=self.name,
             )
             if not decision.allowed:
-                return ToolResult(
+                result = ToolResult(
                     success=False,
                     error=decision.reason,
                     permission_request=decision.permission_request,
                 )
+                result._invocation_rejected = True
+                return result
         elif not self.allow_full_access:
             error = validate_path_in_workspace(path, self.workspace_dir)
             if error:
-                return ToolResult(success=False, error=error)
+                result = ToolResult(success=False, error=error)
+                result._invocation_rejected = True
+                return result
         return None
 
     def _validate_search_path(
@@ -416,7 +421,7 @@ class _RipgrepTool(Tool):
             search_path.resolve() == user_home
             and self.workspace_dir.resolve() != user_home
         ):
-            return None, ToolResult(
+            result = ToolResult(
                 success=False,
                 error=(
                     "BROAD_HOME_SEARCH_BLOCKED: Recursive search from the entire user "
@@ -425,14 +430,18 @@ class _RipgrepTool(Tool):
                     "(for example ~/Desktop); ask for the location only if it is unknown."
                 ),
             )
+            result._invocation_rejected = True
+            return None, result
         if self._is_git_metadata(search_path):
-            return None, ToolResult(
+            result = ToolResult(
                 success=False,
                 error=(
                     "Searching Git metadata (.git) is not supported; use git "
                     "commands through bash instead."
                 ),
             )
+            result._invocation_rejected = True
+            return None, result
         denied = self._permission_error(search_path)
         if denied:
             return None, denied
@@ -615,10 +624,8 @@ class GlobTool(_RipgrepTool):
         if error:
             return error
         assert search_path is not None
-
-        from .instruction_access import instruction_access
-        if error := await instruction_access(search_path, is_directory=True):
-            return error
+        if denial := await instruction_access(search_path, is_directory=True):
+            return denial
 
         try:
             compiled_patterns = _compile_file_patterns(pattern)
@@ -1035,10 +1042,8 @@ class GrepTool(_RipgrepTool):
         if error:
             return error
         assert search_path is not None
-
-        from .instruction_access import instruction_access
-        if error := await instruction_access(search_path, is_directory=search_path.is_dir()):
-            return error
+        if denial := await instruction_access(search_path, is_directory=search_path.is_dir()):
+            return denial
 
         try:
             compiled_include = (

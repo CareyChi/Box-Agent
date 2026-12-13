@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from collections import deque
 from dataclasses import dataclass, replace
 import logging
@@ -21,7 +21,7 @@ from .kernel.hook_types import (
 from .plugins.hooks import HookSpec
 from .project_approvals import ApprovalTarget, ProjectApprovalStore, config_fingerprint
 from .session_log import run_session_io
-from .settings_store import SettingsConflictError, read_settings_layers
+from .settings_store import SettingsConflictError, SettingsLayer, _link_cleanup_diagnostics, read_settings_layers
 from .tools.tool_rules import ToolRule, matching_denied_tool_rule, parse_tool_rules
 from .user_paths import box_agent_home
 
@@ -74,9 +74,10 @@ class CommandHookError(RuntimeError):
         super().__init__(f"{outcome.code}: {outcome.reason}")
 
 
-def _entries(workspace: Path, home: Path, approvals: ProjectApprovalStore) -> tuple[CommandHookEntry, ...]:
+def parse_command_hook_entries(layers: Iterable[SettingsLayer]) -> tuple[CommandHookEntry, ...]:
+    """Select and parse active namespaces without consulting approval storage."""
     result = []
-    layers = read_settings_layers(workspace, home=home)
+    layers = tuple(layers)
     user_has_hooks = any(layer.scope == "user" and "hooks" in layer.values for layer in layers)
     for layer in layers:
         if layer.scope == "legacy_user" and user_has_hooks:
@@ -110,11 +111,16 @@ def _entries(workspace: Path, home: Path, approvals: ProjectApprovalStore) -> tu
                     entry_id = config_fingerprint([layer.scope, source, event, group_index, index])[:24]
                     fingerprint = config_fingerprint({"event": event, "matcher": matcher,
                                                       "command": command, "timeout": timeout})
-                    target = ApprovalTarget("hook", layer.scope, source, entry_id, fingerprint)
-                    approved = layer.scope in {"legacy_user", "user"} or approvals.is_approved(target)
+                    approved = layer.scope in {"legacy_user", "user"}
                     result.append(CommandHookEntry(entry_id, event, matcher, command, float(timeout),
                                                    layer.scope, source, fingerprint, approved, rules))
     return tuple(result)
+
+
+def _entries(workspace: Path, home: Path, approvals: ProjectApprovalStore) -> tuple[CommandHookEntry, ...]:
+    entries = parse_command_hook_entries(read_settings_layers(workspace, home=home))
+    return tuple(replace(entry, approved=True) if not entry.approved and approvals.is_approved(entry.target) else entry
+                 for entry in entries)
 
 
 class CommandHookRuntime:
@@ -157,6 +163,11 @@ class CommandHookRuntime:
             return self.list()
         if action not in {"reload", "approve", "revoke"}:
             raise ValueError("Hook action must be list, reload, approve or revoke")
+        if action != "reload" and (not isinstance(entry_id, str) or not entry_id
+                                   or not isinstance(expected_fingerprint, str)
+                                   or len(expected_fingerprint) != 64
+                                   or any(char not in "0123456789abcdef" for char in expected_fingerprint)):
+            raise ValueError("Hook approval requires an entry ID and valid fingerprint")
 
         def check_idle() -> None:
             if self._closed or is_idle is None or not is_idle():
@@ -177,8 +188,8 @@ class CommandHookRuntime:
                 if action != "reload":
                     old = next((e for e in self.snapshot.entries if e.id == entry_id), None)
                     current = next((e for e in entries if e.id == entry_id), None)
-                    if (old is None or current is None or not expected_fingerprint
-                            or old.fingerprint != expected_fingerprint or current.fingerprint != expected_fingerprint):
+                    if (old is None or current is None or old.fingerprint != expected_fingerprint
+                            or current.fingerprint != expected_fingerprint):
                         raise SettingsConflictError("Hook configuration changed; reload and use its current fingerprint")
                     if current.scope not in {"project", "local"}:
                         raise ValueError("Only project and local command Hooks require approval")
@@ -191,18 +202,23 @@ class CommandHookRuntime:
                                     for e in self.snapshot.entries)
                 check_idle()
                 self.snapshot = CommandHookSnapshot(self.snapshot.generation + 1, entries)
-            except BaseException as error:
+            except asyncio.CancelledError as error:
+                cancellation = error
+                previous_links = (error.__cause__, error.__context__)
+            except BaseException:
                 if change is not None:
-                    try:
-                        await change.rollback()
-                    except BaseException as cleanup_error:
-                        if isinstance(error, asyncio.CancelledError):
-                            if error.__cause__ is not None:
-                                cleanup_error.__context__ = error.__cause__
-                            raise error from cleanup_error
-                        raise
+                    await change.rollback()
                 raise
-            return self.list()
+            else:
+                return self.list()
+
+            if change is not None:
+                try:
+                    await change.rollback()
+                except BaseException as cleanup_error:
+                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
+                    raise cancellation from cleanup_error
+            raise cancellation
 
     def provider(self, *, parent_tool_call_id: str | None = None, sub_agent_id: str | None = None,
                  tool_resolver: Callable[[str], Any] | None = None) -> CommandHookProvider:
@@ -312,6 +328,7 @@ class CommandHookProvider:
         mapping = {"PreToolUse": ("tool.before_execution", "before_tool"),
                    "PostToolUse": ("tool.after_execution", "result_text"),
                    "PreCompact": ("context.before_compact", "before_compact"),
+                   "Notification": ("permission.requested", "observer"),
                    "SubagentStop" if self.sub_agent_id is not None else "Stop": ("run.before_finish", "before_finish")}
         return tuple(HookSpec(entry.id, (mapping[entry.event][0],), mapping[entry.event][1],
                               _CommandHandler(self, entry), timeout_ms=5000)
@@ -343,6 +360,8 @@ class _CommandHandler:
             return BeforeToolDecision.allow() if outcome.allowed else BeforeToolDecision.deny(outcome.reason, outcome.code)
         if entry.event == "PostToolUse":
             return ResultTextDecision.keep()
+        if entry.event == "Notification":
+            return None
         if entry.event == "PreCompact":
             return BeforeCompactDecision(outcome.allowed, outcome.reason, outcome.code)
         if outcome.allowed:

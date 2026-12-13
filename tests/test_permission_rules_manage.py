@@ -115,6 +115,51 @@ async def test_explicit_refresh_is_component_local_and_rebind_keeps_frozen_snaps
 
 
 @pytest.mark.parametrize("kind", ["permissions", "hooks", "mcp"])
+@pytest.mark.parametrize("approved", [False, True], ids=["empty", "approved"])
+async def test_successful_reload_adopts_disk_version_before_stale_receipt_rollback(tmp_path, monkeypatch, kind, approved):
+    result, store, _, _ = await components(tmp_path, monkeypatch, approved=False)
+    runtime = result[kind]
+    selected = target(kind, runtime)
+    original_snapshots = {key: component.snapshot for key, component in result.items()}
+    try:
+        if not approved:
+            await store.set_approved(selected, True)
+        receipt = await store.set_approved(selected, approved)
+        previous_owner = store._records_owner
+        content, identity = store.path.read_bytes(), store.path.stat()
+
+        await runtime.manage("reload", is_idle=lambda: True)
+        records = store._records
+        assert store._records_owner is not previous_owner
+        assert runtime.snapshot.entries[0].approved is approved
+        assert all(component.snapshot is original_snapshots[key]
+                   for key, component in result.items() if key != kind)
+        if not approved:
+            assert records is receipt.published
+            assert records == ()
+
+        writes = []
+        rollback = type(receipt.write).rollback
+
+        def record_rollback(write):
+            writes.append(write)
+            return rollback(write)
+
+        monkeypatch.setattr(type(receipt.write), "rollback", record_rollback)
+        with pytest.raises(SettingsConflictError, match="newer snapshot kept"):
+            await receipt.rollback()
+        assert writes == []
+        assert store._records is records and store.is_approved(selected) is approved
+        assert store.path.read_bytes() == content
+        current = store.path.stat()
+        assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+            identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+        )
+    finally:
+        await close_components(result)
+
+
+@pytest.mark.parametrize("kind", ["permissions", "hooks", "mcp"])
 async def test_deleted_approval_file_is_an_explicit_revocation_on_reload(tmp_path, monkeypatch, kind):
     result, store, _, _ = await components(tmp_path, monkeypatch)
     try:
@@ -132,7 +177,7 @@ async def test_deleted_approval_file_is_an_explicit_revocation_on_reload(tmp_pat
 async def test_failed_reload_keeps_approval_and_runtime_snapshots(tmp_path, monkeypatch, kind, failure):
     result, store, home, work = await components(tmp_path, monkeypatch)
     runtime = result[kind]
-    snapshot, records = runtime.snapshot, store._records
+    snapshot, records, owner = runtime.snapshot, store._records, store._records_owner
     try:
         if failure == "approval_json":
             store.path.write_text("{invalid", encoding="utf-8")
@@ -150,6 +195,7 @@ async def test_failed_reload_keeps_approval_and_runtime_snapshots(tmp_path, monk
         with pytest.raises(expected):
             await runtime.manage("reload", is_idle=lambda: True)
         assert runtime.snapshot is snapshot and store._records is records
+        assert store._records_owner is owner
     finally:
         await close_components(result)
 
@@ -159,7 +205,7 @@ async def test_failed_reload_keeps_approval_and_runtime_snapshots(tmp_path, monk
 async def test_cancelled_reload_never_publishes_a_partial_refresh(tmp_path, monkeypatch, kind, phase):
     result, store, home, work = await components(tmp_path, monkeypatch)
     runtime = result[kind]
-    snapshot, records = runtime.snapshot, store._records
+    snapshot, records, owner = runtime.snapshot, store._records, store._records_owner
     external = await ProjectApprovalStore.open(work, home=home)
     await external.set_approved(target(kind, runtime), False)
     current = store.path.read_bytes()
@@ -185,6 +231,7 @@ async def test_cancelled_reload_never_publishes_a_partial_refresh(tmp_path, monk
             await asyncio.wait_for(task, 5)
         assert task.cancelled()
         assert runtime.snapshot is snapshot and store._records is records
+        assert store._records_owner is owner
         assert store.path.read_bytes() == current
     finally:
         release.set()

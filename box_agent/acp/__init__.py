@@ -2993,6 +2993,9 @@ class BoxACPAgent:
                 existing_log = existing_state.agent.session_log
                 if existing_log is not None:
                     existing_log.assert_workspace(workspace)
+                if existing_state.permission_rules is not None:
+                    project_snapshot = project_service_snapshot(existing_state)
+                    self._project_service_snapshots[session_id] = project_snapshot
                 existing_state._close_reason = "reconfigure"
                 await self._release_session(existing_handle, existing_state, close_browser=True)
 
@@ -3096,6 +3099,11 @@ class BoxACPAgent:
                     workspace_layout=_normalize_workspace_layout(meta.get("workspace_layout") or meta.get("workspaceLayout") if isinstance(meta, dict) else None),
                     follow_up_suggestions_enabled=follow_up_suggestions_enabled,
                     auto_resolve_decisions=auto_resolve_decisions,
+                    project_service_start_reason=(
+                        "reconfigure" if project_snapshot is not None
+                        and project_snapshot["workspace"] == str(workspace.resolve())
+                        else "resume" if resumed else "startup"
+                    ),
                     state={"project_service_snapshot": project_snapshot},
                 ),
                 host=HostBindings(
@@ -7516,10 +7524,9 @@ class _PermissionNegotiator:
     """In-band permission negotiation via ACP ``session/request_permission`` reverse RPC.
 
     Wraps the ACP ``AgentSideConnection.request_permission()`` call with:
-    - Grant-table deduplication for filesystem/memory escalation
-    - One-shot, non-cached approval for safety confirmations
+    - Serialized prompts and a fresh session-grant check for each invocation
+    - Independent one-shot approvals; only explicit session choices are cached
     - 120-second timeout (timeout treated as denial)
-    - Grant-scope mapping: optionId → "prompt" or "session"
     """
 
     _OPTION_TO_SCOPE: dict[str, str] = {
@@ -7536,70 +7543,12 @@ class _PermissionNegotiator:
         self._conn = conn
         self._session_id = session_id
         self._store = grant_store
-        self._inflight_lock = asyncio.Lock()
         self._prompt_lock = asyncio.Lock()
-        self._inflight: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
-        self._inflight_waiters: dict[tuple[str, str, str], int] = {}
 
     async def negotiate(self, permission_request: dict) -> bool:
-        """Coalesce identical requests and serialize host approval prompts."""
-        if permission_request.get("scope") in {"safety", "tool_rule"}:
-            async with self._prompt_lock:
-                return await self._negotiate_once(permission_request.copy())
-
-        key = self._request_key(permission_request)
-        async with self._inflight_lock:
-            task = self._inflight.get(key)
-            if task is None:
-                task = asyncio.create_task(
-                    self._negotiate_serialized(permission_request.copy())
-                )
-                self._inflight[key] = task
-                task.add_done_callback(
-                    lambda completed, request_key=key: self._clear_inflight(
-                        request_key,
-                        completed,
-                    )
-                )
-            self._inflight_waiters[key] = self._inflight_waiters.get(key, 0) + 1
-        try:
-            return await asyncio.shield(task)
-        finally:
-            async with self._inflight_lock:
-                remaining = self._inflight_waiters.get(key, 1) - 1
-                if remaining > 0:
-                    self._inflight_waiters[key] = remaining
-                else:
-                    self._inflight_waiters.pop(key, None)
-                    if not task.done():
-                        task.cancel()
-                    if self._inflight.get(key) is task:
-                        self._inflight.pop(key, None)
-
-    def _clear_inflight(
-        self,
-        key: tuple[str, str, str],
-        task: asyncio.Task[bool],
-    ) -> None:
-        if self._inflight.get(key) is task:
-            self._inflight.pop(key, None)
-
-    @staticmethod
-    def _request_key(permission_request: dict) -> tuple[str, str, str]:
-        scope = str(permission_request.get("scope", ""))
-        requested_scope = str(permission_request.get("requested_scope", ""))
-        raw_path = permission_request.get("path", "")
-        path = str(raw_path) if raw_path else ""
-        if path:
-            try:
-                path = str(Path(path).expanduser().resolve())
-            except (OSError, RuntimeError):
-                pass
-        return scope, requested_scope, path
-
-    async def _negotiate_serialized(self, permission_request: dict) -> bool:
+        """Serialize host prompts without sharing approvals between calls."""
         async with self._prompt_lock:
-            return await self._negotiate_once(permission_request)
+            return await self._negotiate_once(permission_request.copy())
 
     async def _negotiate_once(self, permission_request: dict) -> bool:
         """Negotiate one permission request. Returns ``True`` if granted."""
@@ -7707,11 +7656,8 @@ class _PermissionNegotiator:
                 return False
             if response.outcome.option_id == "approve_rule":
                 from box_agent.tools.engine.execution import approve_permission_rule
-                if not await approve_permission_rule(permission_request):
-                    return False
-                grant_scope = "prompt"
-            else:
-                grant_scope = self._OPTION_TO_SCOPE.get(response.outcome.option_id)
+                return await approve_permission_rule(permission_request)
+            grant_scope = self._OPTION_TO_SCOPE.get(response.outcome.option_id)
             if grant_scope is None:
                 return False
             granted = self._store.apply_permission_grant(permission_request, grant_scope)

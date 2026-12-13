@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import hashlib
-import stat
 from contextvars import ContextVar
 from difflib import SequenceMatcher, unified_diff
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from ..regular_files import open_regular_file
 from .base import ToolResult
 
 _SCOPE = "workspace_edit"
@@ -51,11 +51,11 @@ def workspace_edit_start_line(before: bytes, after: bytes) -> int:
 
 def read_workspace_edit_before(target: Path) -> bytes | None:
     try:
-        if not stat.S_ISREG(target.stat().st_mode):
-            return None
-        return target.read_bytes()
+        stream = open_regular_file(target)
     except FileNotFoundError:
         return None
+    with stream:
+        return stream.read()
 
 
 class WorkspaceEditConfirmationMixin:

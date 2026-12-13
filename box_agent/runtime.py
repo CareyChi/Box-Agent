@@ -7,7 +7,7 @@ here prevents integrations from depending on the implementation module
 ``box_agent.core`` directly.
 """
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from functools import wraps
 from typing import Any
@@ -57,6 +57,7 @@ async def invoke_tool_with_permissions(
     invocation_context: ToolInvocationContext | None = None,
     is_cancelled: Callable[[], bool] | None = None,
     on_invoke: Callable[[], None] | None = None,
+    notify_permission: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
 ) -> tuple[ToolResult, dict[str, Any] | None]:
     """Invoke one Tool through the shared validation and permission policy.
 
@@ -121,6 +122,7 @@ async def invoke_tool_with_permissions(
         arguments=arguments,
         retry_offer_error=lambda: None,
         retry_records=attempt_records,
+        notify_permission=notify_permission,
     )) as records:
         async for record in records:
             if isinstance(record, ToolEngineProgress):

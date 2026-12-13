@@ -1854,19 +1854,23 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 environment=self._subprocess_env,
                 posix=posix,
             ):
-                return BashOutputResult(
+                result = BashOutputResult(
                     success=False, error=source_error, stdout="", stderr=source_error,
                     exit_code=1,
                 )
+                result._invocation_rejected = True
+                return result
             bypass_error = detect_pptx_self_check_bypass(None, command)
             if bypass_error:
-                return BashOutputResult(
+                result = BashOutputResult(
                     success=False,
                     error=bypass_error,
                     stdout="",
                     stderr=bypass_error,
                     exit_code=1,
                 )
+                result._invocation_rejected = True
+                return result
             # 仅目标同步命令查询当前会话的技能资源，不缓存可能已失效的路径。
             expert_sync_script = (
                 self._pptx_sync_script_provider()
@@ -1882,52 +1886,62 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 shell_style="posix" if posix else "powershell",
             )
             if image_status_error:
-                return BashOutputResult(
+                result = BashOutputResult(
                     success=False,
                     error=image_status_error,
                     stdout="",
                     stderr=image_status_error,
                     exit_code=1,
                 )
+                result._invocation_rejected = True
+                return result
 
             lark_identity_error = _detect_lark_user_mode_violation(command)
             if lark_identity_error:
-                return BashOutputResult(
+                result = BashOutputResult(
                     success=False,
                     error=f"Blocked: {lark_identity_error}\nCommand: {command}",
                     stdout="",
                     stderr=f"Blocked: {lark_identity_error}",
                     exit_code=1,
                 )
+                result._invocation_rejected = True
+                return result
 
             dingtalk_workspace_error = _detect_dingtalk_workspace_violation(command, posix=posix)
             if dingtalk_workspace_error:
-                return BashOutputResult(
+                result = BashOutputResult(
                     success=False,
                     error=f"Blocked: {dingtalk_workspace_error}\nCommand: {command}",
                     stdout="",
                     stderr=f"Blocked: {dingtalk_workspace_error}",
                     exit_code=1,
                 )
+                result._invocation_rejected = True
+                return result
 
             obsidian_cli_error = _detect_obsidian_cli_violation(command, posix=posix)
             if obsidian_cli_error:
-                return BashOutputResult(
+                result = BashOutputResult(
                     success=False,
                     error=f"Blocked: {obsidian_cli_error}\nCommand: {command}",
                     stdout="",
                     stderr=f"Blocked: {obsidian_cli_error}",
                     exit_code=1,
                 )
+                result._invocation_rejected = True
+                return result
 
             denied = await asyncio.to_thread(
                 bash_chat_mutation_error, command, Path(self.workspace_dir or "."), posix=posix,
             )
             if denied is not None:
                 error = denied.error
-                return BashOutputResult(
+                result = BashOutputResult(
                     success=False, error=error, stdout="", stderr=error, exit_code=1,
                 )
+                result._invocation_rejected = True
+                return result
 
             # 1. Only an explicitly trusted full-access session may bypass the
             # approval prompt. Hard product blocks above and deletion backups remain.
@@ -1937,7 +1951,9 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     command, Path(self.workspace_dir or "."), environment=self._subprocess_env, posix=posix,
                 )
                 if control_error:
-                    return BashOutputResult(success=False, error=control_error, stdout="", stderr=control_error, exit_code=1)
+                    result = BashOutputResult(success=False, error=control_error, stdout="", stderr=control_error, exit_code=1)
+                    result._invocation_rejected = True
+                    return result
             danger_reason = detect_dangerous_command(
                 command,
                 trusted_executable_references=trusted_runtime_executable_references(
@@ -1965,7 +1981,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     not bypass_dangerous_command_approval
                     and not self._has_safety_approval(command, danger_reason)
                 ):
-                    return BashOutputResult(
+                    result = BashOutputResult(
                         success=False,
                         error=(
                             f"Dangerous command requires approval: {danger_reason}. "
@@ -1979,6 +1995,8 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                             danger_reason,
                         ),
                     )
+                    result._invocation_rejected = True
+                    return result
             # 2. Scope control (capability-based or legacy)
             permission_env = {
                 **(os.environ if self._subprocess_env is None else self._subprocess_env),
@@ -2028,7 +2046,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 # CONSERVATIVE: if an escape pattern has no extractable path,
                 # deny it rather than silently allowing an unverifiable command.
                 if escape_reason and not abs_paths:
-                    return BashOutputResult(
+                    result = BashOutputResult(
                         success=False,
                         error=(
                             f"Command blocked (phase 1 permission engine): {escape_reason}. "
@@ -2039,6 +2057,8 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                         stderr=f"Blocked: {escape_reason}",
                         exit_code=1,
                     )
+                    result._invocation_rejected = True
+                    return result
 
                 for p in dict.fromkeys([*abs_paths, *relative_paths]):
                     # Classify each concrete path separately. A redirect to
@@ -2070,7 +2090,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                             if len(abs_paths) > 1
                             else ""
                         )
-                        return BashOutputResult(
+                        result = BashOutputResult(
                             success=False,
                             error=(decision.reason or "Permission denied") + extracted_summary,
                             stdout="",
@@ -2078,6 +2098,8 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                             exit_code=1,
                             permission_request=decision.permission_request,
                         )
+                        result._invocation_rejected = True
+                        return result
             elif not allow_full_access:
                 from .permissions import extract_relative_shell_paths
 
@@ -2095,7 +2117,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                         escape_reason = "relative path is outside workspace"
                         break
                 if escape_reason:
-                    return BashOutputResult(
+                    result = BashOutputResult(
                         success=False,
                         error=(
                             f"Command blocked: {escape_reason}. "
@@ -2106,6 +2128,8 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                         stderr=f"Blocked: {escape_reason}",
                         exit_code=-1,
                     )
+                    result._invocation_rejected = True
+                    return result
 
             # --- End safety checks ---
             if temporary_files or owned_cleanup_targets:
@@ -2119,11 +2143,13 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                             capability=FILESYSTEM_WRITE, resource={"path": str(path)}, tool_name="bash",
                         )
                         if not decision.allowed:
-                            return BashOutputResult(
+                            result = BashOutputResult(
                                 success=False, error=decision.reason or "Permission denied",
                                 stdout="", stderr=decision.reason or "Permission denied", exit_code=1,
                                 permission_request=decision.permission_request,
                             )
+                            result._invocation_rejected = True
+                            return result
             if temporary_files:
                 reservations = self.owned_file_cleanup.reserve(temporary_files)
 

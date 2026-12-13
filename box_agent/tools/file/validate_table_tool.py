@@ -16,6 +16,7 @@ from urllib.request import url2pathname
 from ...session_log import run_session_write
 from ..completion_checks import CompletionContext, CompletionIssue
 from ..base import ToolInvocationContext, ToolResult
+from ..instruction_access import instruction_access
 from .read_tool import ReadTool
 from .table_validation import FIELD_TYPES, TableScan, fingerprint, normalize_fields, scan_table
 
@@ -451,6 +452,8 @@ class ValidateTableTool(ReadTool):
                 gate = None
             denial = self._validate_readable_file(source, path, text_only=False)
             if denial:
+                return denial
+            if denial := await instruction_access(source):
                 return denial
             selected_purpose = purpose if purpose is not None else (gate.purpose if gate else None) or "computation"
             if selected_purpose not in {"diagnosis", "computation"}:

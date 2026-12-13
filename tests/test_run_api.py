@@ -20,6 +20,7 @@ class _FakeAgent:
 
     def __init__(self) -> None:
         self.messages: list[Message] = []
+        self._accepted_inputs = {}
         self.workspace_dir = "."
         self.session_log = None
 
@@ -417,3 +418,87 @@ def test_run_result_without_report_has_no_execution_result():
     collector = RunResultCollector("run-2")
     collector.collect(DoneEvent(final_content="done", stop_reason=StopReason.END_TURN))
     assert collector.result.execution_result is None
+
+
+def stop_command_barrier(tmp_path):
+    from tests.test_command_hooks import command_script
+
+    ready, release = tmp_path / "stop-ready", tmp_path / "stop-release"
+    command = command_script(tmp_path,
+        "import json,sys,time\nfrom pathlib import Path\n"
+        "event=json.load(sys.stdin)\n"
+        f"Path({str(ready)!r}).touch()\n"
+        f"while not Path({str(release)!r}).exists():\n"
+        "    time.sleep(0.01)\n",
+        "stop admission")
+    return command, ready, release
+
+
+async def wait_for_command_barrier(ready, running):
+    async def wait():
+        while not ready.exists() and not running.done():
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(wait(), 4)
+    assert ready.exists(), "the real command Hook did not reach its input barrier"
+
+
+@pytest.mark.parametrize("entrypoint", ["sdk", "cli", "local_reply"])
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_stop_wait_preserves_input_owned_by_the_current_run(
+    tmp_path, monkeypatch, entrypoint, cancelled,
+):
+    from box_agent.api.input import UserInput
+    from box_agent.injections import asubmit_user_input
+    from tests.test_command_hooks import definition
+    from tests.test_project_services import TextModel, controller_for, open_session
+
+    command, ready, release = stop_command_barrier(tmp_path)
+    model = TextModel()
+    session, _, workspace = await open_session(
+        tmp_path, monkeypatch, model=model, settings={"hooks": definition("Stop", command)},
+    )
+    handle = await AgentService().start(
+        RunRequest("stop-run", session.agent.session_id, user_message="Complete the fixture task."),
+        session=session,
+    )
+    running = asyncio.create_task(handle.result())
+    try:
+        await wait_for_command_barrier(ready, running)
+        before = set(session.inject_queue._statuses)
+        if entrypoint == "sdk":
+            await handle.send(ControlCommand.inject_message("Late additional input.", injection_id="late-input"))
+        elif entrypoint == "cli":
+            await controller_for(session, workspace).during_run("/steer Late additional input.")
+        else:
+            receipt = await asubmit_user_input(
+                UserInput.text("Local question.", input_id="late-input"),
+                agent=session.agent, queue=session.inject_queue, local_reply="Local answer.",
+            )
+            assert receipt["status"] == "pending"
+        identifier, = set(session.inject_queue._statuses) - before
+        assert session.inject_queue.status(identifier).value == "pending"
+        if cancelled:
+            await handle.send(ControlCommand.cancel())
+        release.touch()
+        result = await asyncio.wait_for(running, 5)
+        if cancelled:
+            assert result.status == "cancelled"
+            assert len(model.calls) == 1
+            assert session.inject_queue.status(identifier).value != "injected"
+        else:
+            assert result.status == "completed"
+            assert session.inject_queue.status(identifier).value == "injected"
+            if entrypoint == "local_reply":
+                assert len(model.calls) == 1
+                assert any(message.role == "assistant" and message.content == "Local answer."
+                           for message in session.agent.messages)
+            else:
+                assert len(model.calls) == 2
+                assert any("Late additional input." in message.content for message in model.calls[1])
+        assert not session.command_hooks._tasks
+    finally:
+        release.touch()
+        if not running.done():
+            await handle.aclose()
+        await asyncio.gather(running, return_exceptions=True)
+        await session.aclose()

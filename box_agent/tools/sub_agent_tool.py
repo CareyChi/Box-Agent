@@ -215,6 +215,12 @@ class SubAgentTool(EventEmittingTool):
         if context is not None and context.parallel_window is not None:
             arguments = {**arguments, "_parallel_window": context.parallel_window}
         with bind_budgets(budgets):
+            if context is not None:
+                return await self.execute_with_event_context(
+                    event_queue=context.event_queue,
+                    parent_tool_call_id=context.parent_tool_call_id,
+                    **arguments,
+                )
             return await super()._invoke_validated(arguments, context=context)
 
     accepts_child_prompt_projection = True
@@ -514,6 +520,7 @@ class SubAgentTool(EventEmittingTool):
         *,
         invocation_context: ToolInvocationContext | None = None,
         on_invoke: Callable[[], None] | None = None,
+        notify_permission: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
     ) -> ToolResult:
         """Use the public standalone execution boundary for direct child calls."""
         # Runtime also composes sub-agents; import only when executing a child.
@@ -525,6 +532,7 @@ class SubAgentTool(EventEmittingTool):
             permission_negotiator=self._permission_negotiator,
             invocation_context=invocation_context,
             on_invoke=on_invoke,
+            notify_permission=notify_permission,
         )
         return result
 
@@ -660,7 +668,7 @@ class SubAgentTool(EventEmittingTool):
     async def execute_with_event_context(
         self,
         *,
-        event_queue: asyncio.Queue,
+        event_queue: asyncio.Queue | None,
         parent_tool_call_id: str,
         **kwargs: Any,
     ) -> ToolResult:
@@ -1336,6 +1344,8 @@ class SubAgentTool(EventEmittingTool):
             return await run_session_write(session_log, record_finish, result)
 
         async def read_one(path: str) -> tuple[str, ToolResult | Exception]:
+            from .engine.execution import tool_result_was_executed
+
             try:
                 arguments = {"path": path}
                 executed = False
@@ -1364,8 +1374,14 @@ class SubAgentTool(EventEmittingTool):
                         parent_tool_call_id=parent_tool_call_id,
                     ),
                     on_invoke=on_invoke,
+                    notify_permission=(lambda request: hook_bus.observe(replace(
+                        context, event="permission.requested", payload={
+                            "tool_name": read_tool.name, "tool_call_id": context.tool_call_id,
+                            "arguments": arguments, "type": "permission_request", "request": request,
+                        },
+                    ))) if context is not None else None,
                 )
-                if context is not None and executed:
+                if context is not None and executed and tool_result_was_executed(result):
                     await hook_bus.after_tool(replace(context, event="tool.after_execution", payload={
                         "tool_name": read_tool.name, "tool_call_id": context.tool_call_id,
                         "arguments": arguments, "executed": True,

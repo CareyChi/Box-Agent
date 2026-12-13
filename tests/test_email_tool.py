@@ -315,3 +315,50 @@ async def test_aggregate_budget_preview_requires_recovering_page_before_advancin
     assert 'Do not advance next_offset' in messages[0].content
     persisted = mail.parent / 'results' / 'email' / 'tool-results' / 'email-page.txt'
     assert persisted.read_text() == page.content
+
+
+@pytest.mark.parametrize("destination", [
+    "settings.json", "config/cli-settings.json", "host-control/project-approvals.json", "config/mcp.json",
+])
+async def test_nonfull_attachment_protects_host_controls_without_permission_engine(mail, monkeypatch, destination):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(mail.parent))
+    before = set(mail.parent.rglob("*"))
+    tool = ExtractEmailAttachmentTool(workspace_dir=str(mail.parent), allow_full_access=False)
+    result = await tool.invoke({"path": str(mail), "attachment_index": 1, "output_path": destination})
+    assert not result.success and result.error.startswith("HOST_CONTROL_PROTECTED:")
+    assert set(mail.parent.rglob("*")) == before
+
+
+async def test_full_attachment_keeps_existing_host_control_exception(mail, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(mail.parent))
+    tool = ExtractEmailAttachmentTool(workspace_dir=str(mail.parent), allow_full_access=True)
+    result = await tool.invoke({"path": str(mail), "attachment_index": 1, "output_path": "config/mcp.json"})
+    assert result.success, result.error
+    assert (mail.parent / "config/mcp.json").read_bytes() == "项目,金额\n甲,100\n乙,200\n".encode()
+
+
+async def test_attachment_discovers_destination_rules_before_creating_directories(mail, monkeypatch):
+    from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions, project_request_messages
+    from box_agent.schema import Message
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(mail.parent))
+    scoped = mail.parent / "scoped"
+    scoped.mkdir()
+    (scoped / "AGENTS.md").write_text("attachment-output-policy", encoding="utf-8")
+    target = scoped / "new" / "inner" / "sales.csv"
+    runtime = ProjectInstructionRuntime(mail.parent, home=mail.parent / "user")
+    tool = ExtractEmailAttachmentTool(workspace_dir=str(mail.parent), allow_full_access=False)
+    arguments = {"path": str(mail), "attachment_index": 1, "output_path": str(target)}
+    with bind_project_instructions(runtime):
+        await runtime.snapshot_for_request()
+        before = set(mail.parent.rglob("*"))
+        result = await tool.invoke(arguments)
+        assert not result.success and result.raw_output["code"] == "PROJECT_INSTRUCTIONS_CHANGED"
+        assert "attachment-output-policy" in result.content
+        assert set(mail.parent.rglob("*")) == before
+        assert not (scoped / "new").exists()
+        delivered = await project_request_messages([Message(role="system", content="fixed")])
+        assert "attachment-output-policy" in delivered[0].content
+        retry = await tool.invoke(arguments)
+        assert retry.success, retry.error
+    assert target.read_bytes() == "项目,金额\n甲,100\n乙,200\n".encode()
