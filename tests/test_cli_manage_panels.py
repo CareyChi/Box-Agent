@@ -289,6 +289,37 @@ def test_agents_detail_lists_description_model_effort_mode_tools_and_source():
     ]
 
 
+def test_agents_detail_shows_none_for_an_agent_without_tools():
+    """tools 为空元组表示没有工具权限，与继承全部工具（None）不同。"""
+
+    terminal = _FakeTerminal(["locked", None, None])
+    controller = _FakeController(terminal, profiles=[AgentProfile("locked", "Locked agent",
+                                                                  tools=[])],
+                                  current="original")
+
+    asyncio.run(agents_panel(controller))
+
+    tabs = terminal.panel_calls[0]["tabs"]
+    assert tabs[0].lines == [
+        "Description: Locked agent",
+        "Model: inherit",
+        "Effort: inherit",
+        "Permission mode: inherit",
+        "Tools: none",
+        "Source: Built-in",
+    ]
+
+
+def test_agents_detail_shows_all_for_an_agent_that_inherits_every_tool():
+    terminal = _FakeTerminal(["original", None, None])
+    controller = _FakeController(terminal, profiles=[AgentProfile("original", "Original")],
+                                  current="original")
+
+    asyncio.run(agents_panel(controller))
+
+    assert "Tools: all" in terminal.panel_calls[0]["tabs"][0].lines
+
+
 def test_use_in_this_session_returns_the_agent_command_result():
     terminal = _FakeTerminal(["mine", (1, "use")])
     expected = CommandOutcome(prompt="switched")

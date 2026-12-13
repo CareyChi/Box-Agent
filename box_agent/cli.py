@@ -23,7 +23,7 @@ import subprocess
 import sys
 import threading
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, asynccontextmanager, contextmanager, redirect_stdout, redirect_stderr
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -40,7 +40,7 @@ from prompt_toolkit.styles import Style
 from pydantic import ValidationError
 import yaml
 
-from box_agent import LLMClient, __version__, cli_transcript
+from box_agent import LLMClient, __version__, cli_notify, cli_panels, cli_transcript, cli_trust
 from box_agent.agent_session import AgentSession
 from box_agent.agent_service import AgentService
 from box_agent.api import RunRequest, UserInput
@@ -2338,6 +2338,17 @@ async def run_agent(
         from dataclasses import replace
         from box_agent.agent_profiles import AgentProfile, AgentRegistry
         from box_agent.cli_settings import load_settings
+        if (cli_options is not None and not task and not stream_input
+                and _trust_dialog_available()
+                and not cli_trust.is_trusted(box_agent_home(), workspace_dir)):
+            # 首次信任对话先于项目设置、项目代理与会话创建；拒绝即正常退出，不写任何文件。
+            from box_agent.cli_commands import COMMANDS
+            from box_agent.cli_input import TerminalInput
+            dialog = TerminalInput(workspace=workspace_dir, history_path=state_path(".history"),
+                                   commands=COMMANDS, theme="auto",
+                                   todo_panel_formatter=lambda items: [])
+            if not await _confirm_trust(dialog, workspace_dir):
+                return 0
         terminal_settings = load_settings(workspace_dir, session=metadata, overrides=terminal_options)
         saved_profile = metadata.get("agent_profile")
         terminal_profile = (AgentProfile(**saved_profile)
@@ -2356,6 +2367,14 @@ async def run_agent(
         config.tools.allow_full_access = terminal_settings.permission_mode == "full"
 
     quiet = (bool(task) or stream_input) and not (terminal_settings and terminal_settings.verbose)
+    # 现代输入的交互终端（与面板同一判定）在未开启 verbose 时不输出启动状态行（ui.md §4.2）。
+    modern_interactive = (
+        cli_options is not None and not task and not stream_input and output is None
+        and cli_panels.interactive_panels()
+    )
+    startup_quiet = quiet or (
+        modern_interactive and not (terminal_settings and terminal_settings.verbose)
+    )
 
     try:
         workspace_profile = WorkspaceRegistry().get(workspace_dir)
@@ -2365,7 +2384,7 @@ async def run_agent(
     code_workspace = bool(
         workspace_profile is not None and workspace_profile.task_type == "code"
     )
-    if code_workspace and not quiet:
+    if code_workspace and not startup_quiet:
         print(f"{Colors.GREEN}✅ Workspace type: code{Colors.RESET}")
 
     # 2. Initialize LLM client
@@ -2432,7 +2451,7 @@ async def run_agent(
         # Set retry callback
         if config.llm.retry.enabled:
             llm_client.retry_callback = on_retry
-            if not quiet:
+            if not startup_quiet:
                 print(f"{Colors.GREEN}✅ LLM retry mechanism enabled (max {config.llm.retry.max_retries} retries){Colors.RESET}")
 
         # 2.5 Verify API connectivity with a lightweight test call (no retry)
@@ -2525,7 +2544,7 @@ async def run_agent(
                         return 1
                 else:
                     return 1
-        elif not verify_api and not quiet:
+        elif not verify_api and not startup_quiet:
             print(f"{Colors.DIM}Skipping startup API verification (--no-verify-api).{Colors.RESET}")
 
         if cli_options is not None and cli_options.get("max_turns") is not None:
@@ -2565,8 +2584,12 @@ async def run_agent(
         def quiet_output(message: str = "") -> None:
             pass
 
+        def quiet_warning(message: str = "") -> None:
+            # 调用时解析 stderr：现代交互循环里 patch_stdout 会替换 sys.stderr。
+            print(message, file=sys.stderr)
+
         from functools import partial
-        quiet_output.warning = partial(print, file=sys.stderr)
+        quiet_output.warning = quiet_warning
         session_options = SessionOptions(
             profile="cli", workspace_dir=workspace_dir, sandbox_mode=sandbox_mode,
             resume_session_log=session_open.resumed,
@@ -2590,9 +2613,9 @@ async def run_agent(
             options=session_options,
             host=HostBindings(
                 llm_client=llm_client, session_log=session_log,
-                base_tools_factory=partial(initialize_base_tools, quiet=True) if quiet else initialize_base_tools,
+                base_tools_factory=partial(initialize_base_tools, quiet=True) if startup_quiet else initialize_base_tools,
                 workspace_tools_factory=add_workspace_tools,
-                output=quiet_output if quiet else print,
+                output=quiet_output if startup_quiet else print,
             ),
             thinking_enabled=deep_think, env_context=cli_env_context,
             session_id=logical_session_id,
@@ -2671,10 +2694,10 @@ async def run_agent(
                         effort_fallback = True
                         terminal_settings = replace(terminal_settings, effort=None)
                 if verify_api:
-                    if not quiet:
+                    if not startup_quiet:
                         print("Verifying the selected model...", end=" ", flush=True)
                     await _probe_llm_api(agent_session.agent.llm)
-                    if not quiet:
+                    if not startup_quiet:
                         print("OK")
                 await set_permission_mode(agent_session, terminal_settings.permission_mode,
                                           interactive_terminal=not non_interactive)
@@ -2713,22 +2736,22 @@ async def run_agent(
             skill_loader = agent_session.skill_loader
             mcp_task = resources.mcp_task
             grant_store = agent_session.grant_store
-            if not quiet and not allow_full_access:
+            if not startup_quiet and not allow_full_access:
                 print(f"{Colors.YELLOW}🔒 Safety mode: tools restricted to workspace ({workspace_dir}){Colors.RESET}")
-            if non_interactive and not quiet:
+            if non_interactive and not startup_quiet:
                 print(f"{Colors.YELLOW}🔒 Non-interactive mode: commands requiring safety approval will be rejected{Colors.RESET}")
-            if skill_loader and not quiet:
+            if skill_loader and not startup_quiet:
                 print(f"{Colors.GREEN}✅ {len(skill_loader.loaded_skills)} skills available (injected per-turn via keyword filter){Colors.RESET}")
-            if sandbox_mode and not quiet:
+            if sandbox_mode and not startup_quiet:
                 print(f"{Colors.GREEN}✅ Sandbox mode enabled with execute_code tool{Colors.RESET}")
-            if cli_env_context is not None and not quiet:
+            if cli_env_context is not None and not startup_quiet:
                 print(f"{Colors.GREEN}✅ Loaded CLI environment context{Colors.RESET}")
-            if agent_session.memory_block and not quiet:
+            if agent_session.memory_block and not startup_quiet:
                 print(f"{Colors.GREEN}✅ Loaded memory context{Colors.RESET}")
             agent = agent_session.agent
 
             agent_session.source_text = bind_user_source_text(agent.tools, "", "")
-            if not quiet:
+            if not startup_quiet:
                 print(f"{Colors.DIM}Session: {logical_session_id}{Colors.RESET}")
             restored_goal = agent.goal
             if legacy_goal_file and not session_open.resumed:
@@ -2856,7 +2879,7 @@ async def run_agent(
                 else:
                     print_banner()
                     print_session_info(agent, workspace_dir, agent_session.config.llm.model)
-                if restored_goal is not None:
+                if restored_goal is not None and not startup_quiet:
                     print(f"{Colors.DIM}Loaded workspace goal: {restored_goal.status} — {restored_goal.objective}{Colors.RESET}\n")
 
             # 8.5 Non-interactive mode: execute task and exit
@@ -3818,6 +3841,96 @@ async def _terminal_scope(renderer, status_line):
             await status_line.close()
 
 
+class _ImageInput(str):
+    """带图片的输入文本：排队、命令判断与重试沿用 str 处理，轮到该轮时补回图片块。"""
+
+    images: tuple[dict[str, Any], ...]
+
+    def __new__(cls, text: str, images: Iterable[dict[str, Any]]) -> "_ImageInput":
+        value = super().__new__(cls, text)
+        value.images = tuple(images)
+        return value
+
+    def __getnewargs__(self) -> tuple[str, tuple[dict[str, Any], ...]]:
+        # 深拷贝与 pickle 按 str 子类的构造参数重建；不带参数会丢失图片块。
+        return str(self), self.images
+
+
+def _submitted_text(value: str | UserInput | None) -> str | None:
+    """提交内容转成文本；UserInput 的非文本块记在文本上，随该轮发给模型。"""
+
+    if isinstance(value, UserInput):
+        return _ImageInput(value.user_text, (block for block in value.blocks if block["type"] != "text"))
+    return value
+
+
+def _input_images(text: str) -> tuple[dict[str, Any], ...]:
+    """输入文本随附的图片块。"""
+
+    return text.images if isinstance(text, _ImageInput) else ()
+
+
+def _first_prompt(agent) -> str | None:
+    """会话已有的首条用户提示；运行时注入的消息不计。"""
+
+    for message in getattr(agent, "messages", ()):
+        role = getattr(message.role, "value", str(message.role))
+        if role == "user" and getattr(message, "source", None) != "runtime":
+            text = _extract_message_text(message.content)
+            if text:
+                return text
+    return None
+
+
+def _same_workspace(left: Path, right: Path) -> bool:
+    """比较两个工作区是否同一目录；Windows 上按不区分大小写的规范路径比较。"""
+
+    return (os.path.normcase(str(Path(left).resolve()))
+            == os.path.normcase(str(Path(right).resolve())))
+
+
+def _trust_dialog_available() -> bool:
+    """信任对话只在交互终端出现：stdin 是 TTY 且终端面板可用（ui.md §5.7）。
+
+    管道输入、stdout 不是 TTY 或 TERM=dumb 时不弹对话，行为与接线前一致。
+    """
+
+    return sys.stdin.isatty() and cli_panels.interactive_panels()
+
+
+async def _confirm_trust(terminal, workspace: Path) -> bool:
+    """显示首次信任对话；接受后记录信任，拒绝返回 False（ui.md §5.7、data-model.md §3.6）。"""
+
+    if not await cli_trust.trust_dialog(terminal, workspace):
+        return False
+    cli_trust.record_trust(box_agent_home(), workspace)
+    return True
+
+
+async def _resolve_command_invocation(workspace: Path, session, value: UserInput) -> dict[str, Any]:
+    """按同一份输入重新解析命令调用，图片随展开后的输入发给模型（ui.md §5.7）。"""
+
+    from box_agent.custom_commands import aload_command_catalog
+
+    loader = session.skill_loader
+    catalog = await aload_command_catalog(
+        workspace, skill_names=loader.list_skills() if loader is not None else ())
+    invocation = catalog.resolve(value)
+    if invocation is None:
+        raise ValueError("Command invocation does not match the submitted input")
+    return invocation.snapshot()
+
+
+@asynccontextmanager
+async def _terminal_title(terminal):
+    """终端标题的作用域：退出时清空，含异常退出路径（ui.md §5.7）。"""
+
+    try:
+        yield
+    finally:
+        terminal.write_sequence(cli_notify.title_sequence(""))
+
+
 async def _run_interactive_terminal(
     session, *, workspace_dir: Path, config_path: Path, settings, session_id: str,
     trace_writer, session_start, select_skills, filter_skills, save_goal,
@@ -3842,9 +3955,50 @@ async def _run_interactive_terminal(
                              toggle_details=lambda: _open_transcript_view(renderer, terminal),
                              todo_panel_formatter=renderer.format_todo_panel,
                              indicator=renderer.indicator_fragments)
+
+    async def _confirm_workspace_trust(destination: Path) -> bool:
+        """切换工作区前确认目标目录的信任；非交互环境不询问（ui.md §5.7）。
+
+        拒绝返回 False，调用方保持原工作区；已信任或非交互环境直接放行。
+        """
+
+        if not _trust_dialog_available():
+            return True
+        if cli_trust.is_trusted(box_agent_home(), destination):
+            return True
+        return await _confirm_trust(terminal, destination)
+
     controller = CommandController(session=session, workspace=workspace_dir, settings=settings,
                                    terminal=terminal, renderer=renderer, config_path=config_path,
-                                   session_id=session_id, pending_input=pending_input)
+                                   session_id=session_id, pending_input=pending_input,
+                                   confirm_workspace_trust=_confirm_workspace_trust)
+    terminal.set_editor_mode(settings.editor_mode)
+    notifier = cli_notify.Notifier(lambda: controller.settings.notification_channel,
+                                   terminal.write_sequence)
+    terminal.on_activity = notifier.note_keypress
+    terminal.on_permission_dialog = notifier.permission_requested
+    first_prompt = _first_prompt(agent)
+
+    def _write_title() -> None:
+        """终端标题：会话名称优先，未命名时取首条提示首行（ui.md §5.7）。"""
+
+        name = controller.sessions.metadata(controller.log).get("title")
+        terminal.write_sequence(cli_notify.title_sequence(cli_notify.title_text(name, first_prompt)))
+
+    async def _during_run(value) -> None:
+        """运行中提交的输入：带图片的 /steer 注入图片，其余交给控制器排队。"""
+
+        text = _submitted_text(value)
+        command, tail = split_command(text)
+        images = _input_images(text)
+        if images and command == "/steer" and tail:
+            from box_agent.api import ControlCommand
+            await session.run_handle.send(ControlCommand.inject_message(
+                prepare_input(tail, workspace_dir, images=images,
+                              extra_allowed_directories=agent._input_allowed_directories)))
+            return
+        await controller.during_run(text)
+
     # 恢复会话后任务项已进 store：同步一次快照，/todos 与 Ctrl+T 才能列出任务项。
     await controller.sync_todos()
     # 累计器按会话 ID 保留：同一会话重开沿用旧累计，切到别的会话重新计数。
@@ -3903,7 +4057,8 @@ async def _run_interactive_terminal(
         agent.set_memory_proposal_negotiator(PausingNegotiator(terminal, agent._proposal_negotiator))
 
     idle_input_task = None
-    async with _terminal_scope(renderer, status_line):
+    async with _terminal_scope(renderer, status_line), _terminal_title(terminal):
+        _write_title()
         for path in attachments:
             try:
                 await controller.dispatch(f"/attach {shlex.quote(path)}")
@@ -3917,9 +4072,9 @@ async def _run_interactive_terminal(
                     user_text = controller.queued.pop(0)
                 elif idle_input_task is not None:
                     pending, idle_input_task = idle_input_task, None
-                    user_text = await pending
+                    user_text = _submitted_text(await pending)
                 else:
-                    user_text = await terminal.read()
+                    user_text = _submitted_text(await terminal.read())
                 if not user_text.strip():
                     continue
                 command_invocation = None
@@ -3928,19 +4083,28 @@ async def _run_interactive_terminal(
                 if user_text.lower() in {"exit", "quit", "q", "/exit", "/quit", "/q"}:
                     break
                 if user_text.lstrip().startswith("/"):
+                    images = _input_images(user_text)
                     command, arguments = split_command(user_text)
-                    user_text = command + (f" {arguments}" if arguments else "")
+                    user_text = _ImageInput(command + (f" {arguments}" if arguments else ""), images)
                     outcome = await controller.dispatch(submitted_text)
                     # 手动压缩不经过渲染器事件，在这里刷新状态行。
                     if command == "/compact" and status_line is not None:
                         status_line.trigger()
+                    if command in {"/rename", "/session", "/resume"}:
+                        _write_title()
                     if outcome.resume:
+                        # 切换到未信任的工作区时先询问；拒绝则保持原工作区（ui.md §5.7）。
+                        target = outcome.workspace
+                        if target is not None and not _same_workspace(target, workspace_dir):
+                            if not await _confirm_workspace_trust(target):
+                                continue
                         raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
                                             previous_session=session, settings_reopen=outcome.settings_reopen)
                     if outcome.exit:
                         break
                     if outcome.prompt is not None:
-                        user_text = outcome.prompt
+                        # 命令提示自带图片时用自带的（如 /retry 重发上一轮），否则沿用本次提交的图片。
+                        user_text = _ImageInput(outcome.prompt, _input_images(outcome.prompt) or images)
                         command_invocation = outcome.command_invocation
                         explicit_skill_invocation = outcome.explicit_skill_invocation
                     elif outcome.handled:
@@ -4012,7 +4176,15 @@ async def _run_interactive_terminal(
                 await select_skills(selection_text)
                 filter_skills(selection_text)
                 prepared = prepare_input(user_text, workspace_dir, controller.attachments,
+                    images=_input_images(user_text),
                     extra_allowed_directories=session.agent._input_allowed_directories)
+                if first_prompt is None:
+                    first_prompt = user_text
+                    _write_title()
+                if command_invocation is not None and _input_images(user_text):
+                    # 带图片的命令按同一份输入重新解析，图片随展开后的输入发给模型。
+                    command_invocation = await _resolve_command_invocation(
+                        workspace_dir, session, prepared)
                 session.source_text = bind_user_source_text(agent.tools, session.source_text, user_text)
                 controller.last_prompt = user_text
                 controller.last_attachments = tuple(controller.attachments)
@@ -4050,7 +4222,7 @@ async def _run_interactive_terminal(
                                         _print_terminal_exit(renderer, session_id)
                                         return 0
                                     try:
-                                        await controller.during_run(next_input)
+                                        await _during_run(next_input)
                                     except (ValueError, OSError, RuntimeError) as exc:
                                         print(f"Error: {exc}")
                                     if agent_task not in done:
@@ -4076,7 +4248,7 @@ async def _run_interactive_terminal(
                             else:
                                 if submitted is not None:
                                     try:
-                                        await controller.during_run(submitted)
+                                        await _during_run(submitted)
                                     except (ValueError, OSError, RuntimeError) as exc:
                                         print(f"Error: {exc}")
                     finally:
@@ -4084,6 +4256,8 @@ async def _run_interactive_terminal(
                             if session.run_handle.is_active:
                                 await session.run_handle.cancel()
                             await asyncio.gather(agent_task, return_exceptions=True)
+                        # 回合成功、出错或取消都算回合结束，通知由 Notifier 按空闲判定发出。
+                        notifier.turn_finished()
                         session.cancelled = False
                         renderer.activity = "ready"
                         save_goal()
@@ -4103,6 +4277,7 @@ async def _run_interactive_terminal(
                     except (EOFError, KeyboardInterrupt):
                         controller.queued.append("/exit")
                     else:
+                        submitted = _submitted_text(submitted)
                         if submitted is not None and submitted.strip():
                             controller.queued.append(submitted)
                 except BaseException as error:
@@ -4127,7 +4302,8 @@ async def _run_interactive_terminal(
 def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | None:
     from dataclasses import asdict
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
-    from box_agent.cli_settings import load_settings, save_settings, validate_agent_settings_scope, validate_settings
+    from box_agent.cli_settings import (declared_values, load_settings, save_settings, setting_key,
+                                        validate_agent_settings_scope, validate_settings)
     from box_agent.cli_commands import auth_command, initialize_project, parse_settings_assignment, print_value
     from box_agent.session_control import SessionService
 
@@ -4183,10 +4359,19 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
     elif args.command == "settings":
         if action in {"list", "show"} and not values:
             selected = load_settings(workspace)
-            print_value(asdict(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict())))
+            print_value(declared_values(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict())))
         elif action == "get" and len(values) == 1:
             selected = load_settings(workspace)
-            print_value(asdict(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict()))[values[0]])
+            settings = load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict())
+            # get 接受与 set 相同的键写法：声明键名与 CLISettings 属性名都可以。
+            key = setting_key(values[0])
+            declared = declared_values(settings)
+            if key in declared:
+                print_value(declared[key])
+            elif key in settings.to_dict():
+                print_value(getattr(settings, key))
+            else:
+                raise ValueError(f"Unknown terminal settings: {values[0]}")
         elif action == "set" and len(values) >= 2:
             key, value, scope = parse_settings_assignment(values)
             validate_settings({key: value})

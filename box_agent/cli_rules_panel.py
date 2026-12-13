@@ -14,10 +14,13 @@ from box_agent.utils import truncate_with_ellipsis
 
 
 __all__ = [
+    "ALLOW_DESCRIPTION",
+    "HOOKS_KEY_HINT",
     "HOOKS_TITLE",
     "NO_HOOKS",
     "NO_RULES",
     "PENDING_MARK",
+    "PERMISSIONS_KEY_HINT",
     "PERMISSIONS_TITLE",
     "hooks_panel",
     "permissions_panel",
@@ -27,12 +30,17 @@ __all__ = [
 PERMISSIONS_TITLE = "Permissions"
 HOOKS_TITLE = "Hooks"
 
+# ui.md §5.6 的原文：Allow 页首行说明与各面板的按键提示
+ALLOW_DESCRIPTION = "Box Agent won't ask before using allowed tools."
+PERMISSIONS_KEY_HINT = "↓ to navigate · ←/→ to switch · esc to close"
+HOOKS_KEY_HINT = "enter to view · esc to close"
+
 # 权限规则的三个分组标签，与 Mode 一起构成 /permissions 的标签面板。
 RULE_TABS = (("Allow", "allow"), ("Ask", "ask"), ("Deny", "deny"))
 
 PENDING_MARK = "pending approval"
 NO_RULES = "No rules"
-NO_HOOKS = "No hooks configured"
+NO_HOOKS = "no hooks yet"
 
 # 命令 Hook 的命令过长时截断，完整命令在详情页列出。
 HOOK_COMMAND_MAX_WIDTH = 60
@@ -107,17 +115,23 @@ def _hook_diagnostics(snapshot: Mapping[str, Any]) -> list[str]:
 
 
 def _rule_tab(title: str, entries: Sequence[Mapping[str, Any]], diagnostics: Sequence[str],
-              label: Callable[[Mapping[str, Any]], str]) -> PanelTab:
-    """规则页：诊断逐行列在页首，条目是 `<规则> · <范围>`；没有条目时显示 `No rules`。"""
+              label: Callable[[Mapping[str, Any]], str],
+              description: str | None = None) -> PanelTab:
+    """规则页：页首行是页说明，诊断逐行列在说明之后，条目是 `<规则> · <范围>`；没有条目时显示 `No rules`。
 
+    页说明用分组名渲染：列表页里它是页首的一行说明文字，不可选中、不参与编号。
+    """
+
+    head = [description] if description else []
     if not entries:
-        return PanelTab(title, lines=[*diagnostics, NO_RULES])
+        return PanelTab(title, lines=[*head, *diagnostics, NO_RULES])
     values: list[tuple[str, str]] = []
     for index, text in enumerate(diagnostics):
         values.append((f"diagnostic:{index}", text))
     for entry in entries:
         values.append((str(entry.get("id")), label(entry)))
-    return PanelTab(title, values=values)
+    groups = {row_id: description for row_id, _ in values} if description else None
+    return PanelTab(title, values=values, groups=groups)
 
 
 def _permission_tabs(snapshot: Mapping[str, Any], current_mode: str) -> list[PanelTab]:
@@ -130,7 +144,10 @@ def _permission_tabs(snapshot: Mapping[str, Any], current_mode: str) -> list[Pan
         selected = [entry for entry in entries if entry.get("decision") == decision]
         # 配置诊断是整个规则配置的诊断，只在规则列表的第一页页首列一次。
         page_diagnostics = diagnostics if index == 0 else []
-        tabs.append(_rule_tab(title, selected, page_diagnostics, _permission_rule_label))
+        # Allow 页有页首行说明，Ask 与 Deny 页没有。
+        description = ALLOW_DESCRIPTION if index == 0 else None
+        tabs.append(_rule_tab(title, selected, page_diagnostics, _permission_rule_label,
+                              description))
     return tabs
 
 
@@ -157,14 +174,20 @@ def _hooks_tab(snapshot: Mapping[str, Any], python_hooks: Sequence[str]) -> Pane
 
 
 def _permission_detail_lines(entry: Mapping[str, Any]) -> list[str]:
-    """权限规则详情：来源路径、范围与批准状态。"""
+    """权限规则详情：来源路径、范围与批准状态。
 
-    return [
+    只有 allow 规则需要批准（项目与本机来源未批准时显示 pending approval）；
+    ask 与 deny 规则直接生效，详情不列批准状态。
+    """
+
+    lines = [
         f"Rule: {entry.get('rule') or ''}",
         f"Scope: {entry.get('scope') or ''}",
         f"Source: {entry.get('sourcePath') or ''}",
-        f"Approval: {'approved' if entry.get('approved') else PENDING_MARK}",
     ]
+    if entry.get("decision") == "allow":
+        lines.append(f"Approval: {'approved' if entry.get('approved') else PENDING_MARK}")
+    return lines
 
 
 def _hook_detail_lines(entry: Mapping[str, Any]) -> list[str]:
@@ -258,7 +281,8 @@ async def permissions_panel(controller) -> None:
             print(f"Error: {error}")
             return
         tabs = _permission_tabs(snapshot, controller.settings.permission_mode)
-        selected = await controller.terminal.show_panel(PERMISSIONS_TITLE, tabs, initial=initial)
+        selected = await controller.terminal.show_panel(PERMISSIONS_TITLE, tabs, initial=initial,
+                                                      hint=PERMISSIONS_KEY_HINT)
         if selected is None:
             return
         initial, value_id = selected
@@ -288,7 +312,9 @@ async def hooks_panel(controller) -> None:
         hooks_config = getattr(getattr(controller.session, "config", None), "hooks", None)
         python_hooks = list(getattr(hooks_config, "hooks", ()) or ())
         tab = _hooks_tab(snapshot, python_hooks)
-        selected = await controller.terminal.show_panel(HOOKS_TITLE, [tab])
+        # 空态是只读页，没有列表按键提示。
+        selected = await controller.terminal.show_panel(
+            HOOKS_TITLE, [tab], hint=HOOKS_KEY_HINT if tab.values else None)
         if selected is None:
             return
         value_id = selected[1]

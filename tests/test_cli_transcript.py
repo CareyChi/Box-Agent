@@ -235,9 +235,13 @@ def test_assistant_message_header_shows_time_and_model():
     lines = plain(raw)
 
     entries = transcript.entries
+    # 表头写在每段助手输出的第一条记录前：entries[2] 是第一段的思考，
+    # entries[13] 是第二段的思考；entries[12] 是 StepStart，不带表头。
+    assert isinstance(entries[13].payload, ThinkingEvent)
+    assert entries[13].payload.content == "step two"
     expected = [
         f"{time.strftime('%H:%M:%S', time.localtime(entries[2].at))} · demo-model",
-        f"{time.strftime('%H:%M:%S', time.localtime(entries[12].at))} · demo-model",
+        f"{time.strftime('%H:%M:%S', time.localtime(entries[13].at))} · demo-model",
     ]
     headers = [
         (index, line)

@@ -451,6 +451,7 @@ async def run_permission_dialog(
     theme: cli_theme.Theme | None = None,
     input=None,
     output=None,
+    on_keypress: Callable[[Any], None] | None = None,
 ) -> str:
     """在输入框位置运行统一权限对话，返回选中项 ID（Esc 等同拒绝）。"""
 
@@ -539,6 +540,9 @@ async def run_permission_dialog(
         input=input,
         output=output,
     )
+    if on_keypress is not None:
+        # 对话内的每次按键同样记为用户活动（ui.md §5.7）
+        app.key_processor.before_key_press += on_keypress
     result = await app.run_async()
     return result if isinstance(result, str) else "reject"
 

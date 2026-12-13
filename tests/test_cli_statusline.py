@@ -194,6 +194,31 @@ def test_payload_omits_effort_and_percentages_without_estimate(tmp_path):
     }
 
 
+@pytest.mark.parametrize("effort", [None, "", "   ", "default"])
+def test_payload_omits_the_model_default_effort(tmp_path, effort):
+    """interfaces.md §20：模型默认时省略 effort，default 是哨兵值而不是档位。"""
+
+    payload = build_status_line_payload(
+        session_id="session-1",
+        workspace=tmp_path,
+        model="test-model",
+        effort=effort,
+    )
+
+    assert "effort" not in payload
+
+
+def test_payload_keeps_a_concrete_effort_level(tmp_path):
+    payload = build_status_line_payload(
+        session_id="session-1",
+        workspace=tmp_path,
+        model="test-model",
+        effort="high",
+    )
+
+    assert payload["effort"] == {"level": "high"}
+
+
 async def test_command_receives_stdin_fields_and_keeps_multiple_lines(tmp_path, posix_shell):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

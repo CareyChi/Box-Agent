@@ -89,12 +89,14 @@ def agent_rows(entries: Sequence[AgentEntry]) -> tuple[list[tuple[str, str]], di
 def detail_lines(entry: AgentEntry, *, notice: str | None = None, width: int = 76) -> list[str]:
     """详情：说明、模型、effort、权限模式、工具与来源；notice 是上一次动作的结果。"""
 
+    # tools 为 None 表示继承全部工具，空元组表示没有任何工具。
+    tools_label = "all" if entry.tools is None else (", ".join(entry.tools) or "none")
     fields = [
         f"Description: {entry.description or 'none'}",
         f"Model: {entry.model or INHERIT}",
         f"Effort: {entry.effort or INHERIT}",
         f"Permission mode: {entry.permission_mode or INHERIT}",
-        f"Tools: {', '.join(entry.tools) if entry.tools else 'all'}",
+        f"Tools: {tools_label}",
         f"Source: {entry.group}",
     ]
     wrapped = [line for field in fields for line in wrap_lines(field, width)]

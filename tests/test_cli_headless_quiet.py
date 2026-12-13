@@ -150,3 +150,73 @@ def test_headless_mcp_failures_remain_visible(headless_process):
         assert result.returncode == 0, result.stderr
         assert "connect:failed server='missing-command'" in result.stderr
         assert "'unreachable': unhandled errors in a TaskGroup" in result.stderr
+
+
+def test_headless_startup_status_lines_are_unchanged(headless_process):
+    """无头模式不随交互终端的静默而改变：verbose 下启动状态行照常输出。"""
+
+    run, _ = headless_process
+    result = run("-p", "hello", "--verbose", state="headless-verbose")
+    assert result.returncode == 0, result.stderr
+    for line in ("✅", "Session:", "Non-interactive mode"):
+        assert line in result.stderr
+
+
+def test_modern_interactive_startup_omits_status_lines(tmp_path, monkeypatch, capsys):
+    """现代输入的交互终端启动时只输出欢迎框，不输出启动状态行（ui.md §4.2）。"""
+
+    import asyncio
+    from contextlib import nullcontext
+
+    from prompt_toolkit import patch_stdout
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    from box_agent import cli, cli_input
+    from box_agent.cli_trust import record_trust
+    from box_agent.tools import obsidian_tool
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    home = tmp_path / "state"
+    home.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    # obsidian_tool 在导入时固化默认配置路径；这里让它跟随本用例的 BOX_AGENT_HOME。
+    monkeypatch.setattr(obsidian_tool, "obsidian_config_path", lambda: home / "config" / "obsidian.json")
+    # capsys 下 stdout 不是 TTY：启动静默与面板同一判定，用替身表示交互终端。
+    monkeypatch.setattr(cli.cli_panels, "interactive_panels", lambda *args, **kwargs: True)
+    config = home / "config.yaml"
+    config.write_text(yaml.safe_dump({
+        "provider": "openai", "api_key": "fixture-key",
+        "api_base": "https://example.com/v1", "model": "fixture-model",
+        "context_window": 32768, "max_output_tokens": 2048,
+        "agent": {"enable_memory": False, "enable_memory_extraction": False, "max_steps": 5},
+        "tools": {"enable_mcp": False, "enable_skills": True, "enable_sub_agent": False,
+                  "enable_bash": False, "enable_file_tools": False},
+    }), encoding="utf-8")
+    record_trust(home, workspace)
+    monkeypatch.setattr(patch_stdout, "patch_stdout", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(sys, "argv", [
+        "box-agent", "--config", str(config), "--workspace", str(workspace),
+        "--session-id", "interactive-startup", "--no-verify-api", "--no-sandbox",
+    ])
+
+    class ExitTerminal(cli_input.TerminalInput):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, input=pipe, output=DummyOutput())
+
+        async def read(self, **kwargs):
+            pipe.send_text("/exit\r")
+            return await asyncio.wait_for(super().read(**kwargs), 5)
+
+    monkeypatch.setattr(cli_input, "TerminalInput", ExitTerminal)
+    with create_pipe_input() as pipe:
+        status = cli.main()
+    captured = capsys.readouterr()
+
+    assert status == 0, captured
+    assert "Welcome to Box Agent!" in captured.out
+    for line in ("✅", "🔒", "Session:", "Loading Claude Skills",
+                 "Skipping startup API verification"):
+        assert line not in captured.out

@@ -117,8 +117,10 @@ def build_status_line_payload(
             "remaining_percentage": remaining,
         },
     }
-    if effort:
-        payload["effort"] = {"level": effort}
+    # interfaces.md §20：模型默认时省略 effort；default 是哨兵值，不是具体档位。
+    level = (effort or "").strip()
+    if level and level != "default":
+        payload["effort"] = {"level": level}
     return payload
 
 

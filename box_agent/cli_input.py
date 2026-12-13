@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import mimetypes
 import re
+import sys
 from dataclasses import dataclass
 from time import monotonic
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -15,21 +16,26 @@ from typing import Any, NamedTuple
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import Application
+from prompt_toolkit.application.run_in_terminal import in_terminal
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Condition, is_searching, to_filter
+from prompt_toolkit.enums import EditingMode
+from prompt_toolkit.filters import (
+    Condition, is_searching, to_filter, vi_insert_mode, vi_mode, vi_navigation_mode,
+)
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.formatted_text.utils import split_lines
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import BufferControl, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.containers import ConditionalContainer
 from prompt_toolkit.layout.controls import FormattedTextControl, SearchBufferControl
 from prompt_toolkit.layout.dimension import Dimension
 
-from box_agent import cli_theme
+from box_agent import cli_clipboard, cli_editor, cli_theme
 from box_agent.api.input import UserInput
 from box_agent.cli_history_search import HistorySearch
 from box_agent.cli_permissions import (
@@ -61,6 +67,9 @@ KEYBINDINGS = {
     "Ctrl+T": "Show or hide task list",
     "Shift+Tab": "Cycle permission mode",
     "Alt+P": "Open model selector",
+    "Ctrl+G": "Edit the current input in $EDITOR",
+    "Alt+V": "Paste images from clipboard",
+    "Ctrl+_": "Undo the last edit",
     "?": "Show or hide shortcuts panel when input is empty",
 }
 
@@ -83,7 +92,14 @@ SHORTCUT_PANEL_ITEMS = (
     "ctrl + t to show todos",
     "\\⏎ for newline",
     "alt + p to switch model",
+    "ctrl + g to edit in $EDITOR",
+    "alt + v to paste images",
+    "ctrl + _ to undo",
 )
+
+# ui.md §5.7：vim 模式 INSERT 时底部提示行左侧的模式字样与剪贴板无图的提示原文
+VIM_INSERT_LABEL = "-- INSERT --"
+NO_IMAGE_MESSAGE = "No image found in clipboard"
 
 _MODE_LABELS: dict[str, tuple[str, str]] = {
     "acceptEdits": ("class:autoaccept", "⏵⏵ accept edits on"),
@@ -92,6 +108,10 @@ _MODE_LABELS: dict[str, tuple[str, str]] = {
 }
 
 _FILE_REF = re.compile(r'''(?<![\w\\])@(?:"([^"]+)"|'([^']+)'|([^\s]+))''')
+
+_IMAGE_PLACEHOLDER = re.compile(r"\[Image #\d+\]")
+
+_PASTED_TEXT_PLACEHOLDER = re.compile(r"\[Pasted text #\d+ \+\d+ lines\]")
 
 SLASH_MENU_MAX_ROWS = 10
 
@@ -130,21 +150,22 @@ def file_reference(path: str | Path, workspace: Path, *, extra_allowed_directori
 
 
 def prepare_input(text: str, workspace: Path, attachments: Iterable[str | Path] = (),
-                  *, extra_allowed_directories=()) -> str | UserInput:
+                  *, extra_allowed_directories=(), images: Iterable[dict[str, Any]] = ()) -> str | UserInput:
     """Use the native resource-link path; the session validates permissions and versions."""
     from .mcp_input_resources import resource_references
+    images = tuple(images)
     mcp_ranges = [match.span() for match, _, _ in resource_references(text)]
     paths = [next(value for value in match.groups() if value is not None)
              for match in _FILE_REF.finditer(text)
              if not any(start <= match.start() < end for start, end in mcp_ranges)]
     paths.extend(attachments)
-    if not paths:
+    if not paths and not images:
         return text
     links = {}
     for path in paths:
         link = file_reference(path, workspace, extra_allowed_directories=extra_allowed_directories)
         links[link["uri"]] = link
-    return UserInput(blocks=({"type": "text", "text": text}, *links.values()))
+    return UserInput(blocks=({"type": "text", "text": text}, *links.values(), *images))
 
 
 class _FileToken(NamedTuple):
@@ -791,18 +812,22 @@ def format_footer_line(
     exit_prompt: str | None = None,
     width: int = 80,
     status_line_configured: bool = False,
+    insert_mode: bool = False,
 ) -> list[tuple[str, str]]:
     """按 ui.md §4.3 构造输入框下方状态行：左侧提示/模式标签与右侧上下文提示。"""
 
     if exit_prompt:
         left: list[tuple[str, str]] = [("class:subtle", exit_prompt)]
-    elif permission_mode in _MODE_LABELS:
-        style, label = _MODE_LABELS[permission_mode]
-        left = [(style, label), ("class:subtle", " (shift+tab to cycle)")]
-    elif status_line_configured:
-        left = []
     else:
-        left = [("class:subtle", "? for shortcuts")]
+        # vim 模式的 INSERT 字样固定在左侧最前（ui.md §5.7）
+        left = [("class:subtle", VIM_INSERT_LABEL)] if insert_mode else []
+        if permission_mode in _MODE_LABELS:
+            style, label = _MODE_LABELS[permission_mode]
+            if left:
+                left.append(("", "  "))
+            left.extend([(style, label), ("class:subtle", " (shift+tab to cycle)")])
+        elif not status_line_configured and not left:
+            left.append(("class:subtle", "? for shortcuts"))
 
     right: list[tuple[str, str]] = []
     if context_remaining_percent is not None and context_remaining_percent < 20:
@@ -965,12 +990,16 @@ def format_selector_fragments(
     tabs: Sequence[tuple[str, bool]] | None = None,
     text_lines: Sequence[str] | None = None,
     scroll: int = 0,
+    description: Sequence[str] = (),
 ) -> list[tuple[str, str]]:
     """按 ui.md §3.1 构造输入框位置的圆角边框选择器与标签面板片段。"""
 
     box_width = max(10, width)
     inner_width = max(4, box_width - 4)
     lines: list[list[tuple[str, str]]] = [[("class:text bold", title)]]
+    # 标题下方的说明行：不可选、次要文字样式、按宽度折行
+    for line in description:
+        lines.extend(_wrap_fragments([("class:inactive", line)], inner_width))
     if tabs:
         tab_fragments: list[tuple[str, str]] = []
         for index, (name, current) in enumerate(tabs):
@@ -1024,6 +1053,12 @@ def format_selector_fragments(
 
 # 选择器当前项的标记：只用于显示，不计入筛选匹配文本
 CURRENT_MARK = "✔"
+
+
+def _description_lines(description: Sequence[str]) -> list[str]:
+    """说明行按行给出；字符串（cli_trust 传入带换行的文本）按行拆分。"""
+
+    return description.splitlines() if isinstance(description, str) else list(description)
 
 
 def _filter_text(label: str) -> str:
@@ -1100,7 +1135,7 @@ class LegacyCommandInput:
     def restore_draft(self, draft: str) -> None:
         self._draft = draft
 
-    async def choose(self, title, values, current=None):
+    async def choose(self, title, values, current=None, description=(), *, hint=None):
         if not values:
             return None
         print(title)
@@ -1164,6 +1199,11 @@ class TerminalInput:
         self._show_tasks = False
         self._paste_counter = 0
         self._pasted_chunks: dict[str, str] = {}
+        self.pasted_images = cli_clipboard.PastedImages()
+        self.on_activity: Callable[[], None] | None = None
+        self.on_permission_dialog: Callable[[], None] | None = None
+        self.last_panel_key: str | None = None
+        self._notice: str | None = None
         self._has_custom_status = status is not None
         self._status = status or (lambda: "")
         self._toggle_details = toggle_details or (lambda: None)
@@ -1209,6 +1249,7 @@ class TerminalInput:
         )
         self._history_search.bind(self._bindings, submit=self._submit, refresh=self._refresh_menus)
         self._install_menus()
+        self._track_activity(self.session.app)
 
     def configure_host(
         self,
@@ -1268,6 +1309,76 @@ class TerminalInput:
             else cli_theme.resolve_theme(theme, stream=self.session.output)
         )
         self.session.style = self._theme.style()
+
+    def set_editor_mode(self, mode: str) -> None:
+        """切换输入模式（ui.md §5.7）：`normal` 用默认键位，`vim` 用 vi 键位，立即生效。"""
+
+        if mode not in {"normal", "vim"}:
+            raise ValueError(f"Unknown editor mode: {mode}")
+        self.session.editing_mode = EditingMode.VI if mode == "vim" else EditingMode.EMACS
+        # 新模式从 INSERT 开始；输入框按 vi 键位处理后续按键
+        self.session.app.vi_state.input_mode = InputMode.INSERT
+        self.session.app.invalidate()
+
+    def write_sequence(self, text: str) -> None:
+        """把一段控制序列写到终端并刷新；输出不是交互终端时不写。"""
+
+        stream = self.session.output.stdout
+        if stream is None or not stream.isatty():
+            return
+        self.session.output.write_raw(text)
+        self.session.output.flush()
+        self.session.app.invalidate()
+
+    def _note_activity(self, _sender) -> None:
+        """用户每次按键调用一次 on_activity（供通知判定是否离开）。"""
+
+        if self.on_activity is not None:
+            self.on_activity()
+
+    def _track_activity(self, app: Application) -> Application:
+        """让应用的每次按键都记为用户活动。"""
+
+        app.key_processor.before_key_press += self._note_activity
+        return app
+
+    def _vim_insert(self) -> bool:
+        """vim 模式下是否处于 INSERT。"""
+
+        return (self.session.editing_mode == EditingMode.VI
+                and self.session.app.vi_state.input_mode == InputMode.INSERT)
+
+    def _set_notice(self, message: str) -> None:
+        """在底部提示行显示一行提示；下一次按键或输入时清除。"""
+
+        self._notice = message
+
+    async def _edit_in_editor(self, buffer, app: Application) -> None:
+        """Ctrl+G / Ctrl+X Ctrl+E：挂起终端，在外部编辑器中编辑当前输入，不提交。"""
+
+        try:
+            async with in_terminal():
+                edited = await cli_editor.edit_text(buffer.text)
+        except cli_editor.EditorError as error:
+            self._set_notice(str(error))
+        else:
+            buffer.text = edited
+            buffer.cursor_position = len(edited)
+        app.invalidate()
+
+    async def _paste_clipboard_image(self, buffer, app: Application) -> None:
+        """Alt+V / Ctrl+V：读取剪贴板图片，在光标处插入占位。"""
+
+        try:
+            image = await asyncio.to_thread(cli_clipboard.read_clipboard_image)
+        except cli_clipboard.ClipboardUnavailable as error:
+            self._set_notice(str(error))
+        else:
+            if image is None:
+                self._set_notice(NO_IMAGE_MESSAGE)
+            else:
+                buffer.insert_text(self.pasted_images.add(image))
+        app.invalidate()
 
     @property
     def shell_mode(self) -> bool:
@@ -1364,6 +1475,9 @@ class TerminalInput:
     def _footer_fragments(self) -> list[tuple[str, str]]:
         width = self.columns()
         exit_prompt = self._active_exit_prompt()
+        insert = [("class:subtle", VIM_INSERT_LABEL), ("", "  ")] if self._vim_insert() else []
+        if self._notice is not None:
+            return _truncate_fragments([("class:error", self._notice)], width)
         if self._permission_mode is None and self._context_info is None:
             raw = self._status()
             if exit_prompt:
@@ -1379,9 +1493,9 @@ class TerminalInput:
                     return [*_truncate_fragments(left, width), ("", "\n"), *_truncate_fragments(right, width)]
                 return _truncate_fragments([("class:subtle", exit_prompt)], width)
             if isinstance(raw, list) and raw:
-                return raw
+                return [*insert, *raw]
             if isinstance(raw, str) and raw:
-                return [("class:subtle", raw)]
+                return [*insert, ("class:subtle", raw)]
         mode = self._permission_mode() if self._permission_mode is not None else "default"
         info = self._context_info() if self._context_info is not None else None
         remaining, auto_compact = _context_remaining(info)
@@ -1392,6 +1506,7 @@ class TerminalInput:
             exit_prompt=exit_prompt,
             width=width,
             status_line_configured=self._status_line is not None,
+            insert_mode=self._vim_insert(),
         )
 
     def _install_menus(self) -> None:
@@ -1546,6 +1661,22 @@ class TerminalInput:
         pattern = re.compile("|".join(re.escape(key) for key in self._pasted_chunks))
         return pattern.sub(lambda match: self._pasted_chunks[match.group(0)], text)
 
+    def _image_limit_error(self, text: str) -> str | None:
+        """每条消息最多 20 张图片：超限时给出提示，未超限返回 None。"""
+
+        try:
+            self.pasted_images.blocks_for(text)
+        except ValueError as error:
+            return str(error)
+        return None
+
+    def _restore_pasted_images(self, value: str) -> None:
+        """把随文本搬运的图片放回图片表：占位编号保持一致。"""
+
+        blocks = getattr(value, "images", ())
+        if blocks:
+            self.pasted_images.restore(str(value), blocks)
+
     def _cancel_exit_prompt_timer(self) -> None:
         if self._exit_prompt_timer is not None:
             self._exit_prompt_timer.cancel()
@@ -1555,6 +1686,7 @@ class TerminalInput:
         self._cancel_exit_prompt_timer()
         self._exit_prompt = None
         self._exit_prompt_deadline = 0.0
+        self._notice = None
         self._last_ctrl_c = 0.0
         self._last_ctrl_d = 0.0
         self._last_escape = 0.0
@@ -1584,7 +1716,8 @@ class TerminalInput:
             if self._show_shortcuts:
                 self._show_shortcuts = False
                 changed = True
-            if self._exit_prompt is not None or self._last_ctrl_c or self._last_ctrl_d or self._last_escape:
+            if (self._exit_prompt is not None or self._notice is not None
+                    or self._last_ctrl_c or self._last_ctrl_d or self._last_escape):
                 self._clear_transient_state()
                 changed = True
         if changed:
@@ -1614,16 +1747,31 @@ class TerminalInput:
             return
         buffer = event.current_buffer
         text = buffer.document.text
-        before = buffer.document.text_before_cursor
         tail = buffer.document.text_after_cursor
+        cursor = len(text) - len(tail)
+        # 命令名的结束位置：光标后第一个空白与第一个占位起点中靠前的那个，
+        # 图片与长文本占位内部含空格，不能当作命令名的结尾。
+        ends = [len(text)]
         blanks = [index for index, char in enumerate(tail) if char.isspace()]
-        end = len(text) if not blanks else len(text) - len(tail) + blanks[0]
+        if blanks:
+            ends.append(cursor + blanks[0])
+        for pattern in (_IMAGE_PLACEHOLDER, _PASTED_TEXT_PLACEHOLDER):
+            placeholder = pattern.search(tail)
+            if placeholder is not None:
+                ends.append(cursor + placeholder.start())
+        end = min(ends)
         needs_argument = self._requires_argument(item.name)
         replacement = item.name if execute and not needs_argument else f"{item.name} "
         buffer.text = replacement + text[end:]
         buffer.cursor_position = len(replacement)
         event.app.invalidate()
         if execute and not needs_argument:
+            error = self._image_limit_error(buffer.text)
+            if error is not None:
+                # 超过 20 张：提示错误并保留草稿，不提交
+                self._set_notice(error)
+                event.app.invalidate()
+                return
             buffer.validate_and_handle()
 
     def _apply_file_selection(self, event) -> None:
@@ -1652,6 +1800,7 @@ class TerminalInput:
 
         self._close_menus()
         self._clear_pastes()
+        self.pasted_images.clear()
         self._clear_transient_state()
         self._show_shortcuts = False
         event.current_buffer.reset()
@@ -1678,6 +1827,22 @@ class TerminalInput:
 
     def _key_bindings(self) -> KeyBindings:
         bindings = KeyBindings()
+        # vim 模式（ui.md §5.7）：只有 NORMAL 保留应用层的 Esc 行为，INSERT 中 Esc 只回到 NORMAL；
+        # `!` 与 `?` 只在默认键位或 vim 的 INSERT 中生效，NORMAL 下交给 vi 键位；
+        # Alt+Enter、Alt+P 在 vim 下也只在 INSERT 中生效；
+        # Ctrl+V 只在非 vim 模式或 vim 的 INSERT 且没有打开补全菜单时粘贴图片，
+        # NORMAL、VISUAL 交给 vi 键位；Alt+V 与 Ctrl+G 不限模式
+        app_escape = ~vi_mode | vi_navigation_mode
+        typing = ~vi_mode | vi_insert_mode
+        alt_key = ~vi_mode | vi_insert_mode
+
+        def completion_open() -> bool:
+            """补全菜单（联想菜单或补全弹窗）是否打开。"""
+
+            return (self._menu.open or self._file_menu.open
+                    or self.session.default_buffer.complete_state is not None)
+
+        paste_key = ~vi_mode | (vi_insert_mode & ~Condition(completion_open))
 
         @bindings.add("enter", filter=~is_searching)
         def submit(event):
@@ -1702,10 +1867,16 @@ class TerminalInput:
                 if expanded != buffer.text:
                     buffer.text = expanded
                     buffer.cursor_position = len(expanded)
+            error = self._image_limit_error(buffer.text)
+            if error is not None:
+                # 超过 20 张：提示错误并保留草稿，不提交
+                self._set_notice(error)
+                event.app.invalidate()
+                return
             buffer.validate_and_handle()
 
         @bindings.add("c-j", filter=~is_searching)
-        @bindings.add("escape", "enter", filter=~is_searching)
+        @bindings.add("escape", "enter", filter=~is_searching & alt_key)
         @bindings.add("escape", "[", "1", "3", ";", "2", "u", filter=~is_searching)
         def newline(event):
             self._clear_transient_state()
@@ -1736,7 +1907,7 @@ class TerminalInput:
                 lambda: not self._busy
                 and not self._shell_mode
                 and not self.session.default_buffer.text
-            ) & ~is_searching,
+            ) & ~is_searching & typing,
         )
         def enter_shell_mode(event):
             self._clear_transient_state()
@@ -1761,7 +1932,7 @@ class TerminalInput:
             "?",
             filter=Condition(
                 lambda: not self._shell_mode and not self.session.default_buffer.text
-            ) & ~is_searching,
+            ) & ~is_searching & typing,
         )
         def toggle_shortcuts(event):
             self._clear_transient_state()
@@ -1774,12 +1945,12 @@ class TerminalInput:
             filter=Condition(
                 lambda: not self._busy
                 and not (self._shell_mode and not self.session.default_buffer.text)
-            ) & ~is_searching,
+            ) & ~is_searching & app_escape,
         )
         def double_escape(event):
             self._handle_double_escape(event)
 
-        @bindings.add("escape", filter=~is_searching | Condition(lambda: self._busy))
+        @bindings.add("escape", filter=(~is_searching | Condition(lambda: self._busy)) & app_escape)
         def escape(event):
             if self._busy:
                 self._clear_transient_state()
@@ -1843,6 +2014,7 @@ class TerminalInput:
                 buffer = event.current_buffer
                 buffer.text = item
                 buffer.cursor_position = len(item)
+                self._restore_pasted_images(item)
                 event.app.invalidate()
             else:
                 event.current_buffer.auto_up()
@@ -1955,11 +2127,33 @@ class TerminalInput:
             else:
                 event.app.invalidate()
 
-        @bindings.add("escape", "p", filter=Condition(lambda: not self._busy))
+        @bindings.add("escape", "p", filter=Condition(lambda: not self._busy) & alt_key)
         def open_model_selector(event):
             self._clear_transient_state()
             self._draft = event.current_buffer.text
             event.app.exit(result="/model")
+
+        @bindings.add("c-g", filter=~is_searching)
+        @bindings.add("c-x", "c-e", filter=~is_searching)
+        def edit_in_editor(event):
+            task = asyncio.create_task(self._edit_in_editor(event.current_buffer, event.app))
+            task.add_done_callback(self._on_async_cycle_done)
+
+        @bindings.add("c-v", filter=~is_searching & paste_key)
+        @bindings.add("escape", "v", filter=~is_searching)
+        def paste_image(event):
+            task = asyncio.create_task(self._paste_clipboard_image(event.current_buffer, event.app))
+            task.add_done_callback(self._on_async_cycle_done)
+
+        @bindings.add("c-_", filter=~is_searching)
+        def undo(event):
+            event.current_buffer.undo()
+
+        @bindings.add("c-z", filter=~is_searching)
+        def suspend(event):
+            # macOS、Linux 挂起进程；Windows 不做事（ui.md §3.1）
+            if sys.platform != "win32":
+                event.app.suspend_to_background()
 
         self._submit = submit
         return bindings
@@ -1974,7 +2168,7 @@ class TerminalInput:
                 self._last_interrupt = 0.0
         self.session.app.invalidate()
 
-    async def read(self, *, busy: bool | None = False) -> str:
+    async def read(self, *, busy: bool | None = False) -> str | UserInput:
         if busy is not None:
             self.set_busy(busy)
         while True:
@@ -1992,8 +2186,11 @@ class TerminalInput:
                 was_shell = self._shell_mode
                 self._set_shell_mode(False)
                 expanded = self._expand_pastes(result)
+                # 占位仍在文本里的图片随消息一起提交；删除占位即不带该图
+                blocks = self.pasted_images.blocks_for(expanded)
                 if not self._draft:
                     self._clear_pastes()
+                    self.pasted_images.clear()
                 if was_shell:
                     if not expanded.strip():
                         continue
@@ -2003,6 +2200,8 @@ class TerminalInput:
                             await outcome
                         continue
                     return f"!{expanded}"
+                if blocks:
+                    return UserInput(blocks=({"type": "text", "text": expanded}, *blocks))
                 return expanded
             except asyncio.CancelledError:
                 if self._pause_depth == 0:
@@ -2031,7 +2230,7 @@ class TerminalInput:
             dont_extend_height=True,
             wrap_lines=False,
         )
-        app = Application(
+        app = self._track_activity(Application(
             layout=Layout(window),
             key_bindings=bindings,
             style=self.session.style,
@@ -2039,7 +2238,7 @@ class TerminalInput:
             refresh_interval=0.12,
             input=self.session.input,
             output=self.session.output,
-        )
+        ))
         try:
             return bool(await app.run_async())
         except asyncio.CancelledError:
@@ -2067,7 +2266,7 @@ class TerminalInput:
                 prompt.cancel()
             await asyncio.gather(prompt, return_exceptions=True)
 
-    async def finish_read(self, task: asyncio.Task | None) -> str | None:
+    async def finish_read(self, task: asyncio.Task | None) -> str | UserInput | None:
         """Release stdin and return an input already submitted during teardown."""
         prompt = self._prompt_task
         await self.stop_reading()
@@ -2086,17 +2285,21 @@ class TerminalInput:
         draft, self._draft = self._draft, ""
         expanded = self._expand_pastes(draft)
         self._clear_pastes()
-        return expanded
+        # 草稿里的图片随文本一起交接，占位编号保持一致
+        images = self.pasted_images.image_blocks(expanded)
+        self.pasted_images.clear()
+        return cli_clipboard.PastedText(expanded, images)
 
     def restore_draft(self, draft: str) -> None:
         self._draft = draft
+        self._restore_pasted_images(draft)
 
     async def choose(
         self,
         title: str,
         values: list[tuple[str, str]],
         current: str | None = None,
-        description: str = "",
+        description: Sequence[str] = (),
         *,
         border_style: str = "class:promptborder",
         numbered: bool = True,
@@ -2104,6 +2307,7 @@ class TerminalInput:
         escape_result: str | None = None,
         groups: Mapping[str, str] | None = None,
         footer: bool = True,
+        hint: str | None = None,
     ) -> str | None:
         """按 ui.md §3.1 在输入框位置显示带圆角边框的选择器列表。"""
 
@@ -2136,7 +2340,8 @@ class TerminalInput:
                     border_style=border_style,
                     numbered=numbered,
                     groups=groups,
-                    footer=SELECTOR_KEY_HINT if footer else None,
+                    footer=hint if hint is not None else (SELECTOR_KEY_HINT if footer else None),
+                    description=_description_lines(description),
                 )
 
             control = FormattedTextControl(fragments, focusable=True)
@@ -2202,27 +2407,36 @@ class TerminalInput:
                         event.app.invalidate()
 
             window = Window(control, dont_extend_height=True, wrap_lines=False)
-            dialog = Application(
+            dialog = self._track_activity(Application(
                 layout=Layout(window, focused_element=control),
                 key_bindings=bindings,
                 style=self.session.style,
                 erase_when_done=True,
                 input=self.session.input,
                 output=self.session.output,
-            )
+            ))
             return await dialog.run_async()
 
     async def show_panel(
         self,
         title: str,
         tabs: Sequence[PanelTab],
-        *,
         initial: int = 0,
+        *,
+        hint: str | None = None,
+        extra_keys: Sequence[str] = (),
+        close_on_enter: bool = False,
     ) -> tuple[int, str] | None:
-        """按 ui.md §3.1 显示标签面板：列表页 Enter 返回（标签下标, 选项 id），Esc 返回 None。"""
+        """按 ui.md §3.1 显示标签面板：列表页 Enter 返回（标签下标, 选项 id），Esc 返回 None。
+
+        `hint` 替换底部按键提示；按下 `extra_keys` 中的键时返回当前项，键名记在
+        `last_panel_key`，Enter/Space 时为 None。`close_on_enter` 打开时，文本页的
+        Enter、Space 与 Esc 一样关闭面板。
+        """
 
         if not tabs:
             return None
+        self.last_panel_key = None
         async with self.pause():
             tab_index = initial
             selections = [0] * len(tabs)
@@ -2267,7 +2481,7 @@ class TerminalInput:
                     width=self.columns(),
                     numbered=True,
                     groups=tab.groups,
-                    footer=footer,
+                    footer=hint if hint is not None else footer,
                     tabs=tab_names,
                     text_lines=tab.lines or None,
                     scroll=scrolls[tab_index],
@@ -2323,16 +2537,20 @@ class TerminalInput:
                         event.app.invalidate()
 
                 _bind_digit(digit)
-
             @bindings.add("enter")
             @bindings.add("space")
             def accept(event) -> None:
+                self.last_panel_key = None
                 if is_list_page() and visible:
                     event.app.exit(result=(tab_index, visible[selections[tab_index]][0]))
+                elif close_on_enter:
+                    # 文本页：Enter、Space 与 Esc 一样关闭面板
+                    event.app.exit(result=None)
 
             @bindings.add("escape")
             @bindings.add("c-c")
             def cancel(event) -> None:
+                self.last_panel_key = None
                 event.app.exit(result=None)
 
             @bindings.add("backspace")
@@ -2351,15 +2569,26 @@ class TerminalInput:
                     refilter()
                     event.app.invalidate()
 
+            def _bind_extra_key(key: str) -> None:
+                # 最后登记：优先于标签切换与筛选；返回当前项并记下键名
+                @bindings.add(key)
+                def extra_key(event) -> None:
+                    self.last_panel_key = key
+                    current = visible[selections[tab_index]][0] if is_list_page() and visible else ""
+                    event.app.exit(result=(tab_index, current))
+
+            for key in extra_keys:
+                _bind_extra_key(key)
+
             window = Window(control, dont_extend_height=True, wrap_lines=False)
-            dialog = Application(
+            dialog = self._track_activity(Application(
                 layout=Layout(window, focused_element=control),
                 key_bindings=bindings,
                 style=self.session.style,
                 erase_when_done=True,
                 input=self.session.input,
                 output=self.session.output,
-            )
+            ))
             return await dialog.run_async()
 
     async def choose_model(
@@ -2512,14 +2741,14 @@ class TerminalInput:
                     event.app.invalidate()
 
             window = Window(control, dont_extend_height=True, wrap_lines=False)
-            dialog = Application(
+            dialog = self._track_activity(Application(
                 layout=Layout(window, focused_element=control),
                 key_bindings=bindings,
                 style=self.session.style,
                 erase_when_done=True,
                 input=self.session.input,
                 output=self.session.output,
-            )
+            ))
             return await dialog.run_async()
 
     async def choose_effort(
@@ -2577,14 +2806,14 @@ class TerminalInput:
                 event.app.exit(result=None)
 
             window = Window(control, dont_extend_height=True, wrap_lines=False)
-            dialog = Application(
+            dialog = self._track_activity(Application(
                 layout=Layout(window, focused_element=control),
                 key_bindings=bindings,
                 style=self.session.style,
                 erase_when_done=True,
                 input=self.session.input,
                 output=self.session.output,
-            )
+            ))
             return await dialog.run_async()
 
     async def choose_permission(
@@ -2595,12 +2824,15 @@ class TerminalInput:
         """暂停主输入并在输入框位置运行统一权限对话。"""
 
         async with self.pause():
+            if self.on_permission_dialog is not None:
+                self.on_permission_dialog()
             return await run_permission_dialog(
                 request,
                 options,
                 theme=self._theme,
                 input=self.session.input,
                 output=self.session.output,
+                on_keypress=self._note_activity,
             )
 
     async def choose_plan_approval(self) -> str:
@@ -2674,8 +2906,8 @@ class TerminalPermissionNegotiator:
                 if value
             )
             choice = await self.terminal.choose(
-                permission_dialog_title(request), options, "reject", description,
-                footer=False,
+                permission_dialog_title(request), options, "reject",
+                description=description.splitlines(), footer=False,
             )
 
         if choice is None:

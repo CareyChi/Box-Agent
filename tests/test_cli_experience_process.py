@@ -157,6 +157,9 @@ def terminal_process(tmp_path):
                    "PYTHONPATH": str(root), "PYTHONUNBUFFERED": "1", "PROMPT_TOOLKIT_NO_CPR": "1"}
     base = [sys.executable, "-m", "box_agent.cli", "--config", str(config),
             "--workspace", str(workspace), "--no-verify-api", "--no-sandbox"]
+    # 夹具启动交互 CLI：预置工作区信任记录，避开首次信任对话（ui.md §5.7）
+    from box_agent.cli_trust import record_trust
+    record_trust(home, workspace)
 
     def run(*arguments, input=None, timeout=35):
         return subprocess.run([*base, *arguments], cwd=root, env=environment,
@@ -832,6 +835,7 @@ def test_real_config_setup_and_doctor_keep_the_selected_file_isolated(terminal_p
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives interactive provider setup")
 def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_process, selection):
     import pexpect
+    from box_agent.cli_trust import record_trust
     from box_agent.terminal_auth import RACCOON_API_BASE
 
     case = terminal_process
@@ -860,6 +864,7 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
             "api_key": "box-agent-auth-json", "auth_file": str(auth), "model": "office-source-model"}))
         untouched = {path: path.read_bytes() for path in (auth, selected)}
         environment["BOX_AGENT_HOME"] = str(office_home)
+        record_trust(office_home, case["workspace"])
         arguments[arguments.index("--config") + 1] = str(selected)
     child = pexpect.spawn(case["base"][0], [*arguments, "--agent", "original"],
         cwd=case["cwd"], env=environment, encoding="utf-8", timeout=25, dimensions=(44, 160))
@@ -1294,6 +1299,9 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
     destination = tmp_path / "other project"
     (destination / ".box-agent").mkdir(parents=True)
     (destination / ".box-agent" / "settings.json").write_text('{"agent":"codex","auto_compact":false}')
+    # 切换到未信任的工作区会先询问：预置信任记录（ui.md §5.7）
+    from box_agent.cli_trust import record_trust
+    record_trust(terminal_process["home"], destination)
     child = pexpect.spawn(terminal_process["base"][0], terminal_process["base"][1:] + ["--agent", "original"],
                          cwd=terminal_process["cwd"], env=terminal_process["env"],
                          encoding="utf-8", timeout=30, dimensions=(36, 120))

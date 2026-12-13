@@ -17,6 +17,7 @@ from .schema import TokenUsage
 
 __all__ = [
     "CONFIG_KEYS",
+    "CONFIG_LABELS",
     "THEMES",
     "UsageAccumulator",
     "UsageTotals",
@@ -35,7 +36,14 @@ THEMES = ("auto", "dark", "light", "plain")
 # Config 标签里可修改的设置项：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器。
 CONFIG_KEYS = (
     "model", "effort", "agent", "permission_mode", "execution_profile", "theme", "auto_compact", "verbose",
+    "editor_mode", "notification_channel",
 )
+
+# Config 标签里的显示名称；其余项按设置键显示。
+CONFIG_LABELS = {
+    "editor_mode": "Editor mode",
+    "notification_channel": "Local notifications",
+}
 
 GRID_SIZE = 10
 NARROW_COLUMNS = 60
@@ -103,7 +111,8 @@ def setting_value(value: Any) -> str:
 def config_rows(settings: Any) -> list[tuple[str, str]]:
     """Config 标签的列表项：每项一行 `<名称>  <当前值>`。"""
 
-    return [(key, f"{key}  {setting_value(getattr(settings, key))}") for key in CONFIG_KEYS]
+    return [(key, f"{CONFIG_LABELS.get(key, key)}  {setting_value(getattr(settings, key))}")
+            for key in CONFIG_KEYS]
 
 
 def theme_choices(current: str) -> list[tuple[str, str]]:

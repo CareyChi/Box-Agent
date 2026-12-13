@@ -14,7 +14,7 @@ from contextlib import nullcontext
 from copy import copy
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 from urllib.parse import urlsplit
 
@@ -33,9 +33,13 @@ from box_agent.cli_panels import (
     usage_lines,
 )
 from box_agent.cli_settings import (
+    EDITOR_MODES,
+    NOTIFICATION_CHANNELS,
     PERMISSION_MODES,
     SettingsActivation,
     cyclable_permission_modes as _cyclable_permission_modes,
+    declared_values,
+    setting_key,
     switch_permission_mode,
     validate_settings,
 )
@@ -388,9 +392,13 @@ def initialize_project(workspace: Path) -> dict[str, Any]:
 
 
 class CommandController:
+    # 切换工作区前的信任确认回调；未接入时直接读取目标目录的项目设置（ui.md §5.7）。
+    confirm_workspace_trust: Callable[[Path], Any] | None = None
+
     def __init__(self, *, session, workspace: Path, settings, terminal,
                  renderer, config_path: Path, session_id: str,
-                 pending_input: PendingTerminalState | None = None) -> None:
+                 pending_input: PendingTerminalState | None = None,
+                 confirm_workspace_trust: Callable[[Path], Any] | None = None) -> None:
         from box_agent.agent_profiles import AgentRegistry
         from box_agent.session_control import SessionService
 
@@ -401,6 +409,8 @@ class CommandController:
         self.renderer = renderer
         self.config_path = config_path
         self.session_id = session_id
+        if confirm_workspace_trust is not None:
+            self.confirm_workspace_trust = confirm_workspace_trust
         self.registry = AgentRegistry(workspace)
         self.sessions = SessionService()
         self.attachments: list[str] = []
@@ -564,6 +574,18 @@ class CommandController:
 
         return interactive_panels() and self.terminal.input_mode == "modern"
 
+    def _report_switch(self, label: str, value: Any, result: dict[str, Any], selection: Any = None) -> None:
+        """模型与 effort 切换结果：现代输入的交互终端只输出一行，其余环境保持结构化结果（ui.md §5.5）。"""
+
+        if not self._panels_available():
+            print_value(result)
+            return
+        suffix = ""
+        if selection is not None:
+            suffix = (" and saved as your default for new sessions" if selection.save_default
+                      else " for this session only")
+        print(f"{label} {value}{suffix}")
+
     def _status_lines(self) -> list[str]:
         """Status 标签的内容：会话、模型、权限、工具、MCP 与生效的设置文件。"""
 
@@ -615,6 +637,11 @@ class CommandController:
                     [{"id": name, "label": name} for name in ("fast", "standard", "deep")], current)
         if key == "theme":
             return ("Theme", [{"id": name, "label": name} for name in THEMES], current)
+        if key == "editor_mode":
+            return ("Editor mode", [{"id": name, "label": name} for name in EDITOR_MODES], current)
+        if key == "notification_channel":
+            return ("Local notifications",
+                    [{"id": name, "label": name} for name in NOTIFICATION_CHANNELS], current)
         raise ValueError(f"Unknown setting: {key}")
 
     async def _change_config(self, key: str) -> None:
@@ -820,6 +847,13 @@ class CommandController:
             self.terminal.set_theme(value)
         elif key == "verbose":
             self.renderer.verbose = value
+        elif key == "editor_mode":
+            # vim 键位只在现代输入的交互终端生效（ui.md §5.7）
+            if self.terminal.input_mode == "modern":
+                self.terminal.set_editor_mode(value)
+        elif key == "notification_channel":
+            # 通知通道在回合结束或权限对话时读取（ui.md §5.7）
+            pass
         else:
             raise ValueError(f"Unknown setting: {key}")
         self.remember(**{key: value})
@@ -957,7 +991,20 @@ class CommandController:
             print_value(status)
         elif command == "/compact":
             from box_agent.context_control import compact_session
-            print_value(await compact_session(self.session, instructions=tail))
+            result = await compact_session(self.session, instructions=tail)
+            if self._panels_available():
+                # 手动压缩与自动压缩走同一个渲染分支，ctrl+o 记录也一致（ui.md §4.9）。
+                from box_agent.events import SummarizationEvent
+                self.renderer.render(SummarizationEvent(
+                    estimated_tokens=result["before_tokens"], api_tokens=0,
+                    token_limit=self.session.agent.token_limit,
+                    estimated_after=result["after_tokens"], mode=result["mode"],
+                    summary_calls=result["summary_calls"],
+                ))
+                # 手动压缩不在回合内：渲染完回到空闲，指示器不残留“压缩中”（ui.md §4.5）。
+                self.renderer.activity = "ready"
+            else:
+                print_value(result)
         elif command == "/budget":
             if len(args) != 1:
                 raise ValueError("Usage: /budget TOKENS")
@@ -981,7 +1028,7 @@ class CommandController:
             revision = args[1] if len(args) > 1 else None
             if args:
                 result = set_model(self.session, args[0], profile_revision=revision)
-                print_value(result)
+                self._report_switch("Set model to", result["model"], result)
                 self.remember_model(result)
             else:
                 if uses_model_catalog(self.session):
@@ -1017,7 +1064,7 @@ class CommandController:
                             self.remember_model(result)
                     finally:
                         await prepared.aclose()
-                    print_value(result)
+                    self._report_switch("Set model to", result["model"], result, selection)
         elif command == "/effort":
             from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import effort_options, set_effort
@@ -1027,7 +1074,8 @@ class CommandController:
             if args or not self._panels_available():
                 selected = args[0] if args else await self._pick("Reasoning effort", options, self.settings.effort or "default")
                 if selected:
-                    print_value(set_effort(self.session, selected))
+                    result = set_effort(self.session, selected)
+                    self._report_switch("Set effort level to", result["effort"], result)
                     self.remember(effort=selected)
             else:
                 selection = await self.terminal.choose_effort(
@@ -1042,22 +1090,31 @@ class CommandController:
                     ) if selection.save_default else nullcontext())
                     async with activation:
                         result = set_effort(self.session, selection.value)
-                    print_value(result)
+                    self._report_switch("Set effort level to", result["effort"], result, selection)
                     self.remember(effort=selection.value)
         elif command in {"/agent", "/agents"}:
             return await self._agents(command, args)
         elif command in {"/settings", "/config"}:
-            from box_agent.cli_settings import validate_settings, asaved_settings
+            from box_agent.cli_settings import asaved_settings
             if not args and self._panels_available():
                 await self._settings_panel(1)
                 return CommandOutcome()
             if not args or args == ["show"]:
-                print_value(asdict(self.settings))
+                print_value(declared_values(self.settings))
             elif args[0] == "get" and len(args) == 2:
-                print_value(asdict(self.settings)[args[1]])
+                # get 接受与 set 相同的键写法：声明键名与 CLISettings 属性名都可以。
+                key = setting_key(args[1])
+                values = declared_values(self.settings)
+                if key in values:
+                    print_value(values[key])
+                elif key in self.settings.to_dict():
+                    print_value(getattr(self.settings, key))
+                else:
+                    raise ValueError(f"Unknown terminal settings: {args[1]}")
             elif args[0] == "set" and len(args) >= 3:
                 key, value, scope = parse_settings_assignment(args[1:])
                 validate_settings({key: value}, current=self.settings)
+                key = setting_key(key)
                 if key == "agent":
                     path = await self._select_agent(value, scope=scope)
                     print(f"Saved {path}")
@@ -1152,7 +1209,13 @@ class CommandController:
             return await self._plugins(args, tail)
         elif command == "/tasks":
             if not args and self._panels_available():
-                await self._todos_panel()
+                # /todos 是 /tasks 的别名，按用户实际输入的命令名决定面板（ui.md §5.5、§5.7）
+                if text.strip().split(maxsplit=1)[0].lower() == "/todos":
+                    await self._todos_panel()
+                else:
+                    from box_agent.cli_tasks_panel import tasks_panel
+
+                    await tasks_panel(self)
             elif not args or args[0] in {"list", "show"}:
                 await self._tool("todo_read", {"todo_id": args[1]} if len(args) > 1 else {})
             elif args[0] == "add" and len(args) > 1:
@@ -1248,6 +1311,10 @@ class CommandController:
                     if not destination.is_dir():
                         raise ValueError(f"Workspace is not a directory: {destination}")
                     if destination != self.workspace.resolve():
+                        # 先确认信任；拒绝就保持原工作区，不读取目标目录（ui.md §5.7）。
+                        confirm = self.confirm_workspace_trust
+                        if confirm is not None and not await confirm(destination):
+                            return CommandOutcome()
                         from box_agent.agent_profiles import AgentRegistry
                         from box_agent.cli_settings import load_settings
                         selected = load_settings(destination)
@@ -1373,6 +1440,15 @@ class CommandController:
             selected = self.sessions.fork(self.log, new_id=args[0] if args else None)
             return CommandOutcome(resume=selected)
         elif action == "rewind":
+            # 无参数的 /rewind（含 Esc Esc 发出的）打开回退菜单；带参数与 /session rewind 保持现状
+            if command == "/rewind" and not args and self._panels_available():
+                from box_agent.cli_rewind import rewind_menu
+
+                outcome, prompt = await rewind_menu(self)
+                if prompt:
+                    # 草稿随会话重开交接（PendingTerminalState），重开后的输入框里仍是这条提示
+                    self.terminal.restore_draft(prompt)
+                return outcome
             if args and args[0] == "list":
                 if len(args) != 1:
                     raise ValueError("Usage: /rewind list")

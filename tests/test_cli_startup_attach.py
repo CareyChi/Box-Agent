@@ -34,6 +34,10 @@ def start_terminal(tmp_path, monkeypatch, capsys):
     }), encoding="utf-8")
     monkeypatch.setattr(patch_stdout, "patch_stdout", lambda **kwargs: nullcontext())
 
+    # 夹具启动的是现代输入的交互 CLI：预置信任记录，避开首次信任对话（ui.md §5.7）
+    from box_agent.cli_trust import record_trust
+    record_trust(home, workspace)
+
     async def base_tools(*args, **kwargs):
         return [], None, None, None
 
@@ -49,6 +53,12 @@ def start_terminal(tmp_path, monkeypatch, capsys):
                 self.session = SimpleNamespace(completer=SimpleNamespace())
 
             def configure_host(self, **kwargs):
+                pass
+
+            def set_editor_mode(self, mode):
+                self.editor_mode = mode
+
+            def write_sequence(self, text):
                 pass
 
             async def read(self, **kwargs):

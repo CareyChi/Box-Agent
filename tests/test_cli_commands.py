@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 from box_agent.cli_commands import CommandController, CommandOutcome
-from box_agent.cli_settings import CLISettings
+from box_agent.cli_settings import CLISettings, declared_values
 
 
 def _controller(tmp_path):
@@ -1214,16 +1214,19 @@ def test_during_run_rejects_shell_command_without_queuing(tmp_path, capsys):
 
 
 class _PanelTerminal:
-    """面板终端替身：show_panel 依次返回预设结果，choose 返回固定选择。"""
+    """面板终端替身：show_panel 依次返回预设结果，choose 依次返回预设选择。"""
 
     input_mode = "modern"
 
-    def __init__(self, panel_results=(), *, choice=None, columns: int = 80) -> None:
+    def __init__(self, panel_results=(), *, choice=None, choices=(), columns: int = 80) -> None:
         self.panel_results = list(panel_results)
         self.choice = choice
+        self.choice_results = list(choices)
         self.panels = []
         self.choices = []
         self.themes = []
+        self.editor_modes = []
+        self.restored_drafts = []
         self._columns = columns
 
     async def show_panel(self, title, tabs, *, initial: int = 0):
@@ -1232,10 +1235,16 @@ class _PanelTerminal:
 
     async def choose(self, title, values, current=None):
         self.choices.append((title, values, current))
-        return self.choice
+        return self.choice_results.pop(0) if self.choice_results else self.choice
 
     def set_theme(self, theme) -> None:
         self.themes.append(theme)
+
+    def set_editor_mode(self, mode) -> None:
+        self.editor_modes.append(mode)
+
+    def restore_draft(self, draft) -> None:
+        self.restored_drafts.append(draft)
 
     def columns(self) -> int:
         return self._columns
@@ -1429,7 +1438,7 @@ def test_non_interactive_commands_keep_text_output(tmp_path, monkeypatch, capsys
     assert status["session_id"] == "session-1" and status["estimated_tokens"] == 12
 
     asyncio.run(controller.dispatch("/config"))
-    assert json.loads(capsys.readouterr().out) == CLISettings().to_dict()
+    assert json.loads(capsys.readouterr().out) == declared_values(CLISettings())
 
     asyncio.run(controller.dispatch("/usage"))
     assert json.loads(capsys.readouterr().out)["last_response"] == {}
@@ -1503,16 +1512,23 @@ def test_todos_panel_lists_every_task_item(tmp_path, monkeypatch):
     assert tabs[0].lines == [f"☐ Step {index}" for index in range(6)]
 
 
-def test_tasks_without_arguments_opens_the_same_todos_panel(tmp_path, monkeypatch):
+def test_tasks_without_arguments_opens_the_background_panel(tmp_path, monkeypatch):
+    import box_agent.cli_tasks_panel as tasks_panel_module
+
+    opened = []
+
+    async def tasks_panel(controller):
+        opened.append(controller)
+
+    monkeypatch.setattr(tasks_panel_module, "tasks_panel", tasks_panel)
     terminal = _PanelTerminal()
     controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
     controller._todos = [{"task": "Step 0", "status": "pending"}]
 
     asyncio.run(controller.dispatch("/tasks"))
 
-    title, tabs, _ = terminal.panels[0]
-    assert title == "Todos"
-    assert tabs[0].lines == ["☐ Step 0"]
+    assert opened == [controller]
+    assert terminal.panels == []
 
 
 def test_todos_and_tasks_keep_text_output_outside_interactive_terminals(tmp_path, monkeypatch, capsys):
@@ -1542,6 +1558,159 @@ def test_todos_and_tasks_keep_text_output_outside_interactive_terminals(tmp_path
     assert "/tasks" in help_output
     assert "/todos" not in help_output
     assert terminal.panels == []
+
+
+def test_rewind_without_arguments_opens_the_menu_and_restores_the_prompt(tmp_path, monkeypatch):
+    import box_agent.cli_rewind as rewind_module
+
+    opened = []
+
+    async def rewind_menu(controller):
+        opened.append(controller)
+        return CommandOutcome(resume=controller.session_id), "second prompt"
+
+    monkeypatch.setattr(rewind_module, "rewind_menu", rewind_menu)
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.sessions.rewind = lambda *args, **kwargs: pytest.fail("The menu decides what to rewind")
+
+    outcome = asyncio.run(controller.dispatch("/rewind"))
+
+    assert opened == [controller]
+    assert outcome == CommandOutcome(resume="session-1")
+    assert terminal.restored_drafts == ["second prompt"]
+
+
+def test_rewind_menu_without_a_restored_conversation_keeps_the_input(tmp_path, monkeypatch):
+    import box_agent.cli_rewind as rewind_module
+
+    async def rewind_menu(controller):
+        return CommandOutcome(), None
+
+    monkeypatch.setattr(rewind_module, "rewind_menu", rewind_menu)
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    assert asyncio.run(controller.dispatch("/rewind")) == CommandOutcome()
+    assert terminal.restored_drafts == []
+
+
+def test_rewind_with_arguments_or_outside_panels_keeps_the_text_behavior(tmp_path, monkeypatch):
+    import box_agent.cli_commands as cli_commands
+    import box_agent.cli_rewind as rewind_module
+
+    async def rewind_menu(controller):
+        pytest.fail("The rewind menu only opens without arguments in an interactive terminal")
+
+    monkeypatch.setattr(rewind_module, "rewind_menu", rewind_menu)
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    calls = []
+
+    async def rewind(session, *, turns):
+        calls.append(turns)
+
+    controller.sessions.rewind = rewind
+
+    assert asyncio.run(controller.dispatch("/rewind 2")).resume == "session-1"
+    assert asyncio.run(controller.dispatch("/session rewind")).resume == "session-1"
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: False)
+    assert asyncio.run(controller.dispatch("/rewind")).resume == "session-1"
+
+    assert calls == [2, 1, 1]
+    assert terminal.restored_drafts == []
+
+
+def test_settings_show_get_and_set_use_the_declared_keys(tmp_path, monkeypatch, capsys):
+    from box_agent.cli_settings import load_settings
+
+    terminal = _PanelTerminal()
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    asyncio.run(controller.dispatch("/settings show"))
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["editorMode"] == "normal" and shown["preferredNotifChannel"] == "auto"
+    asyncio.run(controller.dispatch("/settings get preferredNotifChannel"))
+    assert json.loads(capsys.readouterr().out) == "auto"
+
+    asyncio.run(controller.dispatch("/settings set editorMode vim"))
+    capsys.readouterr()
+    asyncio.run(controller.dispatch("/settings set preferredNotifChannel kitty"))
+    capsys.readouterr()
+
+    assert controller.settings.editor_mode == "vim"
+    assert controller.settings.notification_channel == "kitty"
+    assert terminal.editor_modes == ["vim"]
+    assert writes == [{"editor_mode": "vim"}, {"notification_channel": "kitty"}]
+    assert _saved_settings(tmp_path) == {"editorMode": "vim", "preferredNotifChannel": "kitty"}
+    loaded = load_settings(tmp_path)
+    assert loaded.editor_mode == "vim" and loaded.notification_channel == "kitty"
+
+
+def test_settings_get_accepts_the_same_key_spellings_as_set(tmp_path, monkeypatch, capsys):
+    terminal = _PanelTerminal()
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    for key in ("editorMode", "editor_mode"):
+        asyncio.run(controller.dispatch(f"/settings get {key}"))
+        assert json.loads(capsys.readouterr().out) == "normal"
+    for key in ("preferredNotifChannel", "notification_channel"):
+        asyncio.run(controller.dispatch(f"/settings get {key}"))
+        assert json.loads(capsys.readouterr().out) == "auto"
+    asyncio.run(controller.dispatch("/settings get theme"))
+    assert json.loads(capsys.readouterr().out) == "auto"
+
+    with pytest.raises(ValueError, match="Unknown terminal settings: unknown"):
+        asyncio.run(controller.dispatch("/settings get unknown"))
+
+    assert writes == []
+
+
+def test_settings_reject_invalid_editor_mode_and_notification_channel(tmp_path, monkeypatch):
+    from box_agent.cli_settings import load_settings, settings_path
+
+    terminal = _PanelTerminal()
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    with pytest.raises(ValueError, match="editorMode must be normal or vim"):
+        asyncio.run(controller.dispatch("/settings set editorMode emacs"))
+    with pytest.raises(ValueError, match="preferredNotifChannel must be"):
+        asyncio.run(controller.dispatch("/settings set preferredNotifChannel sms"))
+
+    assert writes == [] and terminal.editor_modes == []
+    assert not (tmp_path / "state" / "settings.json").exists()
+
+    path = settings_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"editorMode": "emacs"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="editorMode must be normal or vim"):
+        load_settings(tmp_path)
+    path.write_text('{"preferredNotifChannel": "sms"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="preferredNotifChannel must be"):
+        load_settings(tmp_path)
+
+
+def test_config_editor_mode_and_notifications_save_user_settings(tmp_path, monkeypatch):
+    terminal = _PanelTerminal([(1, "editor_mode"), (1, "notification_channel"), None],
+                              choices=["vim", "kitty"])
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+
+    asyncio.run(controller.dispatch("/config"))
+
+    assert ("editor_mode", "Editor mode  normal") in terminal.panels[0][1][1].values
+    assert ("notification_channel", "Local notifications  auto") in terminal.panels[0][1][1].values
+    assert terminal.choices == [
+        ("Editor mode", [("normal", "normal"), ("vim", "vim")], "normal"),
+        ("Local notifications", [("auto", "auto"), ("terminal_bell", "terminal_bell"),
+                                 ("iterm2", "iterm2"), ("kitty", "kitty"), ("ghostty", "ghostty"),
+                                 ("notifications_disabled", "notifications_disabled")], "auto"),
+    ]
+    assert controller.settings.editor_mode == "vim"
+    assert controller.settings.notification_channel == "kitty"
+    assert terminal.editor_modes == ["vim"]
+    assert _saved_settings(tmp_path) == {"editorMode": "vim", "preferredNotifChannel": "kitty"}
+    assert ("editor_mode", "Editor mode  vim") in terminal.panels[2][1][1].values
+    assert ("notification_channel", "Local notifications  kitty") in terminal.panels[2][1][1].values
 
 
 @pytest.fixture
@@ -1888,4 +2057,160 @@ def test_the_single_agent_command_keeps_its_picker(tmp_path, monkeypatch):
 
     assert calls == []
     assert controller.terminal.choices[0][0] == "Main-session agent"
+
+
+def _switch_controller(tmp_path, monkeypatch, *, panels: bool, input_mode: str = "modern"):
+    """切换结果用例的控制器：现代输入宿主替身，模型服务由用例替换。"""
+
+    import box_agent.cli_commands as cli_commands
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: panels)
+    controller, writes = _controller(tmp_path)
+    terminal = _PanelTerminal()
+    terminal.input_mode = input_mode
+    controller.terminal = terminal
+    return controller, writes, terminal
+
+
+def _install_switch_services(monkeypatch):
+    """切换结果用例的模型服务替身：提交结果里的模型 ID 与请求值不同。"""
+
+    import box_agent.terminal_models as models
+
+    class FakePrepared:
+        def __init__(self, model, profile_revision):
+            self._receipt = {"model": model, "profile_revision": profile_revision, "effort": "default"}
+
+        @property
+        def receipt(self):
+            return dict(self._receipt)
+
+        def commit(self, *, before_bind=None):
+            return dict(self._receipt)
+
+        async def aclose(self):
+            return None
+
+    async def prepare(session, model=None, *, profile_revision=None, effort=None, effort_explicit=False):
+        return FakePrepared(model, profile_revision)
+
+    monkeypatch.setattr(models, "uses_model_catalog", lambda session: False)
+    monkeypatch.setattr(models, "model_options", lambda config, session: [
+        {"id": "gpt-5", "label": "gpt-5", "selected": True, "profile_revision": None},
+        {"id": "gpt-4o", "label": "gpt-4o", "selected": False, "profile_revision": None},
+    ])
+    monkeypatch.setattr(models, "effort_options", lambda session: [
+        {"id": "high", "label": "high"}, {"id": "low", "label": "low"}])
+    monkeypatch.setattr(models, "prepare_model_selection", prepare)
+    monkeypatch.setattr(models, "set_model", lambda session, model, profile_revision=None: {
+        "model": "effective-model", "profile_revision": profile_revision, "effort": "default"})
+    monkeypatch.setattr(models, "set_effort", lambda session, effort: {
+        "effort": effort, "effective": "next_request", "source": "profile"})
+
+
+def test_model_and_effort_switches_print_one_line_in_modern_terminal(tmp_path, monkeypatch, capsys):
+    from box_agent.cli_input import ModelSelection
+
+    controller, _, terminal = _switch_controller(tmp_path, monkeypatch, panels=True)
+    _install_switch_services(monkeypatch)
+
+    asyncio.run(controller.dispatch("/model gpt-4o"))
+    assert capsys.readouterr().out.strip() == "Set model to effective-model"
+
+    async def choose_model(title, values, *, current=None, effort_options=None, current_effort=None):
+        return ModelSelection(value="1", effort=None, save_default=True)
+
+    terminal.choose_model = choose_model
+    asyncio.run(controller.dispatch("/model"))
+    assert capsys.readouterr().out.strip() == "Set model to gpt-4o and saved as your default for new sessions"
+
+    async def choose_model_session_only(title, values, *, current=None, effort_options=None, current_effort=None):
+        return ModelSelection(value="1", effort=None, save_default=False)
+
+    terminal.choose_model = choose_model_session_only
+    asyncio.run(controller.dispatch("/model"))
+    assert capsys.readouterr().out.strip() == "Set model to gpt-4o for this session only"
+
+    asyncio.run(controller.dispatch("/effort high"))
+    assert capsys.readouterr().out.strip() == "Set effort level to high"
+
+    async def choose_effort(title, values, *, current=None):
+        return ModelSelection(value="low", save_default=True)
+
+    terminal.choose_effort = choose_effort
+    asyncio.run(controller.dispatch("/effort"))
+    assert capsys.readouterr().out.strip() == "Set effort level to low and saved as your default for new sessions"
+
+    async def choose_effort_session_only(title, values, *, current=None):
+        return ModelSelection(value="low", save_default=False)
+
+    terminal.choose_effort = choose_effort_session_only
+    asyncio.run(controller.dispatch("/effort"))
+    assert capsys.readouterr().out.strip() == "Set effort level to low for this session only"
+
+
+@pytest.mark.parametrize("panels, input_mode", [(False, "modern"), (True, "legacy")])
+def test_model_and_effort_switches_keep_json_outside_modern_terminal(tmp_path, monkeypatch, capsys,
+                                                                     panels, input_mode):
+    controller, _, _ = _switch_controller(tmp_path, monkeypatch, panels=panels, input_mode=input_mode)
+    _install_switch_services(monkeypatch)
+
+    asyncio.run(controller.dispatch("/model gpt-4o"))
+    assert json.loads(capsys.readouterr().out) == {
+        "model": "effective-model", "profile_revision": None, "effort": "default"}
+
+    asyncio.run(controller.dispatch("/effort high"))
+    assert json.loads(capsys.readouterr().out) == {
+        "effort": "high", "effective": "next_request", "source": "profile"}
+
+
+def _install_compact_service(monkeypatch, result):
+    import box_agent.context_control as context_control
+
+    async def compact_session(session, *, instructions=""):
+        return dict(result)
+
+    monkeypatch.setattr(context_control, "compact_session", compact_session)
+
+
+def test_compact_renders_the_summary_event_in_modern_terminal(tmp_path, monkeypatch, capsys):
+    from box_agent.cli_renderer import TerminalRenderer
+
+    controller, _, _ = _switch_controller(tmp_path, monkeypatch, panels=True)
+    controller.session.agent.token_limit = 4096
+    controller.renderer = TerminalRenderer(theme="plain", width=80)
+
+    _install_compact_service(monkeypatch, {
+        "before_tokens": 1200, "after_tokens": 300, "mode": "summary", "summary_calls": 1})
+    asyncio.run(controller.dispatch("/compact"))
+    output = capsys.readouterr().out
+    assert "● Compacted conversation" in output
+    assert "1.2k → 300 tokens" in output
+    assert "(ctrl+o to see full summary)" in output
+    assert "{" not in output
+    # 手动压缩不在回合内：渲染完指示器回到空闲
+    assert controller.renderer.format_indicator() == ""
+
+    _install_compact_service(monkeypatch, {
+        "before_tokens": 800, "after_tokens": 200, "mode": "resource_shedding", "summary_calls": 0})
+    asyncio.run(controller.dispatch("/compact"))
+    output = capsys.readouterr().out
+    assert "● Unloaded resource text" in output
+    assert "800 → 200 tokens" in output
+    assert "(no summary model call)" in output
+    assert "{" not in output
+    assert controller.renderer.format_indicator() == ""
+
+
+def test_compact_keeps_json_outside_modern_terminal(tmp_path, monkeypatch, capsys):
+    controller, _, _ = _switch_controller(tmp_path, monkeypatch, panels=False)
+    controller.session.agent.token_limit = 4096
+
+    _install_compact_service(monkeypatch, {
+        "before_tokens": 1200, "after_tokens": 300, "mode": "summary", "summary_calls": 1})
+    asyncio.run(controller.dispatch("/compact"))
+
+    assert json.loads(capsys.readouterr().out) == {
+        "before_tokens": 1200, "after_tokens": 300, "mode": "summary", "summary_calls": 1}
 

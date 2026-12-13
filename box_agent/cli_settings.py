@@ -21,6 +21,12 @@ from .session_log import run_session_io
 
 AGENT_ALIASES = {"claudecode": "clawcode"}
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "full")
+EDITOR_MODES = ("normal", "vim")
+NOTIFICATION_CHANNELS = ("auto", "terminal_bell", "iterm2", "kitty", "ghostty", "notifications_disabled")
+
+# data-model.md §3.1：这两个键在设置文件与 settings 命令里用声明的键名，CLISettings 上是属性名。
+DECLARED_KEYS = {"editor_mode": "editorMode", "notification_channel": "preferredNotifChannel"}
+_ATTRIBUTE_KEYS = {declared: name for name, declared in DECLARED_KEYS.items()}
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,8 @@ class CLISettings:
     theme: str = "auto"
     verbose: bool = False
     model_profile_revision: str | None = None
+    editor_mode: str = "normal"
+    notification_channel: str = "auto"
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent, str) or not self.agent.strip():
@@ -57,6 +65,11 @@ class CLISettings:
             raise ValueError("execution_profile must be fast, standard or deep")
         if self.theme not in ("auto", "dark", "light", "plain"):
             raise ValueError("theme must be auto, dark, light or plain")
+        if self.editor_mode not in EDITOR_MODES:
+            raise ValueError("editorMode must be normal or vim")
+        if self.notification_channel not in NOTIFICATION_CHANNELS:
+            raise ValueError("preferredNotifChannel must be auto, terminal_bell, iterm2, kitty, "
+                             "ghostty or notifications_disabled")
         if self.model is not None and (not isinstance(self.model, str) or self.model and not self.model.strip()):
             raise ValueError("model must be a model ID, an empty gateway default, or null")
         for key in ("effort", "model_profile_revision"):
@@ -71,11 +84,24 @@ class CLISettings:
 SETTING_KEYS = frozenset(field.name for field in fields(CLISettings))
 
 
+def setting_key(key: str) -> str:
+    """设置文件与 settings 命令里声明的键 → CLISettings 属性名。"""
+
+    return _ATTRIBUTE_KEYS.get(key, key)
+
+
+def declared_values(settings: CLISettings) -> dict[str, Any]:
+    """当前有效终端值，键用声明的设置键（settings show|get）。"""
+
+    return {DECLARED_KEYS.get(key, key): value for key, value in asdict(settings).items()}
+
+
 def validate_settings(values: Mapping[str, Any], *, current: CLISettings | None = None) -> CLISettings:
-    unknown = values.keys() - SETTING_KEYS
+    renamed = {setting_key(key): value for key, value in values.items()}
+    unknown = renamed.keys() - SETTING_KEYS
     if unknown:
         raise ValueError(f"Unknown terminal settings: {', '.join(sorted(unknown))}")
-    return CLISettings(**{**(asdict(current) if current is not None else {}), **values})
+    return CLISettings(**{**(asdict(current) if current is not None else {}), **renamed})
 
 
 def _overlay(values: dict[str, Any], layer: Mapping[str, Any], *, inherit_null_model: bool = False) -> None:
@@ -89,7 +115,7 @@ def _overlay(values: dict[str, Any], layer: Mapping[str, Any], *, inherit_null_m
 
 
 def _terminal_values(raw: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
-    value = {key: item for key, item in raw.items() if key in SETTING_KEYS}
+    value = {setting_key(key): item for key, item in raw.items() if setting_key(key) in SETTING_KEYS}
     validated = validate_settings(value)
     if "agent" in value:
         value["agent"] = validated.agent
@@ -151,12 +177,13 @@ def validate_agent_settings_scope(profile: Mapping[str, Any], *, scope: str) -> 
 
 
 def _updated_values(current: dict[str, Any], values: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
-    _terminal_values(current, scope=scope)
-    merged = dict(current)
-    _overlay(merged, values)
-    validated = _terminal_values(merged, scope=scope)
-    merged.update(validated)
-    return merged
+    """合并后的文件内容：已知字段按属性名校验后写回声明的键，未知字段原样保留。"""
+
+    merged = {setting_key(key): value for key, value in current.items()}
+    _terminal_values(merged, scope=scope)
+    _overlay(merged, {setting_key(key): value for key, value in values.items()})
+    merged.update(_terminal_values(merged, scope=scope))
+    return {DECLARED_KEYS.get(key, key): value for key, value in merged.items()}
 
 
 def prepare_settings(

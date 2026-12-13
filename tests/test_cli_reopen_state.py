@@ -122,10 +122,13 @@ def test_pending_state_is_bound_to_the_logical_session_and_workspace(tmp_path, m
 
 def test_session_switch_keeps_the_current_permission_mode(start_terminal, monkeypatch):
     from box_agent import cli
+    from box_agent.cli_trust import record_trust
 
     workspace, run = start_terminal
     other = workspace.parent / "other"
     other.mkdir()
+    # 切换到未信任的工作区会先询问：预置信任记录（ui.md §5.7）
+    record_trust(Path(os.environ["BOX_AGENT_HOME"]), other)
     calls = []
     original = cli.run_agent
 

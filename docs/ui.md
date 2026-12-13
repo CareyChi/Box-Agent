@@ -115,6 +115,7 @@
 
 ### 4.2 欢迎框与输入框
 
+- 现代输入的交互终端在未开启 verbose 时，不输出工具加载、技能数量、安全模式、会话 ID 等启动状态行；警告与错误照常输出。无头、管道与兼容输入不变。
 - 启动时输出一次欢迎框（圆角边框，`claude` 色，宽度为 `min(终端宽度, 60)`）：
 
 ```
@@ -140,7 +141,7 @@
   - `⏵⏵ bypass permissions on (shift+tab to cycle)`，`error` 色（`full` 模式）
 - 右侧：上下文剩余不足 20% 时显示 `Context left until auto-compact: N%`（关闭自动压缩时为 `Context low (N% remaining) · Run /compact to compact & continue`），`warning` 色。
 - 按 Ctrl+C、Ctrl+D 首次后左侧临时显示 `Press Ctrl-C again to exit` / `Press Ctrl-D again to exit`。
-- `?` 快捷键面板：三列列出 `! for bash mode`、`/ for commands`、`@ for file paths`、`esc to interrupt`、`double tap esc to clear input`、`shift + tab to cycle modes`、`ctrl + r to search history`、`ctrl + o for transcript`、`ctrl + t to show todos`、`\⏎ for newline`、`alt + p to switch model`，`inactive` 色。
+- `?` 快捷键面板：三列列出 `! for bash mode`、`/ for commands`、`@ for file paths`、`esc to interrupt`、`double tap esc to clear input`、`shift + tab to cycle modes`、`ctrl + r to search history`、`ctrl + o for transcript`、`ctrl + t to show todos`、`\⏎ for newline`、`alt + p to switch model`、`ctrl + g to edit in $EDITOR`、`alt + v to paste images`、`ctrl + _ to undo`，`inactive` 色。
 - 当前主 Agent、模型与 effort 不常驻显示，由 `/status` 与对应选择器查看。
 
 ### 4.4 消息
@@ -191,7 +192,7 @@
 
 ### 4.9 压缩、退出
 
-- 压缩进行中由 §4.5 的指示器显示；摘要完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。仅资源卸载时按 §5.4 显示实际卸载与零次摘要，不显示摘要链接。压缩失败按 §4.4 的错误格式。
+- 压缩进行中由 §4.5 的指示器显示；摘要完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。仅资源卸载时按 §5.4 显示实际卸载与零次摘要，不显示摘要链接。压缩失败按 §4.4 的错误格式。手动 `/compact` 在现代输入的交互终端输出同样的两行，不输出结构化结果；无头与兼容输入不变。
 - 退出时输出一行 `Resume this session with: box-agent --resume <会话 ID>`（`inactive` 色），不输出统计与告别语。
 
 ### 4.10 完整记录视图
@@ -250,6 +251,7 @@
 - `/context`：10×10 色块网格（已用 `⛁`、空闲 `⛶`、自动压缩预留 `⛝`），右侧或下方图例逐行 `<类别>: <token 数> (<占比>%)`，类别依次为 `System prompt`、`Tool definitions`、`Messages`、`Autocompact reserve`、`Free`；数值为本地估算，首行注明模型与 `已用/上限`。已用超过压缩触发线时预留只取上限的剩余部分、空闲为 0，五类之和等于上限与已用中的较大者。窄终端图例排在网格下方。
 - Ctrl+R 历史搜索：输入框下方显示 `reverse-i-search: <查询>`，当前匹配显示在输入框中；再按 Ctrl+R 找更早的匹配；Tab 或 Esc 接受并继续编辑，Enter 接受并提交，Ctrl+C 或查询为空时按 Backspace 取消并恢复原草稿；无匹配时该行显示 `no matching history: <查询>`，Enter 不提交；查询为空时 Enter 提交输入框现有内容。只匹配历史记录，不匹配当前草稿。
 - `/model` 选择器：打开时选中当前模型，当前项标 `✔`；底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
+- 现代输入的交互终端中，`/model`、`/effort`（选择器或带参数）切换后只输出一行，不输出结构化结果：`Set model to <模型 ID>`、`Set effort level to <档位>`；经选择器保存为默认时追加 ` and saved as your default for new sessions`，仅本会话时追加 ` for this session only`。无头与兼容输入不变。
 - `/effort`（无参数）：一行水平档位，←/→ 移动，当前值标 `✔`；`Enter` 保存为默认，`s` 只用于本会话，Esc 取消。保存的默认档位不被启动时的模型支持时，回落为模型默认并提示一行，不改写已保存的默认；命令行显式传入不支持的 `--effort` 照旧报错。
 - `/resume`（无参数）：选择器每项两行：标题（用户命名，否则首条提示摘要）；`<相对时间> · <消息数> messages`（`inactive` 色）。默认只列当前工作目录的会话，Ctrl+A 在当前目录与全部项目间切换；输入任意可打印字符（Space 除外）进入搜索，匹配标题与用户消息正文；Space 打开只读预览（该会话最近的用户与助手消息），Esc 返回列表；Ctrl+R 重命名选中会话；Enter 恢复，Esc 关闭。底部提示 `↑/↓ to select · Enter to resume · Space to preview · Ctrl+R to rename · Ctrl+A all projects · type to search · Esc to cancel`。列出与搜索覆盖范围内的全部会话，不设条数上限。标题 `Resume session`；有搜索词时显示 `Filter: <查询>`，重命名时显示 `Rename: <文本>`；无结果显示 `No matching options`；预览按行显示，每条以 `user:` 或 `assistant:` 开头。
 - `/help`：标签面板，标题 `Box Agent <版本>`，各页只读。
@@ -264,9 +266,9 @@
 
 - `/mcp`（无参数）：标题 `MCP servers`，按 `User`、`Project` 分组，每项 `<名称> · <状态>`，状态为 `✔ connected`、`✘ failed`、`○ disabled`，其余取服务给出的状态词。详情列状态、传输方式、工具数与错误；动作 `View tools`（仅已连接）、`Reconnect`、`Enable` 或 `Disable`（项目项的 `Enable` 即批准当前指纹）。没有服务器时显示 `No MCP servers configured`。
 - `/agents`（无参数）：标题 `Agents`，按 `Project`、`User`、`Built-in` 分组，每项 `<名称> · <模型或 inherit>`，当前项标 `✔`。详情列说明、模型、effort、权限模式、工具与来源；动作 `Use in this session`（同 `/agent <名称>`）、`Set as default`（同 `/agents default <名称>`）。
-- `/permissions`（无参数）：标签 `Mode`、`Allow`、`Ask`、`Deny`。`Mode` 列四种权限模式，当前项标 `✔`，Enter 切换。其余三页每项 `<规则> · <范围>`，待批准项附 `pending approval`；详情列来源路径、范围与批准状态，项目与本机来源的条目提供 `Approve` 或 `Revoke`。没有规则时显示 `No rules`；配置诊断逐行列在页首。
-- `/hooks`（无参数）：标题 `Hooks`。命令 Hook 按事件名分组，每项 `<matcher 或 *> · <命令>`，过长截断，待批准项附 `pending approval`；详情列事件、matcher、完整命令、超时、范围与来源，动作同权限规则。已配置的 Python Hook 列在 `Python hooks` 组，只读。都没有时显示 `No hooks configured`。
-- `/memory`（无参数）：标题 `Memory`，列出分层项目指令来源，每项 `<范围> · <路径>`，不可编辑项附 `read-only`。详情动作 `View`（只读查看正文）与 `Edit`（仅可编辑项）：以 `VISUAL`、`EDITOR` 指定的编辑器打开正文副本（两者都未设置时 Windows 用记事本，其他系统用 `vi`），编辑器退出后按打开时的修订写回；修订冲突时报错且不覆盖。没有来源时显示 `No memory files`。
+- `/permissions`（无参数）：标签 `Mode`、`Allow`、`Ask`、`Deny`。`Mode` 列四种权限模式，当前项标 `✔`，Enter 切换。`Allow` 页首行说明 `Box Agent won't ask before using allowed tools.`，按键提示 `↓ to navigate · ←/→ to switch · esc to close`。其余三页每项 `<规则> · <范围>`，待批准项附 `pending approval`；详情列来源路径、范围与批准状态，项目与本机来源的条目提供 `Approve` 或 `Revoke`。没有规则时显示 `No rules`；配置诊断逐行列在页首。
+- `/hooks`（无参数）：标题 `Hooks`。命令 Hook 按事件名分组，每项 `<matcher 或 *> · <命令>`，过长截断，待批准项附 `pending approval`；详情列事件、matcher、完整命令、超时、范围与来源，动作同权限规则。已配置的 Python Hook 列在 `Python hooks` 组，只读。都没有时显示 `no hooks yet`。列表按键提示 `enter to view · esc to close`。
+- `/memory`（无参数）：标题 `Memory`，列出分层项目指令来源，用户级项为 `User instructions · Saved in <路径>`，项目级项为 `Project instructions · Checked in at <路径>`，其余为 `<范围> · <路径>`；不可编辑项附 `read-only`。列表按键提示 `↑/↓ to navigate · enter to select · esc to close`。详情动作 `View`（只读查看正文）与 `Edit`（仅可编辑项）：以 `VISUAL`、`EDITOR` 指定的编辑器打开正文副本（两者都未设置时 Windows 用记事本，其他系统用 `vi`），编辑器退出后按打开时的修订写回；修订冲突时报错且不覆盖。没有来源时显示 `No memory files`。
 - 状态行：用户设置 `statusLine`（[data-model.md](data-model.md) §3.1）指定的命令，其标准输出显示在输入框下方、底部提示行之上的独立行，支持多行与 ANSI 颜色，`padding` 为左侧缩进列数。会话开始、每条助手消息、压缩完成、权限模式切换后刷新，300ms 内的多次触发合并；新触发到来时取消仍在运行的命令。命令以非 0 退出、无输出或超过 10 秒时状态行清空，不提示错误。配置了状态行时不显示 `? for shortcuts` 提示。只在现代输入的交互终端运行。stdin 字段见 [interfaces.md](interfaces.md)。
 
 ### 5.7 回退、后台任务与输入扩展
@@ -276,13 +278,13 @@
 - 回退菜单（Esc Esc 或无参数 `/rewind`）：第一屏标题 `Rewind`，下一行 `Restore the code and/or conversation to the point before…`，按时间顺序列出本会话的用户提示（首行，按宽度截断），该提示之后有已记录的文件改动时第二行列出改动摘要；末项 `(current)` 且初始选中，选它即关闭。按键提示 `↑/↓ to navigate · enter to continue · esc to cancel`。
   - 第二屏：`Restore to the point before you sent this message:`，下接 `│ <提示首行>`、`The conversation goes back to before this message.` 与代码改动说明；编号选项 `Restore code and conversation`、`Restore conversation`、`Restore code`、`Never mind`，含代码恢复的两项只在有文件改动时出现；有代码项时下方显示 `⚠ Shell and external changes are not undone.`；按键提示 `enter to confirm · esc to go back`。
   - 执行后回到该提示发出之前；恢复了会话时该提示原文放回输入框。代码恢复有冲突或失败时显示状态与文件，不覆盖。没有可回退的提示时显示 `Nothing to rewind to yet.`。
-- `/tasks`（无参数）：标题 `Background`，下接 `<N> shell`（复数 `shells`），列出本会话模型启动的后台 shell，每项 `● <命令首行>   <状态>`，状态为 `running`、`completed`、`failed`、`terminated`、`error`；按键提示 `↑/↓ to navigate · x to stop · enter to view · esc to close`。详情页以命令为标题，列 `Status:`、`Runtime:`、`Command:`，`Output` 下为最近 20 行输出，无输出时 `No output yet`；按键提示 `← to go back · x to stop · enter/space to close · esc to close`。`x` 只停止运行中的项。没有项时显示 `No tasks currently running`。`/todos` 打开 Todos 面板；`/tasks add|done|set|list|show` 行为不变。
+- `/tasks`（无参数）：标题 `Background`，下接 `<N> shell`（复数 `shells`），列出本会话模型启动的后台 shell，每项 `● <命令首行>   <状态>`，状态为 `running`、`completed`、`failed`、`terminated`、`error`；按键提示 `↑/↓ to navigate · x to stop · enter to view · esc to close`。详情页以命令为标题，列 `Status:`、`Runtime:`、`Command:`，`Output` 下为最近 20 行输出，无输出时 `No output yet`；按键提示 `← to go back · x to stop · enter/space to close · esc to close`。`x` 只停止运行中的项，停止后该项从列表移除。没有项时显示 `No tasks currently running`。`/todos` 打开 Todos 面板；`/tasks add|done|set|list|show` 行为不变。
 - 外部编辑器（Ctrl+G 或 Ctrl+X Ctrl+E）：编辑当前输入，编辑器选择同 §5.6 `/memory` 的 `Edit`；编辑器以 0 退出后输入框替换为文件内容（去掉末尾换行），不自动提交；非 0 退出时保留原输入并提示一行。临时文件用后删除。
 - vim 模式：用户设置 `editorMode`（默认 `normal`，可为 `vim`），在设置面板 `Config` 标签的 `Editor mode` 项切换，立即生效。`vim` 下输入框使用 vi 键位（NORMAL、INSERT、VISUAL），初始为 INSERT，INSERT 时底部提示行左侧显示 `-- INSERT --`。INSERT 中 Esc 只回到 NORMAL，NORMAL 中的 Esc、Esc Esc 按 §3.1 处理；Enter 在两种模式都提交。
-- 图片粘贴（Alt+V；终端把 Ctrl+V 交给程序时同样生效）：读取系统剪贴板图片，在光标处插入 `[Image #N]`，提交时图片随该消息发送；删除占位文本即移除该图片；每条消息最多 20 张。剪贴板没有图片时显示 `No image found in clipboard`。用现有依赖 Pillow 读取（Linux 需系统有 `wl-paste` 或 `xclip`，缺少时提示）。
+- 图片粘贴（Alt+V；终端把 Ctrl+V 交给程序时同样生效。vim 模式下 Ctrl+V 只在 INSERT 且补全菜单未打开时粘贴，其他状态保留 vi 原生行为）：读取系统剪贴板图片，在光标处插入 `[Image #N]`，提交时图片随该消息发送；删除占位文本即移除该图片；每条消息最多 20 张。剪贴板没有图片时显示 `No image found in clipboard`。用现有依赖 Pillow 读取（Linux 需系统有 `wl-paste` 或 `xclip`，缺少时提示）。
 - 通知：用户设置 `preferredNotifChannel`（默认 `auto`，可为 `terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled`），在 `Config` 标签的 `Local notifications` 项选择。回合结束或出现权限对话时，距最后一次按键超过 6 秒则通知一次。`auto` 在 iTerm2、Kitty、Ghostty 发该终端的桌面通知序列，Apple Terminal 发响铃，其他终端不通知。
 - 终端标题：标题为 `✳ <名称>`，名称取会话名称，未命名时取首条提示首行（最多 40 列），还没有提示时为 `Box Agent`；不为生成标题请求模型；退出时清空。
-- 首次信任对话：交互启动时工作区未被信任则先显示对话，依次为 `Accessing workspace:`、工作区路径、`Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.`、`Box Agent'll be able to read, edit, and execute files here.`，选项依次为 `No, exit`（初始选中，Esc 等同）、`Yes, I trust this folder`，按键提示 `enter to confirm · esc to cancel`。信任按 [data-model.md](data-model.md) §3.6 记录，子目录继承；在用户主目录启动时只对本次会话有效。对话只决定是否进入会话，不改变项目 Hook、权限规则与项目 MCP 的逐项批准。无头模式不显示。
+- 首次信任对话：交互启动时工作区未被信任则先显示对话，依次为 `Accessing workspace:`、工作区路径、`Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.`、`Box Agent'll be able to read, edit, and execute files here.`，选项依次为 `No, exit`（初始选中，Esc 等同）、`Yes, I trust this folder`，按键提示 `enter to confirm · esc to cancel`。信任按 [data-model.md](data-model.md) §3.6 记录，子目录继承；在用户主目录启动时只对本次会话有效。对话只决定是否进入会话，不改变项目 Hook、权限规则与项目 MCP 的逐项批准。会话内经 `/workspace`、`/resume` 切换到未信任的工作区时，在读取目标目录的项目设置与项目代理之前显示同一对话，拒绝则保持原工作区。无头模式、管道输入与非交互终端不显示。
 
 ## 6. 斜杠命令与管理子命令
 
