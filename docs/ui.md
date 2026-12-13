@@ -230,7 +230,7 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 ## 6. 斜杠命令与管理子命令
 
 - 斜杠命令全集见 `cli_commands.py` 的 `COMMANDS`，按用途分为：会话状态（`/help`、`/status`、`/info`、`/version`、`/stats`、`/history`、`/log`、`/doctor`、`/keybindings`）；模型与 Agent（§5.1–5.3）；上下文与会话（§5.4）；扩展（下表）；项目工作流（§6.2）；运行控制（`/stop`、`/steer`、`/queue`、`/retry`、`/exit`、`/quit`）；沙箱（`/sandbox`、`/sandbox_status`）；记忆与目标（`/memory review`、`/goal`）。
-- 管理子命令：`setup`、`config`、`doctor`、`log`、`goal`、`install-cua`、`init`、`agents`、`settings`、`sessions`、`plugins`、`skills`、`mcp`、`login`、`logout`、`auth`。离线子命令与对应斜杠命令语法一致。
+- 管理子命令：`setup`、`config`、`doctor`、`log`、`goal`、`install-cua`、`init`、`agents`、`settings`、`sessions`、`plugins`、`skills`、`mcp`、`login`、`logout`、`auth`。离线与斜杠入口复用对应管理能力，参数按各入口解析：离线 `config` 管理 provider YAML，斜杠 `/config` 是 `/settings` 的别名；离线 `sessions` 对指定 ID 操作、`purge` 要求 `--yes`，交互入口可使用当前会话或选择器。
 
 ### 6.1 扩展
 

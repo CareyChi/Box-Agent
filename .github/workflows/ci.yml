@@ -313,6 +313,7 @@ jobs:
           tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts
           tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write
           tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input
+          tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request
           tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes
           tests/test_special_file_io.py::test_windows_nul_is_not_an_ordinary_file
           tests/test_special_file_io.py::test_windows_nul_settings_are_not_empty_configuration

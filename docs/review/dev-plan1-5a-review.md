@@ -77,4 +77,39 @@ UI-01 使用真实 CLI/loopback provider 的下一次请求，覆盖两入口与
 
 ## 集中修复结果
 
-完整报告先行发布时尚未开始修复。后续只在本节追加同轮处理与验证结果，原问题、级别、来源与复现事实保留。修复结束立即更新 5a / X16 里程碑并推送，然后才进入整体后端审查。
+完整审查报告、647项证据及D74已先于修复推送为 `2296010d458ad053f288705d396f94c14a616256`。本轮七项处理和必要验证现已完成，原发现、级别及来源保持；没有第二轮正式审查。
+
+| 问题 | 本轮完成的处理 |
+| --- | --- |
+| UI-01 / P1 | 两个 legacy 清空分支复用 `restore_current_policy`，在同一活会话下一次真实请求中保留唯一策略；原历史/来源/沙箱行为保持 |
+| IFACE-01 / P2 | 明确业务 `result.error` 与顶层 JSON-RPC `error`；四段完整 JSON 与已有 wire 捕获逐值一致，产品协议不变 |
+| UI-02 / P2 | 更正 X16-4.9-006 的证据和验收状态，H10及U14记录旧摘要详情缺口；该界面实现仍待办，本批未改renderer或按键 |
+| DATA-01 / P3 | 区分显式BOX_AGENT_HOME、无profile核心默认路径与CLI当前目录 |
+| UI-03 / P3 | 说明共享管理能力与config/session入口的实际参数区别 |
+| UI-04 / P3 | 区分全部保留目录保护和代表性参数化/ACP测试覆盖 |
+| UI-05 / P3 | 帮助与清单明确现有macOS/Windows/Linux安装入口，安装器和版本不变 |
+
+### 同轮必要验证
+
+| 源码阶段 / 解释器 | 实际选择与结果 |
+| --- | --- |
+| 修复前 / Python3.12 | 新四参数节点：2通过、2失败，15.09秒，exit1。仅legacy两格在真实下一请求中策略出现0次；modern对照、两次请求和旧/新输入事实均符合预期 |
+| 修复后 / Python3.12 | 新四格＋原status两格＋原modern清空/重开两格：8通过、2警告，30.54秒，exit0 |
+| 修复后 / Python3.10 | 同一组8节点：8通过，33.80秒，exit0 |
+
+最终命令的三个函数选择为：
+
+```bash
+python -m pytest -q --tb=short \
+  tests/test_cli_experience_process.py::test_clear_preserves_selected_agent_policy_for_next_provider_request \
+  tests/test_cli_experience_process.py::test_real_status_reports_package_version_and_preserves_context \
+  tests/test_cli_experience_process.py::test_real_clear_preserves_selected_agent_and_execution_in_following_requests
+```
+
+两个解释器的精确路径、版本、全部命令与初始/最终源hash见[集中修复证据](dev-plan1-5a-fix-evidence.json)，不把重叠节点相加。新增四格同时断言两次真实请求、旧输入清除、新输入到达、策略恰一次和固定system不变。两个3.12警告来自既有PTY测试的多线程forkpty弃用提示。九项绑定输入在最终测试起止一致，647个清单主ID保持；差异与文档示例核验通过。没有重新执行协议探针、整库测试或物理Office/UI验证。
+
+新增函数通过一个selector接入现有Windows focused；三平台terminal原有 `tests/test_cli*.py` 已覆盖该文件，路径触发已有覆盖，矩阵/时限/断言未改。Linux主集的 `--skip-pty` 明确忽略该文件，不能以其成功替代新回归的终端平台验证。
+
+### 批次状态与下一阶段
+
+X16及5a在本次修复提交中立即标为“开发、审查与修复完成”，与源码一起推送。当前本地定向结果不冒充新执行源的原生CI；19:10:42 UTC的旧802 Mac唯一重试仍在途，两Windows取消且结果不可读，旧源平台结果继续按来源另记，不阻止本批及时推送。整体审查此时尚未开始，待本次推送并核对应门禁后再冻结整个后端的一次只读审查；全部发现汇总后一次集中修复、必要验证并直接推送。

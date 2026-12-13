@@ -241,7 +241,7 @@ X16 定位基线为 `714f972`。下列类名、方法名、字段及行号经源
 | `permissions/rules` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目与结构化错误见 §12 | `PermissionRulesRuntime`（`box_agent/permission_rules.py:57`）、`manage_session_rules`（`box_agent/session_control.py:53`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5242`） |
 | `hooks/commands` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目含准确command供宿主审批，见 §13 | `CommandHookRuntime`（`box_agent/command_hooks.py:126`）、`manage_session_rules`（`box_agent/session_control.py:53`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5242`） |
 | `project/instructions/list`、`project/instructions/read`、`project/instructions/write` | `sessionId`；read 加 `id`；write 加 `id,content,expectedRevision` | list为`{revision,sources,diagnostics}`；read为来源字段加content及本来源diagnostics，write为来源字段加content和新revision；见 §14 | `ProjectInstructionRuntime`（`box_agent/project_instructions.py:374`）、`manage_project_instructions`（`box_agent/session_control.py:78`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5242`） |
-| `llm/prompt` | `prompt:非空字符串`、`systemPrompt?:string`、`timeoutMs?:number`（默认 30000）、`purpose?`、`workspaceLabel?`；`_meta` 可含 `host_client_info,llm_binding,session_id,turn_id/turnId,title/session_title/sessionTitle,purpose` | `{text,finishReason,usage:{inputTokens,outputTokens},durationMs}`；错误为 `{error:{code,message}}`。独立单次、无工具、无记忆、无历史；不创建会话。 | `BoxACPAgent._run_llm_prompt`（`box_agent/acp/__init__.py:5814`） |
+| `llm/prompt` | `prompt:非空字符串`、`systemPrompt?:string`、`timeoutMs?:number`（默认 30000）、`purpose?`、`workspaceLabel?`；`_meta` 可含 `host_client_info,llm_binding,session_id,turn_id/turnId,title/session_title/sessionTitle,purpose` | 成功 `result` 为 `{text,finishReason,usage:{inputTokens,outputTokens},durationMs}`；业务错误为 `result.error` 中的 `{code,message}`，准备或路由失败可返回顶层 JSON-RPC `error`，见下文错误分层。独立单次、无工具、无记忆、无历史；不创建会话。 | `BoxACPAgent._run_llm_prompt`（`box_agent/acp/__init__.py:5814`） |
 | `workspace/list` | 无必填参数 | `{workspaces:[{path,task_type,updated_at}],configPath}`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5242`）；`WorkspaceProfile`（`box_agent/workspace_registry.py:28`） |
 | `workspace/get` | `path:string` | `{workspace:WorkspaceProfile/null,configPath}`，无路径/读取失败返回 `error`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5242`） |
 | `workspace/set` | `path:string`、`taskType`（或 `task_type`）：`general/code` | `{workspace:WorkspaceProfile,configPath}`；路径会被规范化，错误返回 `error`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5242`）；`normalize_workspace_path`（`box_agent/workspace_registry.py:41`） |
@@ -272,6 +272,78 @@ E02批准一致性契约：整体提升计划增加 `candidateRevisions:{条目I
 `ServerStatus` 包含 `name,owner,configId,connectorId,connectorName,sourcePath,state,transport,toolCount,tools,error,authStatus`，浏览器服务器可附 `browser`。浏览器信息无管理池时为 `{mode:"shared_context"}`，有池时返回池快照，可带进程 `pid,url`。状态响应不含 MCP headers 或认证 token（`get_mcp_status`（`box_agent/tools/mcp_loader.py:2919`））。
 
 MCP Apps 的 `connectorContext` 是本次请求的 `{selected_connector_ids,connector_statuses,connector_status_unavailable}`（兼容 §8.2 的别名），不改会话状态。显式提供时必须有选中列表，最多 100 项；调用/资源读还要求对应连接器处于 connected 且状态可用。Apps 错误统一为 JSON-RPC `-32000`，`data.code` 带机器码；能力/来源绑定变化可返回 `APP_BINDING_EXPIRED` 等，不能拿另一会话或已失效的卡片作为授权（`_error`（`box_agent/acp/mcp_apps.py:40`）、`McpAppsACP._allowed_connectors`（`box_agent/acp/mcp_apps.py:383`）、`McpAppsACP._resolve`（`box_agent/acp/mcp_apps.py:416`））。
+
+#### `llm/prompt` 的错误分层
+
+客户端先检查响应顶层的 JSON-RPC `error`；没有顶层错误时，再检查 `result.error`；两者均无时读取 `result.text` 等成功字段。线上方法名为 `_llm/prompt`。
+
+- **业务错误**：由业务返回对象携带 `{error:{code,message}}`，经 JSON-RPC 包装后位于 `result.error`。例如空 `prompt` 返回 `invalid_args`，不调用模型。
+- **准备或路由错误**：尚未转换成业务返回的异常由 ACP 连接层序列化为顶层 `error`。模型绑定归一化发生在轻量调用的业务异常捕获之前；非法 `_meta.llm_binding.source`、`maxTokens:0` 均可在此失败且不调用模型。当前锁定的 `agent-client-protocol==0.12.1` 将这两个例子的 `ValueError` 序列化为 `-32603`、`Internal error` 与 `data.details`；其他协议错误按各自分支处理。
+
+实际生产入口为 `BoxACPAgent._run_llm_prompt`（`box_agent/acp/__init__.py:5814`），绑定准备经 `BoxACPAgent._utility_llm_for_meta`（`box_agent/acp/__init__.py:1767`）调用 `_normalize_llm_binding`（`box_agent/acp/__init__.py:520`）。ACP SDK 的扩展路由将请求交给 `ext_method`，连接层 `Connection._execute_request` 负责包装 `result` 或顶层 `error`。
+
+业务错误的完整请求：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "_llm/prompt",
+  "params": {
+    "prompt": ""
+  }
+}
+```
+
+对应响应：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "error": {
+      "code": "invalid_args",
+      "message": "prompt must be a non-empty string"
+    }
+  }
+}
+```
+
+绑定准备错误的完整请求：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "_llm/prompt",
+  "params": {
+    "prompt": "synthetic input",
+    "_meta": {
+      "llm_binding": {
+        "source": "invalid",
+        "model": "synthetic-model"
+      }
+    }
+  }
+}
+```
+
+对应响应：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "error": {
+    "code": -32603,
+    "message": "Internal error",
+    "data": {
+      "details": "unsupported llm_binding source: invalid"
+    }
+  }
+}
+```
 
 ### 8.4 推送、反向请求与 `rawOutput`
 

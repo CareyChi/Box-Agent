@@ -1434,7 +1434,7 @@ Examples:
     # install-node subcommand
     node_parser = subparsers.add_parser(
         "install-node",
-        help="Install Box-Agent managed Node.js runtime for skills (macOS only)",
+        help="Install Box-Agent managed Node.js runtime for skills (macOS, Windows, Linux)",
     )
     node_parser.add_argument(
         "--version",
@@ -3195,7 +3195,9 @@ async def run_agent(
 
                         elif command == "/clear":
                             # Clear message history but keep system prompt
+                            from box_agent.agent_profiles import restore_current_policy
                             cleared_count = agent.clear_history()
+                            await restore_current_policy(agent_session)
                             agent_session.source_text = bind_user_source_text(agent.tools, "", "")
                             print(f"{Colors.GREEN}✅ Cleared {cleared_count} messages, starting new session{Colors.RESET}\n")
                             if sandbox_mode:
@@ -3205,7 +3207,9 @@ async def run_agent(
 
                         elif command == "/clear_all":
                             # Clear both message history AND sandbox kernel
+                            from box_agent.agent_profiles import restore_current_policy
                             cleared_count = agent.clear_history()
+                            await restore_current_policy(agent_session)
                             agent_session.source_text = bind_user_source_text(agent.tools, "", "")
                             if sandbox_mode:
                                 await JupyterSandboxTool.shutdown_all()

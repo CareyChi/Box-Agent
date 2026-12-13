@@ -279,6 +279,93 @@ assert status == 0
     assert case["requests"] == []
 
 
+@pytest.mark.parametrize(("adapter", "command"), [
+    pytest.param("modern", "/clear", id="modern-clear"),
+    pytest.param("modern", "/clear_all", id="modern-clear_all"),
+    pytest.param("legacy", "/clear", id="legacy-clear"),
+    pytest.param("legacy", "/clear_all", id="legacy-clear_all"),
+])
+def test_clear_preserves_selected_agent_policy_for_next_provider_request(terminal_process, adapter, command):
+    from box_agent.agent_profiles import AgentProfile, AgentRegistry
+
+    case = terminal_process
+    profile_marker = "SELECTED_AGENT_POLICY_CLEAR_5A"
+    AgentRegistry(case["workspace"], home=case["home"]).save(AgentProfile(
+        "clear-profile", instructions=profile_marker, execution_profile="standard"))
+    (case["home"] / "settings.json").write_text(json.dumps({
+        "agent": "original", "auto_compact": False, "theme": "plain",
+    }), encoding="utf-8")
+    driver = r'''
+import asyncio
+from pathlib import Path
+import sys
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+from box_agent.cli_input import TerminalInput
+
+active_terminal = None
+original_terminal_init = TerminalInput.__init__
+
+def track_terminal(self, *args, **kwargs):
+    global active_terminal
+    original_terminal_init(self, *args, **kwargs)
+    active_terminal = self
+
+TerminalInput.__init__ = track_terminal
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter, clear = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+commands = iter(('/agent clear-profile\r', 'request-before-clear\r', clear + '\r',
+                 'request-after-clear\r', '/exit\r'))
+original_prompt = PromptSession.prompt_async
+
+async def scripted_prompt(self, *args, **kwargs):
+    while active_terminal is not None and active_terminal._busy:
+        await asyncio.sleep(0.01)
+    try:
+        command = next(commands)
+    except StopIteration:
+        raise EOFError
+    pipe.send_text(command)
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+PromptSession.prompt_async = scripted_prompt
+options = {'agent': 'original', 'permission_mode': 'default', 'theme': 'plain',
+           'auto_compact': False} if adapter == 'modern' else None
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        status = asyncio.run(cli.run_agent(
+            workspace, task=None, sandbox_mode=False, verify_api=False,
+            session_id='clear-consumer-' + adapter + clear.replace('/', '-'),
+            config_file=config, cli_options=options, goal_autopilot_enabled=False,
+        ))
+assert status == 0
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter, command],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(case["requests"]) == 2
+    before, after = [request["messages"] for request in case["requests"]]
+    before_text, after_text = json.dumps(before), json.dumps(after)
+    assert before_text.count(profile_marker) == 1
+    assert "request-before-clear" in before_text and "request-after-clear" not in before_text
+    assert "request-before-clear" not in after_text and "request-after-clear" in after_text
+    assert after_text.count(profile_marker) == 1
+    assert [message for message in after if message["role"] == "system"] == [
+        message for message in before if message["role"] == "system"]
+
+
 def test_real_directory_resume_revalidates_grants_and_scopes_input(terminal_process, tmp_path):
     from box_agent.session_control import SessionService
 

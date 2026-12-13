@@ -34,8 +34,10 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 | `plugins/terminal-packages/` | 终端安装的插件包 |
 | `skill-tools/`、`runtimes/node/` | Skill 依赖的工具与运行时 |
 | `browsers/` | Playwright 浏览器缓存（`PLAYWRIGHT_BROWSERS_PATH` 可覆盖） |
-| `workspace/` | 未指定工作区时的默认工作区 |
+| `workspace/` | 显式设置 `BOX_AGENT_HOME` 时，核心配置未指定工作区的默认目录 |
 | `trash/` | 文件修改前的备份 |
+
+未设置 `BOX_AGENT_HOME` 时，核心配置的默认工作区为 `./workspace`；终端 CLI 未传 `--workspace` 时使用当前目录。
 
 项目级数据在工作区的 `.box-agent/` 下：`settings.json`（项目设置）、`settings.local.json`（当前项目的本机设置）、`agents/`（项目主 Agent 与子代理类型定义）、`commands/`（自定义任务命令）、`skills/`（项目 Skill）；工作区根 `.mcp.json` 为项目MCP配置。本机设置不是可执行配置的信任凭证。
 
