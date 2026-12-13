@@ -771,15 +771,33 @@ async def test_desktop_revocation_removes_memory_from_an_already_prepared_system
         await manager.aclose()
 
 
-@pytest.mark.parametrize("race", ["cancel_before_dispatch", "revoke_before_dispatch", "cancel_during_snapshot_flush"])
-async def test_first_provider_read_selects_the_snapshot_across_session_writes(tmp_path, host, monkeypatch, race):
+@pytest.mark.parametrize("race, compatibility_log", [
+    pytest.param("cancel_before_dispatch", False, id="cancel_before_dispatch"),
+    pytest.param("revoke_before_dispatch", False, id="revoke_before_dispatch"),
+    pytest.param("cancel_during_snapshot_flush", False, id="cancel_during_snapshot_flush"),
+    pytest.param("revoke_before_dispatch", True, id="revoke_before_dispatch_compatibility"),
+    pytest.param("cancel_during_snapshot_flush", True, id="cancel_during_snapshot_flush_compatibility"),
+])
+async def test_first_provider_read_selects_the_snapshot_across_session_writes(
+    tmp_path, host, monkeypatch, race, compatibility_log,
+):
     from box_agent.agent_service import AgentService
     from box_agent.api import RunRequest
 
     log = SessionLog.create(tmp_path / "logs", session_id="s", cwd=tmp_path)
     config = session_config(tmp_path)
     config.agent.memory_backend_type = "desktop"
-    manager, model = backend(host), RecordingLLM()
+    provider_snapshots = []
+
+    class SnapshotLLM(RecordingLLM):
+        async def generate_stream(self, **kwargs):
+            system = kwargs["messages"][0].content
+            assert isinstance(system, str)
+            provider_snapshots.append((system, log.path.read_bytes()))
+            async for event in super().generate_stream(**kwargs):
+                yield event
+
+    manager, model = backend(host), SnapshotLLM()
     session = await AgentSession.open(config=config, host=HostBindings(
         llm_client=model, memory_manager=manager, tools=[], system_prompt="BASE\n{MEMORY_BLOCK}", session_log=log,
     ), options=SessionOptions(workspace_dir=tmp_path, profile="acp"))
@@ -787,17 +805,25 @@ async def test_first_provider_read_selects_the_snapshot_across_session_writes(tm
     paused, release = asyncio.Event(), threading.Event()
     target = "memory/session-preload" if race == "cancel_during_snapshot_flush" else "request/context"
     original_flush = log.flush
+    prepared_prefix = b""
 
     def gated_flush():
+        nonlocal prepared_prefix
+        original_flush()
         if not release.is_set() and next(log.events_of_type(target), None):
+            prepared_prefix = log.path.read_bytes()
             loop.call_soon_threadsafe(paused.set)
             assert release.wait(5)
-        original_flush()
 
     monkeypatch.setattr(log, "flush", gated_flush)
     try:
         async with memory_user_turn(session, user_text="one", session_id="s", turn_id="one"):
             await wait_for_context(session)
+            if compatibility_log:
+                session.memory_manager.memory_history._system_log = SimpleNamespace(
+                    events_of_type=log.events_of_type, append=log.append, flush=log.flush,
+                )
+            canonical_system = session.agent.messages[0].content
             handle = await AgentService().start(RunRequest("one", "s", "one"), session=session)
             result = asyncio.create_task(handle.result())
             await asyncio.wait_for(paused.wait(), 3)
@@ -807,7 +833,9 @@ async def test_first_provider_read_selects_the_snapshot_across_session_writes(tm
                 assert bool(model.requests) == (race == "cancel_during_snapshot_flush")
                 await handle.cancel()
             release.set()
-            await asyncio.wait_for(result, 3)
+            outcome = await asyncio.wait_for(result, 3)
+        assert log.path.read_bytes().startswith(prepared_prefix)
+        assert session.agent.messages[0].content == canonical_system
         records = list(log.events_of_type("memory/session-preload"))
         if race == "cancel_before_dispatch":
             assert not records and not model.requests
@@ -824,6 +852,237 @@ async def test_first_provider_read_selects_the_snapshot_across_session_writes(tm
             assert len(records) == len(model.requests) == 1
             assert ("profile-unique-data" in model.requests[0]["messages"][0].content) == (race == "cancel_during_snapshot_flush")
             assert bool(records[0]["data"]["block"]) == (race == "cancel_during_snapshot_flush")
+            actual, at_provider = provider_snapshots[0]
+            disk_headers = [json.loads(line) for line in at_provider.splitlines()
+                            if json.loads(line)["type"] == "request/header"]
+            assert disk_headers[-1]["data"]["header"]["system"] == actual
+            if race == "revoke_before_dispatch":
+                assert outcome.status.value == "completed"
+                original, revised = disk_headers
+                assert "profile-unique-data" in original["data"]["header"]["system"]
+                assert "profile-unique-data" not in actual
+                assert revised["data"]["replacesHeaderSeq"] == original["seq"]
+                assert revised["data"]["turn"] == original["data"]["turn"]
+                assert revised["data"]["step"] == original["data"]["step"]
+                context, = log.events_of_type("request/context")
+                assert context["data"]["headerSeq"] == original["seq"]
+            else:
+                assert len(disk_headers) == 1
+    finally:
+        release.set()
+        await session.aclose()
+        await manager.aclose()
+        log.close()
+
+    closed_bytes = log.path.read_bytes()
+    reopened = SessionLog.open(tmp_path / "logs", session_id="s", cwd=tmp_path)
+    try:
+        assert reopened.path.read_bytes() == closed_bytes
+        headers = list(reopened.events_of_type("request/header"))
+        assert headers[-1]["data"]["header"]["system"] == provider_snapshots[-1][0]
+        assert [message.content for message in reopened.replay().messages if message.role == "user"] == (
+            ["one", "two"] if race == "cancel_before_dispatch" else ["one"]
+        )
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("append_receipt", [None, {}], ids=["none", "empty_dict"])
+async def test_unindexed_store_persists_revoked_system_before_provider(host, append_receipt):
+    from copy import deepcopy
+    from box_agent.runtime import run_agent_loop
+
+    manager = backend(host)
+
+    class Store:
+        def __init__(self):
+            self.records, self.durable = [], []
+            self.revoked = False
+
+        def append(self, kind, data, **kwargs):
+            self.records.append({"type": kind, "data": deepcopy(data)})
+            return append_receipt
+
+        def append_unlogged_messages(self, *args, **kwargs):
+            pass
+
+        def replace_surface(self, *args, **kwargs):
+            pass
+
+        def events_of_type(self, kind):
+            return (deepcopy(event) for event in self.records if event["type"] == kind)
+
+        def flush(self):
+            self.durable = deepcopy(self.records)
+            if not self.revoked and any(event["type"] == "request/context" for event in self.records):
+                manager.end_turn()
+                self.revoked = True
+
+    store = Store()
+    systems = []
+
+    class Provider(RecordingLLM):
+        async def generate_stream(self, **kwargs):
+            system = kwargs["messages"][0].content
+            assert isinstance(system, str)
+            systems.append(system)
+            original, final = [event for event in store.durable if event["type"] == "request/header"]
+            assert "profile-unique-data" in original["data"]["header"]["system"]
+            assert final["data"]["header"]["system"] == system
+            assert "profile-unique-data" not in system
+            assert final["data"]["replacesPreviousHeader"] is True
+            assert "replacesHeaderSeq" not in final["data"]
+            context, = (event for event in store.durable if event["type"] == "request/context")
+            assert "headerSeq" not in context["data"]
+            async for event in super().generate_stream(**kwargs):
+                yield event
+
+    model = Provider()
+    messages = [Message(role="system", content="BASE\n{MEMORY_BLOCK}"), Message(role="user", content="one")]
+    try:
+        content = await manager.load_context(query="one", session_id="s", turn_id="one", for_system_prompt=True)
+        manager.memory_history.begin_session(store, "s")
+        manager.memory_history.offer(content)
+        _ = [event async for event in run_agent_loop(
+            llm=model, messages=messages, tools={}, memory_manager=manager, session_log=store,
+            session_turn=1, session_id="s", turn_id="one", max_steps=1,
+        )]
+        assert len(systems) == len(model.requests) == 1
+        assert messages[0].content == "BASE\n{MEMORY_BLOCK}"
+        snapshot, = store.events_of_type("memory/session-preload")
+        assert snapshot["data"]["block"] == ""
+    finally:
+        await manager.aclose()
+
+
+async def test_revoked_header_flush_cancellation_does_not_dispatch_or_pin(tmp_path, host, monkeypatch):
+    from box_agent.agent_service import AgentService
+    from box_agent.api import RunRequest
+
+    log = SessionLog.create(tmp_path / "logs", session_id="s", cwd=tmp_path)
+    config = session_config(tmp_path)
+    config.agent.memory_backend_type = "desktop"
+    manager, model = backend(host), RecordingLLM()
+    session = await AgentSession.open(config=config, host=HostBindings(
+        llm_client=model, memory_manager=manager, tools=[], system_prompt="BASE\n{MEMORY_BLOCK}", session_log=log,
+    ), options=SessionOptions(workspace_dir=tmp_path, profile="acp"))
+    loop = asyncio.get_running_loop()
+    prepared, revised = asyncio.Event(), asyncio.Event()
+    release_prepared, release_revised = threading.Event(), threading.Event()
+    original_flush = log.flush
+
+    def gated_flush():
+        original_flush()
+        if not release_prepared.is_set() and next(log.events_of_type("request/context"), None):
+            loop.call_soon_threadsafe(prepared.set)
+            assert release_prepared.wait(5)
+        elif (not release_revised.is_set()
+              and any("replacesHeaderSeq" in e["data"] for e in log.events_of_type("request/header"))):
+            loop.call_soon_threadsafe(revised.set)
+            assert release_revised.wait(5)
+
+    monkeypatch.setattr(log, "flush", gated_flush)
+    try:
+        async with memory_user_turn(session, user_text="one", session_id="s", turn_id="one"):
+            await wait_for_context(session)
+            handle = await AgentService().start(RunRequest("one", "s", "one"), session=session)
+            result = asyncio.create_task(handle.result())
+            await asyncio.wait_for(prepared.wait(), 3)
+            prefix = log.path.read_bytes()
+            session.memory_manager.end_turn()
+            release_prepared.set()
+            await asyncio.wait_for(revised.wait(), 3)
+            assert not model.requests and not session.memory_manager.memory_history.frozen
+            assert not list(log.events_of_type("memory/session-preload"))
+            await handle.cancel()
+            release_revised.set()
+            assert (await asyncio.wait_for(result, 3)).status.value == "cancelled"
+        assert not model.requests and not session.memory_manager.memory_history.frozen
+        assert not list(log.events_of_type("memory/session-preload"))
+        original, final = log.events_of_type("request/header")
+        assert final["data"]["replacesHeaderSeq"] == original["seq"]
+        end, = log.events_of_type("turn/end")
+        assert end["data"]["undispatchedHeaderSeq"] == final["seq"]
+        assert log.path.read_bytes().startswith(prefix)
+    finally:
+        release_prepared.set()
+        release_revised.set()
+        await session.aclose()
+        await manager.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("failure", ["request_header", "request_context", "request_flush", "revised_header", "revised_flush"])
+async def test_request_record_failure_preserves_exception_before_provider(tmp_path, host, monkeypatch, failure):
+    from box_agent.agent_service import AgentService
+    from box_agent.api import RunRequest
+
+    log = SessionLog.create(tmp_path / "logs", session_id="s", cwd=tmp_path)
+    config = session_config(tmp_path)
+    config.agent.memory_backend_type = "desktop"
+    manager, model = backend(host), RecordingLLM()
+    session = await AgentSession.open(config=config, host=HostBindings(
+        llm_client=model, memory_manager=manager, tools=[], system_prompt="BASE\n{MEMORY_BLOCK}", session_log=log,
+    ), options=SessionOptions(workspace_dir=tmp_path, profile="acp"))
+    paused, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    original_append, original_flush = log.append, log.flush
+    fault = OSError("request audit write failed")
+    cause, context = ValueError("source cause"), LookupError("source context")
+    failed = False
+
+    def fail():
+        nonlocal failed
+        failed = True
+        try:
+            raise context
+        except LookupError:
+            raise fault from cause
+
+    def append(kind, data, **kwargs):
+        phase = "revised_header" if "replacesHeaderSeq" in data else "request_header"
+        if not failed and ((kind == "request/header" and failure == phase)
+                           or (kind == "request/context" and failure == "request_context")):
+            fail()
+        return original_append(kind, data, **kwargs)
+
+    def flush():
+        headers = list(log.events_of_type("request/header"))
+        context_record = next(log.events_of_type("request/context"), None)
+        revised = bool(headers and "replacesHeaderSeq" in headers[-1]["data"])
+        if not failed and context_record and failure == ("revised_flush" if revised else "request_flush"):
+            fail()
+        original_flush()
+        if failure.startswith("revised_") and not release.is_set() and context_record:
+            loop.call_soon_threadsafe(paused.set)
+            assert release.wait(5)
+
+    monkeypatch.setattr(log, "append", append)
+    monkeypatch.setattr(log, "flush", flush)
+    try:
+        async with memory_user_turn(session, user_text="one", session_id="s", turn_id="one"):
+            await wait_for_context(session)
+            handle = await AgentService().start(RunRequest("one", "s", "one"), session=session)
+
+            async def consume():
+                return [event async for event in handle.events()]
+
+            task = asyncio.create_task(consume())
+            if failure.startswith("revised_"):
+                await asyncio.wait_for(paused.wait(), 3)
+                session.memory_manager.end_turn()
+                release.set()
+            with pytest.raises(OSError, match="request audit write failed") as raised:
+                await asyncio.wait_for(task, 3)
+            assert raised.value is fault
+            assert fault.__cause__ is cause and fault.__context__ is context
+        assert failed and not model.requests
+        assert not session.memory_manager.memory_history.frozen
+        assert not list(log.events_of_type("memory/session-preload"))
+        headers = list(log.events_of_type("request/header"))
+        if headers:
+            end, = log.events_of_type("turn/end")
+            assert end["data"]["undispatchedHeaderSeq"] == headers[-1]["seq"]
     finally:
         release.set()
         await session.aclose()

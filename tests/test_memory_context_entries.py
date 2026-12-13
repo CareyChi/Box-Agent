@@ -423,22 +423,34 @@ def test_memory_summary_waits_for_complete_topic_snapshot(
     assert "`beta`" not in summary
 
 
-def test_memory_manager_leaves_legacy_context_index_untouched(memory_dir: Path):
+@pytest.mark.parametrize("topic", ["preferences", "_preferences", "_index"])
+def test_memory_manager_leaves_legacy_context_index_untouched(
+    memory_dir: Path, monkeypatch, topic: str,
+):
+    import json as _json
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(memory_dir.parent))
     context_dir = memory_dir / "context"
     context_dir.mkdir()
-    entry = _new_entry("- user prefers dark mode", topic="preferences")
-    write_context_file(context_dir / "preferences.md", [entry])
-    (context_dir / "_index.json").write_text(
-        '{"preferences": {"count": 1, "hits_total": 0}}\n',
+    entry = _new_entry("- user prefers dark mode", topic=topic)
+    topic_path = context_dir / f"{topic}.md"
+    write_context_file(topic_path, [entry])
+    index_path = context_dir / "_index.json"
+    index_path.write_text(
+        _json.dumps({topic: {"count": 1, "hits_total": 0}}) + "\n",
         encoding="utf-8",
     )
+    original_topic = topic_path.read_bytes()
+    original_index = index_path.read_bytes()
 
     mgr = MemoryManager(memory_dir=str(memory_dir))
 
-    import json as _json
-    data = _json.loads((context_dir / "_index.json").read_text(encoding="utf-8"))
-    assert "terms" not in data["preferences"]
+    data = _json.loads(index_path.read_text(encoding="utf-8"))
+    assert "terms" not in data[topic]
+    assert mgr.read_context() == "- user prefers dark mode"
     assert mgr.search("dark mode") == ["- user prefers dark mode"]
+    assert topic_path.read_bytes() == original_topic
+    assert index_path.read_bytes() == original_index
 
 
 def test_search_routes_to_indexed_topic_without_reading_unrelated_topic(mgr: MemoryManager, monkeypatch):

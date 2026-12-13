@@ -73,6 +73,7 @@ class PreparedContext:
     history_updates: tuple[Message, ...] = ()
     on_dispatch: Callable[[], Callable[[], None] | None] | None = None
     history_edits: tuple[tuple[int, Message], ...] = ()
+    prepare_dispatch: Callable[[], bool] | None = None
 
 
 class ModelInputGuard(ABC):
@@ -490,18 +491,30 @@ class DefaultContextEngine:
                 return projection
             empty_system = self._system_without_memory
 
+            def remove_preload() -> None:
+                from .memory import project_memory_system
+
+                plain, = project_memory_system([empty_system], "", prompt_type="session")
+                for prepared in (projection.messages, projection.context_messages):
+                    if prepared and prepared[0].role == "system":
+                        prepared[0] = plain
+
+            def prepare_preload() -> bool:
+                nonlocal block
+                if history.permits_snapshot(scope, block) or empty_system is None:
+                    return False
+                remove_preload()
+                history.omit_for_request()
+                block = ""
+                return True
+
             def dispatch_preload() -> Callable[[], None] | None:
                 deliver, persist = history.claim_snapshot(scope, block)
                 if not deliver and empty_system is not None:
-                    from .memory import project_memory_system
-
-                    plain, = project_memory_system([empty_system], "", prompt_type="session")
-                    for prepared in (projection.messages, projection.context_messages):
-                        if prepared and prepared[0].role == "system":
-                            prepared[0] = plain
+                    remove_preload()
                 return persist
 
-            return replace(projection, on_dispatch=dispatch_preload)
+            return replace(projection, on_dispatch=dispatch_preload, prepare_dispatch=prepare_preload)
 
     def _refresh_local_memory(self) -> None:
         from .memory import refresh_local_memory

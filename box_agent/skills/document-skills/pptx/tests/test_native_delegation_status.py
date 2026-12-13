@@ -284,6 +284,32 @@ def test_child_uses_its_own_header_even_when_parent_exposes_delegation(case):
     assert result["parent_session_id"] == parent[0]["id"]
 
 
+
+@pytest.mark.parametrize("child", [False, True])
+@pytest.mark.parametrize("indexed", [False, True])
+def test_revised_header_is_one_current_request_in_its_own_session(case, child, indexed):
+    rows = case["records"]
+    if child:
+        parent = copy.deepcopy(rows[:4])
+        save(case, parent)
+        rows[0].update(id="subagent-" + str(uuid.uuid4()), origin="subagent", parentSession=parent[0]["id"])
+    revision = copy.deepcopy(rows[3])
+    revision["seq"] = 4
+    if indexed:
+        revision["data"]["replacesHeaderSeq"] = rows[3]["seq"]
+    else:
+        revision["data"]["replacesPreviousHeader"] = True
+    revision["data"]["header"]["system"] = "FINAL_PRIVATE_SYSTEM_MUST_NOT_APPEAR"
+    rows[4] = revision
+    file = save(case)
+    original = file.read_bytes()
+    result = run(case)
+    assert result["status"] == "present"
+    assert result["request_seq"] == revision["seq"]
+    assert result["session_id"] == rows[0]["id"]
+    assert file.read_bytes() == original
+
+
 def test_parent_header_cannot_fill_missing_child_inventory(case):
     save(case, case["records"][:4])
     child = copy.deepcopy(case["records"])
