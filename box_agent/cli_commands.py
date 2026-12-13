@@ -884,6 +884,11 @@ class CommandController:
             return CommandOutcome(prompt=None, handled=False)
         if command == "/memory" and (tail == "instructions" or tail.startswith("instructions ")):
             return await self._instructions(split_command_arguments(tail)[1:])
+        if command == "/memory" and not tail and self._panels_available():
+            from box_agent.cli_memory_panel import memory_panel
+
+            await memory_panel(self)
+            return CommandOutcome()
         if command in {"/clear", "/clear_all", "/history", "/stats", "/log", "/goal", "/memory", "/exit"}:
             return CommandOutcome(handled=False)
         args = split_command_arguments(tail)
@@ -1086,6 +1091,11 @@ class CommandController:
         elif command == "/permissions":
             if args and args[0] == "rules":
                 return await self._project_rules("permissions", args[1:])
+            if not args and self._panels_available():
+                from box_agent.cli_rules_panel import permissions_panel
+
+                await permissions_panel(self)
+                return CommandOutcome()
             from box_agent.cli_settings import asaved_settings
             persist = bool(args and args[0] == "default") and len(args) > 1
             selected = (args[-1] if args else await self._pick("Permissions", [
@@ -1106,6 +1116,11 @@ class CommandController:
         elif command in {"/session", "/resume", "/continue", "/rename", "/branch", "/rewind", "/export"}:
             return await self._session(command, args)
         elif command == "/mcp":
+            if not tail and self._panels_available():
+                from box_agent.cli_mcp_panel import mcp_panel
+
+                await mcp_panel(self)
+                return CommandOutcome()
             from box_agent.terminal_mcp import manage_mcp
             from box_agent.mcp_configuration import parse_mcp_server_json
             scope = "user"
@@ -1291,6 +1306,10 @@ class CommandController:
         from box_agent.agent_profiles import AgentProfile
         from box_agent.cli_settings import asave_settings
 
+        if command == "/agents" and not args and self._panels_available():
+            from box_agent.cli_agents_panel import agents_panel
+
+            return await agents_panel(self)
         if command == "/agents" and (not args or args == ["list"]):
             print_value([asdict(profile) for profile in self.registry.list()])
         elif args and args[0] == "show" and len(args) == 2:
@@ -1414,6 +1433,11 @@ class CommandController:
         return CommandOutcome()
 
     async def _hooks(self, args):
+        if not args and self._panels_available():
+            from box_agent.cli_rules_panel import hooks_panel
+
+            await hooks_panel(self)
+            return CommandOutcome()
         if args and args[0] == "commands":
             return await self._project_rules("hooks", args[1:])
         from box_agent.hooks import load_hooks

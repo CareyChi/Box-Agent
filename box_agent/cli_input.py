@@ -20,6 +20,7 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition, is_searching, to_filter
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+from prompt_toolkit.formatted_text.utils import split_lines
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
@@ -789,6 +790,7 @@ def format_footer_line(
     auto_compact: bool = True,
     exit_prompt: str | None = None,
     width: int = 80,
+    status_line_configured: bool = False,
 ) -> list[tuple[str, str]]:
     """按 ui.md §4.3 构造输入框下方状态行：左侧提示/模式标签与右侧上下文提示。"""
 
@@ -797,6 +799,8 @@ def format_footer_line(
     elif permission_mode in _MODE_LABELS:
         style, label = _MODE_LABELS[permission_mode]
         left = [(style, label), ("class:subtle", " (shift+tab to cycle)")]
+    elif status_line_configured:
+        left = []
     else:
         left = [("class:subtle", "? for shortcuts")]
 
@@ -817,6 +821,26 @@ def format_footer_line(
     if left_w + 2 + right_w <= width:
         return [*left, ("", " " * (width - left_w - right_w)), *right]
     return [*_truncate_fragments(left, width), ("", "\n"), *_truncate_fragments(right, width)]
+
+
+def format_status_line(
+    lines: Sequence[str], *, padding: int = 0, width: int = 80
+) -> list[tuple[str, str]]:
+    """按 ui.md §5.6 构造状态行片段：多行、ANSI 颜色与左侧缩进。"""
+
+    if not lines:
+        return []
+    indent = ("", " " * min(padding, width))
+    fragments: list[tuple[str, str]] = []
+    # 整段解析后再按行拆分：跨行的颜色与终端一样延续到后续行。
+    parsed_lines = split_lines(to_formatted_text(ANSI("\n".join(lines))))
+    for index, line in enumerate(parsed_lines):
+        parsed = [(style, text) for style, text, *_ in line if text]
+        if index:
+            fragments.append(("", "\n"))
+        if parsed:
+            fragments.extend(_truncate_fragments([indent, *parsed], width))
+    return fragments
 
 
 def format_shortcuts_panel(width: int) -> list[tuple[str, str]]:
@@ -1118,7 +1142,9 @@ class TerminalInput:
                  tasks_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
                  todo_panel_formatter: Callable[[list[Mapping[str, Any]]], list[str]],
                  indicator: Callable[[], list[tuple[str, str]]] | None = None,
-                 on_shell_command: Callable[[str], Any] | None = None) -> None:
+                 on_shell_command: Callable[[str], Any] | None = None,
+                 status_line: Callable[[], list[str] | None] | None = None,
+                 status_line_padding: int = 0) -> None:
         history_path.parent.mkdir(parents=True, exist_ok=True)
         self._ready = asyncio.Event()
         self._ready.set()
@@ -1151,6 +1177,8 @@ class TerminalInput:
         self._todo_panel_formatter = todo_panel_formatter
         self._indicator = indicator
         self._on_shell_command = on_shell_command
+        self._status_line = status_line
+        self._status_line_padding = status_line_padding
         self._theme = (
             theme
             if isinstance(theme, cli_theme.Theme)
@@ -1195,6 +1223,8 @@ class TerminalInput:
         todo_panel_formatter: Callable[[list[Mapping[str, Any]]], list[str]] | None = None,
         indicator: Callable[[], list[tuple[str, str]]] | None = None,
         on_shell_command: Callable[[str], Any] | None = None,
+        status_line: Callable[[], list[str] | None] | None = None,
+        status_line_padding: int = 0,
     ) -> None:
         """接线终端宿主服务与渲染器数据源；只覆盖显式传入的回调。"""
 
@@ -1218,6 +1248,9 @@ class TerminalInput:
             self._indicator = indicator
         if on_shell_command is not None:
             self._on_shell_command = on_shell_command
+        if status_line is not None:
+            self._status_line = status_line
+            self._status_line_padding = status_line_padding
 
     def columns(self) -> int:
         """当前终端列宽。"""
@@ -1304,6 +1337,16 @@ class TerminalInput:
             return []
         return list(self._indicator())
 
+    def _status_line_fragments(self) -> list[tuple[str, str]]:
+        if self._status_line is None:
+            return []
+        lines = self._status_line()
+        if not lines:
+            return []
+        return format_status_line(
+            lines, padding=self._status_line_padding, width=self.columns()
+        )
+
     def _shortcuts_fragments(self) -> list[tuple[str, str]]:
         if not self._show_shortcuts:
             return []
@@ -1348,6 +1391,7 @@ class TerminalInput:
             auto_compact=auto_compact,
             exit_prompt=exit_prompt,
             width=width,
+            status_line_configured=self._status_line is not None,
         )
 
     def _install_menus(self) -> None:
@@ -1412,9 +1456,14 @@ class TerminalInput:
             Window(FormattedTextControl(self._shortcuts_fragments), dont_extend_height=True, wrap_lines=False),
             filter=Condition(lambda: self._show_shortcuts and not self._menu.open and not self._file_menu.open),
         )
+        status_line_container = ConditionalContainer(
+            Window(FormattedTextControl(self._status_line_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: self._status_line is not None and bool(self._status_line())),
+        )
         footer_container = ConditionalContainer(
             Window(FormattedTextControl(self._footer_fragments), dont_extend_height=True, wrap_lines=False),
-            filter=Condition(lambda: not self._menu.open and not self._file_menu.open and not self._show_shortcuts),
+            filter=Condition(lambda: not self._menu.open and not self._file_menu.open
+                             and not self._show_shortcuts and bool(self._footer_fragments())),
         )
         spacer = Window(FormattedTextControl(""), height=self._spacer_height)
 
@@ -1426,6 +1475,7 @@ class TerminalInput:
             history_search_container,
             menu_container,
             shortcuts_container,
+            status_line_container,
             footer_container,
             spacer,
         ]

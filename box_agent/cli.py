@@ -24,7 +24,7 @@ import sys
 import threading
 import warnings
 from collections.abc import Iterator, Mapping
-from contextlib import ExitStack, contextmanager, redirect_stdout, redirect_stderr
+from contextlib import ExitStack, asynccontextmanager, contextmanager, redirect_stdout, redirect_stderr
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -3764,6 +3764,60 @@ async def _run_shell_mode_command(session, terminal, renderer, command: str) -> 
         renderer.activity = "ready"
 
 
+def _create_status_line(session, *, workspace_dir: Path, session_id: str,
+                        controller, terminal, renderer):
+    """按 ui.md §5.6 建立状态行执行器；未配置状态行时返回 None。"""
+
+    from box_agent.cli_statusline import (
+        StatusLineRunner,
+        build_status_line_payload,
+        install_permission_mode_trigger,
+        load_status_line_config,
+    )
+
+    try:
+        config = load_status_line_config(workspace_dir)
+    except ValueError as exc:
+        renderer._render_error_lines(str(exc))
+        return None
+    if config is None:
+        return None
+    runner = StatusLineRunner(
+        config,
+        workspace=workspace_dir,
+        payload=lambda: build_status_line_payload(
+            session_id=session_id,
+            workspace=workspace_dir,
+            model=session.config.llm.model,
+            effort=controller.settings.effort,
+            context=controller.context_info(),
+            added_dirs=getattr(session.agent, "_input_allowed_directories", ()),
+        ),
+        on_update=lambda: terminal.session.app.invalidate(),
+        size=lambda: (terminal.columns(), terminal.session.output.get_size().rows),
+    )
+    terminal.configure_host(status_line=lambda: runner.lines,
+                            status_line_padding=runner.padding)
+    renderer.status_refresh = runner.trigger
+    install_permission_mode_trigger(controller, runner)
+    return runner
+
+
+@asynccontextmanager
+async def _terminal_scope(renderer, status_line):
+    """交互终端主循环的作用域：任何退出路径都回收状态行命令。"""
+
+    from prompt_toolkit.patch_stdout import patch_stdout
+
+    try:
+        with patch_stdout(raw=True):
+            yield
+    finally:
+        if status_line is not None:
+            renderer.status_refresh = None
+            await status_line.close()
+
+
 async def _run_interactive_terminal(
     session, *, workspace_dir: Path, config_path: Path, settings, session_id: str,
     trace_writer, session_start, select_skills, filter_skills, save_goal,
@@ -3771,7 +3825,6 @@ async def _run_interactive_terminal(
     settings_reopen=None, attachments: tuple[str, ...] = (),
     usage_accumulators: dict[str, UsageAccumulator] | None = None,
 ) -> int:
-    from prompt_toolkit.patch_stdout import patch_stdout
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
     from box_agent.terminal_commands import split_command
     from box_agent.cli_input import (
@@ -3799,6 +3852,11 @@ async def _run_interactive_terminal(
         usage_accumulators, session_id, controller.usage)
     renderer.usage_reported = lambda usage, *, main=True: _accumulate_usage(
         controller.usage, usage, main=main)
+    status_line = _create_status_line(
+        session, workspace_dir=workspace_dir, session_id=session_id,
+        controller=controller, terminal=terminal, renderer=renderer)
+    if status_line is not None:
+        status_line.trigger()
     async def _set_permission_mode(mode: str) -> None:
         try:
             await controller.apply_setting("permission_mode", mode)
@@ -3845,7 +3903,7 @@ async def _run_interactive_terminal(
         agent.set_memory_proposal_negotiator(PausingNegotiator(terminal, agent._proposal_negotiator))
 
     idle_input_task = None
-    with patch_stdout(raw=True):
+    async with _terminal_scope(renderer, status_line):
         for path in attachments:
             try:
                 await controller.dispatch(f"/attach {shlex.quote(path)}")
@@ -3873,6 +3931,9 @@ async def _run_interactive_terminal(
                     command, arguments = split_command(user_text)
                     user_text = command + (f" {arguments}" if arguments else "")
                     outcome = await controller.dispatch(submitted_text)
+                    # 手动压缩不经过渲染器事件，在这里刷新状态行。
+                    if command == "/compact" and status_line is not None:
+                        status_line.trigger()
                     if outcome.resume:
                         raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
                                             previous_session=session, settings_reopen=outcome.settings_reopen)

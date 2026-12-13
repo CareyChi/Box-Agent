@@ -1742,3 +1742,150 @@ async def test_model_reset_rollback_preserves_later_file_and_metadata_owners(
     )
     assert reopening.pending_input is pending
     assert reopening.settled and not reopening.activation.committed
+
+class _WiringTerminal:
+    """接线用例的终端替身：记录选择与面板调用。"""
+
+    def __init__(self, input_mode: str = "modern") -> None:
+        self.input_mode = input_mode
+        self.choices: list[tuple] = []
+        self.panels: list[tuple] = []
+
+    async def choose(self, title, values, current=None, **kwargs):
+        self.choices.append((title, list(values), current))
+        return None
+
+    async def show_panel(self, title, tabs, *, initial: int = 0):
+        self.panels.append((title, tabs, initial))
+        return None
+
+    def columns(self) -> int:
+        return 80
+
+
+# 每个管理命令与它打开的面板。
+MANAGEMENT_PANELS = {
+    "/mcp": "mcp",
+    "/agents": "agents",
+    "/permissions": "permissions",
+    "/hooks": "hooks",
+    "/memory": "memory",
+}
+
+
+def _wiring_controller(tmp_path, monkeypatch, *, panels: bool = True, input_mode: str = "modern"):
+    """接线用例的控制器：五个面板函数换成记录调用的替身。"""
+
+    import box_agent.cli_agents_panel as agents_module
+    import box_agent.cli_commands as cli_commands
+    import box_agent.cli_mcp_panel as mcp_module
+    import box_agent.cli_memory_panel as memory_module
+    import box_agent.cli_rules_panel as rules_module
+
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: panels)
+    controller, _ = _controller(tmp_path)
+    controller.terminal = _WiringTerminal(input_mode)
+    controller.registry = SimpleNamespace(list=lambda: [], get=lambda name: None)
+    controller.session.config.hooks = SimpleNamespace(hooks=[])
+    controller.session.agent._hooks = []
+    calls: list[str] = []
+
+    async def record(name: str) -> CommandOutcome:
+        calls.append(name)
+        return CommandOutcome()
+
+    monkeypatch.setattr(mcp_module, "mcp_panel", lambda controller: record("mcp"))
+    monkeypatch.setattr(agents_module, "agents_panel", lambda controller: record("agents"))
+    monkeypatch.setattr(rules_module, "permissions_panel", lambda controller: record("permissions"))
+    monkeypatch.setattr(rules_module, "hooks_panel", lambda controller: record("hooks"))
+    monkeypatch.setattr(memory_module, "memory_panel", lambda controller: record("memory"))
+    return controller, calls
+
+
+def _install_text_services(monkeypatch) -> None:
+    """文本输出路径用到的服务替身。"""
+
+    import box_agent.session_control as session_control
+    import box_agent.terminal_mcp as terminal_mcp
+
+    async def manage_mcp(config, action, *, name="", server_config=None, session=None, scope="user"):
+        return {"success": True, "action": action, "name": name, "servers": []}
+
+    async def manage_session_rules(session, namespace, action="list", *, entry_id=None,
+                                   expected_fingerprint=None):
+        return {"generation": 1, "entries": [], "diagnostics": []}
+
+    monkeypatch.setattr(terminal_mcp, "manage_mcp", manage_mcp)
+    monkeypatch.setattr(session_control, "manage_session_rules", manage_session_rules)
+
+
+@pytest.mark.parametrize("command,panel", sorted(MANAGEMENT_PANELS.items()))
+def test_management_commands_open_their_panel_without_arguments(tmp_path, monkeypatch, command, panel):
+    controller, calls = _wiring_controller(tmp_path, monkeypatch)
+
+    result = asyncio.run(controller.dispatch(command))
+
+    assert calls == [panel]
+    assert result == CommandOutcome()
+
+
+@pytest.mark.parametrize("command,handled", [
+    ("/mcp status", True),
+    ("/agents list", True),
+    ("/permissions rules list", True),
+    ("/hooks list", True),
+    ("/memory review", False),
+])
+def test_management_commands_with_arguments_keep_text_output(tmp_path, monkeypatch, capsys,
+                                                             command, handled):
+    controller, calls = _wiring_controller(tmp_path, monkeypatch)
+    _install_text_services(monkeypatch)
+
+    result = asyncio.run(controller.dispatch(command))
+
+    assert calls == []
+    assert result.handled is handled
+    output = capsys.readouterr().out
+    # /memory review 保持原样交给模型处理，不打印文本。
+    assert bool(output) is handled
+
+
+@pytest.mark.parametrize("command,panel", sorted(MANAGEMENT_PANELS.items()))
+def test_management_commands_keep_text_output_without_interactive_panels(tmp_path, monkeypatch,
+                                                                        command, panel, capsys):
+    controller, calls = _wiring_controller(tmp_path, monkeypatch, panels=False)
+    _install_text_services(monkeypatch)
+
+    result = asyncio.run(controller.dispatch(command))
+
+    assert calls == []
+    output = capsys.readouterr().out
+    if command == "/permissions":
+        # 兼容输入下仍用文本选择器列出权限模式。
+        assert controller.terminal.choices[0][0] == "Permissions"
+    elif command == "/memory":
+        # /memory 保持原有行为：交给模型处理，不打印文本。
+        assert result.handled is False and not output
+    else:
+        assert output
+
+
+@pytest.mark.parametrize("command,panel", sorted(MANAGEMENT_PANELS.items()))
+def test_management_commands_keep_text_output_with_the_compatible_input_loop(tmp_path, monkeypatch,
+                                                                             command, panel):
+    controller, calls = _wiring_controller(tmp_path, monkeypatch, input_mode="legacy")
+    _install_text_services(monkeypatch)
+
+    asyncio.run(controller.dispatch(command))
+
+    assert calls == []
+
+
+def test_the_single_agent_command_keeps_its_picker(tmp_path, monkeypatch):
+    controller, calls = _wiring_controller(tmp_path, monkeypatch)
+
+    asyncio.run(controller.dispatch("/agent"))
+
+    assert calls == []
+    assert controller.terminal.choices[0][0] == "Main-session agent"
+

@@ -725,6 +725,8 @@ class TerminalRenderer:
         self._compaction_summary = compaction_summary
         # 每次模型响应报告的 usage 的接收方；渲染器只转发，累计由接收方负责。
         self.usage_reported: UsageReporter | None = None
+        # 主会话的助手消息或压缩完成后调用，供自定义状态行刷新。
+        self.status_refresh: Callable[[], None] | None = None
         self.prefers_reduced_motion = prefers_reduced_motion
         self._clock = clock or time.monotonic
         self.set_theme(theme, color=color)
@@ -1834,6 +1836,8 @@ class TerminalRenderer:
                 else:
                     self._content(text)
                     self._flush()
+                    if not replayed and self.status_refresh is not None:
+                        self.status_refresh()
             case ToolCallStart(user_visible=True):
                 mcp_identity = _parse_mcp_identity(
                     event.tool_name,
@@ -1894,6 +1898,8 @@ class TerminalRenderer:
                     self._update_tokens_from_usage(usage)
                     if self.usage_reported is not None:
                         self.usage_reported(usage)
+                if self.status_refresh is not None:
+                    self.status_refresh()
             case TokenUsageEvent(total_tokens=total_tokens):
                 if total_tokens > 0:
                     self._total_tokens = total_tokens
@@ -1919,6 +1925,8 @@ class TerminalRenderer:
                             "inactive",
                         )
                     )
+                if self.status_refresh is not None:
+                    self.status_refresh()
             case PlanSnapshotEvent(payload=payload):
                 approval_state = (payload.get("approval") or {}).get("state")
                 self.activity = "plan pending" if approval_state == "pending" else "running"
