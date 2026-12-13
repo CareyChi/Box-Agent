@@ -39,6 +39,8 @@ def fake_uv(tmp_path, monkeypatch):
         "    f.write(json.dumps({'args': args, 'workers': os.environ.get('PYTEST_XDIST_AUTO_NUM_WORKERS'), "
         "'repl_node': os.environ.get('BOX_AGENT_TEST_REPL_NODE'), "
         "'pythonpath': os.environ.get('PYTHONPATH')}) + '\\n')\n"
+        "if args[:2] == ['run', 'python'] and Path(args[2]).name == 'command_supervisor.py':\n"
+        "    os.execv(sys.executable, [sys.executable, *args[2:]])\n"
         "if 'general_review.ci.prepare_repl_node' in args: print('/fixture/managed node/bin/node')\n"
         "sys.exit(23 if os.environ.get('PREFLIGHT_FAIL_COMMAND') in args else 0)\n"
     )
@@ -177,6 +179,109 @@ def test_windows_baseline_is_additional_to_normal_ci(event, message, requested, 
                 assert "ref" not in step.get("with", {})
 
 
+@pytest.mark.parametrize("outcome,upload", [("failure", True), ("cancelled", True), ("success", False), ("skipped", False)])
+def test_windows_supervision_keeps_original_commands_limits_and_failed_artifacts(outcome, upload):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    full, terminal = jobs["windows-baseline"], jobs["terminal"]
+    assert (full["timeout-minutes"], terminal["timeout-minutes"]) == (60, 30)
+    baseline = next(step for step in full["steps"] if step.get("id") == "baseline")
+    terminal_test = next(step for step in terminal["steps"] if step.get("id") == "terminal_tests")
+    assert baseline["run"].split("\nfi\n", 1)[1] == (
+        'set -o pipefail\n'
+        'bash -x general_review/ci/test.sh 2>&1 | tee "$RUNNER_TEMP/windows-baseline-suite.log"\n')
+    for step, seconds, name in ((baseline, "3300", "baseline"), (terminal_test, "1500", "terminal")):
+        assert f"--timeout-seconds {seconds}" in step["run"]
+        assert f'--log-file "$RUNNER_TEMP/windows-{name}-command.log"' in step["run"]
+        assert '"$BASH" --noprofile --norc -e -o pipefail "$0" --box-agent-ci-supervised' in step["run"]
+        assert "export " not in step["run"]
+    assert terminal_test["run"].startswith('if [[ "$RUNNER_OS" == "Windows" && ')
+    stage = next(step for step in terminal["steps"] if step.get("name") == "Stage independent command supervisor")
+    assert stage["if"] == "runner.os == 'Windows'"
+    assert stage["env"]["SUPERVISOR_SHA"] == "${{ github.sha }}"
+    baseline_upload = next(step for step in full["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
+    terminal_upload = next(step for step in terminal["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert baseline_upload["if"] == (
+        "${{ always() && (steps.baseline.outcome == 'failure' || steps.baseline.outcome == 'cancelled') }}")
+    assert terminal_upload["if"] == (
+        "${{ always() && runner.os == 'Windows' && "
+        "(steps.terminal_tests.outcome == 'failure' || steps.terminal_tests.outcome == 'cancelled') }}")
+    context = {"always": lambda: True, "runner": SimpleNamespace(os="Windows"),
+               "steps": SimpleNamespace(baseline=SimpleNamespace(outcome=outcome),
+                                        terminal_tests=SimpleNamespace(outcome=outcome))}
+
+    def artifact_runs(step):
+        expression = step["if"].removeprefix("${{").removesuffix("}}").strip()
+        return bool(eval(expression.replace("&&", " and ").replace("||", " or "),
+                         {"__builtins__": {}}, context))
+
+    assert artifact_runs(baseline_upload) is upload
+    assert artifact_runs(terminal_upload) is upload
+    for runner_os in ("Linux", "macOS"):
+        context["runner"].os = runner_os
+        assert not artifact_runs(terminal_upload)
+    assert baseline_upload["with"]["path"].splitlines() == [
+        "${{ runner.temp }}/windows-baseline-command.log",
+        "${{ runner.temp }}/windows-baseline-suite.log"]
+    assert terminal_upload["with"]["path"] == "${{ runner.temp }}/windows-terminal-command.log"
+    acp = next(step for step in full["steps"] if "ACP offline" in step.get("name", ""))
+    assert full["steps"].index(baseline) < full["steps"].index(baseline_upload) < full["steps"].index(acp)
+    for step in (baseline, terminal_test, baseline_upload, terminal_upload):
+        assert "continue-on-error" not in step
+    for name, job in jobs.items():
+        if name not in {"windows-baseline", "terminal"}:
+            assert "command_supervisor" not in json.dumps(job)
+
+
+@pytest.mark.parametrize("runner_os", ["Windows", "Linux", "macOS"])
+@pytest.mark.parametrize("fails", [False, True], ids=["pass", "fail"])
+def test_windows_terminal_supervision_preserves_original_result_and_does_not_recurse(
+    tmp_path, fake_uv, monkeypatch, runner_os, fails,
+):
+    terminal = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["terminal"]
+    test_step = next(step for step in terminal["steps"] if step.get("id") == "terminal_tests")
+    runner_temp = tmp_path / "runner 中文 temp"
+    runner_temp.mkdir()
+    environment = tmp_path / "github-env"
+    script = tmp_path / "GHA 中文 step.sh"
+    monkeypatch.setenv("RUNNER_OS", runner_os)
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.setenv("GITHUB_ENV", str(environment))
+    monkeypatch.setenv("SUPERVISOR_SHA", "a" * 40)
+    if fails:
+        monkeypatch.setenv("PREFLIGHT_FAIL_COMMAND", "pytest")
+
+    def run_step(step):
+        script.write_bytes(step["run"].encode("utf-8"))
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
+                              cwd=ROOT, capture_output=True, text=True, timeout=15)
+
+    if runner_os == "Windows":
+        stage = next(step for step in terminal["steps"] if step.get("name") == "Stage independent command supervisor")
+        staged = run_step(stage)
+        assert staged.returncode == 0, staged.stderr
+        assert "Supervisor commit: " + "a" * 40 in staged.stdout
+        for line in environment.read_text(encoding="utf-8").splitlines():
+            key, value = line.split("=", 1)
+            monkeypatch.setenv(key, value)
+        directory = runner_temp / "box-agent-ci-supervisor"
+        for source, target in (("general_review/ci/command_supervisor.py", "command_supervisor.py"),
+                               ("box_agent/tools/bash_windows_job.py", "bash_windows_job.py")):
+            assert (directory / target).read_bytes() == (ROOT / source).read_bytes()
+    result = run_step(test_step)
+    assert result.returncode == (23 if fails else 0), result.stdout + result.stderr
+    calls = [json.loads(line)["args"] for line in fake_uv.read_text().splitlines()]
+    assert len(calls) == (2 if runner_os == "Windows" else 1)
+    pytest_call = next(args for args in calls if "pytest" in args)
+    assert pytest_call[:5] == ["run", "--frozen", "pytest", "-q", "--tb=short"]
+    assert "tests/test_ci_command_supervisor.py" in pytest_call
+    assert "--box-agent-ci-supervised" not in pytest_call
+    capture = runner_temp / "windows-terminal-command.log"
+    assert capture.exists() is (runner_os == "Windows")
+    if runner_os == "Windows":
+        assert calls[0][-1] == "--box-agent-ci-supervised"
+        assert calls[0][calls[0].index("--timeout-seconds") + 1] == "1500"
+
+
 @pytest.mark.parametrize("path", ["tests/test_settings_store.py", "tests/test_settings_cli_process.py"])
 def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path):
     from general_review.ci.changed_scopes import SCOPES, matches
@@ -187,7 +292,7 @@ def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path
     assert set(terminal["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest", "macos-latest"}
     assert any(matches(pattern, path) for pattern in SCOPES["terminal"])
     command = next(step["run"] for step in terminal["steps"] if step.get("name") == "Verify terminal and native compatibility")
-    arguments = shlex.split(command)
+    arguments = shlex.split(command.split("\nfi\n", 1)[1].replace("\\\n", ""))
     selected = {candidate.relative_to(ROOT).as_posix()
                 for argument in arguments if argument.startswith("tests/")
                 for candidate in ROOT.glob(argument)}
@@ -211,6 +316,7 @@ def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path
     "tests/test_file_change_receipts.py", "tests/test_resource_shedding.py", "tests/test_bash_output_polling.py",
     "tests/test_memory_promotion_consistency.py", "tests/test_acp_memory_proposal.py",
     "tests/test_mcp_app_followup.py", "tests/test_acp_mcp_app_followup.py",
+    "tests/test_ci_command_supervisor.py",
 ])
 def test_project_configuration_tests_run_in_three_platform_terminal_gate(path):
     test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path)

@@ -17,6 +17,8 @@ import pytest
 HEARTBEAT_SECONDS = 120.0
 MAX_ACTIVE_NODES = 8
 MAX_NODE_CHARS = 300
+MAX_WORKER_CHARS = 64
+MAX_FAILURE_SUMMARY_CHARS = 1000
 _OUTPUT_FD = pytest.StashKey[int]()
 _PREFIX = "[windows-baseline] "
 
@@ -108,6 +110,16 @@ class _Monitor:
             self._write({"event": "active", "observer": self.worker, **entry})
         return snapshot
 
+    def failure(self, report, worker: str):
+        crash = getattr(report.longrepr, "reprcrash", None)
+        summary = crash.message if crash is not None else report.longreprtext
+        summary = " ".join(summary.splitlines())
+        if len(summary) > MAX_FAILURE_SUMMARY_CHARS:
+            summary = summary[:MAX_FAILURE_SUMMARY_CHARS - 3] + "..."
+        self._write({"event": "failure", "observer": self.worker,
+                     "node": _node_label(report.nodeid), "phase": report.when,
+                     "worker": worker[:MAX_WORKER_CHARS], "summary": summary})
+
     def _run(self):
         try:
             while not self._stop.wait(self.interval):
@@ -164,6 +176,9 @@ class _Hooks:
     def pytest_runtest_logreport(self, report):
         if self.remote_controller:
             self.monitor.phase(report.nodeid, report.when + "-reported", getattr(report, "worker_id", None))
+        if self.monitor.worker == "controller" and report.failed and report.when in {"setup", "call", "teardown"}:
+            worker = getattr(report, "worker_id", "unknown" if self.remote_controller else self.monitor.worker)
+            self.monitor.failure(report, worker)
 
     def pytest_runtest_logfinish(self, nodeid):
         if self.remote_controller:

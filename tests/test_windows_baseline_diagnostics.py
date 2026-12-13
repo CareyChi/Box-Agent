@@ -30,7 +30,7 @@ def test_monitor_bounds_node_labels_and_active_entries(tmp_path):
             for node in nodes:
                 monitor.begin(node, "unknown", "started")
             hooks = diagnostics._Hooks(monitor, remote_controller=True)
-            hooks.pytest_runtest_logreport(SimpleNamespace(nodeid=nodes[0], when="setup", worker_id="gw2"))
+            hooks.pytest_runtest_logreport(SimpleNamespace(nodeid=nodes[0], when="setup", worker_id="gw2", failed=False))
             state = monitor.snapshot()
             assert len(state["active"]) == diagnostics.MAX_ACTIVE_NODES
             assert all(len(entry["node"]) <= 300 for entry in state["active"])
@@ -54,6 +54,73 @@ def test_monitor_bounds_node_labels_and_active_entries(tmp_path):
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line]
     assert len(lines) == 1 + diagnostics.MAX_ACTIVE_NODES
     assert nodes[0] not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("phase,outcome", [
+    ("setup", "failed"), ("call", "failed"), ("teardown", "failed"),
+    ("call", "passed"), ("call", "skipped"),
+])
+@pytest.mark.parametrize("remote_controller", [False, True], ids=["serial", "xdist"])
+def test_failure_reports_emit_once_from_controller_without_mutation(tmp_path, phase, outcome, remote_controller):
+    path = tmp_path / "failures.log"
+    report = pytest.TestReport(nodeid="test_case.py::test_failure", location=("test_case.py", 0, "test_failure"),
+                               keywords={}, outcome=outcome, when=phase, longrepr="failure detail")
+    if remote_controller:
+        report.worker_id = "gw2"
+    original = vars(report).copy()
+    with path.open("wb") as output:
+        monitors = [diagnostics._Monitor(os.dup(output.fileno()), worker) for worker in ("gw2", "controller")]
+        try:
+            diagnostics._Hooks(monitors[0], remote_controller=False).pytest_runtest_logreport(report)
+            diagnostics._Hooks(monitors[1], remote_controller=remote_controller).pytest_runtest_logreport(report)
+        finally:
+            for monitor in monitors:
+                os.close(monitor.fd)
+    assert vars(report) == original
+    events = [json.loads(line[len(diagnostics._PREFIX):])
+              for line in path.read_text(encoding="utf-8").splitlines() if line]
+    if outcome == "failed":
+        assert events == [{"event": "failure", "observer": "controller", "node": report.nodeid,
+                           "phase": phase, "worker": "gw2" if remote_controller else "controller",
+                           "summary": "failure detail"}]
+    else:
+        assert events == []
+
+
+@pytest.mark.parametrize("representation", ["exception", "plain"])
+def test_failure_report_labels_and_single_line_summary_are_bounded(tmp_path, representation):
+    message = "failure marker\n" + "长摘要" * 1000 + "\nlast line"
+    if representation == "exception":
+        with pytest.raises(RuntimeError) as error:
+            raise RuntimeError(message)
+        longrepr = error.getrepr(style="long")
+    else:
+        longrepr = message
+    report = pytest.TestReport(nodeid="test_case.py::test_failure[" + "节点" * 1000 + "]",
+                               location=("test_case.py", 0, "test_failure"), keywords={},
+                               outcome="failed", when="call", longrepr=longrepr)
+    report.worker_id = "gw" + "1" * 100
+    original = vars(report).copy()
+    path = tmp_path / "bounded-failure.log"
+    with path.open("wb") as output:
+        monitor = diagnostics._Monitor(os.dup(output.fileno()), "controller")
+        try:
+            diagnostics._Hooks(monitor, remote_controller=True).pytest_runtest_logreport(report)
+        finally:
+            os.close(monitor.fd)
+    assert vars(report) == original
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line]
+    assert len(lines) == 1
+    event = json.loads(lines[0][len(diagnostics._PREFIX):])
+    assert len(event["node"]) == 300
+    assert "...#" in event["node"]
+    assert event["worker"] == report.worker_id[:64]
+    assert len(event["summary"]) == 1000
+    prefix = "RuntimeError: failure marker " if representation == "exception" else "failure marker "
+    assert event["summary"].startswith(prefix)
+    assert event["summary"].endswith("...")
+    assert "\n" not in event["summary"]
+    assert "\r" not in event["summary"]
 
 
 def test_protocol_and_shutdown_observers_preserve_exceptions(tmp_path):
@@ -122,18 +189,26 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     source_dir = workspace / "general_review" / "ci"
     source_dir.mkdir(parents=True)
     shutil.copy2(ROOT / "general_review/ci/windows_baseline_diagnostics.py", source_dir)
+    shutil.copy2(ROOT / "general_review/ci/command_supervisor.py", source_dir)
+    helper_dir = workspace / "box_agent" / "tools"
+    helper_dir.mkdir(parents=True)
+    shutil.copy2(ROOT / "box_agent/tools/bash_windows_job.py", helper_dir)
     runner_temp = tmp_path / "runner temp"
     runner_temp.mkdir()
     environment_file = tmp_path / "github-env"
     observer = runner_temp / "box-agent-ci-diagnostics/box_agent_ci_windows_diagnostics.py"
+    supervisor = observer.with_name("command_supervisor.py")
+    job_helper = observer.with_name("bash_windows_job.py")
     env = os.environ.copy()
     env.update(RUNNER_TEMP=str(runner_temp), GITHUB_ENV=str(environment_file),
                DIAGNOSTICS_SHA="a" * 40, PYTEST_ADDOPTS=job["env"]["PYTEST_ADDOPTS"],
                BOX_AGENT_HOME=str(tmp_path / "agent-home"), PYTHONDONTWRITEBYTECODE="1")
 
     def run_step(step):
+        script = tmp_path / "workflow 临时 step.sh"
+        script.write_bytes(step["run"].encode("utf-8"))
         return subprocess.run(
-            [bash, "-e", "-o", "pipefail", "-c", step["run"]], cwd=workspace, env=env,
+            [bash, "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)], cwd=workspace, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             encoding="utf-8", errors="replace", timeout=30)
 
@@ -141,9 +216,13 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     assert staged.returncode == 0, staged.stdout
     assert "Diagnostics commit: " + "a" * 40 in staged.stdout
     assert observer.read_bytes() == (source_dir / "windows_baseline_diagnostics.py").read_bytes()
+    assert "Supervisor commit: " + "a" * 40 in staged.stdout
+    assert supervisor.read_bytes() == (source_dir / "command_supervisor.py").read_bytes()
+    assert job_helper.read_bytes() == (helper_dir / "bash_windows_job.py").read_bytes()
     env.update(line.split("=", 1) for line in environment_file.read_text(encoding="utf-8").splitlines())
-    # The second checkout removes the newer tree, including its diagnostic module.
+    # The second checkout removes the newer tree, including all staged helpers.
     shutil.rmtree(workspace / "general_review")
+    shutil.rmtree(workspace / "box_agent")
     source_dir.mkdir(parents=True)
     shutil.copy2(ROOT / "general_review/ci/test.sh", source_dir)
     (workspace / "general_review/__init__.py").write_text("", encoding="utf-8")
@@ -152,7 +231,10 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     proxy = tmp_path / "uv_proxy.py"
     proxy.write_text(
         "import json, os, sys\nfrom pathlib import Path\n"
-        "args = sys.argv[1:]\nassert args[:2] == ['run', 'pytest'], args\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['run', 'python']:\n"
+        "    os.execv(sys.executable, [sys.executable, *args[2:]])\n"
+        "assert args[:2] == ['run', 'pytest'], args\n"
         "with Path(os.environ['BASELINE_ENTRY_CALLS']).open('a', encoding='utf-8') as output:\n"
         "    output.write(json.dumps(args) + '\\n')\n"
         "os.execv(sys.executable, [sys.executable, '-m', 'pytest', *args[2:]])\n",
@@ -183,6 +265,8 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     result = run_step(baseline)
     assert result.returncode == (0 if failure_stage == "none" else 1), result.stdout
     assert '"stage": "pytest-return"' in result.stdout
+    assert (runner_temp / "windows-baseline-command.log").is_file()
+    assert (runner_temp / "windows-baseline-suite.log").is_file()
     if failure_stage != "none":
         assert f"deliberate {failure_stage} entry failure" in result.stdout
         recovered = run_step(fallback)
@@ -195,6 +279,8 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     invocations = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
     assert [args[2] for args in invocations] == ["tests/", "test_workspace/acp_eval/tests"]
     assert not (source_dir / "windows_baseline_diagnostics.py").exists()
+    assert not (source_dir / "command_supervisor.py").exists()
+    assert not (workspace / "box_agent").exists()
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["pass", "fail"])
@@ -314,6 +400,97 @@ def test_uv_xdist_heartbeats_are_visible_before_blocked_phase_finishes(tmp_path,
         assert "deliberate diagnostic fixture failure" in text
         assert "1 failed" in text
         assert '"stage": "pytest-return"' in text
+    finally:
+        release.touch(exist_ok=True)
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+        reader.join(timeout=3)
+        process.stdout.close()
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_uv_xdist_failure_is_visible_while_a_later_test_is_still_blocked(tmp_path, phase):
+    uv = shutil.which("uv")
+    assert uv is not None, "The CI diagnostic entry point requires uv"
+    release = tmp_path / "release"
+    started = tmp_path / "later-started"
+    (tmp_path / "worker_stderr_layout.py").write_text(
+        "import os\nimport sys\n"
+        "if os.environ.get('PYTEST_XDIST_WORKER') and os.name != 'nt':\n"
+        "    sys.stderr = os.fdopen(os.dup(2), 'w', buffering=1, encoding='utf-8')\n"
+        "    with open(os.devnull, 'w') as null:\n"
+        "        os.dup2(null.fileno(), 2)\n", encoding="utf-8")
+    marker = f"D44 {phase} failure marker"
+    fail = f"    raise RuntimeError({marker!r})\n"
+    fixture = tmp_path / "test_fail_then_hold.py"
+    fixture.write_text(
+        "import time\nfrom pathlib import Path\nimport pytest\n"
+        f"release = Path({str(release)!r})\nstarted = Path({str(started)!r})\n"
+        "@pytest.fixture\ndef first_fixture():\n"
+        + (fail if phase == "setup" else "")
+        + "    yield\n"
+        + (fail if phase == "teardown" else "")
+        + "def test_first_fails(first_fixture):\n"
+        + (fail if phase == "call" else "    pass\n")
+        + "def test_later_blocks():\n"
+        + "    started.touch()\n"
+        + "    while not release.exists():\n        time.sleep(0.01)\n", encoding="utf-8")
+    env = os.environ.copy()
+    for name in ("PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID"):
+        env.pop(name, None)
+    env["PYTHONPATH"] = os.pathsep.join((str(ROOT), str(tmp_path)))
+    env["PYTEST_ADDOPTS"] = "-ra -p general_review.ci.windows_baseline_diagnostics -p worker_stderr_layout"
+    process = subprocess.Popen(
+        [uv, "run", "pytest", str(fixture), "-q", "--tb=short", "-n", "2", "--dist=loadfile"],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace")
+    output: list[str] = []
+    received: queue.Queue[str] = queue.Queue()
+
+    def read_output():
+        for line in process.stdout:
+            output.append(line)
+            received.put(line)
+
+    reader = threading.Thread(target=read_output, daemon=True)
+    reader.start()
+    try:
+        deadline = time.monotonic() + 20
+        failure = None
+        while failure is None or not started.exists():
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, "".join(output)[-6000:]
+            assert process.poll() is None, "".join(output)[-6000:]
+            try:
+                line = received.get(timeout=min(remaining, 0.5))
+            except queue.Empty:
+                continue
+            if line.startswith(diagnostics._PREFIX):
+                event = json.loads(line[len(diagnostics._PREFIX):])
+                if event.get("event") == "failure":
+                    failure = event
+        assert failure["observer"] == "controller"
+        assert failure["node"] == "test_fail_then_hold.py::test_first_fails"
+        assert failure["worker"].startswith("gw")
+        assert failure["phase"] == phase
+        assert failure["summary"] == "RuntimeError: " + marker
+        assert not release.exists()
+        assert "short test summary info" not in "".join(output)
+        before_release = [json.loads(line[len(diagnostics._PREFIX):])
+                          for line in output if line.startswith(diagnostics._PREFIX)]
+        assert not any(event.get("worker") == "controller" and event.get("stage") == "pytest-return"
+                       for event in before_release)
+        release.touch()
+        assert process.wait(timeout=20) == 1
+        reader.join(timeout=3)
+        assert not reader.is_alive()
+        events = [json.loads(line[len(diagnostics._PREFIX):])
+                  for line in output if line.startswith(diagnostics._PREFIX)]
+        assert [event for event in events if event["event"] == "failure"] == [failure]
+        assert marker in "".join(output)
+        assert any(event.get("worker") == "controller" and event.get("stage") == "pytest-return"
+                   for event in events)
     finally:
         release.touch(exist_ok=True)
         if process.poll() is None:

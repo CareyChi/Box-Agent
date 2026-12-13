@@ -18,6 +18,7 @@ SCOPES["terminal"].extend([
     "tests/test_resource_shedding.py", "tests/test_bash_output_polling.py",
     "tests/test_memory_promotion_consistency.py", "tests/test_acp_memory_proposal.py",
     "tests/test_mcp_app_followup.py", "tests/test_acp_mcp_app_followup.py",
+    "tests/test_ci_command_supervisor.py",
 ])
 
 
