@@ -847,7 +847,7 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 | 持久化后发布及成功事件 | `_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1404`）；`SummarizationEvent.resource_shedding`（`box_agent/events.py:263`） |
 | 手动摘要意图与日志指标 | `_compact_session`（`box_agent/context_control.py:131`） |
 | 独立工具回合身份与按次绑定 | `ToolTurnContext`（`box_agent/tools/model_tool_context.py:21`）、`current_tool_turn_context`（`box_agent/tools/model_tool_context.py:45`）、`_ScopedModelToolIterator`（`box_agent/tools/model_tool_context.py:85`）；`run_agent_loop`（`box_agent/runtime.py:31`） |
-| 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:580`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2352`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2369`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2431`） |
+| 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:580`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2393`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2410`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2472`） |
 | CLI 与 ACP 的实际卸载事实 | `CliRenderer.render`（`box_agent/cli_renderer.py:96`）、`TerminalRenderer.render`（`box_agent/cli_renderer.py:1735`）；`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6237`） |
 
 固定大文件的本轮实际测量及测试结果记录于 [dev-plan1.md](dev-plan1.md) 的4a验收记录；该数值来自本地估算器，不代表服务商计费。

@@ -22,7 +22,7 @@ from box_agent.events import DoneEvent, StopReason
 from box_agent.kernel.ports import KernelServices
 from box_agent.schema import FunctionCall, LLMResponse, StreamEvent, ToolCall
 from box_agent.tools.base import Tool, ToolResult
-from box_agent.tools.skill_loader import Skill, SkillLoader
+from box_agent.tools.skill_loader import SkillLoader
 from box_agent.tools.runtime import build_skill_runtime_context, build_skill_runtime_prompt
 from box_agent.tools.setup import add_workspace_tools
 from box_agent.tools.skill_tool import GetSkillTool
@@ -329,7 +329,7 @@ class _CaptureStreamLLM:
     async def generate(self, *args, **kwargs):
         return LLMResponse(content="ok", finish_reason="stop")
 
-    async def generate_stream(self, *, messages, **kwargs):
+    async def generate_stream(self, messages, tools=None, **kwargs):
         self.message_snapshots.append([(message.role, message.content) for message in messages])
         self.system_prompts.append(messages[0].content)
         yield StreamEvent(type="text", delta="done.")
@@ -666,15 +666,16 @@ def test_interactive_cli_delivers_explicit_skill_as_ordinary_reference(
         encoding="utf-8",
     )
     workspace = tmp_path / "workspace"
-    skill_path = tmp_path / "skills" / "report-skill" / "SKILL.md"
-    skill_loader = SkillLoader(skill_path.parent.parent)
-    skill_loader.loaded_skills["report-skill"] = Skill(
-        name="report-skill",
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "report-skill",
         description="Generate an HTML report.",
+        keywords=[],
         content="Generate the requested report.",
-        source="user",
-        skill_path=skill_path,
     )
+    skill_loader = SkillLoader([(skills_dir, "user")])
+    skill_loader.discover_skills()
     config = Config(
         llm=LLMConfig(api_key="test-key"),
         agent=AgentConfig(

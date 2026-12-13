@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -26,7 +30,7 @@ _OUTPUT_COMMAND = (
 _POWERSHELL_ENV = {"BOX_AGENT_BUNDLED_BASH": ""}
 
 
-async def _shared_consumer(tmp_path, consumer, command):
+async def _shared_consumer(tmp_path, consumer, command, *, approve_fixture=False):
     if consumer == "host_foreground":
         exit_code, output, timed_out = await run_foreground_command(
             command, cwd=tmp_path, timeout=30, runtime_env=_POWERSHELL_ENV,
@@ -36,10 +40,19 @@ async def _shared_consumer(tmp_path, consumer, command):
     owner = f"powershell-parser-{consumer}"
     tool = BashTool(workspace_dir=str(tmp_path), non_interactive=True,
                     runtime_env=_POWERSHELL_ENV, process_owner_id=owner)
+    execution = {"command": command, "timeout": 30, "run_in_background": consumer == "background"}
+    result = await tool.execute(**execution)
+    if approve_fixture and result.permission_request is not None:
+        request = result.permission_request
+        assert not result.success and result.bash_id is None
+        assert request["scope"] == "safety" and request["requested_scope"] == "dangerous_command"
+        assert request["command"] == command
+        assert request["risk"] == "Dynamically constructed shell executable"
+        tool.approve_permission_request(request)
+        result = await tool.execute(**execution)
     if consumer == "foreground":
-        result = await tool.execute(command=command, timeout=30)
         return result.exit_code, result.stdout + result.stderr
-    started = await tool.execute(command=command, run_in_background=True)
+    started = result
     assert started.success and started.bash_id, started.content
     try:
         shell = BackgroundShellManager.get(started.bash_id, owner)
@@ -55,9 +68,18 @@ async def _shared_consumer(tmp_path, consumer, command):
         await BackgroundShellManager.terminate(started.bash_id, owner)
 
 
+async def _native_command(tmp_path, command):
+    tool = BashTool(workspace_dir=str(tmp_path), non_interactive=True, runtime_env=_POWERSHELL_ENV)
+    return await asyncio.to_thread(
+        subprocess.run, [tool._powershell_executable, "-NoProfile", "-Command", command],
+        cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW, timeout=30,
+    )
+
+
 @pytest.fixture
 async def powershell_using_command(tmp_path):
-    module = tmp_path / "fixture's module.psm1"
+    module = tmp_path / "SelectionFixture.psm1"
     module.write_text("class SelectionFixture { [string] Value() { return 'module loaded' } }\n",
                       encoding="utf-8-sig")
     tool = BashTool(workspace_dir=str(tmp_path), non_interactive=True, runtime_env=_POWERSHELL_ENV)
@@ -69,11 +91,14 @@ async def powershell_using_command(tmp_path):
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         creationflags=subprocess.CREATE_NO_WINDOW, timeout=30, check=True,
     )
-    assembly_path = assembly.stdout.decode("utf-8").strip().replace("'", "''")
+    assembly_source = Path(assembly.stdout.decode("utf-8").strip())
+    assembly_file = tmp_path / "FixtureAssembly.dll"
+    await asyncio.to_thread(shutil.copyfile, assembly_source, assembly_file)
+    assembly_path = str(assembly_file).replace("'", "''")
     return (
         "# original leading comment\r\n"
         "using namespace System.Text\r\n"
-        "using module './fixture''s module.psm1'\r\n"
+        "using module './SelectionFixture.psm1'\r\n"
         f"using assembly '{assembly_path}'\r\n"
         "param([string] $Value = '目录')\r\n"
         "[StringBuilder]::new($Value).ToString()\r\n"
@@ -95,7 +120,11 @@ async def powershell_using_command(tmp_path):
 async def test_windows_powershell_using_and_original_tokens_keep_their_parse_boundary(
     tmp_path, powershell_using_command, consumer, ending, exit_code,
 ):
-    actual, output = await _shared_consumer(tmp_path, consumer, powershell_using_command + ending)
+    command = powershell_using_command + ending
+    native = await _native_command(tmp_path, command)
+    assert native.returncode == exit_code, native.stderr.decode("utf-8", errors="replace")
+    assert b"module loaded" in native.stdout
+    actual, output = await _shared_consumer(tmp_path, consumer, command, approve_fixture=True)
 
     assert actual == exit_code, output
     for expected in ("目录", "module loaded", "元素", "错误内容",
@@ -115,10 +144,96 @@ async def test_windows_powershell_keeps_implicit_last_command_failure(tmp_path, 
                     else "Write-Error 'fixture failure'")
     command = "using namespace System.Text\nWrite-Output ([StringBuilder]::new('目录').ToString())\n" + last_command
 
+    native = await _native_command(tmp_path, command)
+    assert native.returncode == 1, native.stderr.decode("utf-8", errors="replace")
+
     exit_code, output = await _shared_consumer(tmp_path, consumer, command)
 
     assert exit_code == 1, output
     assert "目录" in output
+
+
+@pytest.mark.parametrize(("body", "exit_code", "lines"), [
+    ("Write-Output 'first'; return 'returned'; throw 'unreachable'", 0, ["first", "returned"]),
+    ("begin { 'begin' } process { 'process' } end { Write-Error 'fixture failure' }", 1,
+     ["begin", "process"]),
+    ("Write-Output 'before break'; break; throw 'unreachable'", 0, ["before break"]),
+])
+async def test_windows_powershell_preserves_complete_script_control_flow(tmp_path, body, exit_code, lines):
+    command = "using namespace System.Text\n" + body
+    native = await _native_command(tmp_path, command)
+    assert native.returncode == exit_code, native.stderr.decode("utf-8", errors="replace")
+    assert native.stdout.decode("ascii").splitlines() == lines
+
+    actual, output = await _shared_consumer(tmp_path, "host_foreground", command)
+
+    assert actual == native.returncode, output
+    assert output.splitlines()[:len(lines)] == lines
+    assert "unreachable" not in output
+
+
+async def test_windows_powershell_retains_native_host_location_environment_and_apartment(tmp_path, monkeypatch):
+    workspace = tmp_path / "working [copy]'s 目录"
+    workspace.mkdir()
+    monkeypatch.setenv("BOX_AGENT_NATIVE_FIXTURE", "inherited 目录")
+    command = """using namespace System.Text
+$state = [ordered]@{
+    location = (Get-Location).ProviderPath
+    hostName = $Host.Name
+    apartment = [System.Threading.Thread]::CurrentThread.GetApartmentState().ToString()
+    language = $ExecutionContext.SessionState.LanguageMode.ToString()
+    profile = [string]$PROFILE
+    profileAllHosts = $PROFILE.AllUsersAllHosts
+    environment = $env:BOX_AGENT_NATIVE_FIXTURE
+    bootstrapPresent = $null -ne (Get-Variable boxRunner -ErrorAction SilentlyContinue)
+}
+[Convert]::ToBase64String([Encoding]::UTF8.GetBytes(($state | ConvertTo-Json -Compress)))
+"""
+    native = await _native_command(workspace, command)
+    assert native.returncode == 0, native.stderr.decode("utf-8", errors="replace")
+    expected = json.loads(base64.b64decode(native.stdout))
+
+    exit_code, output = await _shared_consumer(workspace, "host_foreground", command)
+
+    assert exit_code == 0, output
+    assert json.loads(base64.b64decode(output)) == expected
+    assert expected["location"] == str(workspace)
+    assert expected["environment"] == "inherited 目录" and expected["bootstrapPresent"] is False
+
+
+async def test_windows_powershell_streams_objects_before_the_command_finishes(tmp_path):
+    owner = "powershell-live-output"
+    tool = BashTool(workspace_dir=str(tmp_path), non_interactive=True,
+                    runtime_env=_POWERSHELL_ENV, process_owner_id=owner)
+    command = (
+        "using namespace System.Text\n"
+        "Write-Output ([StringBuilder]::new('stream 目录').ToString())\n"
+        "while (-not (Test-Path -LiteralPath './release')) { Start-Sleep -Milliseconds 20 }\n"
+        "exit 0"
+    )
+    started = await tool.execute(command=command, run_in_background=True)
+    assert started.success and started.bash_id, started.content
+    output_tool = BashOutputTool(process_owner_id=owner)
+    shell = BackgroundShellManager.get(started.bash_id, owner)
+    try:
+        async def read_until_visible():
+            output = ""
+            while "stream 目录" not in output:
+                result = await output_tool.execute(bash_id=started.bash_id)
+                assert result.success, result.content
+                output += result.stdout
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(read_until_visible(), timeout=10)
+        assert shell.status == "running"
+        (tmp_path / "release").touch()
+
+        async def wait_for_exit():
+            while shell.status == "running":
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(wait_for_exit(), timeout=10)
+        assert shell.exit_code == 0
+    finally:
+        await BackgroundShellManager.terminate(started.bash_id, owner)
 
 
 @pytest.mark.parametrize("consumer", ["foreground", "background", "host_foreground"])
@@ -181,6 +296,7 @@ async def test_windows_powershell_using_cancellation_reaps_its_job(tmp_path, mon
                 await asyncio.wait_for(operation, timeout=10)
         else:
             await asyncio.wait_for(BackgroundShellManager.terminate(bash_id, owner), timeout=10)
+            bash_id = None
         assert all(job.api.WaitForSingleObject(handle, 0) == 0 for handle in handles)
         assert job.handle is None
         request.touch()

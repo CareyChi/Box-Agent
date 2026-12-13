@@ -1154,13 +1154,54 @@ class _ShellProcessRunner:
                 "bash/spawn shell=powershell cmd=%r cwd=%s merge_stderr=%s",
                 redact_diagnostic_text(command)[:500], self.workspace_dir, merge_stderr,
             )
-            # Parse the original script independently so using/param keep their
-            # leading positions. Encoding applies only to these output streams.
+            # A top-level pipeline retains the script's final $?; invoking a
+            # nested ScriptBlock would turn an implicit failure into success.
             encoded_command = base64.b64encode(command.encode("utf-8")).decode("ascii")
             powershell_command = (
                 "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n"
-                ". ([ScriptBlock]::Create([System.Text.Encoding]::UTF8.GetString("
-                f"[Convert]::FromBase64String('{encoded_command}'))))"
+                "$boxCommand = [System.Text.Encoding]::UTF8.GetString("
+                f"[Convert]::FromBase64String('{encoded_command}'));\n"
+                "$boxRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($Host);\n"
+                "$boxRunner = [System.Management.Automation.PowerShell]::Create();\n"
+                "$boxExitCode = 1; $boxFailure = $null;\n"
+                "try {\n"
+                "  $boxRunspace.ApartmentState = [System.Threading.Thread]::CurrentThread.GetApartmentState();\n"
+                "  $boxRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::UseCurrentThread;\n"
+                "  $boxRunspace.Open();\n"
+                "  $boxRunspace.SessionStateProxy.LanguageMode = $ExecutionContext.SessionState.LanguageMode;\n"
+                "  [void]$boxRunspace.SessionStateProxy.Path.SetLocation("
+                "[System.Management.Automation.WildcardPattern]::Escape($pwd.Path));\n"
+                "  $boxRunspace.SessionStateProxy.SetVariable('PROFILE', $PROFILE);\n"
+                "  $boxRunner.Runspace = $boxRunspace;\n"
+                "  [void]$boxRunner.AddScript($boxCommand, $false);\n"
+                "  $boxRunner.Commands.Commands[0].MergeMyResults("
+                "[System.Management.Automation.Runspaces.PipelineResultTypes]::Error, "
+                "[System.Management.Automation.Runspaces.PipelineResultTypes]::Output);\n"
+                "  [void]$boxRunner.AddCommand('Out-Default', $true);\n"
+                "  $boxSettings = [System.Management.Automation.PSInvocationSettings]::new();\n"
+                "  $boxSettings.AddToHistory = $true;\n"
+                "  $boxSettings.ExposeFlowControlExceptions = $true;\n"
+                "  try {\n"
+                "    [void]$boxRunner.Invoke($null, $boxSettings);\n"
+                "    $boxExitCode = [int](-not $boxRunspace.SessionStateProxy.GetVariable('?'));\n"
+                "  } catch {\n"
+                "    $boxReason = $boxRunner.InvocationStateInfo.Reason;\n"
+                "    if ($boxReason -is [System.Management.Automation.ExitException]) {\n"
+                "      $boxExitCode = [int]$boxReason.Argument;\n"
+                "    } elseif ($boxReason -is [System.Management.Automation.FlowControlException]) {\n"
+                "      $boxExitCode = [int](-not $boxRunspace.SessionStateProxy.GetVariable('?'));\n"
+                "    } elseif ($boxReason -is [System.Management.Automation.IContainsErrorRecord]) {\n"
+                "      $boxFailure = $boxReason.ErrorRecord;\n"
+                "    } else { $boxFailure = $_; }\n"
+                "  }\n"
+                "} finally { $boxRunner.Dispose(); $boxRunspace.Dispose(); }\n"
+                "if ($null -ne $boxFailure) {\n"
+                "  $boxDisplayedError = [System.Management.Automation.PSObject]::new($boxFailure);\n"
+                "  $boxDisplayedError.PSObject.Properties.Add("
+                "[System.Management.Automation.PSNoteProperty]::new('writeErrorStream', $true));\n"
+                "  $boxDisplayedError | Out-Default;\n"
+                "}\n"
+                "exit $boxExitCode"
             )
             return await create_owned_windows_subprocess(
                 self._powershell_executable, "-NoProfile", "-Command", powershell_command,
