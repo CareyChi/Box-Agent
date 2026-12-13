@@ -3,7 +3,8 @@ import asyncio
 
 import pytest
 
-from box_agent.tools.base import Tool, ToolInvocationContext, ToolResult
+from box_agent.session_log import SessionLogDurabilityError
+from box_agent.tools.base import Tool, ToolInvocationContext, ToolInvocationRejected, ToolResult, bind_tool_cancellation
 from box_agent.tools.delegated_budget import DelegatedBudget, bind_budgets, current_budgets
 from box_agent.tools.engine.execution import invoke_tool_once
 from box_agent.tools.engine.budget import ToolBudgetState
@@ -85,18 +86,38 @@ async def test_permission_attempt_releases_quota_and_retry_charges_once():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure,charged", [(RuntimeError, 1), (asyncio.CancelledError, 0)])
-async def test_execution_charge_requires_a_confirmed_outcome(failure, charged):
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError, SessionLogDurabilityError])
+async def test_entered_failed_or_cancelled_execution_keeps_charge(failure):
+    error = failure("entered invocation")
+
     class BrokenTool(CountingTool):
         async def execute(self):
             self.calls += 1
-            raise failure()
+            raise error
 
-    tool, quota = BrokenTool(), DelegatedBudget(1)
+    quota, tool, receipts = DelegatedBudget(1), BrokenTool(), []
     with bind_budgets((quota,)):
-        with pytest.raises(failure):
-            await invoke_tool_once(tool, {})
-    assert tool.calls == 1 and quota.used == charged
+        with pytest.raises(failure) as caught:
+            await invoke_tool_once(tool, {}, on_invoke=lambda: receipts.append(True))
+    assert caught.value is error and tool.calls == 1
+    assert quota.used == 1
+    assert receipts == ([True] if failure is RuntimeError else [])
+    assert current_budgets() == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejection", ["cancel_before_invoke", "typed_preflight"])
+async def test_unexecuted_call_releases_reservation_without_confirming(rejection):
+    class PreflightTool(CountingTool):
+        async def execute(self):
+            raise ToolInvocationRejected("FIXTURE_PREFLIGHT", "No operation started")
+
+    tool = CountingTool() if rejection == "cancel_before_invoke" else PreflightTool()
+    quota, receipts = DelegatedBudget(1), []
+    with bind_budgets((quota,)), bind_tool_cancellation(lambda: rejection == "cancel_before_invoke"):
+        result = await invoke_tool_once(tool, {}, on_invoke=lambda: receipts.append(True))
+    assert not result.success
+    assert quota.used == tool.calls == 0 and receipts == []
     assert current_budgets() == ()
 
 

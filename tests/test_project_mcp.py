@@ -753,3 +753,78 @@ async def test_approval_cleanup_preserves_all_diagnostic_links_and_owners(tmp_pa
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await owner.close()
+
+
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+async def test_cancelled_approval_keeps_all_diagnostics_and_newer_writer(tmp_path, monkeypatch, same_bytes):
+    import box_agent.project_mcp as project_mcp
+    from box_agent.project_approvals import ApprovalChange
+    from box_agent.settings_store import _write_bytes
+
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    snapshot, records = owner.snapshot, owner.approvals._records
+    records_owner = owner.approvals._records_owner
+    candidate = owner._candidate
+    run_io, rollback = project_mcp.run_session_io, ApprovalChange.rollback
+    entered, blocked = asyncio.Event(), asyncio.Event()
+    calls = 0
+    cancellations = []
+    old_cause = ValueError("original cancellation cause")
+    old_context = OSError("original cancellation context")
+    cleanup_cause = ValueError("rollback cause")
+    cleanup_context = OSError("rollback context")
+
+    async def hold_recheck(function, *args, **kwargs):
+        nonlocal calls
+        if function == candidate:
+            calls += 1
+            if calls == 2:
+                entered.set()
+                try:
+                    await blocked.wait()
+                except asyncio.CancelledError as error:
+                    cancellations.append(error)
+                    error.__cause__, error.__context__ = old_cause, old_context
+                    raise
+        return await run_io(function, *args, **kwargs)
+
+    async def record_rollback(change):
+        try:
+            await rollback(change)
+        except SettingsConflictError as error:
+            error.__cause__, error.__context__ = cleanup_cause, cleanup_context
+            raise
+
+    monkeypatch.setattr(project_mcp, "run_session_io", hold_recheck)
+    monkeypatch.setattr(ApprovalChange, "rollback", record_rollback)
+    task = asyncio.create_task(approve(owner))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        path = owner.approvals.path
+        external = path.read_bytes() if same_bytes else b'{"version": 1, "entries": []}\n'
+        await asyncio.to_thread(_write_bytes, path, external)
+        replacement_inode = path.stat().st_ino
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as failed:
+            await task
+        assert task.cancelled() and len(cancellations) == 1
+        pending, reachable = [failed.value], {}
+        while pending:
+            error = pending.pop()
+            if id(error) in reachable:
+                continue
+            reachable[id(error)] = error
+            pending.extend(link for link in (error.__cause__, error.__context__) if link is not None)
+        assert id(cancellations[0]) in reachable
+        assert all(id(error) in reachable for error in (old_cause, old_context, cleanup_cause, cleanup_context))
+        assert any(isinstance(error, SettingsConflictError) for error in reachable.values())
+        assert owner.snapshot is snapshot and owner.approvals._records is records
+        assert owner.approvals._records_owner is records_owner and not owner.connections
+        assert path.read_bytes() == external and path.stat().st_ino == replacement_inode
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await owner.close()

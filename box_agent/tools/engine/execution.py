@@ -321,7 +321,9 @@ async def _invoke_tool_once(
                 result = await tool.invoke(arguments, context=context)
             else:
                 result = await tool.invoke(arguments)
-    except (asyncio.CancelledError, SessionLogDurabilityError, ToolInvocationRejected, ToolSchemaValidationError):
+    except (asyncio.CancelledError, SessionLogDurabilityError):
+        raise
+    except (ToolInvocationRejected, ToolSchemaValidationError):
         context.budget_charge.release_unexecuted()
         raise
     except Exception:

@@ -366,9 +366,20 @@ jobs:
           tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners
           tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view
           tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call
-          tests/test_delegated_budget.py::test_execution_charge_requires_a_confirmed_outcome
+          tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge
           tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes
           tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope
+          tests/test_project_services.py::test_sync_prompt_namespace_selection_does_not_read_approvals
+          tests/test_project_services.py::test_lazy_sync_prompt_guard_uses_project_approval
+          tests/test_project_instruction_tools.py::test_staged_commit_delivers_new_instructions_before_publication_and_keeps_transaction
+          tests/test_project_instruction_tools.py::test_staged_append_file_activates_source_instructions_before_copying_chunk
+          tests/test_context_input.py::test_context_projects_one_instruction_block_for_requests_budget_and_compaction
+          tests/test_context_input.py::test_final_request_removes_only_revoked_instruction_slots
+          tests/test_context_input.py::test_reference_read_uses_final_instruction_projection
+          tests/test_project_mcp.py::test_cancelled_approval_keeps_all_diagnostics_and_newer_writer
+          tests/test_command_hook_notifications.py::test_child_capability_gate_preserves_confirmed_execution_receipts
+          tests/test_delegated_budget.py::test_unexecuted_call_releases_reservation_without_confirming
+          tests/test_file_change_receipts.py::test_append_keeps_legacy_semantics_but_does_not_claim_a_scripts_intervening_bytes
   code-search:
     name: ripgrep
     needs: changes

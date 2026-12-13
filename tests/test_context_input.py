@@ -435,6 +435,7 @@ async def test_final_request_removes_only_revoked_instruction_slots(tmp_path, mo
                 Message(role="system", content=stale),
                 Message(role="system", content=retained),
                 Message(role="system", content=[]),
+                Message(role="system", content="FIXED"),
                 Message(role="user", content="task")]
     for seq, message in enumerate(messages, 101):
         message._surface_seq = seq
@@ -455,10 +456,12 @@ async def test_final_request_removes_only_revoked_instruction_slots(tmp_path, mo
         positional = project_ordered_history(messages, engine.project_history)
     assert len(refreshes) == 1
     assert len(positional) == len(messages)
-    assert [message._surface_seq for message in positional] == list(range(101, 106))
+    assert [message._surface_seq for message in positional] == list(range(101, 107))
+    assert not positional[1].content
     for view in (request.context_messages, request.messages):
-        assert [message._surface_seq for message in view] == [101, 103, 104, 105]
+        assert [message._surface_seq for message in view] == [101, 103, 104, 105, 106]
         assert view[0] is messages[0] and view[2] is messages[3] and view[-1] is messages[-1]
+        assert view[3] is messages[4] and view[3].content == "FIXED"
         assert "fixed policy" in str(view[1].content) and "revoked policy" not in str(view)
         if mixed:
             assert view[1].content[0]["cache_control"] == {"type": "ephemeral"}
@@ -500,3 +503,42 @@ async def test_skill_read_budget_uses_final_project_instruction_view(runtime, tm
     assert result.success and "METHOD_BODY" in result.model_context
     assert len(request.context_messages) == 2 and request.context_messages[0] is messages[0]
     assert budgets == [expected]
+
+
+async def test_reference_read_uses_final_instruction_projection(tmp_path, runtime, monkeypatch):
+    import box_agent.context_input as context_input
+    from box_agent.project_context import replace_project_instruction_block
+    from box_agent.project_instructions import ProjectInstructionRuntime, bind_project_instructions
+
+    messages = [
+        Message(role="system", content=""),
+        Message(role="system", content=replace_project_instruction_block("", "revoked policy")),
+        Message(role="system", content="FIXED"),
+        Message(role="user", content="read the method"),
+    ]
+    for seq, message in enumerate(messages, 31):
+        message._surface_seq = seq
+    canonical = [message.model_dump() for message in messages]
+    instructions = ProjectInstructionRuntime(tmp_path, home=tmp_path / "home")
+    engine = DefaultContextEngine()
+    engine.configure_run(skill_engine=runtime)
+    tools = prepare_tools([GetSkillTool(runtime.loader)])
+    observed = []
+    original_budget = context_input.skill_reference_budget_chars
+
+    def observe_budget(visible, *args, **kwargs):
+        observed.append(list(visible))
+        return original_budget(visible, *args, **kwargs)
+
+    monkeypatch.setattr(context_input, "skill_reference_budget_chars", observe_budget)
+    with bind_project_instructions(instructions):
+        request = await engine.aprepare_request(messages, prepared_tools=tools, token_limit=20000)
+        observed.clear()
+        result = engine.tool_reader("demo")
+    assert result.success
+    assert len(observed) == 1
+    assert [message._surface_seq for message in observed[0]] == [31, 33, 34]
+    assert observed[0][0] is messages[0] and observed[0][1] is messages[2]
+    assert [message.content for message in observed[0] if message.role == "system"] == ["", "FIXED"]
+    assert [message._surface_seq for message in request.context_messages] == [31, 33, 34]
+    assert [message.model_dump() for message in messages] == canonical

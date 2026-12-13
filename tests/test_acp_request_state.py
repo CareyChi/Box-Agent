@@ -325,8 +325,11 @@ async def test_serialized_permission_rpc_releases_cancelled_owner_before_next_ca
 
     async with outgoing_connection() as link:
         class Host:
+            calls = 0
+
             async def request_permission(self, session_id, tool_call, options, **meta):
                 from acp.schema import RequestPermissionRequest
+                self.calls += 1
                 params = RequestPermissionRequest(session_id=session_id, tool_call=tool_call, options=options, field_meta=meta or None)
                 result = await link.connection.send_request(
                     "session/request_permission", params.model_dump(mode="json", by_alias=True),
@@ -334,25 +337,40 @@ async def test_serialized_permission_rpc_releases_cancelled_owner_before_next_ca
                 return RequestPermissionResponse.model_validate(result)
 
         grants = GrantStore()
-        negotiator = _PermissionNegotiator(Host(), "a", grants)
+        host = Host()
+        negotiator = _PermissionNegotiator(host, "a", grants)
         params = {"scope": "filesystem", "requested_scope": "user_home",
                   "path": str(tmp_path), "operation": "read", "reason": "Read test directory"}
         first = asyncio.create_task(negotiator.negotiate(params))
-        second = asyncio.create_task(negotiator.negotiate(params))
-        wire = await asyncio.wait_for(link.sent.get(), 2)
-        first_future = link.connection._pending[wire["id"]]
+        first_wire = await asyncio.wait_for(link.sent.get(), 2)
+        first_future = link.connection._pending[first_wire["id"]]
+        queued = asyncio.Event()
+
+        async def queue_permission():
+            queued.set()
+            return await negotiator.negotiate(dict(params))
+
+        second = asyncio.create_task(queue_permission())
+        await asyncio.wait_for(queued.wait(), 2)
+        assert host.calls == 1
+        assert list(link.connection._pending) == [first_wire["id"]]
+        assert link.sent.empty() and not second.done()
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
         assert first_future.cancelled()
+        wire = await asyncio.wait_for(link.sent.get(), 2)
+        assert host.calls == 2
+        assert wire["id"] != first_wire["id"]
         assert not second.done()
-        next_wire = await asyncio.wait_for(link.sent.get(), 2)
-        assert next_wire["id"] != wire["id"]
-        assert list(link.connection._pending) == [next_wire["id"]]
-        future = link.connection._pending[next_wire["id"]]
+        assert list(link.connection._pending) == [wire["id"]]
+        future = link.connection._pending[wire["id"]]
+        await link.reply(first_wire["id"], result={"outcome": {"outcome": "selected", "optionId": "approve_session"}})
+        assert not second.done() and not future.done()
+        assert not grants.has_filesystem_dir_grant(tmp_path.resolve())
         if finish in {"reply", "reply_session"}:
             option = "approve_session" if finish == "reply_session" else "approve"
-            await link.reply(next_wire["id"], result={"outcome": {"outcome": "selected", "optionId": option}})
+            await link.reply(wire["id"], result={"outcome": {"outcome": "selected", "optionId": option}})
             assert await asyncio.wait_for(second, 2) is True
             assert grants.has_filesystem_dir_grant(tmp_path.resolve()) is (finish == "reply_session")
         else:
@@ -364,4 +382,5 @@ async def test_serialized_permission_rpc_releases_cancelled_owner_before_next_ca
             await asyncio.wait_for(settled.wait(), 2)
             assert future.cancelled()
             assert not grants.has_filesystem_dir_grant(tmp_path.resolve())
+        assert host.calls == 2
         assert not link.connection._pending

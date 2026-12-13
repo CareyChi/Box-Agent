@@ -1,6 +1,7 @@
 """Native permission gates keep execution receipts separate from ordinary failure."""
 
 from email.message import EmailMessage
+import os
 from pathlib import Path
 
 import pytest
@@ -140,7 +141,7 @@ async def test_missing_search_path_remains_ordinary_failure(workspace, forbidden
 
 
 @pytest.mark.parametrize("gate", [
-    "control", "builtin", "permission", "home-escalation", "legacy", "unverifiable", "cleanup",
+    "control", "builtin", "permission", "home-escalation", "legacy", "unverifiable", "drive-root", "cleanup",
 ])
 async def test_bash_native_path_refusal_has_no_receipt_or_process(
     workspace, monkeypatch, forbidden_processes, gate,
@@ -161,13 +162,14 @@ async def test_bash_native_path_refusal_has_no_receipt_or_process(
         command = f'cat "{target.as_posix()}"'
         expected = "Command blocked:" if gate == "legacy" else "Access denied"
         if gate != "legacy":
-            engine = permission_engine(workspace)
             if gate == "permission":
-                monkeypatch.setattr(
-                    engine, "_compute_escalation",
-                    lambda resolved, current_scope, *, requested_path: None,
-                )
-            else:
+                monkeypatch.setattr(Path, "home", lambda: workspace / "isolated-home")
+                monkeypatch.chdir(workspace)
+                operand = target.as_posix().removeprefix(target.drive)
+                assert Path(operand).resolve() == target.resolve()
+                command = f'cat "{operand}"'
+            engine = permission_engine(workspace)
+            if gate == "home-escalation":
                 engine._home_dir = workspace.parent.resolve()
             options["permission_engine"] = engine
     elif gate == "unverifiable":
@@ -177,6 +179,17 @@ async def test_bash_native_path_refusal_has_no_receipt_or_process(
         options["permission_engine"] = permission_engine(workspace)
         monkeypatch.setattr(permissions, "extract_absolute_paths", lambda *args, **kwargs: [])
         monkeypatch.setattr(permissions, "extract_relative_shell_paths", lambda *args, **kwargs: {})
+    elif gate == "drive-root":
+        command = "cd / && pwd"
+        monkeypatch.chdir(workspace)
+        if os.name == "nt":
+            expected = (
+                f"Access denied: read to {Path('/')} (resolved: {Path('/').resolve()}) "
+                "is outside all allowed scopes (active scope: session_workspace)."
+            )
+        else:
+            expected = "Cannot verify path permissions"
+        options["permission_engine"] = permission_engine(workspace)
     else:
         command, expected = "echo safe", "HOST_CONTROL_PROTECTED:"
         options["permission_engine"] = permission_engine(workspace)
@@ -197,6 +210,8 @@ async def test_bash_native_path_refusal_has_no_receipt_or_process(
             "persistent_supported": True,
             "persistent_label": "始终允许此目录",
         }
+    elif gate == "drive-root" and os.name == "nt":
+        assert result.error == expected and result.permission_request is None
     else:
         assert expected in result.error and result.permission_request is None
 

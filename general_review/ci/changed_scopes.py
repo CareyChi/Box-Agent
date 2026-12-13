@@ -70,6 +70,10 @@ SCOPES["windows_acp"].extend([
     "tests/test_shell_path_arguments.py",
     "tests/test_special_file_io.py",
     "tests/test_permission_rules_manage.py",
+    "box_agent/tools/staged_file_write_tool.py",
+    "tests/test_project_instruction_review.py",
+    "tests/test_project_instruction_tools.py",
+    "tests/test_file_change_receipts.py",
 ])
 
 

@@ -1843,7 +1843,9 @@ class SubAgentTool(EventEmittingTool):
             original_arguments, parent_tools, definition, checkpoint_tool=checkpoint_tool,
         )
         if isinstance(selection, CapabilityFailure):
-            return self._failure_result(selection)
+            result = self._failure_result(selection)
+            result._invocation_rejected = True
+            return result
         parsed, live_tools = selection
         if (definition is not None and parsed.strategy == "batch_files"
                 and (definition.auto_compact is not None or definition.compact_threshold is not None)):

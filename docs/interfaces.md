@@ -646,6 +646,8 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 
 `runtime.invoke_tool_with_permissions`的可选`on_invoke: Callable[[], None] | None = None`按D60定义为实际执行结果的确认回执：在取得可判定已实际执行的结果或普通执行失败后触发一次，不承诺tool.invoke之前的开始时刻。原生schema、权限、能力、规则、Hook前置拒绝均零确认；schema拒绝无论返回或抛出都相同，包括`ToolSchemaValidationError`、`ToolInvocationRejected`等明确拒绝。普通实际执行异常计一次，批准重试只有最终真实执行计一次；`CancelledError`与`SessionLogDurabilityError`作为未形成执行结果的控制信号，不推定或伪造确认。callback不是执行否决门；普通tool.invoke异常确认后原异常保持主异常，callback自身异常不得覆盖它，也不重复调用或确认工具。main与batch使用同一可信的实际执行分类派发PostToolUse，不把result.success等同executed，不让拒绝调用产生Post。既有调用方是bool确认消费者；省略回调保持原调用方式。内部可选只读预算端口不改变ToolEnginePort必选成员，预算收尾不得被停止钩子续跑（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R07/R11）。
 
+实际执行结果确认与delegated硬额度预留分别按归属收尾（D67）：已预留且已进入真实`tool.invoke`后，即使`CancelledError`或`SessionLogDurabilityError`尚未形成可确认结果，仍保持零on_invoke/Post确认并传播原控制异常，但不得退还已用硬额度。调用前取消及明确typed前置拒绝才释放尚未执行的预留；不能由“未收到结果回执”推导“未执行”或自动退款。沿现有内部预留生命周期处理，不新增公开字段、设置或RPC。
+
 实际事件接线如下；Notification 本批只消费权限请求类型，U23 的其他桌面通知界面不在本批实现范围。
 
 | 事件 | 触发与来源 |
@@ -659,7 +661,7 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 
 服务实现为 `command_hooks.CommandHookRuntime` 与 `command_hook_process.run_command_hook`；运行门类型见 `HookRunGatePort`（`box_agent/kernel/ports.py:235`）。新增真实入口验收为 `tests/test_project_services_process.py`，覆盖生产ACP stdio、两工作区、批准/修订冲突、Hook阻断及stdout隔离。
 
-D60的通知接缝为`stream_tool_permission_chain`及公开`runtime.invoke_tool_with_permissions`的可选`notify_permission: Callable[[dict[str, Any]], Awaitable[Any]] | None = None`，`SubAgentTool`的内部retry透传；不改变`ToolInvocationContext`字段。返回值不参与批准，每次只选显式callback或既有`rules.notify_permission` fallback之一，禁止双通知；事件链总预算、来源顺序、取消与错误语义保持。main/batch均传真实call HookContext，不通过全局“当前child”推断归属。不新增模型参数、RPC或设置键。实际入口为`stream_tool_permission_chain`（`box_agent/tools/engine/execution.py:513`）、`invoke_tool_with_permissions`（`box_agent/runtime.py:52`）、`SubAgentTool._invoke_with_permission_retry`（`box_agent/tools/sub_agent_tool.py:500`）；共享结果分类`tool_result_was_executed`（`box_agent/tools/engine/execution.py:176`）消费既有私有拒绝标记及schema/permission结果，不改变公开ToolResult序列化（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R07/R08）。 批处理的`SubAgentTool._invoke_validated`（`box_agent/tools/sub_agent_tool.py:211`）将真实事件context转交既有`execute_with_event_context`（`box_agent/tools/sub_agent_tool.py:652`）；`event_queue`接受Queue或None，无队列时也传递真实事件context，不因此丢失parentToolCallId/subAgentId，不修改base工具公开字段。
+D60的通知接缝为`stream_tool_permission_chain`及公开`runtime.invoke_tool_with_permissions`的可选`notify_permission: Callable[[dict[str, Any]], Awaitable[Any]] | None = None`，`SubAgentTool`的内部retry透传；不改变`ToolInvocationContext`字段。返回值不参与批准，每次只选显式callback或既有`rules.notify_permission` fallback之一，禁止双通知；事件链总预算、来源顺序、取消与错误语义保持。main/batch均传真实call HookContext，不通过全局“当前child”推断归属。不新增模型参数、RPC或设置键。实际入口为`stream_tool_permission_chain`（`box_agent/tools/engine/execution.py:515`）、`invoke_tool_with_permissions`（`box_agent/runtime.py:52`）、`SubAgentTool._invoke_with_permission_retry`（`box_agent/tools/sub_agent_tool.py:516`）；共享结果分类`tool_result_was_executed`（`box_agent/tools/engine/execution.py:176`）消费既有私有拒绝标记及schema/permission结果，不改变公开ToolResult序列化（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R07/R08）。 批处理的`SubAgentTool._invoke_validated`（`box_agent/tools/sub_agent_tool.py:211`）将真实事件context转交既有`execute_with_event_context`（`box_agent/tools/sub_agent_tool.py:668`）；`event_queue`接受Queue或None，无队列时也传递真实事件context，不因此丢失parentToolCallId/subAgentId，不修改base工具公开字段。
 
 定位：`CommandHookRuntime.load/list/manage/provider/dispatch/require/before_compact/close` 与 `CommandHookProvider.get_hooks`（`CommandHookRuntime`（`box_agent/command_hooks.py:126`）、`CommandHookProvider.get_hooks`（`box_agent/command_hooks.py:321`））；子进程结果为 `CommandProcessResult(returncode,stdout,stderr,stdout_truncated,stderr_truncated,error=None)`（`CommandProcessResult`（`box_agent/command_hook_process.py:19`）、`run_command_hook`（`box_agent/command_hook_process.py:54`））。这些是共享服务接缝，命令结果不直接作为模型或 ACP 输出。
 
@@ -736,6 +738,8 @@ import目标的构造、expanduser或resolve失败均转成带父来源sourceId�
 
 CLI 与 ACP 共用配置/会话服务，不注册为模型工具。list/get/status 不读取并导出凭据存储，保留 `${VAR}` 占位并遮盖字面敏感值。过期指纹为 `-32000/CONFIGURATION_CONFLICT`，忙会话为 `-32000/SESSION_BUSY`，参数非法为 `-32602`；连接、IO、取消按原 MCP/ACP 运行错误处理，保留可用机器码及脱敏诊断。既有无 sessionId 的全局扩展不改义。
 
+MCP批准取消沿D58/D66收束本次回执：先保存原取消及其cause/context，离开原except后等待既有rollback，再用`settings_store._link_cleanup_diagnostics`连接全部清理诊断；原取消仍为主异常，后写、live owner、磁盘CAS和普通错误语义保持。不新增Task、公开字段或RPC；对应`ProjectMCPRuntime.manage`（`box_agent/project_mcp.py:433`）。
+
 ### 15.3 `@server:resource` 输入
 
 普通用户文本支持边界处的 `@server:resource`；含空格时使用 `@"server:resource uri"`。服务器名精确对应当前会话可见来源。Windows `@C:/...`、`@C:\...` 继续作为文件路径；邮箱或词中间的 `@` 不触发。现代/legacy/无头/stream-json CLI、ACP、SDK 使用同一异步输入准备服务。
@@ -758,11 +762,11 @@ CLI 与 ACP 共用配置/会话服务，不注册为模型工具。list/get/stat
 | 显式Session配置 | `SessionOptions.mcp_config` 为可空完整 `{"mcpServers":{...}}` 对象，关键字参数；原extra_mcp_sources保持兼容 | `SessionOptions.extra_mcp_sources`（`box_agent/session_context.py:49`）、`prepare_project_services`（`box_agent/session_assembly.py:519`） |
 | 配置list/get | list返回`success,scope,path,servers[{name,config}]`；get为`success,scope,path,name,config`；config已脱敏 | `manage_mcp_configuration`（`box_agent/mcp_configuration.py:48`） |
 | 配置add/remove | `success,scope,path,action,name,saved:true,connected:false`；保存不等于连接 | `manage_mcp_configuration`（`box_agent/mcp_configuration.py:48`）、`amanage_mcp_configuration`（`box_agent/mcp_configuration.py:88`） |
-| 项目状态 | `generation,servers[{name,sourcePath,fingerprint,approved,state,toolCount}],diagnostics`；state为`closed/disabled/pending/failed/connected/configured` | `ProjectMCPRuntime.list`（`box_agent/project_mcp.py:238`） |
+| 项目状态 | `generation,servers[{name,sourcePath,fingerprint,approved,state,toolCount}],diagnostics`；state为`closed/disabled/pending/failed/connected/configured` | `ProjectMCPRuntime.list`（`box_agent/project_mcp.py:239`） |
 | 资源输入事实 | `mcpResources:[{server,uri,contents}]`；原输入fingerprint保持。text内容为`type,text,mimeType,size,sha256`；image为`type,mimeType,sha256,imageIndex`；blob为`type,contentRef,sha256,size,mimeType` | `freeze_mcp_resources`（`box_agent/mcp_input_resources.py:261`） |
 | blob内容引用 | `contentRef="resources/<sha256>"`；投影文件URI绑定当前owner，fork复制正文并重新绑定URI；无日志SDK仅临时store | `SessionResourceStore`（`box_agent/mcp_input_resources.py:78`）、`rebind_resource_links`（`box_agent/mcp_input_resources.py:218`）、`copy_session_resources`（`box_agent/mcp_input_resources.py:226`）；`SessionService.fork`（`box_agent/session_control.py:387`） |
-| 来源及真实调用门 | 初始配置错误、失效来源和owner在目录与实际执行前检查；逐iterator pull绑定，不改借入工具 | `ProjectMCPEvents`（`box_agent/project_mcp.py:40`）、`ProjectMCPRuntime.require_tool_binding`（`box_agent/project_mcp.py:262`）、`ProjectMCPRuntime.get_connection`（`box_agent/project_mcp.py:272`）；`invoke_tool_once`（`box_agent/tools/engine/execution.py:147`） |
-| 资源与Apps | 普通资源沿当前可见连接；Apps保留原completed_call的EOF后验绑定 | `ProjectMCPRuntime.read_resource`（`box_agent/project_mcp.py:503`）、`current_mcp_app_binding`（`box_agent/tools/mcp_loader.py:4119`） |
+| 来源及真实调用门 | 初始配置错误、失效来源和owner在目录与实际执行前检查；逐iterator pull绑定，不改借入工具 | `ProjectMCPEvents`（`box_agent/project_mcp.py:40`）、`ProjectMCPRuntime.require_tool_binding`（`box_agent/project_mcp.py:263`）、`ProjectMCPRuntime.get_connection`（`box_agent/project_mcp.py:273`）；`invoke_tool_once`（`box_agent/tools/engine/execution.py:147`） |
+| 资源与Apps | 普通资源沿当前可见连接；Apps保留原completed_call的EOF后验绑定 | `ProjectMCPRuntime.read_resource`（`box_agent/project_mcp.py:532`）、`current_mcp_app_binding`（`box_agent/tools/mcp_loader.py:4119`） |
 | CLI及共享管理 | 离线JSON/显式@FILE、交互scope与会话管理共用服务 | `parse_mcp_server_json`（`box_agent/mcp_configuration.py:41`）、`_local_terminal_command`（`box_agent/cli.py:4000`）、`manage_mcp`（`box_agent/terminal_mcp.py:163`）、`manage_session_mcp_project`（`box_agent/session_control.py:90`） |
 
 ACP管理错误保持`data.code`：`CONFIGURATION_CONFLICT`、`SESSION_BUSY`、`MCP_CONFIGURATION_IO_FAILED`及其他ProjectMCPError为`-32000`，参数和类型错误为`-32602`（`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5242`））。资源/命令输入准备中，带code的ValueError为`-32602`，带code的RuntimeError为`-32000`（`BoxACPAgent._freeze_prompt_input`（`box_agent/acp/__init__.py:3676`））。
@@ -835,12 +839,12 @@ fast 仅在最终reader能力能实际读取所选Skill及其依赖时可使用 
 | 行为 | 源码位置 |
 | --- | --- |
 | Registry解析与声明字段快照 | `AgentRegistry.resolve_type`（`box_agent/agent_profiles.py:179`）、`AgentTypeDefinition`（`box_agent/agent_types.py:10`）、`ChildParentPolicy`（`box_agent/agent_types.py:44`） |
-| 类型/父策略provider与agent_type工具schema | `SubAgentTool.set_agent_type_provider`（`box_agent/tools/sub_agent_tool.py:288`）、`SubAgentTool.set_parent_policy_provider`（`box_agent/tools/sub_agent_tool.py:291`）、`SubAgentTool.parameters`（`box_agent/tools/sub_agent_tool.py:539`） |
-| 执行参数与冻结类型恢复 | `SubAgentTool.execute`（`box_agent/tools/sub_agent_tool.py:1663`）、`SubAgentTool._execute_delegation`（`box_agent/tools/sub_agent_tool.py:1706`） |
+| 类型/父策略provider与agent_type工具schema | `SubAgentTool.set_agent_type_provider`（`box_agent/tools/sub_agent_tool.py:288`）、`SubAgentTool.set_parent_policy_provider`（`box_agent/tools/sub_agent_tool.py:291`）、`SubAgentTool.parameters`（`box_agent/tools/sub_agent_tool.py:555`） |
+| 执行参数与冻结类型恢复 | `SubAgentTool.execute`（`box_agent/tools/sub_agent_tool.py:1705`）、`SubAgentTool._execute_delegation`（`box_agent/tools/sub_agent_tool.py:1748`） |
 | 局部模型绑定及纯值快照 | `InvocationModelBinding`（`box_agent/llm/invocation_policy.py:70`）、`bind_invocation_model`（`box_agent/llm/invocation_policy.py:120`） |
 | 调用能力交集、真实参数与快照 | `InvocationCapabilities`（`box_agent/invocation_capabilities.py:22`）、`InvocationCapabilities.check_invocation`（`box_agent/invocation_capabilities.py:48`）、`InvocationCapabilities.snapshot`（`box_agent/invocation_capabilities.py:61`） |
 
-模型纯值快照为`model,provider,context_window,max_output_tokens,effort,thinking_enabled,default_thinking_enabled`，不保存live client。work_items所需checkpoint属于child-owned工具，显式合法声明不要求父工具表拥有该实例；类型tools、显式required_tools与当前调用上限都须允许它，空集合没有豁免。实际工具与descriptor/handoff快照均包含通过验证的checkpoint。能力不兼容时为`CAPABILITY_CONSTRAINT_CONFLICT`，在子模型启动前拒绝；原无调用上限的委派行为保持。
+模型纯值快照为`model,provider,context_window,max_output_tokens,effort,thinking_enabled,default_thinking_enabled`，不保存live client。work_items所需checkpoint属于child-owned工具，显式合法声明不要求父工具表拥有该实例；类型tools、显式required_tools与当前调用上限都须允许它，空集合没有豁免。实际工具与descriptor/handoff快照均包含通过验证的checkpoint。能力不兼容时为`CAPABILITY_CONSTRAINT_CONFLICT`，在子模型启动前拒绝；该前置拒绝按§13/D60保持零执行确认，真实执行后失败仍保留一次确认。原无调用上限的委派行为保持。
 
 ## 18. 文件与对话检查点
 
@@ -943,7 +947,7 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 | 持久化后发布及成功事件 | `_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1404`）；`SummarizationEvent.resource_shedding`（`box_agent/events.py:263`） |
 | 手动摘要意图与日志指标 | `_compact_session`（`box_agent/context_control.py:131`） |
 | 独立工具回合身份与按次绑定 | `ToolTurnContext`（`box_agent/tools/model_tool_context.py:21`）、`current_tool_turn_context`（`box_agent/tools/model_tool_context.py:45`）、`_ScopedModelToolIterator`（`box_agent/tools/model_tool_context.py:85`）；`run_agent_loop`（`box_agent/runtime.py:31`） |
-| 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:580`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2430`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2447`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2509`） |
+| 实际字节游标与有界空轮询 | `_BackgroundOutputBuffer.__init__`（`box_agent/tools/bash_tool.py:580`）、`_BackgroundPollState`（`box_agent/tools/bash_tool.py:2433`）、`BashOutputTool._record_poll`（`box_agent/tools/bash_tool.py:2450`）、`BashOutputTool.execute`（`box_agent/tools/bash_tool.py:2512`） |
 | CLI 与 ACP 的实际卸载事实 | `CliRenderer.render`（`box_agent/cli_renderer.py:96`）、`TerminalRenderer.render`（`box_agent/cli_renderer.py:1735`）；`BoxACPAgent._run_turn`（`box_agent/acp/__init__.py:6245`） |
 
 固定大文件的本轮实际测量及测试结果记录于 [dev-plan1.md](dev-plan1.md) 的4a验收记录；该数值来自本地估算器，不代表服务商计费。

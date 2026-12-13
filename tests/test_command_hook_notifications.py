@@ -6,14 +6,17 @@ import json
 import pytest
 
 from box_agent.events import DoneEvent, StopReason, ToolCallResult
+from box_agent.invocation_capabilities import InvocationCapabilities, bind_invocation_capabilities
 from box_agent.runtime import invoke_tool_with_permissions, run_agent_loop
 from box_agent.schema import LLMResponse, Message
 from box_agent.tools.base import ToolInvocationContext
 from box_agent.tools.engine.execution import InvocationToolRules, invocation_tool_rules
+from box_agent.tools.sub_agent_handoff import CHECKPOINT_TOOL
 from box_agent.tools.sub_agent_tool import SubAgentTool
 from tests.test_command_hook_gates import TextModel
 from tests.test_command_hooks import command_script, definition, runtime_at
 from tests.test_invocation_permission_receipts import ChoiceNegotiator, files
+from tests.test_sub_agent_types import define
 from tests.test_waiting_for_user import _SequenceLLM, _call
 
 pytestmark = pytest.mark.asyncio
@@ -226,3 +229,66 @@ async def _collect_run(model, files, runtime, negotiator):
         hooks=[runtime.provider()], workspace_dir=str(files.workspace),
         max_steps=3, max_tool_calls=2,
     )]
+
+
+@pytest.mark.parametrize("mode", ["type", "request", "invocation", "execution_failure"])
+async def test_child_capability_gate_preserves_confirmed_execution_receipts(files, tmp_path, mode):
+    capture = tmp_path / "capability-events.jsonl"
+    command = command_script(tmp_path, "import json,sys\np=json.load(sys.stdin)\n"
+        f"with open({str(capture)!r}, 'a', encoding='utf-8') as f: f.write(json.dumps(p)+'\\n')\n")
+    hooks = {}
+    for event in ("PreToolUse", "PostToolUse"):
+        hooks.update(definition(event, command))
+    runtime = await runtime_at(files.home, hooks)
+    child_model = TextModel()
+    child = SubAgentTool(llm=child_model, parent_tools={"read_file": files.read},
+                         workspace_dir=str(files.workspace))
+    child.set_command_hook_runtime(runtime)
+    arguments = {"task": "Inspect the assigned evidence.",
+                 "work_items": [{"id": "one", "task": "Inspect evidence"}]}
+    if mode == "type":
+        registry = define(tmp_path, tools=["read_file"])
+        child.set_agent_type_provider(registry.resolve_type)
+        arguments["agent_type"] = "worker"
+    elif mode == "request":
+        arguments["required_tools"] = ["read_file"]
+    elif mode == "execution_failure":
+        arguments = {"task": "Read and summarize the required file.",
+                     "files": [str(files.workspace / "missing.txt")], "required_tools": ["read_file"]}
+    ceiling = InvocationCapabilities.from_rules(
+        files.workspace, ("sub_agent", "Read") if mode == "invocation" else None,
+    )
+    receipts = []
+    parent_call = "delegation-receipt"
+    parent_model = _SequenceLLM([
+        LLMResponse(content="", finish_reason="tool_calls", tool_calls=[_call(parent_call, child.name, arguments)]),
+        LLMResponse(content="The delegation returned its result.", finish_reason="stop"),
+    ])
+    try:
+        with bind_invocation_capabilities(ceiling):
+            result, _ = await invoke_tool_with_permissions(child, arguments, on_invoke=lambda: receipts.append(True))
+            events = [event async for event in run_agent_loop(
+                llm=parent_model,
+                messages=[Message(role="system", content="system"), Message(role="user", content="Inspect evidence.")],
+                tools={child.name: child}, hooks=[runtime.provider()], workspace_dir=str(files.workspace),
+                session_id=runtime.session_id, max_steps=3, max_tool_calls=2,
+            )]
+    finally:
+        await runtime.close()
+    assert not result.success and child_model.calls == []
+    assert receipts == ([True] if mode == "execution_failure" else [])
+    if mode != "execution_failure":
+        assert result.raw_output["tool"] == CHECKPOINT_TOOL
+        assert result._invocation_rejected
+    else:
+        assert result.raw_output["code"] == "BATCH_FILES_PREFETCH_FAILED"
+        assert result.raw_output["tool_calls"] == 1 and not result._invocation_rejected
+    results = [event for event in events if isinstance(event, ToolCallResult) and event.tool_call_id == parent_call]
+    assert len(results) == 1 and not results[0].success
+    assert [event for event in events if isinstance(event, DoneEvent)][-1].stop_reason == StopReason.END_TURN
+    documents = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
+    matching = [document for document in documents if document["payload"].get("tool_call_id") == parent_call]
+    expected = ["PreToolUse", "PostToolUse"] if mode == "execution_failure" else ["PreToolUse"]
+    assert [document["event"] for document in matching] == expected
+    if mode == "execution_failure":
+        assert matching[-1]["payload"]["executed"] is True and matching[-1]["payload"]["success"] is False

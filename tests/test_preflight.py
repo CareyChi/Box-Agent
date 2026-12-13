@@ -338,7 +338,7 @@ def test_windows_console_gate_collects_gate_fix_regressions_once():
         "tests/test_project_mcp.py::test_approval_cleanup_preserves_all_diagnostic_links_and_owners",
         "tests/test_context_input.py::test_skill_read_budget_uses_final_project_instruction_view",
         "tests/test_acp_request_state.py::test_serialized_permission_rpc_releases_cancelled_owner_before_next_call",
-        "tests/test_delegated_budget.py::test_execution_charge_requires_a_confirmed_outcome",
+        "tests/test_delegated_budget.py::test_entered_failed_or_cancelled_execution_keeps_charge",
         "tests/test_managed_soffice_permissions.py::test_soffice_environment_variable_does_not_authorize_runtime_writes",
         "tests/test_managed_soffice_permissions.py::test_soffice_input_from_host_environment_preserves_scope",
     ):
