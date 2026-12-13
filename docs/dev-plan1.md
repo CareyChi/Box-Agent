@@ -4,7 +4,7 @@
 
 - 开始日期：2026-12-13。
 - 基线：`main`，`955c9bf184ee51a080709ff2cc69dbfa99c69dcb`。
-- 当前阶段：阶段二3a的一轮完整只读审查已完成，21条primary路径，5项问题为P1×3/P2×2（新增/整合2、既有3，无P0/P3），结论要求修改；D53/D54规格先行，五项源码与测试候选均已完成，含3A-R02权限保存及批准存储的同根因共享叶处理，17份源码/测试/CI及六份文档候选已齐备，待整批提交及实际CI。2e既有实测与H03边界保持；阶段三整体审查未开始。环境offline，按D52继续远端候选与原有CI，本机同步/验证缺口保持H11。
+- 当前阶段：阶段二3a一轮审查的五项修复已随`5b1a0ab445eebcd9883849fab37c001e084b95dc`推送，当前同轮CI修复中。精确源CI49073869201已确认9 success、4 failure、2 skipped，唯一Windows完整作业仍in_progress；四份失败日志去重为8个FAILED节点，不能计为整批通过。D54先行澄清后，五测试文件候选均已完成且全文回读，待九路径统一冻结、普通推送与新CI，尚未新推。原审查仍为5项P1×3/P2×2，不追加发现或审查；3b与阶段三正式审查未开始。本机offline，H11保持；各平台及新候选验证只按实际CI记录。
 - 开发顺序：补充批次 → 2e → 3a → 3b → 3c → 4a → 5a。开发全部结束后，再按同一顺序各做一次完整审查与集中修复，最后做一次整个后端的审查与集中修复。
 - 主会话负责规格、拆分、验收、集成与进度；子代理负责实现、测试、只读审查与 Git。每批独立提交并推送 `main`，不强推、不改历史、不改版本、不打标签、不发版、不操作上游。
 - 界面 U/W 任务不实施；需要界面配合的功能提供后端接口，并在下表或遗留事项列出缺口。
@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 补充 | X01、X02、X03、X10；审查修复E02 | 文档与基线记录 `6ac9230`；Windows入口 `4ee9c6d`；驱动修复 `5bc130b`；诊断 `c37e684`；时钟隔离 `f07cb2a` | 一轮完成；新增P2×3/P3×2、既有P0×1；见review/dev-plan1-supplement-review.md | 六项修复 `ae261da`、`4b1d194`；CI修复 `874f553`、`687ae426`、`00d2b30`、`9d49682`、`447b1e5`；Windows验证保留H03 | D42定向96通过；D44/D45组合101通过，背压2通过；D46现有9项通过。447的Linux主集/ACP、Ubuntu/macOS terminal及辅助共13作业成功；Windows取消且取证受阻，按D47继续。 |
 | 2e | L05 | 开发 `3c66dd1`；CI修复 `5e36f5a`、`604b477` | 一轮完成；31路径，P1×5/P2×3，见review/dev-plan1-2e-review.md；含既有Git根因1项、后续3b整合1项 | 八项修复`11086d2c`及CI修复`f835425b`、`ac37295b`完成；原生focused95通过，同源10作业成功；Windows完整取消且计数/原因未知，按D47/H03继续。 | 原有分组与最小验证见下文；D48–D52及现行契约同步。环境离线后本机未执行，不把此前结果当作新候选通过；U17/U22不实施。 |
-| 3a | L06 | 开发已推送 `bf82a82`；普通CI通过 | 一轮完成；21路径，P1×3/P2×2；新增/整合2、既有3，无P0/P3；见review/dev-plan1-3a-review.md | 五项候选完成，含R02共享叶；CI接线候选完成，待整批提交与实际CI | 3A-R01/R02、3A-E01/E02/E03均在本批修复；D53/D54先行，离线agent沿用既有字段验证；修复后不复审，阶段三未开始。 |
+| 3a | L06 | 开发已推送 `bf82a82`；普通CI通过 | 一轮完成；21路径，P1×3/P2×2；新增/整合2、既有3，无P0/P3；见review/dev-plan1-3a-review.md | 五项修复及CI接线已推`5b1a0ab`；CI49073869201：9成功/4失败/2跳过/1在途，8个不同失败节点的五测试候选完成，待推待CI | 3A-R01/R02、3A-E01/E02/E03均在本批修复；D53/D54先行，离线agent沿用既有字段验证；修复后不复审，阶段三未开始。 |
 | 3b | T02、K01、E01 | 开发 `3b726f5`；CI修复 `f04bbe4` 已推，普通CI全部通过 | 未开始；问题数 — | 未开始；提交 — | 三项共享接线及五个ACP管理RPC完成；定向315通过，CI修复225通过及文件身份53通过。U22首次信任界面不实施，后端管理接口已提供。 |
 | 3c | T03、P01、P02 | 开发 `c71786a`；CI修复 `fbab890` 已推；该CI被4a接续取消，累计验证中 | 未开始；问题数 — | 未开始；提交 — | T03及共享入口、P01命令/实际能力上限、P02类型/局部策略三线；先文档后实现，单文件单作者。U18/U19管理面板及新命令选择器不做，后端提供列表和操作接口。 |
 | 4a | K02、T04 | 开发 `41bf5f8`；旧Windows诊断失败由f07cb2a修复；累计跨平台结果见下方记录 | 未开始；问题数 — | 未开始；提交 — | 文件与对话检查点、资源卸载与后台输出效率；两Linux主集/ACP及Ubuntu/macOS终端已实际通过。 |
@@ -40,13 +40,13 @@ L05的一轮完整报告与八项处理记录见[2e审查报告](review/dev-plan
 | Windows terminal，150929879629 | completed/cancelled，05:00:01 UTC结束；三次终态日志均404 BlobNotFound，artifact=[]；最终用例计数、退出码及具体取消原因未知；快速作业不能替代完整验证 |
 | 辅助与条件作业 | 已取得changes、三平台ripgrep及teamwork成功日志；baseline/render/export按条件skipped，不计通过 |
 
-05:02:29.419 UTC复核，精确源ac37295b的run49066034794与Windows完整作业150929879629均为completed/cancelled。整次run为10 success、1 cancelled、3个条件作业skipped；10个成功作业的完整日志均已取得，仅在observer会话store缓存。Windows三次终态日志请求均返回404 BlobNotFound，最终artifact=[]；没有取得FAILED/ERROR节点、最终suite计数、退出码或可确认取消原因。完整取证时间见执行历史，不能将达到配置时间点解释为取消原因。
+05:02:29.419 UTC复核，精确源ac37295b的run49066034794与Windows完整作业150929879629均为completed/cancelled。整次run为10 success、1 cancelled、3个条件作业skipped；10个成功作业的完整日志当时均已取得，并暂存observer会话store；这些历史原始日志的当前可恢复性未确认，不将当时取得等同于当前仍可恢复。Windows三次终态日志请求均返回404 BlobNotFound，最终artifact=[]；没有取得FAILED/ERROR节点、最终suite计数、退出码或可确认取消原因。完整取证时间见执行历史，不能将达到配置时间点解释为取消原因。
 
 该run现已封存，不再查询或重跑。该2e检查点按现行D47/H03保留Windows完整验证缺口并继续下一批独立只读审查；当时3a尚未开启，最新3a状态见下节。后续真实推送若取得具体失败，必须按证据修复。此为已有D47应用，不修改§1.8一般标准、CI范围或断言，不宣称run或完整Windows验证通过。
 
-本轮7文件云端提交为61增/15删，冻结blob与mode核对一致，其他已比较844目录项及子树SHA保持。环境离线前的本机记录与后续云端验证分开：ac候选只做精确文本/全文回读核验，本机pytest、编译、目录同步未执行；实际原生95通过来自CI。本轮已取得的完整日志均仅在工具会话store缓存，环境offline尚未落盘；公开仓库只记脱敏摘要，H11待恢复后核对本地WIP。
+本轮7文件云端提交为61增/15删，冻结blob与mode核对一致，其他已比较844目录项及子树SHA保持。环境离线前的本机记录与后续云端验证分开：ac候选只做精确文本/全文回读核验，本机pytest、编译、目录同步未执行；实际原生95通过来自CI。该轮完整日志当时仅暂存在工具会话store，因offline未落盘；现保留已确认的取得事实与脱敏摘要，原始日志当前可恢复性未确认。公开仓库不保存原始日志，H11待环境恢复后核对本地WIP。
 
-剩余阶段二范围的规划blob为`989c1c481316c2ecc706913a33831910fbc52d90`：3a21、3b85、3c75、4a42、5a9路径，共153去重路径，8个历史提交祖先及当前blob均核对，无未匹配。fbab890排除ci.yml与test_windows_baseline_diagnostics两条归补充，其他13归3c；仅做元数据规划，正式审查未提前开始。
+剩余阶段二范围的规划blob为`989c1c481316c2ecc706913a33831910fbc52d90`：3a21、3b85、3c75、4a42、5a9路径，共153去重路径，8个历史提交祖先及当前blob均核对，无未匹配。fbab890排除ci.yml与test_windows_baseline_diagnostics两条归补充，其他13归3c；这是绑定ac时期的阶段二历史范围规划，不是当前全仓库存，也不能替代阶段三逐文件清单；当时仅做元数据规划，未提前开展正式审查。
 
 ## 3a审查与集中修复
 
@@ -54,19 +54,48 @@ L05的一轮完整报告与八项处理记录见[2e审查报告](review/dev-plan
 
 | 问题 | 级别与来源 | 先行规格与当前状态 |
 | --- | --- | --- |
-| 3A-R01 | P1，跨批整合 | D53：新用户hooks命名空间明确声明后不再追加legacy用户Hook；保留raw迁移及显式重复，候选完成/待整批CI与提交 |
-| 3A-R02 | P1，新引入 | D54：取消时CAS冲突保留后写，原取消及两层清理诊断同存；终端及权限保存/批准存储共享叶候选完成，待整批CI与提交 |
-| 3A-E01 | P1，既有 | D54：权限实际提交后取消，先完成文件/metadata/实际状态/控制器视图收束；候选完成，待整批CI与提交 |
-| 3A-E02 | P2，既有 | D54：model null先准备完整继承模型/revision，真实同ID重开纳入事务和输入归属；候选完成，待整批CI与提交 |
-| 3A-E03 | P2，既有 | Registry lookup前完成既有agent字段校验，非法容器值走exit2且无traceback；候选完成，待整批CI与提交 |
+| 3A-R01 | P1，跨批整合 | D53：新用户hooks命名空间明确声明后不再追加legacy用户Hook；保留raw迁移及显式重复，修复已提交`5b1a0ab`，整批CI尚未通过，后续同轮修复见下文 |
+| 3A-R02 | P1，新引入 | D54：取消时CAS冲突保留后写，原取消及两层清理诊断同存；终端及权限保存/批准存储共享叶已提交`5b1a0ab`，整批CI尚未通过，后续同轮修复见下文 |
+| 3A-E01 | P1，既有 | D54：权限实际提交后取消，先完成文件/metadata/实际状态/控制器视图收束；修复已提交`5b1a0ab`，整批CI尚未通过，后续同轮修复见下文 |
+| 3A-E02 | P2，既有 | D54：model null先准备完整继承模型/revision，真实同ID重开纳入事务和输入归属；修复已提交`5b1a0ab`，整批CI尚未通过，后续同轮修复见下文 |
+| 3A-E03 | P2，既有 | Registry lookup前完成既有agent字段校验，非法容器值走exit2且无traceback；修复已提交`5b1a0ab`，整批CI尚未通过，后续同轮修复见下文 |
 
 D53/D54及L06验收先于源码修复更新；R01的3份Hook源码/测试候选与其余4项的11份宿主/共享调用源码测试候选均已完成作者精确变换的逆向原文核验和候选全文回读。Host最终交接为`a82683111a5ebdbf5bf1d0c5485037c382aeb87b`，保留此前8文件交接`545dc626eb3ef9359e707a388b17bddd4879b711`；R02追加权限保存及批准存储的共享清理属于同根因处理，不增加发现或审查轮次。现行契约定位按最终候选声明更新，报告原始b8发现与锚点保持。
 
-本机仍offline，未执行本轮编译、pytest、原生进程或目录同步；候选文本核验不等于运行通过，也不以原CI成功代替新候选验证。CI三份候选已完成：工作流追加15个精确函数节点（Hook4、Host11），现有windows_acp为源7条及测试7条的单路径变更保留永久触发，既有patterns只补7条尚未覆盖的精确路径，并在现有preflight增加17个源码定义的正/负守卫场景。原9个选择参数、95项实测基线、15分钟时限及完整terminal矩阵保持，不增加job/依赖、不放宽断言或追加大型整套；15个节点和17个场景均为文本清单，不是本机收集或执行结果，最终实例总数及结果按实际CI输出记录。Host11、Hook3、CI3共17路径互不重叠，六文档冻结后统一提交推送，用测试与CI验收，不追加审查轮次。
+本机仍offline，未执行本轮编译、pytest、原生进程或目录同步；候选文本核验不等于运行通过，也不以原CI成功代替新候选验证。已提交的CI接线：工作流追加15个精确函数节点（Hook4、Host11），现有windows_acp为源7条及测试7条的单路径变更保留永久触发，既有patterns只补7条尚未覆盖的精确路径，并在现有preflight增加17个源码定义的正/负守卫场景。原9个选择参数、95项实测基线、15分钟时限及完整terminal矩阵保持，不增加job/依赖、不放宽断言或追加大型整套；15个节点和17个场景均为文本清单，不是本机收集或执行结果，最终实例总数及结果按实际CI输出记录。Host11、Hook3、CI3共17路径与六份文档已在同一提交推送；当前仅观察该精确新源的真实CI，不复审、不提前开展3b。
+
+本批修复已云端普通推送[5b1a0ab445eebcd9883849fab37c001e084b95dc](https://github.com/CareyChi/Box-Agent/commit/5b1a0ab445eebcd9883849fab37c001e084b95dc)，parent`b8d7b22ce7866a7d18234fdb9dfa280c403a264a`，tree`bfbb21b2638e0a8b72418ffcf154dfb13a18c39d`。GitHub实际统计23路径、1602增/111删，22修改/1新增/0删除；23个远端blob及100644 mode与最终冻结清单相同，CAS以预期parent及force:false成功。相关9棵树的785条目中754条目及其中25个未改子树保持，差异仅23授权叶和8祖先目录；这些是树比较条目，不是全仓文件数。
+
+当前待验收源码为`5b1a0ab445eebcd9883849fab37c001e084b95dc`，[CI49073869201](https://github.com/CareyChi/Box-Agent/actions/runs/49073869201)尚未终态。脱敏元数据已保存并全文回读为`5a2aa165f3ddeafcf6bfd9f5247d5f74bfe410e1`；状态快照为06:08:55.810 UTC，日志领取另按各作业时间记录。已取得13份成功或失败作业日志；该对象保存摘要与取证事实，不提供raw日志的耐久恢复，原始日志不上传公开仓库。
+
+| 作业 | 真实结果与边界 |
+| --- | --- |
+| Windows focused，150953414661 | success，131通过/1警告，98.93秒；05:56:01 UTC完成 |
+| Windows render，150953414675 | success，57通过，29.59秒；05:55:57 UTC完成 |
+| Linux Python 3.12，150953341210 | failure，3失败/17138通过/521跳过/3警告，732.64秒，exit1；无已取得的独立ACP汇总 |
+| Linux Python 3.10，150953341468 | failure，8失败/17130通过/524跳过/2警告，813.91秒，exit1；无已取得的独立ACP汇总 |
+| Ubuntu terminal，150953414688 | failure，3失败/2235通过/30跳过/44警告，759.71秒，exit1 |
+| macOS terminal，150953414742 | failure，3失败/2232通过/33跳过/44警告，836.59秒，exit1 |
+| Windows terminal，150953414652 | in_progress，conclusion与completed_at均为null；尚无最终计数、退出码或结论 |
+| 其余作业 | 其余7作业success；baseline与export两作业skipped，不计通过 |
+
+四个失败作业合计17个失败实例，去重为8个节点；这属于原五项审查修复后的实际CI反馈，不是新增8项审查发现，不重新分级或增加审查轮次。
+
+| CI失败组 | 精确FAILED节点 | 当前处理 |
+| --- | --- | --- |
+| 三个跨平台回调fixture | `tests/test_cli_permission_dialogs.py::test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice`；`tests/test_cli_runtime_permission_switch.py::test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer`；`tests/test_cli_runtime_permission_switch.py::test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error` | 旧test double不接`_on_committed`而抛TypeError；两测试文件候选完成，原断言保持，未执行新候选 |
+| 3.10的两个取消保存参数 | `tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation[different-bytes]`；`tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation[same-bytes]` | 外层取消的直接cause为None；按D54区分服务原对象与解释器Task外层，三测试文件候选完成，待新CI |
+| 3.10的三个权限保存参数 | `tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[leaf]`；`tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[settings]`；`tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[both]` | 同一Task交付边界；原取消直接cause、全部可达冲突、后写及task.cancelled保证保持 |
+
+回调fixture交接对象为`5c455c87f67dc6cc7a8276e1a6bbca7e3c49cdf5`：`tests/test_cli_permission_dialogs.py`候选`302f61023efc99f1ca859ad1b6ba0b48f5a34bec`，`tests/test_cli_runtime_permission_switch.py`候选`6d60277bd8bf4b150a39bcd12c7b67359ff61c16`；唯一替换可逆恢复5b原文，全文回读相等，原断言与pytest标记不变。本机未执行，尚未发布。
+
+实际作业解释器为Python3.10.22与3.12.16。CPython3.10原生Task可新增外层CancelledError并以context连回服务原取消，3.12相应实现可直接转交原对象；这不等于生产代码丢弃诊断。D54先行澄清服务边界与解释器交付边界，接口草稿`6fd30c4fa51604e98e57ba05442ec6319adf8a40`及决策草稿`dd5c52efa65125445cc91c02e436e98ca097ed00`已全文回读。测试调整范围为`test_cli_settings.py`、`test_permission_rules_runtime.py`、`test_cli_experience_process.py`：捕获服务原对象，严格保留其直接cause断言，并要求首次Task交付沿cause/context完整可达原取消及全部诊断；保留取消状态、后写/版本/快照/receipt/input/次数断言，不skip、不加版本分支、不改产品代码。三份候选已完成，与前两份回调fixture组成最终五文件交接`a2b47a435fa97785912c22c78786ecfe2705dcf7`（12358 ASCII字节），固定5b原文，全部精确替换可逆且全文回读相等。7个既有测试节点、16个源码定义的参数实例只是文本清单，不是collect或通过结果；本机未执行。待五测试及四文档统一冻结后普通提交，不能把已有5b成功作业当作新候选验证。
+
+原131项focused与render成功仅证明对应5b作业；四个可定位失败必须修复，H03不豁免它们。Windows完整作业继续由observer收取终态，当前不重跑、不宣称run通过；本机未验证、未同步，不启动3b正式审查。
 
 ## 当前验收与 CI
 
-开发与历次CI明细保存在[执行历史](dev-plan1-execution-record.md)，补充批次一轮报告为[补充审查报告](review/dev-plan1-supplement-review.md)，Windows原始取证与来源另见[补充基线报告](review/dev-plan1-supplement-baseline.md)。上方2e节记录最新运行；历史成功结果不替代新执行树的验证。
+开发与历次CI明细保存在[执行历史](dev-plan1-execution-record.md)，补充批次一轮报告为[补充审查报告](review/dev-plan1-supplement-review.md)，Windows原始取证与来源另见[补充基线报告](review/dev-plan1-supplement-baseline.md)。上方3a节记录当前修复源与CI观察状态，2e节保留已封存的历史运行；历史成功结果不替代新执行树的验证。
 
 补充批次最后源码447b1e5的CI49056493168：两Linux主集分别17025/500跳过、17028/497跳过，ACP各247/1跳过；Ubuntu terminal2134/6跳过、macOS2131/9跳过，合计13个应执行的非Windows-terminal作业成功且日志保存。Windows terminal150897793494超过30分钟job上限cancelled；原第七full源9d496823/job150886444283超过1小时cancelled。各三次终态日志404且artifact为空，无可定位节点或最终Windows计数，已封存，不再盲目重取或重跑。
 
@@ -76,7 +105,7 @@ D47进度提交868e4529只改4份文档，docs/外2417个Git条目与447b1e5逐�
 
 ## 下一步与门禁
 
-1. 3a一轮完整审查及五项集中修复候选已完成，17份源码/测试/CI候选已齐，六文档冻结后统一验收、提交，再记录真实测试与CI结果；文本候选完成不等于运行通过，修复后不复审。2e旧run及Windows取证已封存，H03保持；后续真实CI取得具体失败先修。
+1. 3a五项修复已随`5b1a0ab`推送，其真实CI的8个不同失败节点现有五测试文件修复候选全部完成，D54释义先行，原断言保证保持。按最终九路径清单统一普通提交，再用精确新源CI验证；当前尚未新推，不以文本回读或旧源成功代替新测试结果。旧5b的Windows完整作业仍由observer观察，原五项发现不重写、不复审、不启动3b；H03不豁免可定位失败，H11保持。
 2. 完成3a集中修复与实际验证后，按3b → 3c → 4a → 5a依次完成各一轮完整只读审查与集中修复。每批整轮报告结束后统一修复，修复后不复审；提交推送并核对实际CI，所有可定位失败先修，H03依上述限定处理。
 3. 最后进行一次整个后端的完整审查，汇总去重后统一修复、推送、确认CI。H04/H05等人工环境限制独立保留，不阻塞可自主完成的工作。
 
@@ -87,9 +116,10 @@ D47进度提交868e4529只改4份文档，docs/外2417个Git条目与447b1e5逐�
 - 状态：未开始。
 - 报告：`docs/dev-plan1-review.md`（阶段三建立）。
 - 审查范围：整个后端，包括本次改动之外的既有模块；分模块只读审查后汇总去重，再统一修复。
-- 范围规划快照以714f972清点2428个tracked路径：2235纳入、193明确排除，逐文件唯一primary；按运行代码/测试/模板及vendor体积细分为9模块，最多三位审查者并行。只做元数据清点，没有提前审查或判定通过；阶段三开始前按最新HEAD重新核对清单与边界。
-- 已为bugs.md的B17–B32共16条历史记录建立仓库外分工清单，保留原有证据状态及生成者/provenance跨读；B25明确为设计行为，B22/B23遵守D10与U/W边界。未给出的实现路径、B21确切生成者和外部依赖源码只标定位缺口，未读产品源码或判定处理状态；正式整体审查仍未开始。
-- 当前CI的定向进程排障未发现terminal所选3c夹具向组0、父PID或无归属进程发终止的路径。合成ACP替身退出后，后代继续持有stderr时，真实AcpHostProbe.stop在tests/acp_host/probe.py:101等待stderr任务，可在Linux3.12.16隔离复现；后代释放后完成（约0.60秒、exit0）。实际项目MCP使用独立stderr管道，不满足该直接继承前提，不能解释当前Windows挂点或冒充原生Windows验证。证据留作阶段三候选：M3主读probe、M9交叉读acp_eval/lifecycle.py；未评级、未修复、未增加正式审查轮次。
+- 范围规划历史：714f972时期的2428路径（2235纳入、193排除）及714/ac模块初案只保留为历史规划；旧逐文件tool-store检查点不可恢复的事实保持。该缺口现已补上新的不可变路径基线，索引为`57d524e4f103a5370c47aaa9c3b1e5d40644981c`（21326字节），固定source`5b1a0ab445eebcd9883849fab37c001e084b95dc`、tree`bfbb21b2638e0a8b72418ffcf154dfb13a18c39d`。完整2437个文件加357个目录树，共2794条目，按路径累计blob字节228459535；2327个唯一primary候选、110个pending、0排除。索引及13个分片共14个Git blob已完成全文回读；这是路径/mode/type/SHA/size元数据，没有读取实现正文或判定二进制，也没有进行整体源码审查。
+- 阶段三开审仍须绑定届时最新HEAD，将其与5b库存做差集核对，更新新增、删除、改名及元数据变化路径，未变条目按既有SHA延续；110个pending还须明确primary，不能静默排除。重新核对总数、唯一覆盖与分配后分片持久化并全文回读，保留本次基线作历史证据；当前正式阶段三仍未开始。
+- 曾为bugs.md的B17–B32共16条历史记录建立仓库外分工清单，并记录证据状态及生成者/provenance跨读；该临时清单当前可恢复性未确认，新路径库存不等于旧条目证据已恢复，阶段三仍按最新HEAD重新提取并随更新后的库存持久化。B25明确为设计行为，B22/B23遵守D10与U/W边界；未给出的实现路径、B21确切生成者及外部依赖源码当时只记定位缺口，未据此审查源码或判定已修/未修。正式整体审查仍未开始。
+- 此前CI的定向进程排障未发现terminal所选3c夹具向组0、父PID或无归属进程发终止的路径。合成ACP替身退出后，后代继续持有stderr时，真实AcpHostProbe.stop在tests/acp_host/probe.py:101等待stderr任务，可在Linux3.12.16隔离复现；后代释放后完成（约0.60秒、exit0）。实际项目MCP使用独立stderr管道，不满足该直接继承前提，不能解释当时的Windows挂点或冒充原生Windows验证。上述历史观察仅作阶段三候选线索，原始临时日志或检查点的当前可恢复性未确认：M3主读probe、M9交叉读acp_eval/lifecycle.py；未评级、未修复、未增加正式审查轮次。
 
 ## 遗留事项
 

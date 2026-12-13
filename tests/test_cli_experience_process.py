@@ -1865,10 +1865,19 @@ PromptSession.prompt_async = scripted_prompt
 
 async def exercise():
     options = {"agent": "original", "theme": "plain"} if adapter == "modern" else None
-    task = asyncio.create_task(cli.run_agent(
-        workspace, sandbox_mode=False, verify_api=False, session_id="cancel-owner-" + adapter,
-        config_file=config, cli_options=options, goal_autopilot_enabled=False,
-    ))
+    cancellations = []
+
+    async def run_agent():
+        try:
+            return await cli.run_agent(
+                workspace, sandbox_mode=False, verify_api=False, session_id="cancel-owner-" + adapter,
+                config_file=config, cli_options=options, goal_autopilot_enabled=False,
+            )
+        except asyncio.CancelledError as error:
+            cancellations.append(error)
+            raise
+
+    task = asyncio.create_task(run_agent())
     try:
         assert await asyncio.to_thread(persisted.wait, 10)
         task.cancel()
@@ -1878,8 +1887,21 @@ async def exercise():
         try:
             await asyncio.wait_for(task, 10)
         except asyncio.CancelledError as error:
-            assert isinstance(error.__cause__, SettingsConflictError)
-            assert "newer contents kept" in str(error.__cause__)
+            assert len(cancellations) == 1
+            assert isinstance(cancellations[0].__cause__, SettingsConflictError)
+            assert "newer contents kept" in str(cancellations[0].__cause__)
+            pending, seen, conflicts = [error], set(), []
+            while pending:
+                current = pending.pop()
+                if id(current) in seen:
+                    continue
+                seen.add(id(current))
+                if isinstance(current, SettingsConflictError):
+                    conflicts.append(current)
+                pending.extend(item for item in (current.__cause__, current.__context__) if item is not None)
+            assert id(cancellations[0]) in seen
+            assert conflicts == [cancellations[0].__cause__]
+            assert str(path) in str(conflicts[0])
         else:
             raise AssertionError("The terminal consumed cancellation as an ordinary command error")
         assert task.cancelled() and activated == [] and len(reads) == 1
@@ -2032,7 +2054,7 @@ original_init = CommandController.__init__
 original_dispatch = CommandController.dispatch
 original_run = cli.run_agent
 original_probe = cli._probe_llm_api
-controllers, resets, cancellations = [], [], []
+controllers, resets, cancellations, cancellation_tasks = [], [], [], []
 reads = []
 
 def controller_init(self, **kwargs):
@@ -2072,7 +2094,9 @@ async def run_agent(*args, **kwargs):
 
 async def probe(client):
     if failure == "cancel" and client.model == "fallback-model":
-        asyncio.current_task().cancel()
+        task = asyncio.current_task()
+        cancellation_tasks.append(task)
+        task.cancel()
         try:
             await asyncio.sleep(0)
         except asyncio.CancelledError as error:
@@ -2095,7 +2119,17 @@ with create_pipe_input() as pipe:
         except asyncio.CancelledError as error:
             caught = error
 if failure == "cancel":
-    assert caught is cancellations[0]
+    assert isinstance(caught, asyncio.CancelledError)
+    assert len(cancellations) == 1
+    assert len(cancellation_tasks) == 1 and cancellation_tasks[0].cancelled()
+    pending, seen = [caught], set()
+    while pending:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+    assert id(cancellations[0]) in seen
     assert caught.settings_reopen is resets[0]
     pending = caught.settings_reopen.pending_input
     assert pending.session_id == session_id and pending.queued == ("/status",)

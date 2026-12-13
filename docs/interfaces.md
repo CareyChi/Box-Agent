@@ -528,7 +528,7 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 异步终端调用使用 `cli_settings.asaved_settings(values, *, workspace, scope="user", home=None, activation=None)`（异步上下文管理器）或 `await cli_settings.asave_settings(...) -> Path`。它们复用同一更新服务，通过 `run_session_io` 将锁等待、原子写入与回滚移出事件循环。设置事务以实际激活提交为边界，内部完成回执可记录该边界，不新增设置键、ACP枚举/RPC或公开持久字段（D54）。
 
-取消发生在尚未激活时，先等待本次拥有的IO收束并取得写入回执，再CAS回滚未激活写入。后续写入已接管时保留后写内容，原取消仍作为取消传播；取消回滚发生CAS冲突时，原`CancelledError`保持主异常，`SettingsConflictError`作为其明确`__cause__`附随，兼容Python3.10；不能替换取消而被一般`RuntimeError`处理吞掉。原生激活已经提交后才收到取消，则先完成该提交的实际状态、恢复metadata与控制器视图发布，不回滚已生效设置；仍按版本归属保护并发后写，完成收束后把取消归还原拥有者。
+取消发生在尚未激活时，先等待本次拥有的IO收束并取得写入回执，再CAS回滚未激活写入。后续写入已接管时保留后写内容，原取消仍作为取消传播；取消回滚发生CAS冲突时，服务协程仍重新抛出原`CancelledError`，本次`SettingsConflictError`仍作为原对象的明确`__cause__`，全部清理冲突沿`__cause__`/`__context__`完整保留。Python解释器跨Task交付时可产生`CancelledError`外层包装；调用方须能沿`__cause__`/`__context__`完整追溯到原取消及全部诊断，不能要求最外层对象identity或直接cause跨版本相同。取消类型、`task.cancelled()`状态、原冲突完整性和后写保护不变；不能替换取消而被一般`RuntimeError`处理吞掉。原生激活已经提交后才收到取消，则先完成该提交的实际状态、恢复metadata与控制器视图发布，不回滚已生效设置；仍按版本归属保护并发后写，完成收束后把取消归还原拥有者。
 
 `cli_settings.prepare_settings` 仍提供不写文件的预验证与合并预览；`save_settings`、`saved_settings` 在真正写入时重新在锁内合并，预览不会成为过期覆盖。`cli_commands.parse_settings_assignment(arguments)` 为离线与交互入口共同解析 `KEY VALUE [--project|--local]`，返回 `(key, value, scope)`。`cli_settings.validate_agent_settings_scope(profile, *, scope)` 在显式保存项目/本机 Agent 选择前拒绝默认 full 的候选；读取现有选择时按最终有效权限裁定，安全权限覆盖不被拒绝。
 

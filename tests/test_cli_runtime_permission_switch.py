@@ -133,9 +133,11 @@ def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
     switched_targets: list[str] = []
     real_set_permission_mode = agent_profiles.set_permission_mode
 
-    async def spy_set_permission_mode(sess, mode, *, interactive_terminal=False):
+    async def spy_set_permission_mode(sess, mode, *, interactive_terminal=False, _on_committed=None):
         switched_targets.append(mode)
-        return await real_set_permission_mode(sess, mode, interactive_terminal=interactive_terminal)
+        return await real_set_permission_mode(
+            sess, mode, interactive_terminal=interactive_terminal, _on_committed=_on_committed,
+        )
 
     monkeypatch.setattr(agent_profiles, "set_permission_mode", spy_set_permission_mode)
 
@@ -234,7 +236,7 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
 ):
     session, workspace, writer, config_path = interactive_runtime
 
-    async def failing_set_permission_mode(sess, mode, *, interactive_terminal=False):
+    async def failing_set_permission_mode(sess, mode, *, interactive_terminal=False, _on_committed=None):
         raise RuntimeError("permission switch rejected")
 
     monkeypatch.setattr(agent_profiles, "set_permission_mode", failing_set_permission_mode)

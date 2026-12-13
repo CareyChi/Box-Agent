@@ -269,3 +269,56 @@ CI三份候选已完成：工作流`9932f0de1ee41034b4ed85d4d03a587eed8544e4`追
 | `tests/test_permission_rules_runtime.py` | `test_cancelled_rule_save_keeps_newer_settings_and_approval_writes` |
 
 Host11、Hook3及CI3共17个源码/测试/CI候选路径无重叠，六份规范/进度/报告文档冻结后整批统一提交。上述15个选择节点、29个Host参数实例及17个守卫场景均是源码或文本清单，未执行本机collect、测试或原生进程，不能记为通过；最终实例数及各平台结果按实际CI输出记录。文本核验、原生focused与完整Windows验证各自记录；H03完整Windows、H04真实D08及H11本机缺口继续保留。修复后只用测试与CI验收，不开展第二轮审查。
+
+### 实际修复提交与CI观察
+
+上述五项修复、R02两个共享叶处理及CI接线已在单一普通提交[5b1a0ab445eebcd9883849fab37c001e084b95dc](https://github.com/CareyChi/Box-Agent/commit/5b1a0ab445eebcd9883849fab37c001e084b95dc)推送main；parent为`b8d7b22ce7866a7d18234fdb9dfa280c403a264a`，tree为`bfbb21b2638e0a8b72418ffcf154dfb13a18c39d`。GitHub实际统计23路径、1602增/111删（22修改、1新增、0删除），远端23个blob及mode与冻结清单一致，其余路径与子树保持；CAS使用预期parent及force:false成功。
+
+当前状态为修复已提交、精确新源CI观察中，尚未确认验证通过。本机环境仍offline，未执行本轮编译、pytest、原生进程或本地同步；Windows与其他平台的运行标识和结果按新源实际证据追加，既有ac源的95项focused或主集成功不能移用于本提交。取得具体失败由原实现作者修复，修复后不复审，当前不推进3b正式审查。前文固定b8的原发现、评级、定位及原审查结论保持。
+
+### 5b1a0ab新源CI阶段性记录
+
+精确修复源`5b1a0ab445eebcd9883849fab37c001e084b95dc`的[CI49073869201](https://github.com/CareyChi/Box-Agent/actions/runs/49073869201)已由observer交接阶段性结果：Windows console-and-pipes作业150953414661于05:56:01 UTC完成success，实际131通过/1警告（98.93秒）；Windows render作业150953414675完成success，实际57通过（29.59秒）。累计已取得9份成功作业日志；Linux与完整terminal矩阵尚未取得最终验收结果，不能把两个Windows专项作业外推为完整矩阵或整次run通过。
+
+这两项属于本次5b源码的实际运行证据，区别于候选文本核验和旧ac源码结果；其余结果继续由observer收取，精确终态收据到齐后再形成最终验收草稿。本机仍offline，本轮未执行本机编译、pytest、原生进程或同步；不复审，当前不推进3b正式审查。原始日志的曾取得事实与当前可恢复性分开记录，不据旧会话store宣称历史raw日志仍可恢复；公开记录只保留脱敏摘要。
+
+### 5b1a0ab实际CI失败与同轮测试修复
+
+后续脱敏元数据已保存并全文回读为`5a2aa165f3ddeafcf6bfd9f5247d5f74bfe410e1`，绑定精确源5b及run49073869201；状态快照为06:08:55.810 UTC，日志领取另记在各job中。当前已确认9 success、4 failure、2 skipped、1 in_progress，13份成功/失败作业日志已取得；该对象持久保留的是摘要与取证事实，不保证raw日志在会话结束后仍可恢复，原始日志不公开。
+
+| 作业 | 原5b源码实际结果 |
+| --- | --- |
+| Linux3.12，150953341210 | failure；3失败/17138通过/521跳过/3警告，732.64秒，exit1；未取得独立ACP汇总 |
+| Linux3.10，150953341468 | failure；8失败/17130通过/524跳过/2警告，813.91秒，exit1；未取得独立ACP汇总 |
+| Ubuntu terminal，150953414688 | failure；3失败/2235通过/30跳过/44警告，759.71秒，exit1 |
+| macOS terminal，150953414742 | failure；3失败/2232通过/33跳过/44警告，836.59秒，exit1 |
+| Windows完整terminal，150953414652 | 仍in_progress；无终态、最终计数或退出码，不计通过 |
+
+此前131项Windows focused与57项Windows render成功保留为对应作业事实，不能抵消四个失败作业或外推完整Windows。四份失败日志合计17个失败实例、去重8个FAILED节点；它们是原五项审查修复后的真实CI反馈，不是新增8项审查发现，不增加编号、级别或审查轮次：
+
+- `tests/test_cli_permission_dialogs.py::test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice`
+- `tests/test_cli_runtime_permission_switch.py::test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer`
+- `tests/test_cli_runtime_permission_switch.py::test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error`
+- `tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation[different-bytes]`
+- `tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation[same-bytes]`
+- `tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[leaf]`
+- `tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[settings]`
+- `tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes[both]`
+
+其中三条共同失败来自旧权限切换test double拒绝`_on_committed`关键字，发生在`test_cli_permission_dialogs.py`和`test_cli_runtime_permission_switch.py`；原生产品提交回调不改，测试替身候选适配该既定内部契约，原业务断言与pytest标记保持。
+
+另外五个参数节点仅在真实Python3.10.22作业失败，观察到最外层CancelledError直接cause为None；相应3.12作业实际为Python3.12.16。官方解释器实现表明3.10 Task可构造取消外层并通过context链接服务原取消，3.12相应实现可直接交付原对象。D54与interfaces§11先行澄清服务原取消和解释器交付边界：服务仍重新抛出原对象并保留明确直接cause；调用方沿cause/context必须完整可达原取消与全部清理冲突，不强求最外层identity或直接cause跨版本相同。取消类型、task.cancelled、冲突完整性、后写保护及普通错误语义不降。
+
+先行规范对象为interfaces`6fd30c4fa51604e98e57ba05442ec6319adf8a40`、decisions`dd5c52efa65125445cc91c02e436e98ca097ed00`，均已全文回读；D54引用实际3.10.22与3.12.16官方实现。data-model没有最外层身份假设，保持不动。对应三测试候选捕获服务边界原取消，对其直接cause严格断言，再验证首次Task交付的完整原因/上下文图可达；原后写、版本、快照、receipt、input及次数断言保持。
+
+最终五测试文件交接为`a2b47a435fa97785912c22c78786ecfe2705dcf7`（12358 ASCII字节），固定base5b；原两回调交接`5c455c87f67dc6cc7a8276e1a6bbca7e3c49cdf5`保留。全部候选已完成唯一替换逆向恢复与全文回读；生产源码和CI均未改，没有skip或版本分支。7个既有节点与16个源码定义参数实例只作文本清单，未运行collect或测试：
+
+| 修复文件 | 最终候选blob |
+| --- | --- |
+| `tests/test_cli_permission_dialogs.py` | `302f61023efc99f1ca859ad1b6ba0b48f5a34bec` |
+| `tests/test_cli_runtime_permission_switch.py` | `6d60277bd8bf4b150a39bcd12c7b67359ff61c16` |
+| `tests/test_cli_settings.py` | `5a26f680094d825bf97c549d950b5149496c4ad7` |
+| `tests/test_permission_rules_runtime.py` | `3848f4665ebd0a964b4e412cafa7eba7f36995d3` |
+| `tests/test_cli_experience_process.py` | `315805872af7d5d0233f0af0fcd070ffe6b88a12` |
+
+当前是五测试候选及四文档待统一普通提交、待新CI验收，尚未新推。本机仍offline，无本机编译、pytest、真实进程或同步结果；旧5b Windows完整作业继续由observer观察，新候选不能沿用5b的成功。原五项审查发现、b8锚点及评级保持，取得可定位失败须继续同轮修复，不复审、不启动3b或阶段三。

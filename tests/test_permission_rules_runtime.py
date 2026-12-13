@@ -178,7 +178,16 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
         monkeypatch.setattr(approvals_module, "run_session_io", hold_approval_receipt)
     else:
         monkeypatch.setattr(runtime, "_candidate", hold_prepublication)
-    task = asyncio.create_task(runtime.save_rule("Bash(echo exact)", original.generation))
+    cancellations = []
+
+    async def save_rule():
+        try:
+            return await runtime.save_rule("Bash(echo exact)", original.generation)
+        except asyncio.CancelledError as error:
+            cancellations.append(error)
+            raise
+
+    task = asyncio.create_task(save_rule())
     newer = {}
     try:
         assert await asyncio.to_thread(entered.wait, 5)
@@ -199,7 +208,9 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
         release.set()
         with pytest.raises(asyncio.CancelledError) as cancelled:
             await asyncio.wait_for(task, 5)
-        assert task.cancelled() and isinstance(cancelled.value.__cause__, SettingsConflictError)
+        assert task.cancelled()
+        assert len(cancellations) == 1
+        assert isinstance(cancellations[0].__cause__, SettingsConflictError)
         pending, seen, conflicts = [cancelled.value], set(), []
         while pending:
             error = pending.pop()
@@ -209,6 +220,7 @@ async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_
             if isinstance(error, SettingsConflictError):
                 conflicts.append(error)
             pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+        assert id(cancellations[0]) in seen
         assert len(conflicts) == len(newer)
         assert all(any(str(target) in str(error) for error in conflicts) for target in newer)
         for target, (content, identity) in newer.items():

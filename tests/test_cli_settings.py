@@ -258,11 +258,15 @@ async def test_cancelled_save_keeps_later_writer_and_cancellation(tmp_path, monk
         return written
 
     monkeypatch.setattr(settings, "_persist_settings", hold_receipt)
-    activated = []
+    activated, cancellations = [], []
 
     async def save():
-        async with settings.asaved_settings({"verbose": True}, workspace=tmp_path, home=tmp_path, scope="local"):
-            activated.append(True)
+        try:
+            async with settings.asaved_settings({"verbose": True}, workspace=tmp_path, home=tmp_path, scope="local"):
+                activated.append(True)
+        except asyncio.CancelledError as error:
+            cancellations.append(error)
+            raise
 
     task = asyncio.create_task(save())
     try:
@@ -275,8 +279,21 @@ async def test_cancelled_save_keeps_later_writer_and_cancellation(tmp_path, monk
         with pytest.raises(asyncio.CancelledError) as cancelled:
             await asyncio.wait_for(task, 5)
         assert task.cancelled()
-        assert isinstance(cancelled.value.__cause__, SettingsConflictError)
-        assert "newer contents kept" in str(cancelled.value.__cause__)
+        assert len(cancellations) == 1
+        assert isinstance(cancellations[0].__cause__, SettingsConflictError)
+        assert "newer contents kept" in str(cancellations[0].__cause__)
+        pending, seen, conflicts = [cancelled.value], set(), []
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            if isinstance(error, SettingsConflictError):
+                conflicts.append(error)
+            pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+        assert id(cancellations[0]) in seen
+        assert conflicts == [cancellations[0].__cause__]
+        assert str(path) in str(conflicts[0])
         assert activated == []
         assert newer.path == path
         assert path.read_bytes() == before
