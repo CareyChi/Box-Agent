@@ -1957,6 +1957,8 @@ def _wiring_controller(tmp_path, monkeypatch, *, panels: bool = True, input_mode
     controller.registry = SimpleNamespace(list=lambda: [], get=lambda name: None)
     controller.session.config.hooks = SimpleNamespace(hooks=[])
     controller.session.agent._hooks = []
+    # /mcp 的参数解析读取会话工作目录。
+    controller.session.agent.workspace_dir = tmp_path
     calls: list[str] = []
 
     async def record(name: str) -> CommandOutcome:

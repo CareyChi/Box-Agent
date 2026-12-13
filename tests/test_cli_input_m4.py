@@ -19,7 +19,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.output import DummyOutput
 
-from box_agent import cli_clipboard, cli_input
+from box_agent import cli, cli_clipboard, cli_input
 from box_agent.api.input import UserInput
 from box_agent.cli_clipboard import ClipboardUnavailable, PastedImages
 from box_agent.cli_input import (
@@ -1205,3 +1205,46 @@ def test_a_popped_queued_message_with_a_file_link_keeps_its_image(tmp_path):
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
+
+
+# ---------------------------------------------------------------------------
+# 内置命令只带图片占位：占位不是命令参数
+# ---------------------------------------------------------------------------
+
+
+def image_input(text: str, images: int = 1) -> cli._ImageInput:
+    """带图片块的提交文本：图片块按占位顺序排列。"""
+
+    block = {"type": "image",
+             "data": base64.b64encode(b"png").decode("ascii"),
+             "mimeType": "image/png"}
+    return cli._ImageInput(text, [dict(block) for _ in range(images)])
+
+
+def test_a_builtin_command_with_only_a_placeholder_takes_no_arguments():
+    assert cli._builtin_command_image_placeholders(
+        image_input("/model [Image #1]")) == ("[Image #1]",)
+
+
+def test_two_placeholders_keep_their_original_order():
+    assert cli._builtin_command_image_placeholders(
+        image_input("/model [Image #2] [Image #1]", images=2)) == ("[Image #2]", "[Image #1]")
+
+
+def test_arguments_with_text_keep_the_command_unchanged():
+    assert cli._builtin_command_image_placeholders(
+        image_input("/model gpt-5 [Image #1]")) is None
+
+
+def test_a_custom_command_keeps_its_placeholder():
+    assert cli._builtin_command_image_placeholders(
+        image_input("/deploy [Image #1]")) is None
+
+
+def test_steer_keeps_its_placeholder():
+    assert cli._builtin_command_image_placeholders(
+        image_input("/steer [Image #1]")) is None
+
+
+def test_text_without_images_is_unchanged():
+    assert cli._builtin_command_image_placeholders("/model [Image #1]") is None

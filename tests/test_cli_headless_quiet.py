@@ -220,3 +220,44 @@ def test_modern_interactive_startup_omits_status_lines(tmp_path, monkeypatch, ca
     for line in ("✅", "🔒", "Session:", "Loading Claude Skills",
                  "Skipping startup API verification"):
         assert line not in captured.out
+
+
+def test_ripgrep_fallback_notice_goes_to_the_warning_channel(tmp_path, monkeypatch):
+    """ripgrep 降级提示走警告通道：现代交互终端的普通输出是静默的（ui.md §4.2）。"""
+
+    from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+    from box_agent.tools import setup as setup_module
+
+    config = Config(
+        llm=LLMConfig(api_key="test"),
+        agent=AgentConfig(workspace_dir=str(tmp_path)),
+        tools=ToolsConfig(
+            enable_bash=False,
+            enable_todo=False,
+            enable_plan=False,
+            enable_sub_agent=False,
+            enable_skills=False,
+            enable_mcp=False,
+        ),
+    )
+    monkeypatch.setattr(
+        setup_module,
+        "resolve_ripgrep_executable",
+        lambda _runtime_env: None,
+        raising=False,
+    )
+    lines: list[str] = []
+    warnings: list[str] = []
+
+    def output(text: str) -> None:
+        lines.append(text)
+
+    output.warning = warnings.append
+
+    setup_module.add_workspace_tools(
+        [], config, tmp_path, allow_full_access=False, output=output, session_mode="code_agent",
+    )
+
+    notice = "ripgrep unavailable; using search_files fallback"
+    assert any(notice in text for text in warnings)
+    assert not any(notice in text for text in lines)

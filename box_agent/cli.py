@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -3874,6 +3875,27 @@ def _input_images(text: str) -> tuple[dict[str, Any], ...]:
     return text.images if isinstance(text, _ImageInput) else ()
 
 
+_IMAGE_PLACEHOLDER = re.compile(r"\[Image #\d+\]")
+
+
+def _builtin_command_image_placeholders(text: str) -> tuple[str, ...] | None:
+    """内置命令只带图片占位时的占位序列（按原顺序）；其余输入返回 None。
+
+    ``/model [Image #1]`` 里的占位不是命令参数：命令按不带参数执行，
+    命令没有用到图片时再把占位与图片放回输入草稿。
+    """
+
+    from box_agent.terminal_commands import COMMANDS, split_command
+
+    command, arguments = split_command(text)
+    if command not in COMMANDS or command == "/steer" or not _input_images(text):
+        return None
+    placeholders = tuple(_IMAGE_PLACEHOLDER.findall(arguments))
+    if not placeholders or _IMAGE_PLACEHOLDER.sub("", arguments).strip():
+        return None
+    return placeholders
+
+
 def _first_prompt(agent) -> str | None:
     """会话已有的首条用户提示；运行时注入的消息不计。"""
 
@@ -3944,6 +3966,7 @@ async def _run_interactive_terminal(
 ) -> int:
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
     from box_agent.terminal_commands import split_command
+    from box_agent import cli_clipboard
     from box_agent.cli_input import (
         PausingNegotiator,
         TerminalInput,
@@ -4089,8 +4112,17 @@ async def _run_interactive_terminal(
                 if user_text.lstrip().startswith("/"):
                     images = _input_images(user_text)
                     command, arguments = split_command(user_text)
-                    user_text = _ImageInput(command + (f" {arguments}" if arguments else ""), images)
-                    outcome = await controller.dispatch(submitted_text)
+                    placeholders = _builtin_command_image_placeholders(user_text)
+                    if placeholders is not None:
+                        # 占位不是命令参数：按不带参数的命令执行。
+                        user_text = command
+                        outcome = await controller.dispatch(command)
+                    else:
+                        user_text = _ImageInput(command + (f" {arguments}" if arguments else ""), images)
+                        outcome = await controller.dispatch(submitted_text)
+                    if placeholders is not None and outcome.prompt is None:
+                        # 命令没有用到图片：占位与图片放回输入草稿，下一次输入仍带着该图片。
+                        terminal.restore_draft(cli_clipboard.PastedText(" ".join(placeholders), images))
                     # 手动压缩不经过渲染器事件，在这里刷新状态行。
                     if command == "/compact" and status_line is not None:
                         status_line.trigger()

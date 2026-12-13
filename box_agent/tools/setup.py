@@ -782,6 +782,7 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
             ``build_skill_execution_env``.
     """
     _out = output or print
+    _warning = getattr(_out, "warning", _out)
     # Ensure workspace directory exists
     workspace_dir.mkdir(parents=True, exist_ok=True)
     relative_root = workspace_dir
@@ -930,7 +931,8 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
             if rg_executable:
                 _out(f"{Colors.GREEN}✅ Loaded code search tools (grep, glob){Colors.RESET}")
             else:
-                _out(
+                # 降级提示走警告通道：现代交互终端的普通输出是静默的。
+                _warning(
                     f"{Colors.DIM}⏭️  ripgrep unavailable; using search_files fallback"
                     f"{Colors.RESET}"
                 )
