@@ -120,3 +120,49 @@ CORE候选清单`5ca7bf8d52dd3cab020882ee4b0ac9b45ba25fb4`、完整补丁`51269e
 组合测试和收集均exit0；随后临时汇总脚本因Python导入路径退出1，修正元数据汇总后exit0，没有重复pytest或把汇总失败隐藏为成功。完整日志、双方原报告、最终源码指纹和收集节点指纹见[整合证据](dev-plan1-4a-integration-evidence.json)，未发布本地候选见[历史证据](dev-plan1-4a-fix-evidence.json)。
 
 历史若将合成续话误存为source=user且没有区分事实，不按文字或回合位置猜测剔除；当前类型化TASK_CONTINUATION明确为runtime。MCP旧记录缺少原用户事实也不事后编造。真实Office、完整Windows和其他环境限制仍单列；本机测试与收集不替代精确推送源CI。4a里程碑维持完成并随本次源码推送，5a正式审查等待对应门禁；5a完成先推送，再进行整体一次完整审查和一次集中修复。
+
+## 5710并发接续引入的两项集成回归（集中修复完成）
+
+本节仅追加`5710cba23925aa35628ec682fb5a55317515397e`接续实现的两项回归，固定tree为`e89f23fdcbee5ae30eae5fb141cd7a445945864d`，父提交为089b。完整22路径只读集成核对最终报告`7c51c475b82e44aa286a12858267a8d6af5447f9`已被主会话接受，替代初版；原完整审查42路径、5项发现、评级、b824固定锚点及以上全部历史内容保持。本次没有新增完整审查轮次。以下两项分别为P1/P2，来源是5710并发接续，不重计原五项。
+
+### 4A-INTEGRATION-01 / P1：共享会话反向依赖终端宿主helper
+
+**5710位置：** `box_agent/agent_session.py:130–134`；`box_agent/session_control.py:110–133`。
+
+**触发与证据：** AgentSession恢复用户来源时，从session_control导入`_restored_user_source_text`。session_control归终端宿主服务，agent_session归共享会话层，现行架构与dev-core§1.1/§1.2要求依赖由宿主指向共享；延迟导入不改变反向依赖事实。089共享实现没有这项宿主依赖。证据为精确差异与分层契约核对，本项尚未运行新复现或修复测试。
+
+**修复边界：** 把单一helper归回既有共享/中立层，或由AgentSession保持唯一实现；两处新增测试的导入随实际所有者同步。D70的有效原始用户事实、真实同回合补充、runtime/local_reply排除、MCP旧记录缺原文时省略来源及现有回调/签名/断言全部保留。不增加层、RPC、设置键、持久字段或重复实现。
+
+**处理状态：** 已修。单一helper已归回共享AgentSession，宿主调用共享能力，两处相关测试导入同步；原helper字节移动相等，D70事实选择与全部既有断言保持。D71/接口先行，最终86P同源组合包含分层及来源回归，编译与差异检查通过；本节5710证据锚点保持，最终现行定位由契约文档同步。待本次统一普通提交与精确新源CI。
+
+### 4A-INTEGRATION-02 / P2：finally补来源失败覆盖原主异常或恢复结果
+
+**5710位置：** `box_agent/session_control.py:561–567`，回调定义及尝试标记为`:525–528`。共同前提为非code恢复已经持久修改revision、log未失败，且该revision尚未尝试来源回调。
+
+**原异常路径：** conversation恢复在持久提交后、`on_activated`前激活失败，随后finally补来源再抛另一个异常，当前代码会用补来源故障替换原激活异常。取消变体是在提交后worker被barrier阻塞时取消拥有者，再释放worker并令激活和补来源分别失败；session_log原本收束worker并交还原CancelledError，finally的第二个错误却覆盖它。需要保留原主异常/取消对象和此前cause/context图，并使补来源故障沿图完整可达；不能吞掉次级故障、替换原取消或仅连接helper而不重新交付原主异常。
+
+**正常recovery_required路径：** both恢复的live激活在on_activated前抛OSError/ValueError/RuntimeError时，file_checkpoints将原故障加入现有`LIVE_RESTORE_FAILED` warnings并返回正常字典，`state='recovery_required'`。其位置为`file_checkpoints.py:991–1000`，既有结果定义为`:753–764`。finally补来源的普通故障当前会阻止该字典交付。修复须保留state、全部原字段及旧warnings，把新增普通补来源故障记入既有warnings；不能改为restored、丢旧诊断或静默忽略新增故障。这里确认的是既有recovery_required返回分支，不泛化为吞掉任意成功结果的来源故障；新的CancelledError、KeyboardInterrupt、SystemExit按D71的控制权边界传播，不得按普通warnings吞掉。
+
+**一次回调与验证边界：** 来源回调在调用前登记已尝试revision，回调自身失败不重试。取消清理仍保留task.cancelled及原主异常，原激活/来源错误都可从cause/context追溯；正常recovery_required保持原字典语义和旧warnings并记录新增普通故障。必要回归使用现有持久提交前后激活故障夹具及明确barrier，覆盖原取消、普通主异常、正常recovery_required和新控制异常，不增加新公开字段。
+
+**处理状态：** 已修。先保存原主异常及已有链接、退出原异常处理，再执行一次必要来源补绑；普通补绑故障连接完整异常图并交付原取消或普通错误。recovery_required保留原state、files、conflicts及旧warnings，普通补绑故障追加既有warnings；已有控制异常保持原拥有者，只有原普通错误时新控制异常接管并保留原完整诊断。无原失败时普通回调错误原样抛出，任何分支都不重复回调。原5710定向8F/3P修后11P，最终86P组合包含这些边界；这是真实新源验证，不借用旧209P/106P或82P/34P。待本次统一普通提交与精确新源CI。
+
+### 集中修复分工与当前验证
+
+| 项目 | 当前状态 | 所有权与下一步 |
+| --- | --- | --- |
+| 4A-INTEGRATION-01 / P1 | 已修，同源86P及编译/diff检查通过 | 单一helper归共享AgentSession；21处接口+2处data-model现行定位同步，历史不变 |
+| 4A-INTEGRATION-02 / P2 | 已修，定向8F/3P→11P，最终86P包含其中 | 原主/完整诊断、recovery_required旧字段与warnings、新控制异常及一次回调边界保持 |
+| 进度与中央报告 | 已据实际修复与验证完成候选，待统一普通提交 | 原5710中央报告完整前缀保持；原5项和两项接续回归分别记录，CI须绑定新推送源 |
+
+原089 CI已封存，脱敏终态收据`bf51d61faae4ed8c1e07d5d15cdd4d98815ce935`已全文回读：10 success、4 cancelled、2 skipped。Windows focused348P/6S/1W（151.01秒）与Ubuntu2523P/34S/44W（743.63秒）实际成功；3.12主集17650P/529S/4W（1006.78秒）完成但ACP29%中断，3.10主集17647P/532S/2W（982.19秒）与ACP247P/1S（13.18秒）虽有完整摘要，job仍cancelled；macOS90%中断无最终汇总。完整Windows于17:31:08 UTC取消，21分40秒，两次日志404、artifact为空、原因及计数/exit未知。3.10另有未定位节点的ipykernel pending Task诊断，不计pytest失败或已修。不能将取消作业、quiet参数推测或构建门计作整CI通过。
+
+新5710/run49140393474的17:33:56 UTC快照为8 success、6在途、2 skipped，local-ci --skip-tests构建成功；该旧源仍独立记录，不能代替本次新修复CI。作者随后已在隔离候选上取得本节实际验证，未知原工作区/WIP仍未恢复。5a与整体正式审查未开始，原5b用户通过状态不变。
+
+### 本次两项修复的同源运行
+
+D71先行`5a984099f5f29613217bce9c9cc78e45eeb3de43`与接口先行`5ee1af9f2532e83447f7ecde9a826d09cddbb2bc`在源码之前完成。原5710基线定向11例实际8失败/3通过（4.64秒），修后同组11通过（2.27秒）。最终一次组合为两会话完整模块、既有分层模块与MCP来源/幂等函数，实际86通过、0失败/错误/跳过/警告（pytest10.95秒、wall13.559秒、exit0）；14绑定输入SHA前后相同，11定向已包含其中，不相加。两个产品及四个测试编译exit0，git diff --check exit0，helper原文字节移动核验相等。
+
+最终9路径作者候选均已云端创建并全文回读，源码/测试已停止写入；接口只在先行规范上再更新21处当前锚点，data-model另2处，原历史发现位置保持。CI选择、矩阵、时限均未改，不做额外测试或本地完整构建。本次必要验证通过后统一普通提交，实际新源CI结果再独立登记。
+
+冻结源码与实际验证完整收据为`8d67e8f5e5ac800cdd63247be72c27d804572eae`，完整相对5710补丁为`cedf92f82566480611ae6ed71ba23111f91f093b`，均已全文回读。作者9路径（2产品、4测试、3规范）全部冻结，发布代理再合入本进度与中央报告；新增会话恢复10参数由既有Windows focused整模块选择覆盖，CI文件、96选择、92触发路径及矩阵/时限保持。该覆盖事实不等于已经运行新原生CI。

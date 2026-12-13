@@ -32,6 +32,32 @@ if TYPE_CHECKING:
     from .tools.skill_scratch import SessionSkillScratch, SkillScratchDirectory
 
 
+def _restored_user_source_text(log: SessionLog) -> str:
+    from .input_context import original_request
+    from .tools.skill_execution_env import bind_user_source_text
+
+    source = ""
+    for _, message, _ in log.history_messages():
+        if message.role != "user" or message.source != "user":
+            continue
+        facts = message.input_facts
+        if facts and isinstance(facts.get("policy", {}).get("local_reply"), str):
+            continue
+        if facts:
+            original = facts.get("commandInvocation", {}).get("originalInput", facts)
+            if ("mcpResources" in facts and original is facts
+                    and "input_context" not in facts.get("context", {})):
+                continue
+            text = "\n".join(block["text"] for block in original["blocks"] if block["type"] == "text")
+            text = original_request(text, original.get("context", {}))
+        else:
+            text = message.content or ""
+            if isinstance(text, list):
+                text = "\n".join(block["text"] for block in text if block["type"] == "text")
+        source = bind_user_source_text({}, source, text)
+    return source
+
+
 @dataclass
 class AgentSession:
     """Own live Agent state without depending on a host protocol.
@@ -128,7 +154,6 @@ class AgentSession:
         return self._run_handle
 
     def _restore_user_source_text(self) -> None:
-        from .session_control import _restored_user_source_text
         from .tools.skill_execution_env import bind_user_source_text
 
         self.source_text = bind_user_source_text(self.agent.tools, "", _restored_user_source_text(self.agent.session_log))

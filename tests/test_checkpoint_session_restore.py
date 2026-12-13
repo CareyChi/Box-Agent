@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from copy import deepcopy
 import json
 import threading
 
@@ -386,3 +387,194 @@ async def test_source_activation_callback_failure_is_not_retried_by_restore_fina
     finally:
         await session.aclose()
         log.close()
+
+
+@pytest.fixture
+async def completed_source_session(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    log = SessionLog.create(tmp_path / "sessions", session_id="source-fallback-failure", cwd=workspace)
+    session = await open_session(workspace, log, ScriptedModel(["first answer", "second answer"]))
+    try:
+        for text in ("Retained request.", "Discarded request."):
+            bind_source(session, text)
+            await complete(session, text)
+        yield session, log
+    finally:
+        await session.aclose()
+        log.close()
+
+
+def linked_failures(error):
+    pending, found = [error], {}
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in found:
+            continue
+        found[id(current)] = current
+        pending.extend((current.__cause__, current.__context__))
+    return tuple(found.values())
+
+
+def source_failures(source_type):
+    activation = ValueError("live activation failed before source publication")
+    source = source_type("source publication failed")
+    activation.__cause__ = OSError("activation cause")
+    activation.__context__ = RuntimeError("activation context")
+    source.__cause__ = OSError("source cause")
+    source.__context__ = RuntimeError("source context")
+    return activation, source, (activation.__cause__, activation.__context__,
+                                source.__cause__, source.__context__)
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+@pytest.mark.parametrize("source_type", [ValueError, asyncio.CancelledError])
+async def test_restore_source_fallback_keeps_original_cancellation(
+    completed_source_session, tmp_path, monkeypatch, mode, source_type,
+):
+    import box_agent.session_history as history
+
+    session, log = completed_source_session
+    service = SessionService(tmp_path / "sessions")
+    activation, source, diagnostics = source_failures(source_type)
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    original_commit = history.commit_history_revision
+    original_operation = service._rewind if mode == "conversation" else session.code_checkpoints.restore
+    primary, delivered, source_calls = [], [], []
+
+    def pause_after_commit(*args, **kwargs):
+        original_commit(*args, **kwargs)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5), "restore commit was not released"
+
+    def fail_activation(*args):
+        raise activation
+
+    def fail_source():
+        source_calls.append(log.current_revision())
+        raise source
+
+    async def capture_operation(*args, **kwargs):
+        try:
+            return await original_operation(*args, **kwargs)
+        except BaseException as error:
+            primary.append(error)
+            raise
+
+    async def restore():
+        try:
+            return await service.checkpoints(session, action="restore", mode=mode)
+        except BaseException as error:
+            delivered.append(error)
+            raise
+
+    monkeypatch.setattr(history, "commit_history_revision", pause_after_commit)
+    monkeypatch.setattr(history, "activate_agent_history_revision", fail_activation)
+    monkeypatch.setattr(session, "_restore_user_source_text", fail_source)
+    monkeypatch.setattr(service if mode == "conversation" else session.code_checkpoints,
+                        "_rewind" if mode == "conversation" else "restore", capture_operation)
+    restoring = asyncio.create_task(restore())
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert log.current_revision() != "initial"
+        assert restoring.cancel("owning restore cancellation")
+        await asyncio.sleep(0)
+        assert not restoring.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await asyncio.wait_for(restoring, 5)
+        assert restoring.cancelled()
+        assert len(primary) == len(delivered) == 1
+        assert isinstance(primary[0], asyncio.CancelledError)
+        assert delivered[0] is primary[0]
+        graph = linked_failures(caught.value)
+        assert primary[0] in graph and source in graph
+        assert all(error in graph for error in diagnostics[2:])
+        if mode == "conversation":
+            assert activation in graph and all(error in graph for error in diagnostics[:2])
+        else:
+            operations = (await session.code_checkpoints.list())["operations"]
+            assert operations[-1]["state"] == "recovery_required"
+            assert any("live activation failed" in warning for warning in operations[-1]["warnings"])
+        assert source_calls == [log.current_revision()]
+        assert not session._host_configuration_busy and not log.failed
+    finally:
+        release.set()
+        await asyncio.gather(restoring, return_exceptions=True)
+
+
+@pytest.mark.parametrize("source_type", [ValueError, asyncio.CancelledError])
+async def test_restore_source_fallback_keeps_all_primary_error_diagnostics(
+    completed_source_session, tmp_path, monkeypatch, source_type,
+):
+    import box_agent.session_history as history
+
+    session, log = completed_source_session
+    activation, source, diagnostics = source_failures(source_type)
+    calls = []
+
+    def fail_activation(*args):
+        raise activation
+
+    def fail_source():
+        calls.append(log.current_revision())
+        raise source
+
+    monkeypatch.setattr(history, "activate_agent_history_revision", fail_activation)
+    monkeypatch.setattr(session, "_restore_user_source_text", fail_source)
+    expected = activation if source_type is ValueError else source
+    with pytest.raises(type(expected)) as caught:
+        await SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode="conversation")
+    assert caught.value is expected
+    graph = linked_failures(caught.value)
+    assert activation in graph and source in graph
+    assert all(error in graph for error in diagnostics)
+    assert calls == [log.current_revision()] and calls[0] != "initial"
+    assert not session._host_configuration_busy and not log.failed
+
+
+@pytest.mark.parametrize("source_type", [ValueError, asyncio.CancelledError, KeyboardInterrupt, SystemExit])
+async def test_restore_source_fallback_preserves_recovery_result_and_control_flow(
+    completed_source_session, tmp_path, monkeypatch, source_type,
+):
+    import box_agent.session_history as history
+
+    session, log = completed_source_session
+    activation, source, _ = source_failures(source_type)
+    original_restore = session.code_checkpoints.restore
+    snapshots, calls = [], []
+
+    def fail_activation(*args):
+        raise activation
+
+    def fail_source():
+        calls.append(log.current_revision())
+        raise source
+
+    async def capture_result(*args, **kwargs):
+        result = await original_restore(*args, **kwargs)
+        snapshots.append(deepcopy(result))
+        return result
+
+    monkeypatch.setattr(history, "activate_agent_history_revision", fail_activation)
+    monkeypatch.setattr(session, "_restore_user_source_text", fail_source)
+    monkeypatch.setattr(session.code_checkpoints, "restore", capture_result)
+    operation = SessionService(tmp_path / "sessions").checkpoints(session, action="restore", mode="both")
+    if source_type is ValueError:
+        result = await operation
+        assert result["warnings"] == snapshots[0]["warnings"] + [
+            "USER_SOURCE_RESTORE_FAILED: source publication failed",
+        ]
+        assert {key: value for key, value in result.items() if key != "warnings"} == {
+            key: value for key, value in snapshots[0].items() if key != "warnings"
+        }
+    else:
+        with pytest.raises(source_type) as caught:
+            await operation
+        assert caught.value is source
+    assert len(snapshots) == 1 and snapshots[0]["state"] == "recovery_required"
+    assert any("LIVE_RESTORE_FAILED: live activation failed" in warning for warning in snapshots[0]["warnings"])
+    assert calls == [log.current_revision()] and calls[0] != "initial"
+    assert session.agent._session_surface_replay_failed and not log.failed
+    assert not session._host_configuration_busy

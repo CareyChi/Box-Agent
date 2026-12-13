@@ -21,6 +21,7 @@ from .session_log import (
     default_session_root, run_session_write,
 )
 from .session_projection import SessionProjection
+from .settings_store import _link_cleanup_diagnostics
 
 
 class SessionConfigurationBusyError(RuntimeError):
@@ -105,32 +106,6 @@ async def manage_session_mcp_config(session, action="list", *, scope="user", nam
         return await amanage_mcp_configuration(session.agent.workspace_dir, action, **arguments)
     async with session_configuration_change(session):
         return await amanage_mcp_configuration(session.agent.workspace_dir, action, **arguments)
-
-
-def _restored_user_source_text(log: SessionLog) -> str:
-    from .input_context import original_request
-    from .tools.skill_execution_env import bind_user_source_text
-
-    source = ""
-    for _, message, _ in log.history_messages():
-        if message.role != "user" or message.source != "user":
-            continue
-        facts = message.input_facts
-        if facts and isinstance(facts.get("policy", {}).get("local_reply"), str):
-            continue
-        if facts:
-            original = facts.get("commandInvocation", {}).get("originalInput", facts)
-            if ("mcpResources" in facts and original is facts
-                    and "input_context" not in facts.get("context", {})):
-                continue
-            text = "\n".join(block["text"] for block in original["blocks"] if block["type"] == "text")
-            text = original_request(text, original.get("context", {}))
-        else:
-            text = message.content or ""
-            if isinstance(text, list):
-                text = "\n".join(block["text"] for block in text if block["type"] == "text")
-        source = bind_user_source_text({}, source, text)
-    return source
 
 
 @dataclass(frozen=True)
@@ -559,12 +534,31 @@ class SessionService:
             async with session_configuration_change(session):
                 with self._opened(value) as log:
                     previous_revision = log.current_revision()
+                    primary_error = None
                     try:
-                        return await operate(log)
-                    finally:
-                        if (mode != "code" and not log.failed and log.current_revision() != previous_revision
-                                and source_attempted_revision != log.current_revision()):
+                        result = await operate(log)
+                    except BaseException as error:
+                        primary_error = error
+                        previous_links = (error.__cause__, error.__context__)
+                    if (mode != "code" and not log.failed and log.current_revision() != previous_revision
+                            and source_attempted_revision != log.current_revision()):
+                        try:
                             restore_sources()
+                        except BaseException as source_error:
+                            if primary_error is not None:
+                                if isinstance(primary_error, Exception) and not isinstance(source_error, Exception):
+                                    _link_cleanup_diagnostics(source_error, primary_error,
+                                                              (source_error.__cause__, source_error.__context__))
+                                    raise source_error from primary_error
+                                _link_cleanup_diagnostics(primary_error, source_error, previous_links)
+                                raise primary_error from source_error
+                            if isinstance(source_error, Exception) and result["state"] == "recovery_required":
+                                result["warnings"].append("USER_SOURCE_RESTORE_FAILED: " + str(source_error)[:200])
+                            else:
+                                raise
+                    if primary_error is not None:
+                        raise primary_error
+                    return result
         with self._opened(value) as log:
             return await operate(log)
 

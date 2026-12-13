@@ -128,7 +128,7 @@ async def test_ordered_blocks_and_original_fingerprint_are_preserved(resources):
 @pytest.mark.parametrize("provided_context", [False, True])
 async def test_resource_expansion_preserves_user_source_without_changing_input_identity(resources, provided_context):
     from box_agent.input_context import project_user_message
-    from box_agent.session_control import _restored_user_source_text
+    from box_agent.agent_session import _restored_user_source_text
 
     workspace, log, _, store, _ = resources
     context = {"input_context": {"schemaVersion": 1, "userRequest": "Original host request",

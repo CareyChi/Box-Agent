@@ -601,7 +601,7 @@ async def test_committed_restore_source_tracks_history_when_live_activation_fail
 
 def test_legacy_resource_facts_without_original_text_do_not_become_user_source(tmp_path):
     from box_agent.input_preparation import prepare_user_input
-    from box_agent.session_control import _restored_user_source_text
+    from box_agent.agent_session import _restored_user_source_text
 
     log = SessionLog.create(tmp_path / "sessions", session_id="legacy-resource-source", cwd=tmp_path)
     ordinary, _ = prepare_user_input("Retained ordinary input", tmp_path)

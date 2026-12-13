@@ -225,7 +225,7 @@ D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后�
 
 | 扩展 | 字段与边界 | 源码位置 |
 | --- | --- | --- |
-| `cli/metadata` | 组件提交的增量对象；title、终端选择与extra_allowed_directories等同名键按后写合并，不覆盖整份旧metadata | `SessionService.record_metadata`（`box_agent/session_control.py:400`）、`_metadata`（`box_agent/session_control.py:152`） |
+| `cli/metadata` | 组件提交的增量对象；title、终端选择与extra_allowed_directories等同名键按后写合并，不覆盖整份旧metadata | `SessionService.record_metadata`（`box_agent/session_control.py:375`）、`_metadata`（`box_agent/session_control.py:127`） |
 | `input/context` | turn_id及当次通过校验的输入上下文；与Message.input_facts的冻结事实分别保存 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`） |
 | `connectors/discovery-contract` | version:1，标记原生连接器发现契约 | `bind_discovery_mode`（`box_agent/tools/connector_discovery.py:105`） |
 | `memory/system-snapshot`、`memory/session-preload`、`memory/desktop-attempt` | 前两项见§5.8；桌面attempt为turn_key/timestamp，记录尝试归属，不含凭据 | `MemoryHistory`（`box_agent/memory.py:3120`）、`DesktopMemoryRuntime._prepare_attempt`（`box_agent/desktop_memory/runtime.py:205`） |
