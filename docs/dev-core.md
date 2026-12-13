@@ -142,6 +142,8 @@
 | T02 | 共享权限规则与持久批准 | 按 interfaces.md §12、ui.md §4.8/§5.3 实现带来源的 deny/ask/allow、共享执行与宿主快照发布；approve_rule 写本机规则及指纹批准，保持旧会话许可含义；项目 allow 待批准，直接控制路径写入按D33约束 | 全层合并、Bash 子命令、CLI/ACP/SDK/child、无头 ask 拒绝、单调用不重复 ask；保存失败/CAS冲突/取消；同ID重开不热读、配置变更指纹失效、host-only管理与控制路径别名/祖先检查；事件与契约同步 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T01 | 工作区编辑确认 | 运行设置 `confirm_workspace_edits` 时，`write_file`、`append_file`、`edit_file` 与 `staged_file_write` 的提交在写入工作区前返回权限请求，携带操作类型（创建或编辑）、路径与统一 diff（新建文件为全部新增行）；批准后按原路径写入，拒绝时不写入并返回拒绝结果；未设置时行为不变。实现：四个工具新增布尔属性 `confirm_workspace_edits`（默认 False），由 `set_permission_mode`（`agent_profiles.py`）与现有权限属性一起改写；为真时在写盘前返回 `permission_request`（`requested_scope: workspace_edit`，新增可选字段 `operation`、`diff`，同步 `PermissionRequestEvent` 与 `tools/engine/execution.py` 的转换），批准经工具的 `approve_permission_request` 放行本次提交，参照 `bash_tool.py` 的现有写法；统一 diff 由新模块生成。CLI 侧的“本会话允许全部编辑”选项与编辑确认界面归 U07 | 单测：设置与未设置两种情况下四个工具的行为、diff 内容、拒绝不写文件、选择会话允许后后续编辑不再请求 | ✔ 完成 |
 
+T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟进节点长期等待；对同started_at的观察按稳定到达次序处理，保留严格旧请求、同内容去重、路径重选、独立请求聚合、停止/取消与原ACP回执。既有shape-flow及路径用例增加相同时间变体和有界驱动；原断言不减少，并接入既有三平台terminal和路径选择门禁。此为已取得CI证据后的定位修复，不追加阶段审查轮次。
+
 ## 7. Skill 与插件（P）
 
 范围：`skills/`、`skill_runtime.py`、`plugins/`、`terminal_extensions.py`，格式见 [interfaces.md](interfaces.md) §5–§6。

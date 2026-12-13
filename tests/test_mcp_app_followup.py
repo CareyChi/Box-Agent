@@ -32,6 +32,10 @@ async def tick():
     await asyncio.sleep(0)
 
 
+async def next_update(store, watch):
+    return await asyncio.wait_for(store.wait(watch), timeout=1)
+
+
 def large_batch_result(states, *, padding=7000, timestamp=1):
     items = [{
         "operation": {"id": f"op-{index}", "status": "submitted"},
@@ -447,30 +451,31 @@ async def test_card_subscription_accepts_confirmation_and_terminal_from_differen
 
 
 @pytest.mark.asyncio
-async def test_new_result_shape_is_delivered_without_overwriting_state_and_can_be_selected():
+@pytest.mark.parametrize("started_at", [None, 123.0], ids=["native-clock", "same-start"])
+async def test_new_result_shape_is_delivered_without_overwriting_state_and_can_be_selected(started_at):
     store = McpAppObservations()
-    store.observe("session", "card", "get_generation", {}, card_result(operation={"status": "pending"}))
+    store.observe("session", "card", "get_generation", {}, card_result(operation={"status": "pending"}), started_at=started_at)
     watch = store.start("session", "card", compare_paths=["/operation/status"])
     try:
-        await store.wait(watch)
-        store.observe("session", "card", "get_model", {}, card_result(models=["example"]))
-        metadata = await store.wait(watch)
+        await next_update(store, watch)
+        store.observe("session", "card", "get_model", {}, card_result(models=["example"]), started_at=started_at)
+        metadata = await next_update(store, watch)
         assert metadata["status"] == "context_update"
         assert watch.latest.value["data"] == {"operation": {"status": "pending"}}
-        store.observe("session", "card", "get_task", {"id": "task"}, card_result(task={"status": "running"}))
-        update = await store.wait(watch)
+        store.observe("session", "card", "get_task", {"id": "task"}, card_result(task={"status": "running"}), started_at=started_at)
+        update = await next_update(store, watch)
         assert update["status"] == "context_update" and update["observation"]["tool_name"] == "get_task"
         store.configure(watch, ["/operation/status", "/task/status"])
         assert not watch.has_change()  # Refinement does not redeliver already observed running state.
-        store.observe("session", "card", "get_task", {"id": "task"}, card_result(task={"status": "succeeded"}))
-        store.observe("session", "card", "get_model", {}, card_result(models=["another"]))
-        final = await store.wait(watch)
+        store.observe("session", "card", "get_task", {"id": "task"}, card_result(task={"status": "succeeded"}), started_at=started_at)
+        store.observe("session", "card", "get_model", {}, card_result(models=["another"]), started_at=started_at)
+        final = await next_update(store, watch)
         assert final["status"] == "changed"
         assert final["observation"]["result"]["data"]["task"]["status"] == "succeeded"
         assert final["additional_observations"][0]["result"]["data"] == {"models": ["another"]}
         assert store.consume_update(watch) is None
         store.stop(watch)
-        assert "observation" not in await store.wait(watch)
+        assert "observation" not in await next_update(store, watch)
     finally:
         store.close_session("session")
 
@@ -623,30 +628,32 @@ async def test_context_cache_eviction_cannot_replay_the_last_delivered_state():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("states", [("succeeded", "running"), ("succeeded", "succeeded"), ("running", "running")])
-async def test_independent_tasks_share_one_receipt_and_keep_separate_comparison_baselines(reverse, states):
+@pytest.mark.parametrize("same_start", [False, True], ids=["ordered-starts", "same-start"])
+async def test_independent_tasks_share_one_receipt_and_keep_separate_comparison_baselines(reverse, states, same_start):
     store = McpAppObservations()
     watch = store.start("session", "card", compare_paths=["/status"])
-    tasks = list(zip(("a", "b"), states, (10, 20)))
+    tasks = list(zip(("a", "b"), states, (10, 10) if same_start else (10, 20)))
     try:
         for task, status, started in reversed(tasks) if reverse else tasks:
             store.observe("session", "card", "get_task", {"task_id": task, "private": f"secret-{task}"},
                           result(status, task=task), started_at=started)
-        receipt = await store.wait(watch)
+        receipt = await next_update(store, watch)
         observations = [receipt["observation"], *receipt["additional_observations"]]
         assert {item["result"]["data"]["task_id"]: item["result"]["data"]["status"]
                 for item in observations} == dict(zip(("a", "b"), states))
         assert "secret-" not in json.dumps(receipt)
         assert "card-only" not in json.dumps(receipt) and "host-only" not in json.dumps(receipt)
+        assert "arrival_sequence" not in json.dumps(receipt) and "order_key" not in json.dumps(receipt)
         assert store.consume_update(watch) is None
         store.configure(watch, ["/status", "/result"])
         assert store.consume_update(watch) is None
         for task, status, started in tasks:
             store.observe("session", "card", "get_task", {"task_id": task, "private": f"secret-{task}"},
-                          result(status, task=task, timestamp=2), started_at=started + 20)
+                          result(status, task=task, timestamp=2), started_at=started if same_start else started + 20)
         assert store.consume_update(watch) is None, "unchanged tasks must use their own delivered baseline"
         store.observe("session", "card", "get_task", {"task_id": "a", "private": "secret-a"},
-                      result(states[0], task="a", output="new-result"), started_at=50)
-        changed = await store.wait(watch)
+                      result(states[0], task="a", output="new-result"), started_at=10 if same_start else 50)
+        changed = await next_update(store, watch)
         assert changed["observation"]["result"]["data"]["result"] == "new-result"
         assert "additional_observations" not in changed
     finally:
@@ -676,15 +683,17 @@ async def test_late_independent_task_terminal_is_delivered_once_as_context():
 
 
 @pytest.mark.asyncio
-async def test_full_batch_and_last_known_state_do_not_replay_after_acknowledgement():
+@pytest.mark.parametrize("same_start", [False, True], ids=["ordered-starts", "same-start"])
+async def test_full_batch_and_last_known_state_do_not_replay_after_acknowledgement(same_start):
     store = McpAppObservations()
     watch = store.start("session", "card", compare_paths=["/status"])
     try:
         for index in range(module.MAX_OBSERVATIONS):
-            store.observe("session", "card", "get_task", {"task": index}, result(task=str(index)), started_at=index)
+            store.observe("session", "card", "get_task", {"task": index}, result(task=str(index)),
+                          started_at=1 if same_start else index)
         store.observe("session", "card", "get_task", {"task": module.MAX_OBSERVATIONS - 1},
-                      {**card_result(error="retryable"), "isError": True}, started_at=100)
-        receipt = await store.wait(watch)
+                      {**card_result(error="retryable"), "isError": True}, started_at=1 if same_start else 100)
+        receipt = await next_update(store, watch)
         assert len(receipt["additional_observations"]) == module.MAX_OBSERVATIONS
         assert len(watch.delivered_updates) <= module.MAX_OBSERVATIONS + 1
         for _ in range(4):
@@ -720,17 +729,19 @@ async def test_old_state_and_error_baselines_cannot_evict_current_consumed_sourc
 
 
 @pytest.mark.asyncio
-async def test_refined_paths_merge_delivered_categories_without_replaying_them():
+@pytest.mark.parametrize("starts", [(1, 2), (1, 1)], ids=["ordered-starts", "same-start"])
+async def test_refined_paths_merge_delivered_categories_without_replaying_them(starts):
     store = McpAppObservations()
     watch = store.start("session", "card", compare_paths=["/status"])
     try:
-        store.observe("session", "card", "get_task", {}, card_result(phase="running"), started_at=1)
-        assert (await store.wait(watch))["status"] == "context_update"
-        store.observe("session", "card", "get_task", {}, card_result(status="succeeded"), started_at=2)
-        await store.wait(watch)
+        store.observe("session", "card", "get_task", {}, card_result(phase="running"), started_at=starts[0])
+        assert (await next_update(store, watch))["status"] == "context_update"
+        store.observe("session", "card", "get_task", {}, card_result(status="succeeded"), started_at=starts[1])
+        await next_update(store, watch)
         store.configure(watch, [""])
         assert len(watch.delivered_updates) == 1
-        assert watch.delivered_updates[0].started_at == 2
+        assert watch.delivered_updates[0].started_at == starts[1]
+        assert watch.delivered_updates[0].value["data"] == {"status": "succeeded"}
         assert store.consume_update(watch) is None
     finally:
         store.close_session("session")

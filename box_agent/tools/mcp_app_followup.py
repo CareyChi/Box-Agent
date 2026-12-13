@@ -92,6 +92,11 @@ class Observation:
     value: dict[str, Any] | None
     received_at: float
     started_at: float = 0
+    arrival_sequence: int = 0
+
+    @property
+    def order_key(self) -> tuple[float, int]:
+        return self.started_at, self.arrival_sequence
 
     def same_request(self, other: Observation) -> bool:
         return self.tool_name == other.tool_name and self.arguments == other.arguments
@@ -158,6 +163,7 @@ class McpAppObservations:
         self.recent: dict[str, list[tuple[str, Observation]]] = {}
         self.views: dict[tuple[str, str], set[str]] = {}
         self.resolved: dict[str, set[str]] = {}
+        self._arrival_sequence = 0
 
     def handled_cards(self, session_id: str) -> set[str]:
         return self.resolved.get(session_id, set()) | {
@@ -210,24 +216,25 @@ class McpAppObservations:
         # Keep at most MAX_OBSERVATIONS requests, without imposing a smaller
         # limit that could silently discard an otherwise valid public result.
         now = asyncio.get_running_loop().time()
+        self._arrival_sequence += 1
         observation = Observation(name, deepcopy(arguments), model_observation(result),
-                                  now, now if started_at is None else started_at)
+                                  now, now if started_at is None else started_at, self._arrival_sequence)
         recent = self.recent.setdefault(session_id, [])
         for index, (call_id, previous) in enumerate(recent):
             if call_id == tool_call_id and previous.tool_name == name and previous.arguments == arguments:
-                if previous.started_at > observation.started_at:
+                if previous.order_key > observation.order_key:
                     return previous
                 recent.pop(index)
                 break
         recent.append((tool_call_id, observation))
         if len(recent) > MAX_OBSERVATIONS:
-            oldest = min(range(len(recent)), key=lambda index: recent[index][1].started_at)
+            oldest = min(range(len(recent)), key=lambda index: recent[index][1].order_key)
             recent.pop(oldest)
         for watch in self.watches.values():
             if (watch.session_id == session_id and watch.tool_call_id == tool_call_id
                     and watch.status == "active"):
                 if (watch.carries_state(observation)
-                        and (watch.latest is None or watch.latest.started_at <= observation.started_at)):
+                        and (watch.latest is None or watch.latest.order_key <= observation.order_key)):
                     watch.latest = observation
                 watch.event.set()
         return observation
@@ -243,15 +250,15 @@ class McpAppObservations:
         watch.compare_paths = selected
         states = [item for item in known if watch.carries_state(item)]
         if states:
-            watch.latest = max(states, key=lambda item: item.started_at)
+            watch.latest = max(states, key=lambda item: item.order_key)
         delivered = [item for item in acknowledged if watch.carries_state(item)]
-        watch.delivered = max(delivered, key=lambda item: item.started_at) if delivered else None
+        watch.delivered = max(delivered, key=lambda item: item.order_key) if delivered else None
         self.acknowledge(watch, [])
 
     def acknowledge(self, watch: Watch, observations: list[Observation]) -> None:
         known = watch.delivered_updates + ([watch.delivered] if watch.delivered else []) + observations
         delivered = []
-        for item in sorted(known, key=lambda value: value.started_at, reverse=True):
+        for item in sorted(known, key=lambda value: value.order_key, reverse=True):
             if not any(item.same_request(old) and watch.carries_state(item) == watch.carries_state(old)
                        for old in delivered):
                 delivered.append(item)
@@ -261,14 +268,14 @@ class McpAppObservations:
         # Reclassifying compare_paths must not protect duplicate category entries.
         delivered.sort(key=lambda item: (
             any(item.same_request(current) and watch.carries_state(item) == watch.carries_state(current)
-                for current in candidates), item.started_at,
+                for current in candidates), item.order_key,
         ))
         watch.delivered_updates = delivered[-(MAX_OBSERVATIONS + 1):]
         states = [item for item in observations if watch.carries_state(item)]
         if watch.delivered is not None:
             states.append(watch.delivered)
         if states:
-            watch.delivered = max(states, key=lambda item: item.started_at)
+            watch.delivered = max(states, key=lambda item: item.order_key)
 
     def _candidates(self, watch: Watch) -> list[Observation]:
         candidates = [item for call_id, item in self.recent.get(watch.session_id, []) if call_id == watch.tool_call_id]
@@ -286,8 +293,8 @@ class McpAppObservations:
             # baseline for this result. Another task may use the very same tool.
             delivered = [old for old in acknowledged if old.same_request(item)
                          and watch.carries_state(old) == state]
-            previous = max(delivered, key=lambda old: old.started_at) if delivered else None
-            if previous is not None and previous.started_at >= item.started_at:
+            previous = max(delivered, key=lambda old: old.order_key) if delivered else None
+            if previous is not None and previous.order_key >= item.order_key:
                 continue
             changed = watch.changed(item, previous) if state else previous is None or item.value != previous.value
             if not changed:
@@ -299,7 +306,7 @@ class McpAppObservations:
             return None
         # Drain changes already received in one model-facing result, without a
         # batching timer or a separate model round for each independent request.
-        pending.sort(key=lambda pair: (pair[0] == "changed", pair[1].started_at), reverse=True)
+        pending.sort(key=lambda pair: (pair[0] == "changed", pair[1].order_key), reverse=True)
         status, observation = pending[0]
         receipt = self.receipt(watch, status, observation=observation, additional=pending[1:])
         self.acknowledge(watch, [item for _, item in pending])
@@ -330,9 +337,9 @@ class McpAppObservations:
         watch = Watch(uuid4().hex, session_id, tool_call_id,
                       query_name, arguments, paths)
         self.watches[watch.id] = watch
-        for call_id, observation in sorted(self.recent.get(session_id, []), key=lambda item: item[1].started_at):
+        for call_id, observation in sorted(self.recent.get(session_id, []), key=lambda item: item[1].order_key):
             if call_id == tool_call_id and watch.carries_state(observation):
-                if watch.latest is None or observation.started_at >= watch.latest.started_at:
+                if watch.latest is None or observation.order_key >= watch.latest.order_key:
                     watch.latest = observation
         return watch
 

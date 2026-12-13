@@ -121,3 +121,24 @@ PPT 组的最小复现证据：
 作者核对完整原日志：内部错误链之后没有主集正常FAILED/ERROR节点清单，后方short summary属于ACP补跑。其余10失败仍不作推测，待第四次完整采集；本修复不宣称解决前两轮停滞。
 
 修复已推送 `f07cb2a1a8e05c64d9e0f46e72af6aa513e4aec5`；第四次基线运行 [49038162581](https://github.com/CareyChi/Box-Agent/actions/runs/49038162581)、job `150837870850` 已启动，执行当前累计代码。结果待采集。
+
+## 8. Windows 全量第四次执行
+
+- 运行 [49038162581](https://github.com/CareyChi/Box-Agent/actions/runs/49038162581)，job `150837870850`，来源 `f07cb2a`；从2026-12-12 23:06:20 UTC到2026-12-13 00:06:32 UTC自然结束为cancelled，新推送发生在取得终态之后。主集最后99%，无最终通过/失败/跳过汇总，也无ACP命令执行证据。
+- 进度流含15个F与4个E标记，没有命名失败清单；不能给这些标记臆造节点，也不能沿用第三轮10项失败。未再出现有限monotonic替身的内部错误。
+- gw0持续处于 `tests/test_mcp_app_followup.py::test_new_result_shape_is_delivered_without_overwriting_state_and_can_be_selected`：23:21:10首次采样已运行20.88秒，00:05:10仍为同一节点（2661.06秒）；gw1已finished。内置120秒dump的实际worker栈位于pytest call、pytest-asyncio及Windows Proactor轮询，不是teardown或线程退出清理。controller的setup-reported仅是最后收到的报告，不代表实时phase。
+- 完整日志已保存到仓库外 `x03-windows-baseline-49038162581.log`，SHA256为 `562c01ce864d0d5fffc81aca211e968849a324bfd061175fc0c2bf373dd68714`；详细时间线与结构化标记另存。真实Windows未记录观察对象的时间戳值，后面的同时间机制由独立最小复现证明，不能反向当成日志直接证据。
+
+### 8.1 历史基线和worker诊断修复
+
+补充批次唯一一轮审查确认历史ref缺少新插件以及Windows execnet把fd 2置NUL两项缺陷。`ae261da56c8d1c9b8991a0ac84a9e876e6f2a81d` 先把触发SHA的独立诊断模块置于被测树外，再检出所选ref；worker在capture前保存真实stderr。原测试脚本、worker、时限及失败状态保持。历史实际入口、NUL拓扑和有限时钟验证见[审查处理记录](dev-plan1-supplement-review.md) §6.2。
+
+第五采集 [49043900959](https://github.com/CareyChi/Box-Agent/actions/runs/49043900959)，job `150856521580`，来源ae261da，2026-12-13 00:07:33 UTC启动。随后普通修复4b1d194进入独立并发组，未取消第五次。该来源仍包含下节已证实的MCP观察缺陷，修复后将用新源码重采，接续取消须与自然终态分别记录。
+
+### 8.2 MCP App相同时间观察丢失修复（D42）
+
+原生产模块和对应测试在f07cb2a、ae261da、4b1d194三版各自blob相同。直接执行实际长期等待的原测试函数，普通时钟通过；仅让合法观察使用同一个started_at=123.0时，外层0.25秒界限稳定捕获最终等待阻塞。新结果已在候选/latest，但被旧确认值的 `>=` 时间比较跳过。此为确定可复现的边界缺陷，不宣称已读到真实Windows中的相等时间值。
+
+先补D42/接口与任务验收，随后使用内部稳定到达序号，统一按 `(started_at,arrival_sequence)` 比较。严格旧请求、同内容去重、路径重选、独立请求聚合与原回执保持；确认/重选不重编号，不增wire字段，不靠sleep或改时钟精度。受影响测试驱动有界，保留原断言，生产wait仍按原取消/回合生命周期管理。
+
+形状流与重分类两个同时间回归修前2失败（2.63秒）；修后原跟进模块及ACP消费共96通过（50.34秒，54+42），含有界容量、旧请求、隐私、stop/cancel与真实ACP并发/断线恢复。B33从未修缺陷表移除；真实Windows及完整失败列表仍由后续CI补证，不以本地96项代替全量。

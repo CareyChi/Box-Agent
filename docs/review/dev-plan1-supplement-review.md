@@ -354,3 +354,13 @@ X01 的独立静态查漏结果保存为 `supplement-x01-static-check.json`：31
 - 历史完整SHA `4ee9c6df2658a088aa385de7c346f657a70e787a` 的原脚本及26个ACP Python文件在独立树验证。主集故意失败已真正进入pytest并保持exit1；原fallback完成历史ACP收集与执行：**1 failed, 246 passed, 1 skipped / 14.39s**，失败码1保留。失败为 `test_post_write_validation_detects_corrupt_evidence[raw-mismatch-raw_stdout_protocol_mismatch]`；精确复跑有插件串行、有插件原两worker及无插件原两worker分别通过（0.28/0.58/0.59s）。该失败未稳定复现，未改历史断言，也没有宣称已修复其原因。
 
 以上确认历史入口不再被新插件导入阻断，原失败结果仍如实传出。未运行历史完整主集或本机Windows；实际Windows路径转换、当前全量与普通CI终态由后续运行补证。没有改测试时限、worker数量、原 `test.sh/preflight.sh`、版本或依赖。远端提交与CI结果以进度文档后续记录为准。
+
+### 6.3 CI日志驱动的B33后续修复
+
+原六项集中修复提交后，第四次Windows全量的实际日志定位到持续等待的MCP App跟进节点。随后在原调用流程中显式使用相同 `started_at`，稳定复现观察变化丢失；按D42先补契约再修复。此项是同批CI验证期间的B33修复，不增加审查轮次，也不改变前文六项审查问题的计数或定级。原日志没有记录观察时间值，不能把该复现写成已直接观察到当时Windows的时间值或唯一根因。
+
+`Observation.order_key`（`box_agent/tools/mcp_app_followup.py:98`）使用请求开始时间与首次观察到达序号组成排序键，`observe/configure/acknowledge/consume_update/start`（`:212/242/258/286/315`）沿用同一事实。旧请求保持原先的先后关系；重选与确认不重新编号，未变内容继续去重。内部序号不进入工具回执或ACP载荷，provider、持久格式与生产等待生命周期均未改变。当前公开工具消费定位同步为 `McpAppFollowupTool._invoke_validated`（`:589`）。
+
+作者的相同时间形状变化与类别重选用例修前 **2 failed, 51 deselected / 2.63s**；修后最终整个跟进模块与既有ACP消费模块 **96 passed / 50.34s**（54个跟进用例、42个ACP用例）。原较旧请求、所有者隔离、同内容去重、停止/取消、可见性与接管、真实ACP并发、传输关闭/重连、结果隐私、大结果和批量聚合断言保留；没有新增平台跳过或用sleep推进观察时钟。受影响测试驱动增加有界等待，使回归明确失败而非挂住worker，生产等待不因此增加新时限。
+
+本项达到本地源码测试通过；真实Windows CI仍待后续运行。文档只同步这一受改模块的定位与作者验证事实，没有重扫记忆契约、执行pytest、修改原审查历史定位或开展复审。提交与平台终态继续由进度文档记录。
