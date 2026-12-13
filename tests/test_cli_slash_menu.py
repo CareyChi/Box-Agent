@@ -12,6 +12,31 @@ from box_agent.cli_commands import COMMANDS
 from box_agent.cli_input import TerminalInput
 
 
+async def test_legacy_adapter_hands_off_actual_unsubmitted_draft_once():
+    from prompt_toolkit import PromptSession
+    from box_agent.cli_input import LegacyCommandInput
+
+    with create_pipe_input() as pipe:
+        old = LegacyCommandInput(PromptSession(input=pipe, output=DummyOutput()))
+        reading = asyncio.create_task(old.read("legacy> "))
+        await wait_until(lambda: old.session.app.is_running)
+        pipe.send_text("unsent 草稿")
+        await wait_until(lambda: old.session.default_buffer.text == "unsent 草稿")
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+        draft = old.take_draft()
+        assert draft == "unsent 草稿"
+        assert old.take_draft() == ""
+        new = LegacyCommandInput(PromptSession(input=pipe, output=DummyOutput()))
+        new.restore_draft(draft)
+        resumed = asyncio.create_task(new.read("legacy> "))
+        await wait_until(lambda: new.session.app.is_running)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(resumed, 2) == "unsent 草稿"
+        assert new.take_draft() == ""
+
+
 def test_aliases_use_explicit_metadata_in_menu_and_completion(tmp_path):
     from prompt_toolkit.document import Document
     from box_agent.cli_input import SlashMenu, TerminalCompleter

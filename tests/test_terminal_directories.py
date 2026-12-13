@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 
@@ -13,6 +14,7 @@ from box_agent.cli_input import prepare_input
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
 from box_agent.input_preparation import prepare_user_input
 from box_agent.llm import LLMClient, SessionBoundLLM
+from box_agent.project_instructions import ProjectInstructionError, project_request_messages
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_control import SessionService
 from box_agent.session_log import SessionLog, SessionLogDurabilityError, run_on_session_loop
@@ -100,7 +102,7 @@ async def test_directory_validation_preserves_existing_grants(directory_session,
     assert session_directories(session) == (str(original),)
 
 
-@pytest.mark.parametrize("failure", ["policy", "metadata", "fsync"])
+@pytest.mark.parametrize("failure", ["policy", "instructions", "metadata", "fsync"])
 async def test_directory_publication_waits_for_successful_policy_and_persistence(
     directory_session, tmp_path, monkeypatch, failure,
 ):
@@ -108,6 +110,7 @@ async def test_directory_publication_waits_for_successful_policy_and_persistence
     candidate = tmp_path / "candidate"
     candidate.mkdir()
     old_engine = session.permission_engine
+    old_snapshot = session.project_instructions.snapshot
     before = list(session.agent.session_log.events)
 
     def fail(*args, **kwargs):
@@ -116,6 +119,8 @@ async def test_directory_publication_waits_for_successful_policy_and_persistence
     with monkeypatch.context() as patch:
         if failure == "policy":
             patch.setattr("box_agent.agent_runtime.build_permission_engine", fail)
+        elif failure == "instructions":
+            patch.setattr("box_agent.project_instructions._InstructionLoader.load", fail)
         elif failure == "metadata":
             patch.setattr(SessionService, "record_metadata", fail)
         else:
@@ -124,10 +129,162 @@ async def test_directory_publication_waits_for_successful_policy_and_persistence
             await add_session_directories(session, [str(candidate)])
     assert session.permission_engine is session.agent._input_permission_engine is old_engine
     assert session_directories(session) == session.agent._input_allowed_directories == ()
+    assert session.plugin_session.resources.context.options.extra_allowed_directories == ()
+    assert session.project_instructions.allowed_roots == (session.agent.workspace_dir,)
+    assert session.project_instructions.snapshot is old_snapshot
     if failure == "fsync":
         assert session.agent.session_log._failed
     else:
         assert list(session.agent.session_log.events) == before
+
+
+async def test_invalid_instruction_candidate_preserves_directory_state(directory_session, tmp_path):
+    session = directory_session
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    old_engine = session.permission_engine
+    old_snapshot = session.project_instructions.snapshot
+    log = session.agent.session_log
+    before = log.path.read_bytes()
+    (session.agent.workspace_dir / "AGENTS.md").write_text("@missing-instructions.md", encoding="utf-8")
+
+    with pytest.raises(ProjectInstructionError) as caught:
+        await add_session_directories(session, [str(candidate)])
+
+    assert caught.value.code == "PROJECT_INSTRUCTION_MISSING"
+    assert session.permission_engine is session.agent._input_permission_engine is old_engine
+    assert session_directories(session) == session.agent._input_allowed_directories == ()
+    assert session.project_instructions.allowed_roots == (session.agent.workspace_dir,)
+    assert session.project_instructions.snapshot is old_snapshot
+    assert log.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("phase", ["instruction_candidate", "waiting_writer"])
+async def test_cancel_before_directory_commit_keeps_old_state(directory_session, tmp_path, monkeypatch, phase):
+    import box_agent.project_instructions as instructions
+    import box_agent.session_log as session_log
+
+    session = directory_session
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    target = candidate / "data.txt"
+    target.write_text("not yet authorized", encoding="utf-8")
+    log = session.agent.session_log
+    old_engine = session.permission_engine
+    old_snapshot = session.project_instructions.snapshot
+    before = log.path.read_bytes()
+    entered, release = threading.Event(), threading.Event()
+
+    if phase == "instruction_candidate":
+        load = instructions._InstructionLoader.load
+
+        def prepare(loader):
+            snapshot = load(loader)
+            entered.set()
+            assert release.wait(5)
+            return snapshot
+
+        monkeypatch.setattr(instructions._InstructionLoader, "load", prepare)
+    else:
+        write = session_log.run_session_write
+
+        async def waiting_write(*args, **kwargs):
+            entered.set()
+            return await write(*args, **kwargs)
+
+        monkeypatch.setattr(session_log, "run_session_write", waiting_write)
+        await log._write_lock.acquire()
+
+    task = asyncio.create_task(add_session_directories(session, [str(candidate)]))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        task.cancel()
+        if phase == "waiting_writer":
+            log._write_lock.release()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert session.permission_engine is session.agent._input_permission_engine is old_engine
+    assert session_directories(session) == session.agent._input_allowed_directories == ()
+    assert session.plugin_session.resources.context.options.extra_allowed_directories == ()
+    assert session.project_instructions.allowed_roots == (session.agent.workspace_dir,)
+    assert session.project_instructions.snapshot is old_snapshot
+    assert log.path.read_bytes() == before
+    assert not getattr(session, "_host_configuration_busy", False)
+    with pytest.raises(ValueError, match="outside_session_workspace"):
+        await session.add_user_input(UserInput(({"type": "resource_link", "uri": target.as_uri(), "name": target.name},)))
+
+
+async def test_cancelled_directory_commit_publishes_instructions_before_accepting_input(
+    directory_session, tmp_path, monkeypatch,
+):
+    session = directory_session
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "AGENTS.md").write_text("SHARED_DIRECTORY_RULE", encoding="utf-8")
+    imported = shared / "policy.md"
+    imported.write_text("SHARED_IMPORT_RULE", encoding="utf-8")
+    (session.agent.workspace_dir / "AGENTS.md").write_text(f'@"{imported.as_posix()}"', encoding="utf-8")
+    target = shared / "data.txt"
+    target.write_text("shared payload", encoding="utf-8")
+    old_engine = session.permission_engine
+    runtime = session.project_instructions
+    old_snapshot = runtime.snapshot
+    log = session.agent.session_log
+    written, release = threading.Event(), threading.Event()
+    record = SessionService.record_metadata
+
+    def hold_after_write(log, values):
+        record(log, values)
+        if values.get("extra_allowed_directories"):
+            written.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(SessionService, "record_metadata", staticmethod(hold_after_write))
+    task = asyncio.create_task(add_session_directories(session, [str(shared)]))
+    try:
+        assert await asyncio.to_thread(written.wait, 5)
+        assert session.permission_engine is old_engine
+        assert session_directories(session) == session.agent._input_allowed_directories == ()
+        assert runtime.allowed_roots == (session.agent.workspace_dir,)
+        assert runtime.snapshot is old_snapshot
+        with pytest.raises(RuntimeError, match="not available for input"):
+            await session.add_user_input(UserInput.text("input while directory commit is pending"))
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert session.permission_engine is session.agent._input_permission_engine
+    assert session.permission_engine is not old_engine
+    assert all(session.agent.tools[name]._perm is session.permission_engine
+               for name in ("read_file", "write_file", "bash"))
+    assert session_directories(session) == session.agent._input_allowed_directories == (str(shared),)
+    assert session.plugin_session.resources.context.options.extra_allowed_directories == (str(shared),)
+    assert runtime is session.agent.project_instructions
+    assert runtime.allowed_roots == (session.agent.workspace_dir, shared)
+    assert "SHARED_IMPORT_RULE" in runtime.snapshot.prompt
+    assert "SHARED_DIRECTORY_RULE" not in runtime.snapshot.prompt
+    durable_events = [json.loads(line) for line in log.path.read_text(encoding="utf-8").splitlines()]
+    durable_metadata = [event["data"] for event in durable_events if event.get("type") == "cli/metadata"]
+    assert durable_metadata[-1]["extra_allowed_directories"] == [str(shared)]
+    assert not session._host_configuration_busy
+    assert "shared payload" in (await session.agent.tools["read_file"].execute(path=str(target))).content
+    value = prepare_input(f'@"{target}"', session.agent.workspace_dir,
+                          extra_allowed_directories=session_directories(session))
+    await session.add_user_input(value)
+    assert session.agent.messages[-1].input_facts["context"]["files"][0]["path"] == str(target)
+    projected = await project_request_messages(session.agent.messages, runtime=runtime)
+    assert any(message.role == "system" and "SHARED_DIRECTORY_RULE" in message.content for message in projected)
 
 
 async def test_active_turn_rejects_changes_but_allows_listing(directory_session, tmp_path):

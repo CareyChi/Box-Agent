@@ -925,8 +925,28 @@ async def apply_plan_approval_choice(choice: str | None, controller: Any) -> Any
 class LegacyCommandInput:
     """Command selectors using the legacy host's existing prompt owner."""
 
+    input_mode = "legacy"
+
     def __init__(self, session: PromptSession) -> None:
         self.session = session
+        self._draft = ""
+
+    async def read(self, prompt):
+        draft, self._draft = self._draft, ""
+        try:
+            return await self.session.prompt_async(
+                prompt, default=draft, multiline=False, enable_history_search=True,
+            )
+        except asyncio.CancelledError:
+            self._draft = self.session.default_buffer.text
+            raise
+
+    def take_draft(self) -> str:
+        draft, self._draft = self._draft, ""
+        return draft
+
+    def restore_draft(self, draft: str) -> None:
+        self._draft = draft
 
     async def choose(self, title, values, current=None):
         if not values:
@@ -955,6 +975,8 @@ class LegacyCommandInput:
 
 class TerminalInput:
     """One prompt owns stdin; legacy approval prompts temporarily borrow it."""
+
+    input_mode = "modern"
 
     def __init__(self, *, workspace: Path, history_path: Path,
                  commands: dict[str, str], choices=None, status=None,

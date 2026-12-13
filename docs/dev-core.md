@@ -117,6 +117,8 @@
 | L10 | 运行日志 ACL（Windows） | 修复 [bugs.md](bugs.md) B07：Windows 上 `agent_run_*.log` 创建时即设为仅所有者、SYSTEM、Administrators 可访问且不继承父目录的 ACE，使父目录继承了其他主体 allow ACE（如 Temp 下的目录）时日志仍可写入；ACL 判定规则不放宽，其他主体的 allow ACE 仍判为非私有；仍无法创建日志时只输出一行原因，不输出堆栈。涉及 `logger.py`、`log_files.py`、`desktop_memory/windows_files.py` | Windows 单测：父目录带额外 allow ACE 时日志创建成功且有内容；其他主体的 allow ACE 仍被判非私有。进程测试：在 Temp 下的 `BOX_AGENT_HOME` 运行 `-p`，stderr 无 `PermissionError`，日志文件非 0 字节 | ✔ 完成 |
 | L11 | 无头 stderr 默认静默 | 无头（`-p`、`--task`）运行下，stderr 默认只输出错误与警告；启动与工具加载提示（`✅` 行、技能与工具加载）、模型校验行、`Safety mode` 与 `Non-interactive mode` 等模式提示、MCP 连接日志、会话统计框、第三方 INFO 日志与依赖库的警告默认不输出，`--verbose` 时恢复现有输出；stdout 内容、退出码与会话追踪不变；同步 [interfaces.md](interfaces.md) §3。涉及 `cli.py`、`tools/setup.py`、`tools/mcp_loader.py`、`tools/skill_tool.py`、`session_assembly.py` 及日志初始化 | 进程测试：json、stream-json、text 三种格式在无 `--verbose` 时 stderr 不含上述各类输出，加 `--verbose` 时含有；构造一个工具加载失败与一个 MCP 连接失败，错误仍出现在 stderr；stdout 与退出码与改动前一致 | ✔ 完成 |
 
+L05审查修复验收（D48）：真实legacy Agent切换后状态一致，context选项进入实际运行，原生计划批准可按ID接续；同ID重开附件/草稿/重试只移交一次，跨ID仍清空；最终writer归属下恢复最新目录，持久化取消后权限、输入与项目指令一致。Git只读入口拒绝输出文件/外部执行组合，原有外部文件保持且配置哨兵不执行，正常查询保留。复制失败/取消/超时清理自有后代及背压，成功daemon保留；能力诊断符合实际输入层。PowerShell顶层using与原有UTF-8、退出码、取消和文件编码场景在共享启动器保持。八项对应review/dev-plan1-2e-review.md，不追加审查轮次；最小回归与CI验证修复。
+
 ## 4. ACP（A）
 
 范围：`acp/`，契约见 [interfaces.md](interfaces.md) §2。
@@ -195,6 +197,8 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 - 推送触发的工作流只有 `ci.yml`；新增检查作为 `ci.yml` 的作业加入，不另建推送触发的工作流。
 - 全量测试与门禁由 CI 覆盖；本机按 AGENTS.md「验证与沟通」做最小验证。
 - 不在 CI 中调用真实模型或付费服务。
+
+D49原生Windows验证：既有`windows-acp`（console-and-pipes）保留原七个选择节点及15分钟上限，追加`tests/test_terminal_shell_encoding.py`与`tests/test_terminal_utilities.py`完整模块；精确路径触发包含两个测试文件及terminal_utilities源码，bash_tool路径沿用。预检守卫确认实际选择与路径触发，原完整terminal与主集范围保持。只记录该作业真实结果，不能用它解除H03的Windows完整基线缺口。
 
 X03 按需基线的验收：工作流显示实际检出 SHA；日志保留通过、失败、跳过与耗时；脚本失败使作业失败，不使用 `continue-on-error` 或缩减用例。主集失败导致原脚本尚未进入 ACP 离线段时，在 `always()` 条件的独立步骤补跑同一 ACP 命令并分别记录；若脚本已运行 ACP 则不重复。基线模式与普通模式并发组隔离，之后普通推送不能取消基线。Windows Actions 的结果只补齐 X03，不替代 D08 的本机 Office 冒烟（D27）。
 

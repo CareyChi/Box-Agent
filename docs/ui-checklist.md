@@ -969,3 +969,7 @@ CI即时状态只引用 `docs/dev-plan1.md`，本清单不另维护“当前全�
 | 真headless默认不捕获代码 | `tests/test_checkpoint_process.py::test_real_headless_cli_keeps_code_capture_disabled` |
 | 卸载仍取旧完整正文 | `tests/test_resource_shedding.py::test_agent_sheds_read_body_without_summary_and_old_version_remains_recoverable` |
 | 真实后台20次空轮询后输出 | `tests/test_bash_output_polling.py::test_real_background_process_recovers_after_twenty_empty_polls` |
+
+## 后续后端变更记录
+
+本清单原有行号和结果保留各自声明的固定源码基线含义。后续2e的一轮完整审查已实证确认这里登记的Git只读参数缺口，并与legacy状态/待发交接、目录提交一致性、剪贴板清理及PowerShell解析问题一起完成源码修复与定向验证；原生Windows结果单独记录。八项编号、场景及修复证据见[2e审查报告](review/dev-plan1-2e-review.md)，当前提交与实际CI状态见[开发进度](dev-plan1.md)。

@@ -245,7 +245,7 @@
 ### 6.2 项目工作流
 
 - `/init`（`box-agent init`）创建 `.box-agent/settings.json` 与 `AGENTS.md`，从项目已声明的脚本中列出检查命令，保留已有文件。
-- `/tasks`（`add TEXT`、`done ID`、`set JSON`）使用 Todo 工具与持久日志；`/diff` 与只读 `/git` 显示实际仓库输出。
+- `/tasks`（`add TEXT`、`done ID`、`set JSON`）使用 Todo 工具与持久日志；`/diff` 与只读 `/git` 显示实际仓库输出，只接受支持的只读参数组合，输出文件、外部diff/textconv及分支写操作报错；常规读取也不启动配置的外部diff。
 - `/review`、`/security-review`、`/commit`、`/test`、`/lint`、`/build`、`/explain`、`/fix`、`/refactor`、`/docs`、`/pr`、`/issue` 以固定目标文本（`cli_commands.py` 的 `WORKFLOWS`）创建用户任务，经原生运行服务执行。`/pr`、`/issue` 只在工作区写 Markdown 草稿，不创建远端对象；`/commit` 不推送。
 - 不调用模型的本地命令：`/teleport QUERY [--path] [--include] [--limit 1–200]`（ripgrep 搜索工作区，路径与内容结果各默认 20 条，截断明确显示）；`/debug-tool-call`（显示最近一次有效工具调用及按 ID 匹配的结果，缺结果显示 `missing`，缺状态回执显示 `recorded`，不重放工具）。
 
@@ -253,7 +253,7 @@
 
 - `/add-dir [PATH ...]`（兼容 `/adddir`）：无参数列出当前会话附加目录；有参数时先校验全部目标存在且为目录，再规范化、去重并一起激活。文件工具、shell 沙箱与输入校验使用同一目录集合。运行中拒绝修改。同一会话 ID 重开或恢复保留这些目录并重新校验；不写用户或项目默认设置，显式新建或切换工作区不继承。
 - `/copy`：把当前对话中最近一条可见助手正文复制到本机剪贴板，不含思考、工具输出或控制序列。只使用已有系统剪贴板程序，不自动安装依赖；无可复制正文、提供者不可用、超时、取消或非零退出均明确报告，不能显示复制成功。多行与 Unicode 保留原文。
-- `/terminal-setup`：调用终端能力诊断，返回检测到的终端、已有多行输入按键与是否需要宿主键绑定。当前后端不自动改写第三方终端配置，返回 `changed:false`；不能输出“已配置”。宿主键绑定界面与新增按键仍归 U22。
+- `/terminal-setup`：调用终端能力诊断，返回检测到的终端、当前输入适配器的已有多行输入按键与是否需要宿主键绑定。legacy只把实际Ctrl+J换行标为应用绑定，不冒用现代输入的反斜杠+Enter/Alt+Enter绑定。当前后端不自动改写第三方终端配置，返回 `changed:false`；不能输出“已配置”。宿主键绑定界面与新增按键仍归 U22。
 - `/todos` 复用当前 `/tasks` 的 Todo 行为及参数。`/help`、Todo 与任务数据继续由宿主服务提供，U17 负责面板。
 - 命令分派、帮助、补全共用名称与别名目录。既有别名仍可显式调用；联想与帮助使用规范名称，别名映射不再靠说明文字猜测。Office 登录、Python 沙箱、ACP 相关原生命令保留。
 

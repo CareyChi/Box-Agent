@@ -8,11 +8,13 @@ from dataclasses import dataclass
 import os
 import re
 import shutil
+import signal
 import sys
 from typing import Any
 
 
 _CLIPBOARD_TIMEOUT = 5.0
+_CLIPBOARD_CLEANUP_TIMEOUT = 2.0
 _TERMINAL_SEQUENCE = re.compile(
     r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)"
     r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|$)"
@@ -86,12 +88,69 @@ def _clipboard_command(
 
 
 async def _stop_clipboard_process(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is None:
-        try:
-            process.kill()
-        except ProcessLookupError:
-            pass
-    await process.wait()
+    deadline = asyncio.get_running_loop().time() + _CLIPBOARD_CLEANUP_TIMEOUT
+    # Drop buffered input even when an inherited read handle outlives the parent.
+    if process.stdin is not None and (
+        not process.stdin.is_closing() or process.stdin.transport.get_write_buffer_size()
+    ):
+        process.stdin.transport.abort()
+    job = getattr(process, "_box_agent_windows_job", None)
+    try:
+        if job is not None:
+            await job.terminate(timeout=_CLIPBOARD_CLEANUP_TIMEOUT)
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if process.returncode is None:
+            await asyncio.wait_for(
+                process.wait(), timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+            )
+    finally:
+        if job is not None:
+            job.close()
+
+
+async def _cleanup_clipboard_process(process: asyncio.subprocess.Process) -> None:
+    cleanup = asyncio.create_task(_stop_clipboard_process(process))
+    try:
+        await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                pass
+        cleanup.result()
+        raise
+
+
+async def _start_clipboard_process(
+    command: _ClipboardCommand, environment: Mapping[str, str] | None,
+) -> asyncio.subprocess.Process:
+    options = {
+        "stdin": asyncio.subprocess.PIPE, "stdout": asyncio.subprocess.DEVNULL,
+        "stderr": asyncio.subprocess.DEVNULL, "env": environment,
+    }
+    if sys.platform == "win32":
+        from .tools.bash_windows_job import create_owned_windows_subprocess
+
+        launch = asyncio.create_task(create_owned_windows_subprocess(*command.arguments, **options))
+    else:
+        launch = asyncio.create_task(asyncio.create_subprocess_exec(
+            *command.arguments, start_new_session=True, **options,
+        ))
+    try:
+        return await asyncio.shield(launch)
+    except asyncio.CancelledError:
+        while not launch.done():
+            try:
+                await asyncio.shield(launch)
+            except asyncio.CancelledError:
+                pass
+        await _cleanup_clipboard_process(launch.result())
+        raise
 
 
 async def copy_last_response(session: Any) -> dict[str, Any]:
@@ -103,35 +162,37 @@ async def copy_last_response(session: Any) -> dict[str, Any]:
         payload = b"\xff\xfe" + payload
     process_environment = {**os.environ, "LC_ALL": "en_US.UTF-8"} if command.name == "pbcopy" else None
     try:
-        process = await asyncio.create_subprocess_exec(
-            *command.arguments, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            env=process_environment,
-        )
+        process = await _start_clipboard_process(command, process_environment)
     except OSError as error:
         raise RuntimeError(f"Could not start clipboard provider {command.name}: {error}") from error
+    succeeded = False
     try:
         await asyncio.wait_for(process.communicate(payload), timeout=_CLIPBOARD_TIMEOUT)
-    except asyncio.CancelledError:
-        await _stop_clipboard_process(process)
-        raise
+        if process.returncode != 0:
+            raise RuntimeError(f"Clipboard provider {command.name} exited with status {process.returncode}.")
+        job = getattr(process, "_box_agent_windows_job", None)
+        if job is not None:
+            job.release()
+        succeeded = True
     except asyncio.TimeoutError as error:
-        await _stop_clipboard_process(process)
         raise RuntimeError(
             f"Clipboard provider {command.name} timed out after {_CLIPBOARD_TIMEOUT:g} seconds."
         ) from error
     except OSError as error:
-        await _stop_clipboard_process(process)
         raise RuntimeError(f"Clipboard provider {command.name} failed: {error}") from error
-    if process.returncode != 0:
-        raise RuntimeError(f"Clipboard provider {command.name} exited with status {process.returncode}.")
+    finally:
+        if not succeeded:
+            await _cleanup_clipboard_process(process)
     return {"copied": True, "characters": len(text)}
 
 
 def terminal_setup_report(
     *, environment: Mapping[str, str] | None = None, platform: str | None = None,
+    input_mode: str = "modern",
 ) -> dict[str, Any]:
     """Report known application bindings without changing the terminal emulator."""
+    if input_mode not in ("modern", "legacy"):
+        raise ValueError("input_mode must be 'modern' or 'legacy'.")
     environment = os.environ if environment is None else environment
     platform = sys.platform if platform is None else platform
     program = environment.get("TERM_PROGRAM", "")
@@ -164,7 +225,7 @@ def terminal_setup_report(
         "terminal": terminal or "unknown", "supported": supported, "changed": False,
         "bindings": [
             {"keys": keys, "action": "newline", "availability": "bound_in_application"}
-            for keys in ("\\ + Enter", "Ctrl+J", "Alt+Enter")
+            for keys in (("\\ + Enter", "Ctrl+J", "Alt+Enter") if input_mode == "modern" else ("Ctrl+J",))
         ] + [{"keys": "Shift+Enter", "action": "newline", "availability": "host_binding_unknown"}],
         "reason": reason + " No terminal settings were changed.",
     }

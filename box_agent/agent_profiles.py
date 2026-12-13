@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, fields, replace
 import hashlib
 import json
@@ -520,7 +521,7 @@ async def _set_permission_mode(
 ) -> dict[str, Any]:
     from .agent_runtime import build_permission_engine
     from .session_assembly import build_session_permission_policy
-    from .session_control import SessionService
+    from .session_control import SessionService, session_configuration_change
     from .session_log import run_on_session_loop, run_session_write
     from .terminal_directories import directory_change_blocked, session_directories
     from .tools.permissions import GrantStore
@@ -568,6 +569,7 @@ async def _set_permission_mode(
     plan = mode == "plan"
     exposure = session.agent.mcp_tool_exposure
     mode_changed = getattr(session, "permission_mode", None) != mode
+    publish_instructions = None
 
     def publish() -> bool:
         if (_permission_switch_blocked(session, mode)
@@ -602,6 +604,8 @@ async def _set_permission_mode(
                 resources.context.options.extra_allowed_directories = extra_allowed_directories
         if exposure is not None and (mode_changed or not hasattr(exposure, "require_plan_approval_provider")):
             exposure.require_plan_approval_provider = lambda: plan
+        if publish_instructions is not None:
+            publish_instructions()
         return True
 
     log = session.agent.session_log
@@ -624,9 +628,16 @@ async def _set_permission_mode(
             raise RuntimeError("Change directories after the active turn has finished")
         raise RuntimeError("Change permissions after the active turn has finished")
 
-    await run_session_write(log, commit)
-    if extra_allowed_directories is not None and getattr(session, "project_instructions", None) is not None:
-        await session.project_instructions.set_extra_allowed_directories(extra_allowed_directories)
+    async with AsyncExitStack() as ownership:
+        if extra_allowed_directories is not None:
+            await ownership.enter_async_context(session_configuration_change(session))
+            instructions = getattr(session, "project_instructions", None)
+            if instructions is not None:
+                snapshot, publish_instructions = await ownership.enter_async_context(
+                    instructions.prepare_extra_allowed_directories(extra_allowed_directories),
+                )
+                snapshot.require_valid()
+        await run_session_write(log, commit)
     return {"permission_mode": mode, "allow_full_access": full, "plan_approval": plan,
             "confirm_workspace_edits": confirm_workspace_edits}
 

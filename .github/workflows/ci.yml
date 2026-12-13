@@ -297,6 +297,8 @@ jobs:
           tests/test_bash_tool.py::test_windows_spawn_logs_filter_command_before_the_preview_cut
           tests/test_jupyter_runtime_python.py::test_windows_kernel_launch_isolates_console_and_keeps_parent_lifetime
           tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt
+          tests/test_terminal_shell_encoding.py
+          tests/test_terminal_utilities.py
   code-search:
     name: ripgrep
     needs: changes

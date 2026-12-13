@@ -8,8 +8,8 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -411,14 +411,33 @@ class ProjectInstructionRuntime:
             _REQUEST_INSTRUCTIONS.set((self, snapshot.prompt))
             return snapshot
 
-    async def set_extra_allowed_directories(self, paths: Iterable[str | Path]) -> InstructionSnapshot:
+    @asynccontextmanager
+    async def prepare_extra_allowed_directories(
+        self, paths: Iterable[str | Path],
+    ) -> AsyncIterator[tuple[InstructionSnapshot, Callable[[], None]]]:
         async with self._lock:
-            roots = await run_session_io(lambda: tuple(dict.fromkeys(Path(path).expanduser().resolve() for path in paths)))
-            self._extra_roots = roots
-            self._active_directories = {path for path in self._active_directories
-                                        if any(_within(path, root) for root in self.allowed_roots)}
-            self._dirty = True
-            return await self._refresh_locked()
+            def prepare():
+                roots = tuple(dict.fromkeys(Path(path).expanduser().resolve() for path in paths))
+                allowed_roots = tuple(dict.fromkeys((self.workspace, *roots)))
+                active = tuple(sorted((path for path in self._active_directories
+                                       if any(_within(path, root) for root in allowed_roots)),
+                                      key=lambda path: (len(path.parts), _key(path))))
+                snapshot = _InstructionLoader(self.workspace, self.user_root, allowed_roots, active).load()
+                return roots, active, snapshot
+
+            roots, active, snapshot = await run_session_io(prepare)
+
+            def publish() -> None:
+                self._extra_roots = roots
+                self._active_directories = set(active)
+                self._snapshot, self._dirty = snapshot, False
+
+            yield snapshot, publish
+
+    async def set_extra_allowed_directories(self, paths: Iterable[str | Path]) -> InstructionSnapshot:
+        async with self.prepare_extra_allowed_directories(paths) as (snapshot, publish):
+            publish()
+            return snapshot
 
     async def activate_authorized_path(self, path: str | Path, *, is_directory: bool = False,
                                       for_write: bool = False) -> InstructionActivation:

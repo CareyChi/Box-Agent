@@ -6,6 +6,7 @@ Supports both bash (Unix/Linux/macOS) and PowerShell (Windows).
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import math
 import ntpath
@@ -1153,10 +1154,13 @@ class _ShellProcessRunner:
                 "bash/spawn shell=powershell cmd=%r cwd=%s merge_stderr=%s",
                 redact_diagnostic_text(command)[:500], self.workspace_dir, merge_stderr,
             )
-            # Match the UTF-8 readers without changing file-cmdlet encodings.
+            # Parse the original script independently so using/param keep their
+            # leading positions. Encoding applies only to these output streams.
+            encoded_command = base64.b64encode(command.encode("utf-8")).decode("ascii")
             powershell_command = (
                 "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n"
-                + command
+                ". ([ScriptBlock]::Create([System.Text.Encoding]::UTF8.GetString("
+                f"[Convert]::FromBase64String('{encoded_command}'))))"
             )
             return await create_owned_windows_subprocess(
                 self._powershell_executable, "-NoProfile", "-Command", powershell_command,

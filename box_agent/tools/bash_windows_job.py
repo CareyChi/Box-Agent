@@ -199,6 +199,13 @@ class WindowsCommandJob:
                 self.api.CloseHandle(handle)
             raise
 
+    def release(self) -> None:
+        """Hand off successful service children without killing them on close."""
+        limits = _ExtendedLimits()
+        if not self.api.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            self._raise("SetInformationJobObject release")
+        self.close()
+
     def close(self) -> None:
         if self.handle is not None:
             self.api.CloseHandle(self.handle)

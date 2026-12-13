@@ -640,6 +640,83 @@ def test_real_plan_approval_stops_then_resumes_with_explicit_decision(terminal_p
     assert len(terminal_process["requests"]) == 2
 
 
+def test_real_legacy_plan_approval_continues_native_plan_by_id(terminal_process):
+    case = terminal_process
+    case["behavior"]["plan"] = True
+    driver = r'''
+import asyncio
+import json
+from pathlib import Path
+import sys
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config = Path(sys.argv[1]), Path(sys.argv[2])
+commands = iter(('/approve\r', '/plan on\r', 'Implement a fixture change and run relevant checks.\r',
+                 '/approve\r', '/exit\r'))
+original_prompt = PromptSession.prompt_async
+
+async def scripted_prompt(self, *args, **kwargs):
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+PromptSession.prompt_async = scripted_prompt
+original_turn = cli._run_session_turn
+observations = []
+
+async def observe_turn(session, **kwargs):
+    approval = getattr(session, '_terminal_plan_response', None)
+    answer = await original_turn(session, **kwargs)
+    observations.append({'stop_reason': session.agent.last_stop_reason,
+        'pending': session.pending_plan_approval, 'require_plan': session.require_plan_approval,
+        'incoming_approval': approval,
+        'terminal_enabled': getattr(session, '_terminal_settings', None) is not None})
+    return answer
+
+cli._run_session_turn = observe_turn
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        status = asyncio.run(cli.run_agent(workspace, sandbox_mode=False, verify_api=False,
+            session_id='legacy-plan', config_file=config, cli_options=None, goal_autopilot_enabled=False))
+print('PLAN_OBSERVATIONS=' + json.dumps(observations))
+assert status == 0
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"])],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=25,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    observations = json.loads(result.stdout.rsplit("PLAN_OBSERVATIONS=", 1)[1].strip())
+    assert len(observations) == 2, result.stdout + result.stderr
+    events = [json.loads(line) for path in (case["home"] / "sessions").glob("*/session.jsonl")
+              for line in path.read_text(encoding="utf-8").splitlines()]
+    snapshot = next(event["data"]["result"]["rawOutput"] for event in events
+                    if event["type"] == "tool/result"
+                    and event["data"]["result"].get("rawOutput", {}).get("type") == "plan_snapshot")
+    assert snapshot["approval"]["required"] and snapshot["approval"]["state"] == "pending"
+    pending = observations[0]["pending"]
+    assert pending["plan_id"] == snapshot["plan"]["id"]
+    assert pending["request_id"] == snapshot["approval"]["request_id"]
+    assert observations[0]["terminal_enabled"] and observations[0]["require_plan"]
+    assert observations[1]["incoming_approval"] == {
+        "decision": "approved", "request_id": pending["request_id"],
+        "plan_id": pending["plan_id"], "source": "terminal",
+    }
+    assert observations[1]["pending"] is None
+    assert result.stdout.count("There is no pending plan approval") == 1
+    assert len(case["requests"]) == 2
+
+
 def test_real_session_recycle_management_works_without_credentials(terminal_process):
     result = terminal_process["run"]("-p", "persistent session marker", "--output-format", "json", input="")
     assert result.returncode == 0, result.stderr

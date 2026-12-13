@@ -1,4 +1,7 @@
 import asyncio
+import ctypes
+import os
+import signal
 import sys
 from types import SimpleNamespace
 
@@ -193,6 +196,230 @@ async def test_cancellation_kills_and_reaps_provider(monkeypatch):
     assert process.returncode is not None
 
 
+_CLIPBOARD_CHILD = """import os, pathlib, sys, time
+root = pathlib.Path(sys.argv[1])
+(root / 'child.pid').write_text(str(os.getpid()), encoding='ascii')
+deadline = time.monotonic() + 15
+while not (root / 'request').exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+if (root / 'request').exists():
+    (root / 'served').write_bytes((root / 'payload').read_bytes())
+"""
+_CLIPBOARD_PROVIDER = """import pathlib, subprocess, sys, time
+root, mode, child_code = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+if mode == 'backpressure':
+    (root / 'payload').write_bytes(b'blocked')
+else:
+    (root / 'payload').write_bytes(sys.stdin.buffer.read())
+subprocess.Popen([sys.executable, '-c', child_code, str(root)],
+                 stdin=None if mode == 'backpressure' else subprocess.DEVNULL,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+while not (root / 'child.pid').exists():
+    time.sleep(0.01)
+(root / 'ready').touch()
+if mode == 'nonzero':
+    sys.exit(7)
+if mode == 'success':
+    sys.exit(0)
+time.sleep(30)
+"""
+
+
+async def wait_for_file(path, timeout=5.0):
+    async def wait():
+        while not path.exists():
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(wait(), timeout)
+
+
+@pytest.fixture
+async def clipboard_descendants():
+    children = []
+    if sys.platform == "linux":
+        api = ctypes.CDLL(None, use_errno=True)
+        previous = ctypes.c_int()
+        assert api.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
+        assert api.prctl(36, 1, 0, 0, 0) == 0
+    try:
+        yield children
+    finally:
+        if sys.platform == "linux":
+            try:
+                for pid in children:
+                    try:
+                        reaped, _ = os.waitpid(pid, os.WNOHANG)
+                    except ChildProcessError:
+                        continue
+                    if not reaped:
+                        os.kill(pid, signal.SIGKILL)
+                        deadline = asyncio.get_running_loop().time() + 2
+                        while not os.waitpid(pid, os.WNOHANG)[0]:
+                            assert asyncio.get_running_loop().time() < deadline
+                            await asyncio.sleep(0.01)
+            finally:
+                assert api.prctl(36, previous.value, 0, 0, 0) == 0
+
+
+@pytest.mark.parametrize("mode", [
+    "timeout", "nonzero", "cancel", "repeat_cancel", "backpressure", "io_error",
+    pytest.param("release_error", marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows Job release")),
+])
+async def test_failed_copy_reclaims_owned_descendants_without_late_writes(
+    monkeypatch, tmp_path, clipboard_descendants, mode,
+):
+    sibling = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import time; time.sleep(30)",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    provider_mode = "success" if mode == "release_error" else mode
+    fixture_command(monkeypatch, _CLIPBOARD_PROVIDER, str(tmp_path), provider_mode, _CLIPBOARD_CHILD)
+    timeout = 3.0 if sys.platform == "win32" else 0.8
+    monkeypatch.setattr(utilities, "_CLIPBOARD_TIMEOUT", timeout)
+    created = await capture_process(monkeypatch)
+    if mode == "io_error":
+        communicate = asyncio.subprocess.Process.communicate
+
+        async def failed_communication(process, payload):
+            pending = asyncio.create_task(communicate(process, payload))
+            try:
+                await wait_for_file(tmp_path / "ready")
+                raise OSError("fixture input failure")
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+        monkeypatch.setattr(asyncio.subprocess.Process, "communicate", failed_communication)
+    elif mode == "release_error":
+        from box_agent.tools.bash_windows_job import WindowsCommandJob
+
+        release_job = WindowsCommandJob.release
+
+        def fail_release(job):
+            original = job.api.SetInformationJobObject
+            job.api.SetInformationJobObject = lambda *_: False
+            try:
+                ctypes.set_last_error(5)
+                release_job(job)
+            finally:
+                job.api.SetInformationJobObject = original
+        monkeypatch.setattr(WindowsCommandJob, "release", fail_release)
+    entered, release = asyncio.Event(), asyncio.Event()
+    stop = utilities._stop_clipboard_process
+    if mode == "repeat_cancel":
+        async def delayed_cleanup(process):
+            entered.set()
+            await release.wait()
+            await stop(process)
+        monkeypatch.setattr(utilities, "_stop_clipboard_process", delayed_cleanup)
+    text = "x" * 2_000_000 if mode == "backpressure" else "第一行\n第二行"
+    started = asyncio.get_running_loop().time()
+    operation = asyncio.create_task(utilities.copy_last_response(
+        session_with(Message(role="assistant", content=text)),
+    ))
+    try:
+        await wait_for_file(tmp_path / "ready")
+        clipboard_descendants.append(int((tmp_path / "child.pid").read_text(encoding="ascii")))
+        if mode in {"cancel", "repeat_cancel"}:
+            operation.cancel()
+            if mode == "repeat_cancel":
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                for _ in range(3):
+                    operation.cancel()
+                    await asyncio.sleep(0)
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(operation, timeout=3)
+        else:
+            reason = {"nonzero": "status 7", "io_error": "fixture input failure",
+                      "release_error": "SetInformationJobObject release"}.get(mode, "timed out")
+            with pytest.raises(RuntimeError, match=reason):
+                await asyncio.wait_for(operation, timeout=timeout + 3)
+        assert created.result().returncode is not None
+        assert asyncio.get_running_loop().time() - started < timeout + 2
+        (tmp_path / "request").touch()
+        await asyncio.sleep(0.2)
+        assert not (tmp_path / "served").exists(), "Failed copy served its payload after returning"
+        assert sibling.returncode is None, "A separate process must not belong to the copy operation"
+    finally:
+        release.set()
+        if not operation.done():
+            operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        try:
+            if created.done():
+                await stop(created.result())
+        finally:
+            (tmp_path / "request").touch()
+            sibling.kill()
+            await asyncio.wait_for(sibling.wait(), timeout=2)
+
+
+async def test_successful_copy_hands_off_service_child(monkeypatch, tmp_path, clipboard_descendants):
+    fixture_command(monkeypatch, _CLIPBOARD_PROVIDER, str(tmp_path), "success", _CLIPBOARD_CHILD)
+    created = await capture_process(monkeypatch)
+    text = "服务仍可读取\nselection"
+    operation = asyncio.create_task(utilities.copy_last_response(
+        session_with(Message(role="assistant", content=text)),
+    ))
+    try:
+        await wait_for_file(tmp_path / "ready")
+        clipboard_descendants.append(int((tmp_path / "child.pid").read_text(encoding="ascii")))
+        assert await asyncio.wait_for(operation, 5) == {"copied": True, "characters": len(text)}
+        assert created.result().returncode == 0
+        if sys.platform == "win32":
+            assert created.result()._box_agent_windows_job.handle is None
+        (tmp_path / "request").touch()
+        await wait_for_file(tmp_path / "served")
+        assert (tmp_path / "served").read_bytes() == text.encode("utf-8")
+    finally:
+        (tmp_path / "request").touch()
+        if not operation.done():
+            operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        if created.done():
+            await utilities._stop_clipboard_process(created.result())
+
+
+@pytest.mark.parametrize("cancel_count", [1, 3])
+async def test_copy_cancel_during_spawn_keeps_the_owned_handle(monkeypatch, tmp_path, cancel_count):
+    marker = tmp_path / "late"
+    fixture_command(monkeypatch,
+                    "import pathlib, sys, time; time.sleep(1); pathlib.Path(sys.argv[1]).touch()",
+                    str(marker))
+    original = asyncio.create_subprocess_exec
+    ready, release = asyncio.Event(), asyncio.Event()
+    processes = []
+
+    async def delayed_spawn(*args, **kwargs):
+        process = await original(*args, **kwargs)
+        processes.append(process)
+        ready.set()
+        await release.wait()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed_spawn)
+    operation = asyncio.create_task(utilities.copy_last_response(
+        session_with(Message(role="assistant", content="cancelled")),
+    ))
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=5)
+        for _ in range(cancel_count):
+            operation.cancel()
+            await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(operation, timeout=3)
+        assert processes[0].returncode is not None
+        assert not marker.exists()
+    finally:
+        release.set()
+        if not operation.done():
+            operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        for process in processes:
+            await utilities._stop_clipboard_process(process)
+
+
 @pytest.mark.parametrize(("environment", "terminal"), [
     ({"TERM_PROGRAM": "iTerm.app"}, "iTerm2"), ({"TERM_PROGRAM": "Apple_Terminal"}, "Apple Terminal"),
     ({"TERM_PROGRAM": "vscode"}, "Visual Studio Code"), ({"TERM_PROGRAM": "WezTerm"}, "WezTerm"),
@@ -214,6 +441,27 @@ def test_unknown_terminal_information_remains_unknown(environment):
     report = utilities.terminal_setup_report(environment=environment, platform="win32")
     assert report["terminal"] == "unknown" and report["supported"] is False and report["changed"] is False
     assert "unknown" in report["reason"]
+
+
+@pytest.mark.parametrize(("input_mode", "application_keys"), [
+    ("modern", {"\\ + Enter", "Ctrl+J", "Alt+Enter"}), ("legacy", {"Ctrl+J"}),
+])
+def test_terminal_report_uses_the_active_input_adapter(input_mode, application_keys):
+    report = utilities.terminal_setup_report(environment={}, input_mode=input_mode)
+    assert {
+        binding["keys"] for binding in report["bindings"]
+        if binding["action"] == "newline" and binding["availability"] == "bound_in_application"
+    } == application_keys
+    assert report["bindings"][-1] == {
+        "keys": "Shift+Enter", "action": "newline", "availability": "host_binding_unknown",
+    }
+    assert report["changed"] is False
+
+
+@pytest.mark.parametrize("input_mode", ["", "unknown", "Modern", None])
+def test_terminal_report_rejects_an_unknown_input_adapter(input_mode):
+    with pytest.raises(ValueError, match="input_mode"):
+        utilities.terminal_setup_report(environment={}, input_mode=input_mode)
 
 
 def test_control_sequences_are_removed_without_changing_hyperlink_text_or_line_endings():

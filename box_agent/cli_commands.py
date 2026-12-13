@@ -7,7 +7,6 @@ import asyncio
 import argparse
 import json
 import shlex
-import subprocess
 import sys
 import os
 import re
@@ -594,7 +593,7 @@ class CommandController:
             from box_agent.terminal_utilities import terminal_setup_report
             if args:
                 raise ValueError("/terminal-setup takes no arguments")
-            print_value(terminal_setup_report())
+            print_value(terminal_setup_report(input_mode=self.terminal.input_mode))
         elif command == "/teleport":
             print_value(await search_workspace(self.workspace, args))
         elif command == "/debug-tool-call":
@@ -892,11 +891,9 @@ class CommandController:
                 git_args = ["status", "--short", "--branch"]
             else:
                 git_args = (["diff"] + args) if command == "/diff" else (args or ["status", "--short", "--branch"])
-            if git_args[0] not in {"status", "diff", "log", "branch", "show"}:
-                raise ValueError("/git supports read commands: status, diff, log, branch, show")
-            if git_args[0] == "branch" and any(item not in {"--list", "-a", "-r", "-v", "--show-current"} for item in git_args[1:]):
-                raise ValueError("Use /git branch --list to inspect branches")
-            result = await asyncio.to_thread(subprocess.run, ["git", "--no-pager", *git_args], cwd=self.workspace, capture_output=True, text=True)
+            from box_agent.terminal_git import read_git
+
+            result = await read_git(self.workspace, git_args)
             print(result.stdout or result.stderr, end="")
         elif command == "/retry":
             if self.last_prompt is None:

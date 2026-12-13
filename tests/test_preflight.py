@@ -301,6 +301,27 @@ def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path
                    for argument in arguments)
 
 
+@pytest.mark.parametrize(("source_path", "test_path"), [
+    ("box_agent/tools/bash_tool.py", "tests/test_terminal_shell_encoding.py"),
+    ("box_agent/terminal_utilities.py", "tests/test_terminal_utilities.py"),
+    ("box_agent/tools/bash_windows_job.py", "tests/test_terminal_utilities.py"),
+])
+def test_windows_console_gate_collects_terminal_platform_modules(source_path, test_path):
+    from general_review.ci.changed_scopes import SCOPES, matches
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    console = jobs["windows-acp"]
+    command = next(step["run"] for step in console["steps"]
+                   if step.get("name") == "Verify console interrupts, tool failure and host shutdown")
+    arguments = shlex.split(command)
+    assert test_path in arguments
+    assert not any(argument in {"-k", "-m", "--deselect"} or argument.startswith("--ignore")
+                   for argument in arguments)
+    for path in (source_path, test_path):
+        assert any(matches(pattern, path) for pattern in SCOPES["windows_acp"])
+    test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(test_path)
+
+
 @pytest.mark.parametrize("path", [
     "tests/test_permission_rules_runtime.py", "tests/test_permission_rules_execution.py",
     "tests/test_tool_rules.py", "tests/test_control_paths.py", "tests/test_command_hooks.py",

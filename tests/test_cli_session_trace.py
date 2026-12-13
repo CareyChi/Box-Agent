@@ -65,17 +65,21 @@ class RecordingSessionHook(BaseHook):
 @pytest.fixture
 def cli_trace_setup(tmp_path, monkeypatch):
     home = tmp_path / "home"
+    state = tmp_path / "state"
+    state.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("BOX_AGENT_HOME", str(state))
+    monkeypatch.setenv("BOX_AGENT_OBSIDIAN_CONFIG", str(state / "config" / "obsidian.json"))
     monkeypatch.delenv("BOX_AGENT_SESSION_TRACE_ENABLED", raising=False)
-    trace_dir = tmp_path / "traces"
+    trace_dir = state / "traces"
     monkeypatch.setenv("BOX_AGENT_SESSION_TRACE_DIR", str(trace_dir))
     monkeypatch.setenv("BOX_AGENT_SESSION_TRACE_RETENTION_ENABLED", "0")
-    config_file = tmp_path / "config.yaml"
+    config_file = state / "config.yaml"
     config_file.write_text("offline: true\n", encoding="utf-8")
-    prompt_file = tmp_path / "prompt.md"
+    prompt_file = state / "prompt.md"
     prompt_file.write_text("Answer the user. {SANDBOX_INFO}", encoding="utf-8")
-    workspace = tmp_path / "workspace"
+    workspace = state / "workspace"
     config = Config(
         llm=LLMConfig(api_key="test-only-key", retry={"enabled": False}),
         agent=AgentConfig(
@@ -480,6 +484,184 @@ async def test_legacy_entry_dispatches_local_commands_and_aliases(cli_trace_setu
     output = capsys.readouterr().out
     assert '"changed": false' in output and '"copied": true' in output
     assert "Unknown command" not in output and "❌ Error" not in output
+
+
+async def test_legacy_agent_and_context_share_initialized_run_state(cli_trace_setup, monkeypatch, capsys):
+    import box_agent.cli_commands as commands
+    from box_agent.compact_policy import ControlledCompactEngine
+
+    workspace, _ = cli_trace_setup
+    controllers, observed = [], []
+    inputs = iter(["/agent codex", "/context auto off", "echo ping", "/q"])
+
+    class Prompts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def prompt_async(self, *args, **kwargs):
+            try:
+                return next(inputs)
+            except StopIteration:
+                raise EOFError from None
+
+    class CaptureController(commands.CommandController):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            controllers.append(self)
+
+    original = AgentSession.run_events
+
+    async def capture_run(self, *, options=None):
+        observed.append((self.context_policy.copy(), options))
+        async for event in original(self, options=options):
+            yield event
+
+    monkeypatch.setattr(cli, "PromptSession", Prompts)
+    monkeypatch.setattr(commands, "CommandController", CaptureController)
+    monkeypatch.setattr(AgentSession, "run_events", capture_run)
+    assert await cli.run_agent(workspace, sandbox_mode=False, verify_api=False,
+                               session_id="legacy-profile-context") == 0
+    controller, = controllers
+    assert controller.settings.agent == controller.session.agent_profile.name == "codex"
+    assert controller.session._terminal_settings is not None
+    policy, options = observed[0]
+    assert policy["auto_compact"] is False
+    assert isinstance(options.compact_engine, ControlledCompactEngine)
+    assert options.compact_engine.auto_compact is False
+    output = capsys.readouterr().out
+    assert "native trace answer" in output and "❌ Error" not in output
+
+
+async def test_legacy_reopen_transfers_attachments_retry_queue_and_draft_once(
+    cli_trace_setup, monkeypatch, capsys,
+):
+    import box_agent.cli_commands as commands
+    from box_agent.session_control import SessionService
+
+    workspace, _ = cli_trace_setup
+    workspace.mkdir(exist_ok=True)
+    (workspace / "queued.txt").write_text("queued attachment", encoding="utf-8")
+    (workspace / "retry.txt").write_text("retry attachment", encoding="utf-8")
+    inputs = iter(["/attach retry.txt", "retry source", "/attach queued.txt", "/hooks reload"])
+    defaults, controllers, restored = [], [], []
+
+    class Prompts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def prompt_async(self, *args, **kwargs):
+            defaults.append(kwargs.get("default", ""))
+            try:
+                return next(inputs)
+            except StopIteration:
+                raise EOFError from None
+
+    class CaptureController(commands.CommandController):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            controllers.append(self)
+            restored.append((tuple(self.queued), tuple(self.attachments), self.last_prompt, self.last_attachments))
+
+        async def dispatch(self, text):
+            if text == "/hooks reload":
+                await self.during_run("queued first")
+                await self.during_run("queued second")
+                self.terminal.restore_draft("unsent draft")
+            return await super().dispatch(text)
+
+    monkeypatch.setattr(cli, "PromptSession", Prompts)
+    monkeypatch.setattr(commands, "CommandController", CaptureController)
+    with pytest.raises(commands.SessionSwitch) as raised:
+        await cli.run_agent(workspace, sandbox_mode=False, verify_api=False, session_id="legacy-pending")
+    switch = raised.value
+    assert switch.session_id == "legacy-pending"
+    assert switch.pending_input is not None
+    assert switch.pending_input.queued == ("queued first", "queued second")
+    assert switch.pending_input.attachments == ("queued.txt",)
+    assert switch.pending_input.draft == "unsent draft"
+    assert switch.pending_input.last_prompt == "retry source"
+    assert switch.pending_input.last_attachments == ("retry.txt",)
+    emptied = controllers[0].take_pending_input()
+    assert not emptied.queued and not emptied.attachments and not emptied.draft
+    assert emptied.last_prompt is None and not emptied.last_attachments
+
+    inputs = iter(["/files", "/q"])
+    assert await cli.run_agent(workspace, sandbox_mode=False, verify_api=False,
+        session_id=switch.session_id, pending_input=switch.pending_input) == 0
+    assert restored[1] == (("queued first", "queued second"), ("queued.txt",), "retry source", ("retry.txt",))
+    assert defaults[-2:] == ["unsent draft", ""]
+    service = SessionService()
+    log = service.open(switch.session_id, cwd=workspace)
+    try:
+        turns = [event["data"] for event in log.events if event["type"] == "turn/start"]
+        assert len(turns) == 3
+        history = [message for _, message, _ in log.history_messages()]
+        accepted = [message for message in history if message.role == "user" and message.input_facts]
+        assert [message.content for message in accepted] == ["retry source", "queued first", "queued second"]
+        assert [[Path(item["path"]).name for item in message.input_facts["context"].get("files", [])]
+                for message in accepted] == [["retry.txt"], ["queued.txt"], []]
+    finally:
+        log.close()
+    output = capsys.readouterr().out
+    assert '"attachments": []' in output and "❌ Error" not in output
+
+
+@pytest.mark.parametrize("remove_latest", [False, True])
+async def test_resume_reloads_directory_grants_under_final_writer(
+    cli_trace_setup, monkeypatch, tmp_path, capsys, remove_latest,
+):
+    from box_agent.session_control import SessionService
+
+    workspace, _ = cli_trace_setup
+    workspace.mkdir(exist_ok=True)
+    directories = [tmp_path / name for name in ("first", "concurrent", "requested")]
+    for directory in directories:
+        directory.mkdir()
+    first, concurrent, requested = map(str, directories)
+    service = SessionService()
+    opened = service.open_or_create("restore-race", cwd=workspace)
+    service.record_metadata(opened.log, {"extra_allowed_directories": [first]})
+    opened.log.close()
+    factory, writes, runs = cli.LLMClient, [], []
+
+    def competing_writer(**kwargs):
+        log = service.open("restore-race", cwd=workspace)
+        try:
+            service.record_metadata(log, {"extra_allowed_directories": [first, concurrent]})
+            writes.append(service.metadata(log)["extra_allowed_directories"])
+        finally:
+            log.close()
+        if remove_latest:
+            directories[1].rmdir()
+        return factory(**kwargs)
+
+    original_run = AgentSession.run_events
+
+    async def capture_run(self, *, options=None):
+        runs.append((self.agent._input_allowed_directories,
+                     tuple(map(str, self.project_instructions.allowed_roots))))
+        async for event in original_run(self, options=options):
+            yield event
+
+    monkeypatch.setattr(cli, "LLMClient", competing_writer)
+    monkeypatch.setattr(AgentSession, "run_events", capture_run)
+    code = await cli.run_agent(workspace, task="echo ping", sandbox_mode=False, verify_api=False,
+        goal_autopilot_enabled=False, session_id="restore-race",
+        cli_options={"agent": "original", "extra_allowed_directories": [requested]})
+    assert writes == [[first, concurrent]]
+    log = service.open("restore-race", cwd=workspace)
+    try:
+        actual = service.metadata(log)["extra_allowed_directories"]
+    finally:
+        log.close()
+    if remove_latest:
+        assert code == 1 and runs == []
+        assert actual == [first, concurrent]
+        assert "Invalid session directories" in capsys.readouterr().err
+    else:
+        assert code == 0
+        assert actual == [first, concurrent, requested]
+        assert runs == [((first, concurrent, requested), (str(workspace), first, concurrent, requested))]
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shlex
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -135,9 +139,15 @@ def test_new_local_commands_use_native_services_without_a_model_prompt(tmp_path,
         return {"copied": True, "characters": 4}
 
     monkeypatch.setattr(utilities, "copy_last_response", copy)
-    monkeypatch.setattr(utilities, "terminal_setup_report", lambda: {
+    controller.terminal = SimpleNamespace(input_mode="legacy")
+
+    def setup_report(*, input_mode):
+        assert input_mode == "legacy"
+        return {
         "terminal": "unknown", "supported": False, "changed": False, "bindings": [], "reason": "fixture",
-    })
+        }
+
+    monkeypatch.setattr(utilities, "terminal_setup_report", setup_report)
     assert asyncio.run(controller.dispatch("/copy")) == CommandOutcome()
     assert asyncio.run(controller.dispatch("/terminal-setup")) == CommandOutcome()
     assert calls == [controller.session]
@@ -146,6 +156,113 @@ def test_new_local_commands_use_native_services_without_a_model_prompt(tmp_path,
     for command in ("/copy", "/terminal-setup"):
         with pytest.raises(ValueError, match="takes no arguments"):
             asyncio.run(controller.dispatch(command + " unexpected"))
+
+
+@pytest.fixture
+def readonly_git_repository(tmp_path, monkeypatch):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+
+    def git(*arguments):
+        result = subprocess.run(["git", *arguments], cwd=repository, capture_output=True,
+                                text=True, encoding="utf-8", timeout=10)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.com")
+    for name in ("tracked.txt", "--ext-diff", "--output=literal"):
+        (repository / name).write_text("first\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "first fixture commit")
+    (repository / "tracked.txt").write_text("second\n", encoding="utf-8")
+    git("commit", "-am", "second fixture commit")
+    (repository / "tracked.txt").write_text("working change\n", encoding="utf-8")
+    (repository / "--ext-diff").write_text("literal flag path\n", encoding="utf-8")
+    (repository / "--output=literal").write_text("literal output path\n", encoding="utf-8")
+    return repository, git
+
+
+@pytest.mark.parametrize("command", ["/diff", "/git diff", "/git log", "/git show"])
+@pytest.mark.parametrize("option", ["--output {path}", "--output={path}", "--outp={path}", "--out {path}"])
+def test_git_read_commands_reject_output_paths_before_execution(
+    readonly_git_repository, tmp_path, command, option,
+):
+    repository, _ = readonly_git_repository
+    controller, _ = _controller(repository)
+    target = tmp_path / "existing external.txt"
+    target.write_bytes(b"preserve existing bytes\x00\xff")
+    argument = option.format(path=shlex.quote(str(target)))
+    with pytest.raises(ValueError, match="Unsupported.*Git|read-only Git"):
+        asyncio.run(controller.dispatch(f"{command} {argument}"))
+    assert target.read_bytes() == b"preserve existing bytes\x00\xff"
+
+
+@pytest.mark.parametrize("arguments", [
+    "diff --ext-diff", "diff --no-ext-diff --ext-diff", "log -p --textconv",
+    "show --no-textconv --textconv", "show --show-signature", "diff --ext-dif",
+    "branch -D main", "branch --delete main", "branch --edit-description", "branch new-branch",
+    "branch --set-upstream-to=other", "diff --output-indicator-unknown=marker",
+])
+def test_git_rejects_external_execution_branch_writes_and_unsupported_options(
+    readonly_git_repository, arguments,
+):
+    repository, git = readonly_git_repository
+    controller, _ = _controller(repository)
+    before = git("branch", "--list")
+    with pytest.raises(ValueError):
+        asyncio.run(controller.dispatch("/git " + arguments))
+    assert git("branch", "--list") == before
+
+
+@pytest.mark.parametrize("command", ["/git status --short", "/diff", "/git log -p -1", "/git show HEAD"])
+def test_git_ordinary_reads_disable_configured_external_helpers(
+    readonly_git_repository, tmp_path, monkeypatch, capsys, command,
+):
+    repository, git = readonly_git_repository
+    marker = tmp_path / "helper-ran"
+    helper = tmp_path / "git_helper.py"
+    helper.write_text("from pathlib import Path\nimport sys\nPath(sys.argv[1]).write_text('ran', encoding='utf-8')\n",
+                      encoding="utf-8")
+    executable = " ".join(shlex.quote(str(value)) for value in (sys.executable, helper, marker))
+    git("config", "diff.external", executable)
+    git("config", "diff.fixture.command", executable)
+    git("config", "diff.fixture.textconv", executable)
+    git("config", "core.fsmonitor", executable)
+    git("config", "core.pager", executable)
+    git("config", "pager.show", executable)
+    git("config", "log.showSignature", "true")
+    git("config", "gpg.program", executable)
+    (repository / ".gitattributes").write_text("*.txt diff=fixture\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", executable)
+    monkeypatch.setenv("GIT_PAGER", executable)
+    controller, _ = _controller(repository)
+    asyncio.run(controller.dispatch(command))
+    assert not marker.exists()
+    assert capsys.readouterr().out.strip()
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("/git status --short -- tracked.txt", "tracked.txt"),
+    ("/diff HEAD~1..HEAD -- tracked.txt", "+second"),
+    ("/git diff --stat HEAD", "tracked.txt"),
+    ("/git log -n 1 --format=%s HEAD -- tracked.txt", "second fixture commit"),
+    ("/git show HEAD:tracked.txt", "second"),
+    ("/git show --format=oneline HEAD -- tracked.txt", "second fixture commit"),
+    ("/git branch --show-current", "main"),
+    ("/git branch --list ma*", "main"),
+    ("/diff -- --ext-diff", "+literal flag path"),
+    ("/diff -- --output=literal", "+literal output path"),
+])
+def test_git_read_queries_keep_revision_and_path_semantics(readonly_git_repository, capsys, command, expected):
+    repository, _ = readonly_git_repository
+    controller, _ = _controller(repository)
+    assert asyncio.run(controller.dispatch(command)) == CommandOutcome()
+    assert expected in capsys.readouterr().out
 
 
 def test_active_directory_commands_are_rejected_instead_of_queued(tmp_path):
