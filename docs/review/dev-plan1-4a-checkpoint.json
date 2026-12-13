@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repository": "CareyChi/Box-Agent",
   "batch": "4a",
-  "status": "existing_read_only_review_resumed",
+  "status": "read_only_review_complete_fix_pending",
   "source_head": "b824e6034e8123b2f5ee32570ca75cdbca46d3c2",
   "source_tree": "bbe0c24265b7cafd56cc51377b350a131d0c83a1",
   "historical_commit": "41bf5f8dc4cc33966de12fcf795e11f5c6b6fd34",
@@ -23,8 +23,29 @@
     "windows_full_job": 151135516320,
     "windows_full_status": "in_progress_not_counted_as_passed"
   },
-  "formal_review_complete": false,
-  "confirmed_findings": [],
+  "formal_review_complete": true,
+  "confirmed_findings": [
+    {
+      "id": "4A-CORE-02",
+      "severity": "P1"
+    },
+    {
+      "id": "4A-SESSION-01",
+      "severity": "P1"
+    },
+    {
+      "id": "4A-CORE-01",
+      "severity": "P2"
+    },
+    {
+      "id": "4A-SESSION-02",
+      "severity": "P2"
+    },
+    {
+      "id": "4A-EFF-01",
+      "severity": "P2"
+    }
+  ],
   "groups": {
     "checkpoint_core": [
       "box_agent/file_checkpoints.py",
@@ -462,5 +483,26 @@
     "efficiency": "review_3b_hooks, existing continuation reviewer",
     "root_host": "current root continuation"
   },
-  "coordination": "The four retained groups have resumed their remaining scope. The current continuation owns the single complete report and subsequent concentrated fix round; do not duplicate primary assignments."
+  "coordination": "The four retained groups have resumed their remaining scope. The current continuation owns the single complete report and subsequent concentrated fix round; do not duplicate primary assignments.",
+  "review_report": "docs/review/dev-plan1-4a-review.md",
+  "evidence_archive": "docs/review/dev-plan1-4a-evidence.json",
+  "review_end_head": "f82c2e2c0f43c2048a8e1f60bf945fc715bf9fe4",
+  "group_completion": {
+    "checkpoint_core": {
+      "complete": true,
+      "report_sha256": "4018a06fcd431eb933470b6f8f12cd56c037a4d80ba8fab5afe796e42a5a043a"
+    },
+    "checkpoint_session": {
+      "complete": true,
+      "report_sha256": "9fcd337ac358334992c1ab39a1439af798f0d0330bafa2c37e6295cdb560272c"
+    },
+    "efficiency": {
+      "complete": true,
+      "report_sha256": "4d3716565b80d2e16ddce0d00f683add9dfb5c2311185336d8ea87052a3c23e6"
+    },
+    "root_host": {
+      "complete": true,
+      "report_sha256": "11583478d8ae5e49b0bed1a11c1c60f4ddcee900ac8e5afdb8d28e8c1dbf7741"
+    }
+  }
 }

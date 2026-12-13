@@ -171,11 +171,15 @@ K02在原日志目录下使用 `code-checkpoints/manifest.json`、`code-checkpoi
 
 格式生产与恢复入口：`FileCheckpointStore._save`（`box_agent/file_checkpoints.py:336`）、`FileCheckpointStore._save_journal`（`box_agent/file_checkpoints.py:344`）、`FileCheckpointStore.prepare_restore`（`box_agent/file_checkpoints.py:583`）、`FileCheckpointStore._result`（`box_agent/file_checkpoints.py:691`）、`FileCheckpointStore._recover`（`box_agent/file_checkpoints.py:813`）；已提交事实由 `is_code_restore_fact`（`box_agent/session_history.py:55`）与 `SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`）识别。对外状态、错误码和服务签名见 [interfaces.md](interfaces.md) §18.4。
 
+D68：检查点manifest/journal需绑定稳定SessionLog header身份，包含重建的recoverySource；读取row或恢复journal前核验。旧无身份格式仅在未重建日志上迁移采用，其他旧sidecar隔离保存，禁止与新日志复用的seq建立归属；新世代使用独立捕获/恢复命名空间。具体目录与字段在集中修复落实后同步本表。会话用户来源属于当前有效用户事实的宿主投影，conversation/both激活及提交后取消收束时同步，不能保留撤回分支的工具环境正文。
+
 ### 4.2 资源卸载
 
 T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存储。仅有出处且可恢复的完整read_file正文可替换为短占位；原全文仍可取回，系统/用户/指令pin与工具配对保持。持久成功后才发布live并失效旧资源覆盖标记。节约指标使用同一估算器，不能混合API usage与本地估算口径；SummarizationEvent及compaction/end可带resource_shedding四项诊断（tokens_before/after/saved/transformed），只在实际持久变换后报告成功。细则见interfaces§19。
 
 单节点卸载沿 `SessionLog.replace_surface_message` 新增原事件类型的 surface 派生记录：`surfaceOp:{op:"replace",start:原seq,end:原seq}`、`sourceEventSeqs:[原seq]`，data保留消息及可用images/contextUsage，增加 `surfaceDerived:true` 与 `edit:{reason:"resource_shedding"}`；原 `tool/result` 的执行result不复制成第二次执行事实。候选正文和指标均在成功提交后才对外发布（`SessionLog.replace_surface_message`（`box_agent/session_log.py:1381`）、`SessionLog._surface_edit_args`（`box_agent/session_log.py:1392`）、`_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1404`））。
+
+D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后按最终surface真实替换集合生成resource_shedding；prefix-only没有完成诊断，混合候选只计实际suffix。全文已外置的无日志入口按最终live替换计数，不要求不存在的surface seq。
 
 ### 4.3 日志外壳、事件与输入事实目录
 

@@ -868,6 +868,8 @@ fast 仅在最终reader能力能实际读取所选Skill及其依赖时可使用 
 - 已完成code-only的整个恢复操作组可以作为后续both计划中已满足的文件步骤；先复核恢复后的摘要/身份及活动历史分支，再补回退对话。相同范围的code重试复用原operation ID和事实，不再次写盘或追加提示。both补做使用独立journal操作ID并关联原code操作，不能把已有code恢复事实误认成新history/revise已提交。若只选择先前多回合操作的一部分，明确不可用；组合已恢复组与后来写入时须按实际逆序文件计划验证连续性，不能把已恢复文件向前推进或覆盖外部变化。
 - 同ID重开读取检查点；fork不借用父会话代码检查点，继承历史的code/both回退明确不可用。旧会话没有manifest时会话回退仍可用，代码回退返回无可用检查点。已建立且没有受管文件修改的有效回合是零文件ready检查点，both仍可回退对话；不能把未捕获的shell影响声称已恢复。
 
+D68补齐恢复归属：session-backed conversation/code/both恢复在原配置变更门内完成准备、提交与激活，期间不得成功接纳随后被裁掉的新输入。conversation/both激活后从有效用户事实重建Session.source_text并同步工具环境；已持久激活后再传播取消也须完成该同步，code-only保留来源。manifest与journal先核验稳定日志身份再按seq关联或执行恢复；未重建旧日志可迁移无身份格式，重建/身份不符旧存储隔离保留，新世代仍可捕获新回合。prepare/commit收束中原取消优先，后到I/O错误保留因果诊断，未取消的普通错误语义不变。
+
 ### 18.3 API与验证
 
 - 共享服务提供checkpoint list/prepare_restore/restore；返回checkpoint ID、目标turn/revision、mode、实际state、文件回执/冲突与warnings。CLI只适配，不新建事务数据库或第二执行循环。
@@ -911,6 +913,8 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 
 内部`CompactionInput`可增`resource_ledger,resource_store,require_summary`，手动摘要传require_summary=true；自动、early、reactive路径为false。该字段区分手动摘要意图与原force重试语义，不新增执行循环或全文存储，原自动压缩关闭和预算上限继续有效。后台空读需要的缺省turn标识仅属于工具运行上下文，不能因此改变provider请求字段、请求头或模型身份。 合法SDK模型对象缺少model/max_output_tokens时，原current_model_tool_context仍可为None；会话/回合归属由同一中立模块内独立的短作用域身份提供，按每次iterator pull/close绑定并在返回、错误及取消时释放，不能依赖模型元信息是否存在。该身份只含session_id/turn_id，显式宿主标识保持，子执行继承，不生成额外provider字段。
 
+
+D69限定完成统计：继续摘要后仅计算最终发布surface中实际保留的资源占位替换，对同一实际集合使用同一原上下文、工具和校准重算before/after。被摘要cut移除的prefix候选不计为已完成资源卸载；没有实际替换时不写成功卸载诊断。持久日志以plan.rewrites核实，无日志但原文已外置时仍计返回suffix的实际替换，不能因seq为空漏计。候选用于摘要请求的临时优化、一次PreCompact与原摘要保护保持。
 
 ### 19.2 BashOutput 空读
 
