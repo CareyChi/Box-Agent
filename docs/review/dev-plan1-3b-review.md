@@ -1,0 +1,204 @@
+# 3b 重新完整审查与集中修复
+
+## 基线与范围
+
+- 审查基线：`0668fc5b3646f990dd368605bb4e0fd6064fa0f9`。本次从零重新审查，未继承原中断会话的结论；该提交相对 `05864da` 只有文档变更。
+- 历史归属：`3b726f5`、`f04bbe4` 的全部变更，以及 `714f972` 的 `kernel/loop.py`、`tests/test_project_services.py`。以当前实现和现行契约为准。
+- 完整覆盖本批 85 条唯一主责路径：T02/shared 40、K01 24、E01 21，并沿实际 CLI、ACP、SDK、文件工具及子代理调用链交叉读取。大型模块按本批改动及上下游审查，未将其全部既有实现冒称整体审查完成。
+- 审查过程只读；全部发现与复现完成后先提交本报告，再集中修复。原有 Windows 完整验证与真实 Office 冒烟缺口分别保留 H03/H04。
+
+## 必须修复
+
+### 3B-R01 · P1 · 取消被回滚冲突替换
+
+位置：`permission_rules.py:154–157`、`command_hooks.py:192–195`、`project_instructions.py:531–540`，共享回执 `project_approvals.py:42–46`。三个消费者的同一根因合并计数。
+
+权限/Hook 批准或指令写入已落盘、候选读取尚未返回时取消；另一合法写者在清理前原子改写文件。CAS 正确保护后写，但上层将原 `CancelledError` 替换为 `SettingsConflictError` 或 `ProjectInstructionConflict`。实际任务 `cancelled=False`，而后写仍保留。D54 已修复存储叶调用及 save_rule，未覆盖这些管理消费者。
+
+修复要求：原取消继续作为控制流，全部清理错误沿 cause/context 可达；仍等待本次 IO 收束并保护后写。普通非取消错误保持既有语义。回归使用真实写入和取消屏障，跨解释器不强求最外层异常 identity。
+
+### 3B-R02 · P1 · 显式重载沿用过期批准
+
+位置：`project_approvals.py:74–87`、`permission_rules.py:95,143`、`command_hooks.py:110,172`；共享 MCP 消费 `project_mcp.py:223,440`。
+
+两个真实批准存储实例指向同一工作区：另一宿主撤销批准后磁盘 `entries=[]`，本宿主显式重载权限、Hook、MCP，三者仍为 `approved=True`。复现未模拟审批，也未执行外部命令或连接。保持会话快照直到显式操作符合设计，但显式重载仍不读当前批准来源违反契约。
+
+修复要求：显式重载在候选准备时严格读取当前批准文件，候选与批准视图一起提交；读取失败或取消零发布。只更新所选组件，其他组件的运行快照保持；list、执行及同 ID 重开不热读。MCP 仅按共享根因修复，不替代后续 3c 审查。
+
+### 3B-R03 · P2 · Hook 指纹冲突缺失机器码
+
+位置：`command_hooks.py:174–182`，ACP 映射 `acp/__init__.py:5315–5330`。列出配置后修改命令，再用旧指纹批准，真实 ACP 分派得到 `code=-32602,data=None`；批准后复核的冲突分支也抛 ValueError。
+
+修复要求：配置版本冲突用共享 `SettingsConflictError`，按既有契约返回 `-32000 / data.code=CONFIGURATION_CONFLICT`；真正非法参数仍为 `-32602`，失败不得部分发布。
+
+### 3B-R04 · P2 · 被屏蔽的旧 Hook 阻断同步输入
+
+位置：`agent.py:1235–1244`，有效解析 `command_hooks.py:75–117`。legacy_user 有 UserPromptSubmit，而新 user 显式 `hooks:{}`；新 Agent 的同步输入仍被拒绝。完成共享服务初始化后实际 entries 为空，相同输入转为成功，证明判断依赖初始化顺序。
+
+修复要求：同步输入复用有效 Hook 来源及批准语义，遵守 D53 的整个用户命名空间后备；实际启用的提交 Hook 仍必须走异步入口。
+
+### 3B-R05 · P1 · Stop 等待期间的新输入被留在队列
+
+位置：`kernel/loop.py:3217–3247`。已批准 Stop 命令等待期间向活动运行注入补充输入，命令 exit 0 后真实循环直接结束。实测 `model_calls=1,queue_pending=1,followup_in_history=false,Done(end_turn)`。
+
+修复要求：前置完成门返回后通过已有队列/本地回复路径再次复核并处理新输入，继续原循环；不得把旧完成候选作为最终结果。保持取消、异常结束与原 Stop 续跑上限。
+
+### 3B-R06 · P2 · 非法导入路径关闭宿主修复入口
+
+位置：`project_instructions.py:320–324`。有效 UTF-8 文件含 `@~box_agent_missing_review_user_93761/rules.md`，不存在的用户导致 expanduser 抛 RuntimeError；refresh、list_sources、真实 Session.open 均失败，无法返回来源诊断。
+
+修复要求：路径展开失败转为父来源、行号、原目标对应的诊断；保留可编辑父文件、正文和 revision，阻止不完整模型请求，允许宿主修复，不能忽略错误。
+
+### 3B-R07 · P2 · 上下文准备重复添加项目指令
+
+位置：`context_input.py:258–266`，对照 `project_instructions.py:572–623`。两条合法字符串 system 消息经直接投影的指令块数为 `[1,0,0]`，再经真实 `DefaultContextEngine.aprepare_request` 变成 `[1,1,0]`，重复内容进入最终请求及 token 预算。
+
+修复要求：请求、预算和压缩投影采用同一单块规则，其他 system 仅清除旧受管块；保留原固定内容、结构化文本、非 system 消息及位置映射，不能在要求等长的同步投影中删除历史条目。
+
+### 3B-R08 · P1 · 同步 SDK 附件未加载局部指令
+
+位置：`agent.py:1226–1257`；正常异步路径 `_prepare_project_input:1124–1128`。同步 add_user_input 接受 src/note.txt 的合法 resource_link，却不加载 src/AGENTS.md；真实首请求缺少规则，异步同输入正常。
+
+修复要求：需要异步项目准备的文件事实应在接受前明确要求异步入口，或完成等价共享准备；不得在活动循环内阻塞执行异步方法。保持已接受输入的幂等性，拒绝时零新增历史，异步首请求包含局部规则。
+
+### 3B-R09 · P1 · 搜索和分段写缺少指令访问接线
+
+位置：`tools/ripgrep_tool.py:614–617,1030–1033`、`tools/staged_file_write_tool.py:293–311,391–403`。
+
+Glob/Grep 对 src 目录/文件授权后成功访问，但未加载 src/AGENTS.md；兼容的 staged_file_write 经 begin、append_text、commit 首次成功写入 src/output.txt，也未交付规则。append_file 的输入源同样漏接。
+
+修复要求：实际目标解析及授权后接共享 instruction_access；搜索只激活明确且已授权的根/文件。分段写提交前执行 for_write 门并保留事务供重试，读入源文件前执行读取激活。保持外部路径、编辑确认、错误及取消语义。
+
+## 建议修复
+
+无独立 P3 项；不加入风格调整或无证据的防御性工作。
+
+## 既有问题
+
+### 3B-E01 · P1 · 会话关闭没有收束输入准备
+
+位置：`agent_session.py:124–134,490–554`；输入接受 `agent.py:1160–1184`。真实 Session 的输入在附件准备 await 暂停时关闭，close 返回 `_closed=True,_preparing_input=True` 且任务未结束；放行后仍向已关闭会话成功追加用户消息。3b 父提交已经存在该遗漏，本次新增异步 Hook/指令步骤扩大触发窗口，归为既有问题。
+
+修复要求：会话明确拥有准备中的输入任务及完成回执，close 先取消/等待并收束该操作，再结束生命周期与资源释放；不能仅检查布尔值，也不能等待外部消费者整个任务而造成重入死锁。
+
+## 验证证据
+
+| 范围 | 已实际执行结果 |
+| --- | --- |
+| permission_rules_runtime / execution、tool_rules、control_paths | 98 passed，3.23 秒 |
+| command_hooks / command_hook_gates | 75 passed，23.17 秒 |
+| project_instructions / edits、sub_agent_prompt_projection、相关 project_services（排除其他主责 Hook/permission） | 73 passed / 5 deselected，3.37 秒 |
+| 完整 session_prompt_snapshots 与 request_footprint 两模块 | 107 passed，8.26 秒；未重生成快照 |
+
+以上为 Linux / Python 3.12.16 的修复前既有回归；新增问题另以生产服务、真实文件、事件屏障及本地假模型逐项复现，不调用真实模型。现有用例通过不抵消新问题。旧执行树的完整 CI 证据见 dev-plan1 的 3a 记录，Windows 完整作业仍为未通过，真实 Office 冒烟未执行。
+
+## 审查结论
+
+**要求修改**。去重后共 **10 项：P1 × 6、P2 × 4**；其中新引入或整合 9 项，既有 P1 一项。所有主责范围已审完，先推送此报告，再统一修复。修复后的工作仅验证这些改动和必要门禁，不增加第二轮审查。
+
+## 集中修复与验收
+
+尚未开始；本报告先行提交。完成后在本节记录实际修复、测试、提交及验证缺口，并立即同步 milestones.md。
+
+## 路径覆盖
+
+### T02/shared（40）
+
+| 路径 | 本批已读内容与结论 |
+| --- | --- |
+| `.github/workflows/ci.yml` | terminal 的规则/控制路径/Hook/指令/服务测试选择及现行 Windows focused 接线；无独立发现 |
+| `box_agent/acp/__init__.py` | 项目服务快照的重开/休眠/取消退役继承与清理、五个管理 RPC、错误映射、prompt 空闲门、approve_rule 应答；共享缺陷由 R01/R02 覆盖 |
+| `box_agent/agent_profiles.py` | 3b 附加目录指令接线及现行 D54 权限发布边界；不热读权限快照；无独立发现 |
+| `box_agent/cli.py` | 移除 CLI 专属规则上下文后的共享 Session 接线、现代/legacy 管理分派、同 ID SessionSwitch；无独立发现 |
+| `box_agent/cli_commands.py` | SessionSwitch 快照归属、rules 管理、hooks 子命令与指令文件有界读取；无独立发现 |
+| `box_agent/cli_permissions.py` | approve_rule 独立选项、ask 禁用持久授权、现有会话许可；无独立发现 |
+| `box_agent/events.py` | PermissionRequestEvent 的四个新增字段与默认值；无独立发现 |
+| `box_agent/permission_rules.py` | 全文：解析、来源、快照、管理、保存、上下文绑定；R01/R02 |
+| `box_agent/project_approvals.py` | 全文：指纹、记录格式、锁/CAS、取消回执、重绑定；R01/R02 |
+| `box_agent/session_assembly.py` | 项目服务准备、新会话/重开、三个审批消费者、通知与清理绑定；R02 跨组件影响 |
+| `box_agent/session_control.py` | 宿主变更锁/空闲判定、共享管理、快照与重绑定；无独立发现 |
+| `box_agent/terminal_commands.py` | permissions/hooks/memory 的规范命令、别名与帮助来源；无独立发现 |
+| `box_agent/tools/bash_tool.py` | host-control 检查在目录豁免前、full 显式例外、一次权限重试的 task 本地状态；无独立发现 |
+| `box_agent/tools/control_paths.py` | 全文：宿主路径、真实路径/符号链接、祖先移动删除、shell 与 inline code 复用；无独立发现 |
+| `box_agent/tools/jupyter_tool.py` | 3b audit guard 的写入/删除/移动保护及 full 绑定；无独立发现 |
+| `box_agent/tools/mcp_tool_search.py` | 动态 MCP、local tool、模型可见性三处 deny 接线；无独立发现 |
+| `box_agent/tools/permissions.py` | 文件写保护、目录许可优先级、tool_rule 单次应答与新增 PowerShell 修改分类；无独立发现 |
+| `box_agent/tools/safety.py` | `_path_guard` 在直接 shell、重定向、复制/移动/删除、inline code 的调用链与祖先语义；无独立发现 |
+| `box_agent/tools/tool_rules.py` | 全文：解析、Bash 子命令、精确/前缀规则、ask/deny 与 allow 不同组合语义、路径与 domain；无独立发现 |
+| `docs/data-model.md` | §3.2 的权限/Hook/批准文件真实字段及快照承诺；R02 需同步明确显式刷新语义 |
+| `docs/decisions.md` | D30/D31/D32/D33 与后续 D53/D54；R01 未覆盖的同根因管理入口 |
+| `docs/dev-core.md` | §1.8、T02、K01/E01 及测试/CI 验收；无独立发现 |
+| `docs/dev-plan1.md` | 当前 3b 重开与既有平台缺口、任务分组；不把中断状态视为完整审查 |
+| `docs/interfaces.md` | §12 完整权限契约、§13/14 的共同批准/管理/错误边界及新字段；R01/R02 |
+| `docs/milestones.md` | 3b 范围及本次状态同步规则；无独立发现 |
+| `docs/review/dev-plan1-supplement-baseline.md` | 3b 所携历史 Windows 取证变更；不把历史条件/结果当作本次验证 |
+| `docs/ui.md` | §4.8/§5.3/§6.1 的持久选项与管理命令边界，未将 U18 面板计已完成 |
+| `general_review/ci/changed_scopes.py` | 3b 新测试路径范围及现行 terminal/focused 选择；无独立发现 |
+| `tests/test_acp_auto_mode.py` | f04bbe4 将项目指令断言移到真实请求投影；没有削弱固定模板/来源断言 |
+| `tests/test_cli_headless_tool_rules.py` | 全文：ask 覆盖 allow、无头拒绝、实际副作用、plan/目录限制、动态 MCP deny；无独立发现 |
+| `tests/test_cli_input_keys.py` | f04bbe4 Esc 驱动同步/时钟与 finally 清理变更，原行为断言保留 |
+| `tests/test_control_paths.py` | 全文与执行：三种文件写入、full、shell/PowerShell、符号链接、inline code、Jupyter 祖先；未覆盖的任意原生执行不作 OS 保证 |
+| `tests/test_permission_rules_execution.py` | 全文与执行：deny/ask/allow、单调用/取消隔离、approve_rule、ACP/SDK/child；无独立发现 |
+| `tests/test_permission_rules_runtime.py` | 全文与执行：pending、审批指纹、snapshot、保存失败/取消、D54 多层冲突；缺少 R01/R02 的管理刷新边界 |
+| `tests/test_plugin_host.py` | f04bbe4 HookRunGate 结构/服务字段兼容断言；无独立发现 |
+| `tests/test_preflight.py` | 3b 三平台收集/路径选择守卫及现行工作流条件；无独立发现 |
+| `tests/test_project_services.py` | 新/同 ID 会话、管理/运行互斥、ACP机器码、有效请求头、父子指令投影；无独立发现 |
+| `tests/test_project_services_process.py` | 全文：真实 ACP stdio 两工作区隔离、fingerprint、pending/approve/reload、Hook阻断、stdout纯净与关闭；没有覆盖同工作区双宿主审批刷新 |
+| `tests/test_sdk.py` | f04bbe4 SDK session 输入准备接口夹具与真实共享输入调用约定；无独立发现 |
+| `tests/test_tool_rules.py` | 全文与执行：解析/组合规则/路径域名/并发及取消；无独立发现 |
+
+### K01（24）
+
+| 路径 | 当前审查内容与结论 |
+| --- | --- |
+| box_agent/agent_service.py | 新输入统一异步入口、synthetic continuation 不重触发、预接受幂等与 handle 预留；关闭并发归 E01 |
+| box_agent/agent_session.py | 服务懒绑定、SessionStart/End、run 配置冻结、close 清理；E01 |
+| box_agent/command_hook_process.py | JSON 输入、双输出限额/排空、绝对链期限、spawn/取消/归属收束；无额外确认问题 |
+| box_agent/command_hooks.py | 四层来源、D53、批准/撤销/reload、provider 映射、诊断、关闭；R01/R02/R03 |
+| box_agent/context_control.py | 手动 PreCompact 在锁外、失败历史不替换、错误传播；无额外确认问题 |
+| box_agent/hook_bus.py | 注册归属/冻结、旧 Python Hook 兼容、每链预算、门类型、等待本次命令清理、后置失败保留结果；无额外确认问题 |
+| box_agent/kernel/compact_engine.py | 可选 before_compact_async 传递、默认调用兼容；无额外确认问题 |
+| box_agent/kernel/context_engine.py | 候选 cut 后单次前置门、阈值/force/资源卸载、阻断不进入 summary/fallback；无额外确认问题 |
+| box_agent/kernel/context_types.py | CompactionInput 可选接缝、hook_blocked 与 blocked 对外含义；无额外确认问题 |
+| box_agent/kernel/hook_types.py | gate 决策有效值、只读 payload、未改旧种类语义；无额外确认问题 |
+| box_agent/kernel/loop.py | 正常完成 gate、预算/取消排除、两次续跑、自动/reactive 压缩传播；R05 |
+| box_agent/kernel/ports.py | 新可选 HookRunGatePort/ToolBudgetStatusPort、KernelServices 增量、不扩旧必选端口；无额外确认问题 |
+| box_agent/run_control.py | PermissionBroker 选择/取消绑定及 rule 批准调用、共享运行停止；T02 交叉，不重复定级 |
+| box_agent/runtime.py | on_invoke 可选新增、真实调用回执、错误/权限链与事件清理；无额外确认问题 |
+| box_agent/tools/bash_windows_job.py | 挂起创建、Job 归属后恢复、失败清理、关闭所有权；只读平台路径，Linux 运行含工厂顺序测试 |
+| box_agent/tools/engine/engine.py | PreTool 参数改写后重新校验、最终调用回执、实际执行才 PostTool、预算收尾排除；无额外确认问题 |
+| box_agent/tools/engine/execution.py | notify_permission 接入、schema/权限后 on_invoke、共享重试与取消；T02 交叉，无额外 Hook 根因 |
+| box_agent/tools/sub_agent_tool.py | general 独立 provider/计数、batch 预读前后门及一次调用 stop 阻断、结果持久；无额外确认问题 |
+| tests/test_command_hook_gates.py | 逐条阅读现有 gate 场景并执行；缺失 Stop 等待期间输入竞争回归 |
+| tests/test_command_hooks.py | 逐条阅读现有配置/进程/审批场景并执行；缺失跨实例 reload 与取消+CAS组合、RPC版本冲突 |
+| tests/test_hook_bus.py | 当前完整模块与新增超时后取消用例；原取消/任务释放断言不放宽 |
+| tests/test_kernel_compatibility.py | 历史差异与当前公开签名、旧端口/上下文兼容、ACP输出纯净相关场景；无额外确认问题 |
+| tests/test_run_api.py | f04 夹具迁移、当前输入/handle/busy/close/取消契约；未覆盖准备中 close |
+| tests/test_run_lifetime.py | f04 真实Agent夹具、取消/异常/资源持有回收、Hook drain 回归；未覆盖准备中 close |
+
+### E01（21）
+
+| 路径 | 已核对内容与结果 |
+| --- | --- |
+| box_agent/acp/project_context.py | 兼容 re-export，移除旧静态读取器，与共享 builder 接线一致 |
+| box_agent/agent.py | 同步/异步输入、接受幂等、资源准备、服务初始化、运行 ContextVar；R04 |
+| box_agent/composition.py | 3b HookProvider 与 hook_run_gate 注册/冻结改动，向 K01 交叉核对；未发现 E01 独立问题 |
+| box_agent/context_input.py | 请求、预算、压缩投影的动态块和历史保全；R03 |
+| box_agent/context_resources.py | canonical pinned_paths 判定、卸载候选二次检查；未发现 E01 独立问题 |
+| box_agent/project_context.py | 动态标记转义、替换、空源移除；静态 builder 不再重复加载 AGENTS，固定内容未变 |
+| box_agent/project_instructions.py | 全加载器、层次/导入/去重/大小限制、原子写/CAS/取消、目录候选发布、请求投影；R01/R02 |
+| box_agent/tools/file/read_tool.py | 已授权解析目标后激活，读失败不伪造成功，资源 pin 接线；无额外发现 |
+| box_agent/tools/file_tools.py | search_files 与 write/append/edit 的授权后激活、首次写重试和事务保全；跨读引出 R05 的遗漏工具 |
+| box_agent/tools/instruction_access.py | 错误诊断与 PROJECT_INSTRUCTIONS_CHANGED 回执，成功只返回 None；无额外发现 |
+| box_agent/tools/setup.py | 当前实际文件工具清单及归属，搜索工具用 grep/glob；R05 |
+| tests/fixtures/request_footprint.json | f04 历史 165 字节静态块移除及当前实际请求比对；107 项门禁通过 |
+| tests/fixtures/session_prompts/acp_code_agent.md | 旧空 AGENTS 说明移除；当前完整快照比对通过 |
+| tests/fixtures/session_prompts/acp_code_agent_minimal_tools.md | 相同动态块边界及最小能力；当前完整快照比对通过 |
+| tests/fixtures/session_prompts/acp_code_agent_no_file_tools.md | 不提示不存在工具；当前完整快照比对通过 |
+| tests/fixtures/session_prompts/cli_code_agent.md | CLI 固定模板与动态块职责；当前完整快照比对通过 |
+| tests/fixtures/session_prompts/python_code_agent.md | SDK 固定模板与动态块职责；当前完整快照比对通过 |
+| tests/fixtures/session_prompts/sub_agent_from_acp_code_agent.md | 子代理 prompt 所有权与固定模板；当前完整快照比对通过 |
+| tests/test_project_instruction_edits.py | 全文件测试和 CAS/取消/编码/大小/别名路径；R01 现有错误取消预期需修 |
+| tests/test_project_instructions.py | 全文件来源顺序、八层/64 文件/总大小、alias/cycle、父子刷新和无空开销；缺少 R02/R03 的真实后续调用层证据 |
+| tests/test_sub_agent_prompt_projection.py | 全文件父/子固定模板、用户同名标题、主目录规则与请求头一致性；运行通过 |
+
