@@ -4,7 +4,7 @@
 
 - 开始日期：2026-12-13。
 - 基线：`main`，`955c9bf184ee51a080709ff2cc69dbfa99c69dcb`。
-- 当前阶段：阶段二补充批次六项审查修复已推ae261da/4b1d194；D42已推874f553/687ae426；嵌套xdist隔离与D43已推00d2b30。D44即时失败诊断与D45受控监督已推9d49682，组合101项通过；CI49053065700已同时运行普通矩阵和第七次Windows全量，结果待采。此前两Windows超时且日志不可取，具体产品挂点仍未知。本批CI确认后才进2e，不复审。
+- 当前阶段：阶段二补充批次六项审查修复已推ae261da/4b1d194；D42已推874f553/687ae426；嵌套xdist隔离与D43已推00d2b30；D44/D45已推9d49682。CI49053065700的13个作业已成功，普通Windows因30分钟上限取消、终态日志三次404；第七全量继续采集。D46两处runner步骤超时已冻结，现有工作流9项通过，准备普通CI推送。具体挂点未知，本批CI确认后才进2e，不复审。
 - 开发顺序：补充批次 → 2e → 3a → 3b → 3c → 4a → 5a。开发全部结束后，再按同一顺序各做一次完整审查与集中修复，最后做一次整个后端的审查与集中修复。
 - 主会话负责规格、拆分、验收、集成与进度；子代理负责实现、测试、只读审查与 Git。每批独立提交并推送 `main`，不强推、不改历史、不改版本、不打标签、不发版、不操作上游。
 - 界面 U/W 任务不实施；需要界面配合的功能提供后端接口，并在下表或遗留事项列出缺口。
@@ -28,7 +28,8 @@
 
 完整开发、修复与历次 CI 证据已保存在 [dev-plan1-execution-record.md](dev-plan1-execution-record.md)。Windows 各轮基线与具体取证证据另见 [补充基线报告](review/dev-plan1-supplement-baseline.md)。补充批次的正式审查只有 [既有这一轮](review/dev-plan1-supplement-review.md)，后续 CI 修复不增加审查轮次。
 
-- 当前提交：`9d4968237267d967a2141725248b7a5d20d67955`，parent `00d2b30d0002b3f8cb42277f4da7a67ba40ade87`，tree `c4be000fce61024f551f66c7271b84c18ccf8d93`。
+- 当前被测执行提交：`9d4968237267d967a2141725248b7a5d20d67955`，parent `00d2b30d0002b3f8cb42277f4da7a67ba40ade87`，tree `c4be000fce61024f551f66c7271b84c18ccf8d93`。
+- 进度整理已独立推送`7cda90d2d700ec73316c5e96ca6c9726badda25e`，tree`e4bf4a4fd8db0ce7fe3a9532bb0563fcd93b4d91`，仅两份进度文档。docs/外2417个Git条目的路径、mode、类型与blob均与9d496823一致；新提交两次查询均无push工作流，原CI未被取消。主副本及两隔离副本正常快进，备份保留。
 - D44/D45：7个执行/测试文件与4份文档一次推送，11文件896增/29删。所有冻结文件在远端树及本地正常快进后逐字一致，备份保留；未改既有Windows Job helper。
 - 最小验证：原outer xdist四worker/loadfile组合101通过（19.97秒）；完整汇总已保存，工具会话中断后的独立exit_code字段未取得，不补造。最后加强capture完整性断言后，仅复核两个背压节点，2通过（9.26秒）、工具exit0。实际进程有界退出、完整原字节、正常0/7/23与真实子孙清理分别有证据。
 - 新[CI49053065700](https://github.com/CareyChi/Box-Agent/actions/runs/49053065700)测试同一9d496823提交，同时运行普通矩阵与第七Windows全量。下表为最新已确认事实，未完作业不计通过。
@@ -37,13 +38,17 @@
 | --- | --- | --- |
 | Linux Python 3.10主集/ACP | 150886444113 | success，02:07:31 UTC完成；主集17025通过/500跳过/2警告（1074.86秒），ACP247通过/1跳过（13.22秒） |
 | Linux Python 3.12主集/ACP | 150886444433 | success，02:05:46 UTC完成；主集17028通过/497跳过/3警告（971.27秒），ACP247通过/1跳过（13.59秒） |
-| Windows terminal | 150886489976 | 运行中；受监督测试步骤01:49:50 UTC开始 |
+| Windows terminal | 150886489976 | cancelled，02:24:12 UTC完成；公开Annotations确认超过30分钟执行上限；最后API仍将Verify标为in_progress、上传pending，终态日志三次404，无最终计数 |
 | Ubuntu terminal | 150886490008 | success，02:00:41 UTC完成；2134通过/6跳过/44警告（667.93秒），无独立ACP段 |
 | macOS terminal | 150886489985 | success，02:04:45 UTC完成；2131通过/9跳过/44警告（892.91秒），无独立ACP段 |
 | 第七Windows完整主集/ACP | 150886444283 | 运行中；受监督测试步骤01:49:46 UTC开始 |
 | 八个辅助作业 | console、三平台ripgrep/render、teamwork/local-ci | 全部success，日志已保存 |
 
-截至02:19:58 UTC，13个成功作业的日志已保存，export按条件skipped且不计通过，仅两个Windows作业仍运行；没有已返回的失败步骤，artifact为空。普通terminal的API步骤时间已超过25分钟，但该时间包含外层Bash/uv/Python启动，不能替代监督器写入capture的start后才建立的实际预算；目前尚无可读的监督回执。02:17:05 UTC唯一一次在途日志尝试返回BlobNotFound，未反复请求。
+截至02:26:37 UTC，13个成功作业日志已保存，export按条件skipped且不计通过；普通Windows已取消，仅第七full仍运行，artifact为空。02:24:44、02:25:42、02:26:38 UTC三次终态日志返回BlobNotFound，尚无监督start/timeout/exit或具体FAILED/ERROR节点。公开[Annotations](https://github.com/CareyChi/Box-Agent/actions/runs/49053065700/job/150886489976)明确确认超过30分钟最大执行时间；页面日志要求登录，未登录。此前02:17:05 UTC唯一一次在途日志也404；该普通job取证已封存，具体测试或进程挂点仍未知。
+
+D46已先记录：现有Windows测试run步骤增加55/25分钟runner独立计时，普通非Windows的30分钟有效上限保持；覆盖外层uv/Python启动与同步清理。原run正文及内部预算不变，外层可能先于内部124，上传窗口也须扣除job准备与收尾。只补取证执行边界，未确定当前产品或监督器阻塞位置；待最小验证后以普通CI推送，保留仍运行的第七full。
+
+D46实现已冻结：唯一执行文件ci.yml只增加两个属性行；现有触发五场景与上传四态共9项通过（1.75秒），exit0。PyYAML解析及结构校验exit0，移除这两个属性后解析结构相等、删除两行后原字节相等，全部42段run逐字不变。actionlint不可用，未下载或声称通过；没有新增测试或重复产品/101项组合。四份root规格/进度文档与该文件一起普通推送，原6项审查计数不变。
 
 成功辅助作业包括console13通过（15.46秒）；ripgrep Ubuntu113通过（8.93秒）、Windows106通过/7跳过（17.42秒）、macOS112通过/1跳过（12.54秒）；render Windows57通过（28.08秒）、macOS48通过/9跳过（51.23秒）、Ubuntu48通过/9跳过（11.83秒）。构建作业没有pytest汇总，不编造计数。
 

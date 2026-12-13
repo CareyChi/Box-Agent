@@ -81,6 +81,7 @@ jobs:
         run: rg --version
       - name: Run full Windows baseline
         id: baseline
+        timeout-minutes: 55
         run: |
           if [[ "${1:-}" != "--box-agent-ci-supervised" ]]; then
             exec uv run python "$BOX_AGENT_CI_SUPERVISOR" --timeout-seconds 3300 \
@@ -213,6 +214,7 @@ jobs:
         run: rg --version
       - name: Verify terminal and native compatibility
         id: terminal_tests
+        timeout-minutes: ${{ runner.os == 'Windows' && 25 || 360 }}
         run: |
           if [[ "$RUNNER_OS" == "Windows" && "${1:-}" != "--box-agent-ci-supervised" ]]; then
             exec uv run python "$BOX_AGENT_CI_SUPERVISOR" --timeout-seconds 1500 \

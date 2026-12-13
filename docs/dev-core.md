@@ -170,7 +170,7 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 | --- | --- | --- | --- | --- |
 | X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | ✔ 完成 |
 | X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | ✔ 完成 |
-| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux已采集；历史ref/worker诊断及D42观察排序已修并推；第六Windows全量49044763376重采中，前轮失败/取消证据完整保留 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线；D46步骤计时保持原run、内部预算及非Windows有效限 | Linux已采集；D44/D45已推9d49682，第七全量49053065700采集中；普通Windows取消且日志不可取，D46步骤计时已冻结、现有9项通过，待普通CI取证 |
 
 ## 10. 构建与 CI
 
@@ -211,6 +211,10 @@ D45执行与验收：Windows全量/terminal的原测试命令分别在55/25分�
 Windows测试步骤失败或取消时，使用always条件尝试上传该步骤已落盘的日志作为取证后备，保留原状态；全量日志上传在ACP补跑之前。捕获文件或同一产物中的状态文件应保留监督器实际结束原因与退出码，使只取得artifact时仍能区分正常失败、监督超时与取消；子命令原输出保持。通过或未开始的测试步骤不上传日志，成功门禁不依赖日志存储；日志中不附加环境或凭据内容，产物只用于CI，不提交仓库。监督器复用既有标准库Windows Job进程归属实现，历史ref所需helper也从触发SHA外置提供；工作流的自重执行标识只作为当前bash脚本参数，不作为环境标识传播到内层测试。
 
 Windows命令暂停创建、加入专有Job后才恢复，未归属失败时不运行命令；kill-on-close负责外部强制终止后的子树清理，不能声称该不可处理路径已执行Python尾部或留下最终标记。监督器及helper与插件一样取触发SHA，helper原字节不修改，不依赖历史树中的包导入。最终平台验证由本次三平台CI和按需全量提供。
+
+D46外层计时：Windows full的现有baseline步骤设置timeout-minutes=55；三平台共享terminal_tests设置`${{ runner.os == 'Windows' && 25 || 360 }}`，非Windows仍先受原30分钟job限制。只新增这两个属性，原run正文、内部3300/1500秒、完整选择、worker、断言、ACP与上传条件不变。runner在步骤执行前设置取消计时，覆盖外层启动和同步收尾；步骤超时而job尚未取消时是failure，现有always上传有执行机会。验收使用现有工作流门禁与精确YAML变更核对，不重复产品组；真实托管执行另记。
+
+runner计时早于Python内部deadline，可能在内部timeout/exit124之前开始取消；已有capture仍有取证价值，不能要求不存在的最后事件。原job预算还包含准备、取消和上传，名义五分钟差额并非固定可用窗口，平台强制终止或上传故障仍可能没有产物。依据：[步骤超时语法](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepstimeout-minutes)、[官方取消流程](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation)、[runner步骤执行主源](https://github.com/actions/runner/blob/main/src/Runner.Worker/StepsRunner.cs)；主源未与本次托管runner确切版本绑定，不能用它定位当前阻塞。
 
 ### 10.3 任务
 
