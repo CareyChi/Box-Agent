@@ -261,6 +261,9 @@ def test_uv_xdist_heartbeats_are_visible_before_blocked_phase_finishes(tmp_path,
         + ("    wait_for_release()\n" if phase == "call" else "")
         + "    assert False, 'deliberate diagnostic fixture failure'\n", encoding="utf-8")
     env = os.environ.copy()
+    # This independent pytest controller must not inherit the outer worker's identity.
+    for name in ("PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID"):
+        env.pop(name, None)
     env["PYTHONPATH"] = os.pathsep.join((["test_workspace/acp_eval/src"] if acp_prefix else [])
                                       + [".", str(tmp_path)])
     env["PYTEST_ADDOPTS"] = (

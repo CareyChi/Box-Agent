@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       windows_baseline:
-        description: Run only the full Windows x64 baseline
+        description: Also run the full Windows x64 baseline
         type: boolean
         default: false
       baseline_ref:
@@ -91,9 +91,6 @@ jobs:
             uv run pytest test_workspace/acp_eval/tests -q --tb=short \
               -n auto --maxprocesses=2 --dist=load --durations=20
   changes:
-    if: >-
-      ${{ !((github.event_name == 'workflow_dispatch' && inputs.windows_baseline)
-      || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -109,9 +106,6 @@ jobs:
       - id: scopes
         run: python3 general_review/ci/changed_scopes.py "${{ github.event_name }}" "${{ github.event.before }}" "${{ github.sha }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
   test:
-    if: >-
-      ${{ !((github.event_name == 'workflow_dispatch' && inputs.windows_baseline)
-      || (github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-baseline]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:

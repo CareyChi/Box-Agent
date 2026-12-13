@@ -161,7 +161,7 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| E02 | 记忆提升批准一致性 | 修复补充批次审查 SUP-X02-E01：提升计划携带核心快照与候选修订，提交边界原子复核；过期计划明确拒绝，不覆盖等待期间的新核心或消费已变更候选。CLI、ACP反向协商与延迟应用共享同一行为，旧计划缺少候选修订时要求重新生成 | 真实批准等待期间的核心追加、同ID候选修改/删除均无写入；无关新增与访问元数据保留；正常批准、拒绝/跳过、取消、旧DTO及ACP载荷兼容失败路径；两个管理实例/线程和真实第二进程的提交边界、busy通知、原有记忆回归 | 本地修复验证完成；补充批次推送/CI待完成 |
+| E02 | 记忆提升批准一致性 | 修复补充批次审查 SUP-X02-E01：提升计划携带核心快照与候选修订，提交边界原子复核；过期计划明确拒绝，不覆盖等待期间的新核心或消费已变更候选。CLI、ACP反向协商与延迟应用共享同一行为，旧计划缺少候选修订时要求重新生成 | 真实批准等待期间的核心追加、同ID候选修改/删除均无写入；无关新增与访问元数据保留；正常批准、拒绝/跳过、取消、旧DTO及ACP载荷兼容失败路径；两个管理实例/线程和真实第二进程的提交边界、busy通知、原有记忆回归 | 已推4b1d194；源码/构建通过，补充批次累计CI验证中 |
 | E01 | 分层项目指令与编辑服务 | 按 interfaces.md §14、data-model.md §3.3 管理用户/祖先/项目/按访问子目录的 AGENTS/CLAUDE 和有限 @ 导入，提供共享宿主 list/read/write 与 /memory 接线；仅动态项目块变更，原生记忆和固定模板不变 | 来源顺序、导入环/深度/大小/越界/符号链接、按摘要刷新不重复、首次写前发现规则及重试、CAS冲突、初始错误保留修复入口、输入接受事实与父子视图；CLI/ACP/SDK接线、指令pin、提示词快照重生成与差异摘要 | ✔ 完成（开发）；审查见 dev-plan1 |
 
 ## 9. 调研与整理（X）
@@ -170,7 +170,7 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 | --- | --- | --- | --- | --- |
 | X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | ✔ 完成 |
 | X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | ✔ 完成 |
-| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux已采集；Windows前两轮达时限、第三轮诊断时钟失败已修，第四轮运行中；审查发现的历史ref/worker输出两项修复已本地验证，待推送 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线 | Linux已采集；历史ref/worker诊断及D42观察排序已修并推；第六Windows全量49044763376重采中，前轮失败/取消证据完整保留 |
 
 ## 10. 构建与 CI
 
@@ -184,12 +184,12 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 
 | 工作流 | 触发 | 内容 |
 | --- | --- | --- |
-| `ci.yml` | 推送 `main`、拉取请求与手动；只改 `docs/**`、`obsolete/**` 或 Markdown 文件时不触发；同一分支、同一运行模式的旧运行被取消 | 一次推送只出现一条运行，所有作业在其中并发。普通模式的 `changes` 作业按改动路径（`general_review/ci/changed_scopes.py`）决定专项作业是否运行；普通手动触发，或改动 `ci.yml`、`general_review/ci/` 时全部运行，其余作业显示为跳过 |
-| `ci.yml` 的 `test` 作业 | 普通模式每次运行 | Ubuntu，Python 3.10、3.12；`bash general_review/ci/test.sh --skip-pty`（主测试集并行运行，不含 POSIX 伪终端用例，另跑 ACP 离线评测） |
+| `ci.yml` | 推送 `main`、拉取请求与手动；只改 `docs/**`、`obsolete/**` 或 Markdown 文件时不触发；同一分支、同一运行模式的旧运行被取消 | 一次推送只出现一条运行，所有作业在其中并发。`changes` 作业按改动路径（`general_review/ci/changed_scopes.py`）决定专项作业是否运行；手动触发，或改动 `ci.yml`、`general_review/ci/` 时全部运行，其余作业显示为跳过；按需全量不跳过普通矩阵 |
+| `ci.yml` 的 `test` 作业 | 每次运行，包括按需Windows全量模式 | Ubuntu，Python 3.10、3.12；`bash general_review/ci/test.sh --skip-pty`（主测试集并行运行，不含 POSIX 伪终端用例，另跑 ACP 离线评测） |
 | `ci.yml` 的 `terminal`、`native-suite`（显示名 `teamwork/local-ci`） | 改动 `box_agent/**` 等终端相关路径 | `terminal`：Ubuntu、Windows、macOS 上的 Python 3.12；安装 ripgrep；运行终端与伪终端测试（POSIX 伪终端用例只在这里运行）；Linux 另跑 `uv build`。`native-suite`：`bash general_review/ci/preflight.sh --skip-tests`（锁定依赖安装、编译检查、构建分发包，不重复运行测试集） |
 | `ci.yml` 的 `code-search`、`ppt-render` | 改动对应路径 | 三平台的代码搜索与演示文稿能力 |
 | `ci.yml` 的 `ppt-design-windows`、`windows-acp` | 改动对应路径 | Windows 上的演示文稿设计与 ACP 控制台中断 |
-| `ci.yml` 的 `windows-baseline` | 手动输入 `windows_baseline=true`，或 `main` 推送的提交消息含 `[windows-baseline]` | Windows x64、Python 3.12；锁定依赖与 ripgrep；原样执行 `general_review/ci/test.sh` 的完整主集及 ACP 离线段。`baseline_ref` 仅为可选手动输入，缺省检出触发提交并在日志记录 SHA。只运行该作业，普通作业跳过 |
+| `ci.yml` 的 `windows-baseline` | 手动输入 `windows_baseline=true`，或 `main` 推送的提交消息含 `[windows-baseline]` | Windows x64、Python 3.12；锁定依赖与 ripgrep；原样执行 `general_review/ci/test.sh` 的完整主集及 ACP 离线段。`baseline_ref` 仅为可选手动输入，缺省检出触发提交并在日志记录 SHA。作为附加作业与普通矩阵并行，普通矩阵始终测试触发提交（D43） |
 | `upstream-monitor.yml` | 定时（每小时）与手动 | 比对上游提交，有更新时开 “Upstream update” issue（§11） |
 
 - 推送触发的工作流只有 `ci.yml`；新增检查作为 `ci.yml` 的作业加入，不另建推送触发的工作流。
@@ -197,6 +197,8 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 - 不在 CI 中调用真实模型或付费服务。
 
 X03 按需基线的验收：工作流显示实际检出 SHA；日志保留通过、失败、跳过与耗时；脚本失败使作业失败，不使用 `continue-on-error` 或缩减用例。主集失败导致原脚本尚未进入 ACP 离线段时，在 `always()` 条件的独立步骤补跑同一 ACP 命令并分别记录；若脚本已运行 ACP 则不重复。基线模式与普通模式并发组隔离，之后普通推送不能取消基线。Windows Actions 的结果只补齐 X03，不替代 D08 的本机 Office 冒烟（D27）。
+
+D43验收：普通推送、标记推送、普通手动、全量手动均保留`changes`和两版Python主矩阵；只有显式请求启用全量附加作业。历史ref检出、外置诊断来源与原全量/ACP命令保持，工作流守卫同时覆盖触发条件和互不取消的并发组。
 
 Windows terminal矩阵作业与X03基线复用已有windows_baseline_diagnostics插件和120秒dump-only；该观测不改变任何用例、worker数量、退出码和原30分钟时限。普通Linux/macOS不启用。3c旧Windows作业超过配置时限且尚无结束日志时，保留其待收状态，接续推送已验证的修复并从新运行取得节点/线程证据，不把原运行记为通过（D27）。
 
