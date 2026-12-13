@@ -2,14 +2,26 @@
   "schema_version": 1,
   "repository": "CareyChi/Box-Agent",
   "batch": "4a",
-  "status": "partial_reading_preserved_waiting_for_current_full_gate",
+  "status": "existing_read_only_review_resumed",
   "source_head": "b824e6034e8123b2f5ee32570ca75cdbca46d3c2",
   "source_tree": "bbe0c24265b7cafd56cc51377b350a131d0c83a1",
   "historical_commit": "41bf5f8dc4cc33966de12fcf795e11f5c6b6fd34",
   "gate": {
     "ci_run": 49131488693,
-    "status": "pending",
-    "rule": "docs/dev-core.md section 1.8"
+    "source_head": "b824e6034e8123b2f5ee32570ca75cdbca46d3c2",
+    "status": "required_corresponding_jobs_passed",
+    "observed_at_utc": "2026-12-13 16:22:35",
+    "rule": "docs/dev-core.md section 1.8 with existing D47/H03 handling",
+    "success_jobs": [
+      151135455350,
+      151135455333,
+      151135516230,
+      151135516284,
+      151135516237,
+      151135516191
+    ],
+    "windows_full_job": 151135516320,
+    "windows_full_status": "in_progress_not_counted_as_passed"
   },
   "formal_review_complete": false,
   "confirmed_findings": [],
@@ -443,5 +455,12 @@
     "Metadata/AST indexes and unchanged hashes do not count as new semantic coverage.",
     "All four groups must finish read-only before the complete report is published and a concentrated fix round begins.",
     "5a must finish and be pushed before whole-backend semantic review begins."
-  ]
+  ],
+  "active_assignments": {
+    "checkpoint_core": "review_3b_permissions, existing continuation reviewer",
+    "checkpoint_session": "review_3b_instructions, existing continuation reviewer",
+    "efficiency": "review_3b_hooks, existing continuation reviewer",
+    "root_host": "current root continuation"
+  },
+  "coordination": "The four retained groups have resumed their remaining scope. The current continuation owns the single complete report and subsequent concentrated fix round; do not duplicate primary assignments."
 }
