@@ -573,11 +573,13 @@ L06验证接线：新增focused回归对应的实现或测试在后续单路径�
 
 §12–14 的 ACP 管理入口保持结构化错误：运行中变更为 JSON-RPC `-32000`、`data.code="SESSION_BUSY"`；配置指纹冲突为 `-32000`、`data.code="CONFIGURATION_CONFLICT"`；项目指令修订冲突为 `-32000`、`data.code="PROJECT_INSTRUCTION_CONFLICT"`，存储写入失败为 `-32000`、`data.code="PROJECT_INSTRUCTION_WRITE_FAILED"`。非法参数、指令解析/范围及只读目标错误为 `-32602`；保留服务的 `data.code` 与可用 diagnostics。人读说明保留在 message 中，不能丢弃已有共享服务机器码，让宿主只能猜测错误原因。
 
-批准记录位于 `<home>/host-control/project-approvals.json`，只记录规范工作区、kind、source、entryId 与 SHA-256 配置指纹，不复制凭据。仓库中的 trusted 字段不构成授权，配置改变使原批准失效。保存规则、保存批准及发布快照的顺序固定；失败不先发布，可 CAS 回滚或明确保留 pending，不能显示持久批准成功。刷新某组件不顺便加载其他组件的新权限。
+批准记录位于 `<home>/host-control/project-approvals.json`，只记录规范工作区、kind、source、entryId 与 SHA-256 配置指纹，不复制凭据。仓库中的 trusted 字段不构成授权，配置改变使原批准失效。保存规则、保存批准及发布快照的顺序固定；失败不先发布，可 CAS 回滚或明确保留 pending，不能显示持久批准成功。刷新某组件不顺便加载其他组件的新权限。 显式 reload 重新读取当前批准文件，和本组件配置共同准备候选；只有候选有效且会话仍空闲才一起提交。文件缺失表示没有批准，损坏或读取/准备取消不发布候选；其他组件的运行快照保持，普通 list、执行和同 ID 重开不读取新批准（D55）。
 
-`PermissionRulesRuntime.save_rule`及其`ProjectApprovalStore.set_approved`叶调用在取消时须收束审批回执与设置回执的清理；原取消保持主异常，审批与设置两层清理失败均以明确的`__cause__`/`__context__`保留，不得覆盖已有原因而丢失诊断；两层CAS均保护后写，不回滚后写内容；普通非取消错误语义不变（D54，3A-R02同根因共享调用点）。
+`PermissionRulesRuntime.save_rule`及其`ProjectApprovalStore.set_approved`叶调用在取消时须收束审批回执与设置回执的清理；原取消保持主异常，审批与设置两层清理失败均以明确的`__cause__`/`__context__`保留，不得覆盖已有原因而丢失诊断；两层CAS均保护后写，不回滚后写内容；普通非取消错误语义不变（D54，3A-R02同根因共享调用点）。权限/Hook 的 approve/revoke 管理消费者及项目指令 write_source 遵守相同取消归属，不能在收束时用 CAS 或 IO 清理失败替换取消；后写保护与全部诊断同时保留（D55）。
 
 默认、acceptEdits、plan 下，模型文件写入和现有可识别直接 shell/Jupyter 文件操作不能修改新用户 settings、旧 cli-settings 或 host-control 目录；目标规范化、符号链接别名及删除/移动祖先均参与检查，宿主设置服务仍可写入。此约束先于产品数据目录的宽放行。批准文件表示宿主曾批准该配置，不承诺对任意同 UID 原生程序的 OS 隔离；既有 shell/Jupyter 边界不扩大。full 是显式广泛执行授权，切回其他模式仍沿用内存快照而不隐式重读。
+
+内部批准读取接口：`ProjectApprovalStore.load(workspace, *, home=None)` 同步严格读取文件，`open` 经 `run_session_io` 复用该读取；未初始化的同步输入只用它判断有效 Hook。`async with store.refreshed() as approvals` 在原 store 锁内提供候选视图，调用方准备并同步发布本组件后才更新原记录；异常退出保留原记录，不让临时视图成为其他组件的新运行快照（D55）。
 
 定位：列表条目与不可变快照 `PermissionRuleEntry/PermissionRulesSnapshot`，宿主变更与当前请求保存 `PermissionRulesRuntime.manage/save_rule`（`PermissionRuleEntry`（`box_agent/permission_rules.py:18`）、`PermissionRulesSnapshot`（`box_agent/permission_rules.py:38`）、`PermissionRulesRuntime.manage`（`box_agent/permission_rules.py:134`）、`PermissionRulesRuntime.save_rule`（`box_agent/permission_rules.py:160`））；批准来源与原子记录（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:89`））；共享空闲门及两入口派发（`session_configuration_change`（`box_agent/session_control.py:39`）、`manage_session_rules`（`box_agent/session_control.py:52`））。批准文件的实际 snake_case 字段见 [data-model.md](data-model.md) §3.2，不能把管理响应的 sourcePath/entryId 名直接写入该文件。
 
@@ -585,13 +587,13 @@ L06验证接线：新增focused回归对应的实现或测试在后续单路径�
 
 保留现有 `config.yaml` 的 Python Hook 和 `/hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload`。新增共享设置 `hooks` 中的命令 Hook：事件名映射为 group 数组，每个 group 含 `matcher`（缺省 `*`）与 `hooks` 数组；命令项为 `{type:"command",command:string,timeout?:number}`。timeout 缺省 5 秒，必须大于 0 且不大于 5；一个事件的命令链总预算为 10 秒。工具事件的 matcher 使用共享工具规则，其他事件首版只接受 `*`。先按用户兼容后备规则选取一个用户Hook来源，再按用户、项目、本机来源顺序追加；用户来源可执行，项目和本机来源须批准当前指纹。
 
-`legacy_user`仅作为新`user`的`hooks`命名空间兼容后备：新用户原始对象没有`hooks`键时才采用旧用户hooks；一旦明确声明该键（包括`{}`），用户层Hook完全由新用户字段提供，不按事件回退或重复追加旧用户Hook。活动命名空间非法时仍报错，不能回退旧值或当空配置。project/local及同一来源中显式多条Hook保留原顺序和次数，不按命令文本去重。首次迁移继续保留未知raw字段，不删改旧文件，不新增迁移持久标记；四原始层API与permissions的追加去重语义均保持（D53）。
+`legacy_user`仅作为新`user`的`hooks`命名空间兼容后备：新用户原始对象没有`hooks`键时才采用旧用户hooks；一旦明确声明该键（包括`{}`），用户层Hook完全由新用户字段提供，不按事件回退或重复追加旧用户Hook。活动命名空间非法时仍报错，不能回退旧值或当空配置。project/local及同一来源中显式多条Hook保留原顺序和次数，不按命令文本去重。同步 SDK 的异步需求判断也使用该有效来源与批准规则，不能因共享服务尚未初始化而再次启用被屏蔽的旧 Hook（D56）。首次迁移继续保留未知raw字段，不删改旧文件，不新增迁移持久标记；四原始层API与permissions的追加去重语义均保持（D53）。
 
 事件为 PreToolUse、PostToolUse、UserPromptSubmit、Stop、SubagentStop、SessionStart、SessionEnd、PreCompact、Notification。输入为 UTF-8 JSON stdin，至少含 event、workspace、sessionId、runId（会话事件可为空）和相应 payload；子代理带 parentToolCallId、subAgentId。事件数据不拼入 shell 命令。stdout/stderr 分别最多保留 32 KiB，超限继续排空并标记截断；输出不能直接进入 ACP stdout 或作为权限批准。
 
-exit 0 表示成功；exit 2 在前置事件阻止对应动作。前置启动失败、其他非零退出或超时返回 HOOK_EXECUTION_FAILED，不静默执行；后置错误只报告已经发生的动作。普通执行循环的 Stop/SubagentStop 遇到 exit 2 可把反馈加入当前运行并继续，最多 2 次，超过后为 HOOK_STOP_LIMIT。固定一次模型调用的 batch_files 子代理在正常结果候选也执行 SubagentStop，exit 2 返回 HOOK_STOP_BLOCKED 及反馈，不返回成功、不转入普通循环或伪称预算耗尽。取消、错误、等待输入或预算结束不可恢复运行。每个 child 有独立状态与计数，复用原执行循环。只有正常完成候选进入新增 run.before_finish 接缝，on_done 仍是通知。
+exit 0 表示成功；exit 2 在前置事件阻止对应动作。前置启动失败、其他非零退出或超时返回 HOOK_EXECUTION_FAILED，不静默执行；后置错误只报告已经发生的动作。普通执行循环的 Stop/SubagentStop 遇到 exit 2 可把反馈加入当前运行并继续，最多 2 次，超过后为 HOOK_STOP_LIMIT。固定一次模型调用的 batch_files 子代理在正常结果候选也执行 SubagentStop，exit 2 返回 HOOK_STOP_BLOCKED 及反馈，不返回成功、不转入普通循环或伪称预算耗尽。取消、错误、等待输入或预算结束不可恢复运行。每个 child 有独立状态与计数，复用原执行循环。只有正常完成候选进入新增 run.before_finish 接缝，on_done 仍是通知。前置完成门等待期间收到的补充输入，在门返回后通过原注入路径继续处理，不能按旧候选宣布完成；取消和异常仍不恢复运行（D56）。
 
-PreToolUse 通过现有 HookBus 前置接口执行，改写后参数重新校验，再进行最终权限匹配。PreCompact 在实际启动压缩尝试、完成初选 cut 后，并且在摘要请求/日志提交/降级前运行，不能在 Session Log 锁中等待子进程。未达到阈值或仅估算时不触发；T04有真实资源卸载但不删除前缀的候选cutIndex可为0，仍先过同一前置门（§19）；payload 的 cutIndex 是候选切点，最终算法仍可能因受保护回合或实际摘要大小而不替换前缀，Hook 成功不代表压缩成功。保留原压缩算法与受保护回合语义，同次尝试只调用一次前置门。阻止时为 hook_blocked：手动压缩保留原上下文；自动或 reactive 压缩不能发出原超预算请求或经 fallback 绕过阻断。PromptSubmit 在输入持久接受前执行，已接受输入重放与内部续跑不重复调用。SessionStart/End 对应真实 open/close，reason 区分 startup/resume/reconfigure/close，不等于每轮开始/结束；End 失败仍完成清理。
+PreToolUse 通过现有 HookBus 前置接口执行，改写后参数重新校验，再进行最终权限匹配。PreCompact 在实际启动压缩尝试、完成初选 cut 后，并且在摘要请求/日志提交/降级前运行，不能在 Session Log 锁中等待子进程。未达到阈值或仅估算时不触发；T04有真实资源卸载但不删除前缀的候选cutIndex可为0，仍先过同一前置门（§19）；payload 的 cutIndex 是候选切点，最终算法仍可能因受保护回合或实际摘要大小而不替换前缀，Hook 成功不代表压缩成功。保留原压缩算法与受保护回合语义，同次尝试只调用一次前置门。阻止时为 hook_blocked：手动压缩保留原上下文；自动或 reactive 压缩不能发出原超预算请求或经 fallback 绕过阻断。PromptSubmit 在输入持久接受前执行，已接受输入重放与内部续跑不重复调用。SessionStart/End 对应真实 open/close，reason 区分 startup/resume/reconfigure/close，不等于每轮开始/结束；End 失败仍完成清理。关闭会话前须取消并收束本次准备中的输入操作，完成回执只覆盖该操作，不等待调用方整个 Task；已接受的事实按原持久化边界保留，SessionEnd 和资源释放完成后不得再接受输入（D56）。
 
 宿主接口 `hooks/commands`（ACP `_hooks/commands`）与 `/hooks commands list|reload|approve ID|revoke ID` 使用相同服务；请求为 sessionId/action/entryId/expectedFingerprint，列表包含 generation、事件与来源、指纹、批准/启用状态和 diagnostics。条目为 `{id,event,matcher,command,timeout,scope,sourcePath,fingerprint,approved,active}`；宿主需要看到待批准的准确命令，`command` 仅用于显式管理响应，不作为权限或模型运行事件的额外载荷。变更只在空闲时执行；存量 Python Hook 命令含义不变。取消、超时与关闭须回收并等待本次拥有的进程树，Windows 使用既有 Job 所有权，POSIX 使用进程组。
 
@@ -620,9 +622,9 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 
 没有有效指令正文时不向模型追加说明、目录清单或空的动态块；宿主仍可列出可管理的缺失来源。原先有正文而之后被移除时，投影删除该受管块并保留其他系统内容，避免为空项目增加固定请求开销。
 
-每轮用户输入按内容摘要刷新已激活来源，已获授权的文件/目录访问增量激活局部来源。按访问发现只限工作区与显式附加目录；full 或单次批准对其他外部路径的访问不额外扫描其目录指令，原文件访问权限不变。首次写入前发现新指令须先交付该指令并要求重试，不能写完再加载。动态块替换已有块，不重复追加；父/子代理在模型请求边界取得一致快照。输入附件从已验证 context.files 取路径；文件工具只使用自身已解析并授权的实际目标。
+每轮用户输入按内容摘要刷新已激活来源，已获授权的文件/目录访问增量激活局部来源。按访问发现只限工作区与显式附加目录；full 或单次批准对其他外部路径的访问不额外扫描其目录指令，原文件访问权限不变。首次写入前发现新指令须先交付该指令并要求重试，不能写完再加载。动态块替换已有块，不重复追加；多条 system 消息的请求、预算与压缩投影共同只保留一个受管块，要求等长的同步历史投影保持消息数量和位置。父/子代理在模型请求边界取得一致快照。输入附件从已验证 context.files 取路径；文件工具只使用自身已解析并授权的实际目标。Glob/Grep 激活明确指定且已授权的根或文件；staged_file_write 提交前复核写入指令门，需重试时保留事务，append_file 在读取源之前激活指令。同步 SDK 的普通资源附件也需要异步项目准备，必须在接受前明确要求异步入口，不能静默少发局部指令；已接受输入重放仍幂等（D56）。
 
-独立的 `@path` 或 `@"含空格路径"` 行导入文件，围栏代码不导入，不改变用户消息附件语法。相对路径基于声明文件目录；用户来源导入只能位于用户指令根，项目来源每一跳只能位于工作区与明确附加目录。固定祖先文件发现不额外授权其目录；规范化真实目标和符号链接不能扩大范围。限制为导入深度 8、64 个文件、单文件 64 KiB、总计 512 KiB；循环、缺失、越界、错误编码或超限给出诊断并阻断相关提交，不静默截断。初始错误保留宿主查看/修复入口，但不得向模型提交不完整指令。
+独立的 `@path` 或 `@"含空格路径"` 行导入文件，围栏代码不导入，不改变用户消息附件语法。相对路径基于声明文件目录；用户来源导入只能位于用户指令根，项目来源每一跳只能位于工作区与明确附加目录。固定祖先文件发现不额外授权其目录；规范化真实目标和符号链接不能扩大范围。限制为导入深度 8、64 个文件、单文件 64 KiB、总计 512 KiB；循环、缺失、越界、错误编码或超限给出诊断并阻断相关提交，不静默截断。初始错误保留宿主查看/修复入口，但不得向模型提交不完整指令。导入目标无法展开或解析时，诊断归属父来源并带行号、原目标；父来源正文与修订仍可读取及修复（D56）。
 
 宿主接口 `project/instructions/list`、`read`、`write`（ACP 对应 `_project/instructions/*`）与 `/memory instructions list|show ID|set ID FILE` 共用服务。list 接受 sessionId，返回 revision、sources（id、scope、path、revision、editable、active）及 diagnostics；read 加 id，返回正文与修订；write 加 id、content、expectedRevision，缺失文件的期望修订为 null，已有文件必须精确匹配。只允许管理目标，祖先默认只读；用户/工作区固定文件及已激活授权子目录可编辑。写入原子完成并在下一请求刷新。空闲才可修改，错误与冲突不能伪造成功。
 
@@ -639,7 +641,7 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 | 刷新与请求 | `async refresh()`、`async snapshot_for_request()`、`rebind()`；请求边界要求有效快照，内部重开保留已激活目录 | `ProjectInstructionRuntime.refresh`（`box_agent/project_instructions.py:404`）、`ProjectInstructionRuntime.snapshot_for_request`（`box_agent/project_instructions.py:408`）、`ProjectInstructionRuntime.rebind`（`box_agent/project_instructions.py:388`） |
 | 授权访问 | `async activate_authorized_path(path,*,is_directory=False,for_write=False)`；结果 `InstructionActivation(snapshot,changed,retry_required)` | `ProjectInstructionRuntime.activate_authorized_path`（`box_agent/project_instructions.py:442`）、`InstructionActivation`（`box_agent/project_instructions.py:155`） |
 | 宿主读写 | `async list_sources()`、`async read_source(source_id)`、`async write_source(source_id,content,*,expected_revision)`；read含本来源diagnostics，write返回来源字段、content及新revision | `ProjectInstructionRuntime.list_sources`（`box_agent/project_instructions.py:465`）、`ProjectInstructionRuntime.read_source`（`box_agent/project_instructions.py:474`）、`ProjectInstructionRuntime.write_source`（`box_agent/project_instructions.py:482`） |
-| 上下文与投影 | `bind_project_instructions(runtime)`、`current_project_instructions()`、`async activate_project_instructions(...)`、`async project_request_messages(messages,*,runtime=None)`；投影返回副本，非system原历史不重写 | `bind_project_instructions`（`box_agent/project_instructions.py:552`）、`current_project_instructions`（`box_agent/project_instructions.py:560`）、`activate_project_instructions`（`box_agent/project_instructions.py:564`）、`project_request_messages`（`box_agent/project_instructions.py:572`） |
+| 上下文与投影 | 内部纯函数 `project_instruction_messages(messages,prompt,*,preserve_positions=False)` 负责单块投影；预算/压缩同步投影传 `preserve_positions=True` 以保持历史索引。`bind_project_instructions(runtime)`、`current_project_instructions()`、`async activate_project_instructions(...)`、`async project_request_messages(messages,*,runtime=None)`；投影返回副本，非system原历史不重写 | `bind_project_instructions`（`box_agent/project_instructions.py:552`）、`current_project_instructions`（`box_agent/project_instructions.py:560`）、`activate_project_instructions`（`box_agent/project_instructions.py:564`）、`project_request_messages`（`box_agent/project_instructions.py:572`） |
 | CLI/ACP 服务门 | `manage_project_instructions(session,action,*,source_id=None,content=None,expected_revision=None)`；修改使用同一空闲门 | `manage_project_instructions`（`box_agent/session_control.py:77`） |
 
 ## 15. 会话 MCP、配置管理与资源输入

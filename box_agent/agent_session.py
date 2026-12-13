@@ -112,6 +112,8 @@ class AgentSession:
         self._close_lock = asyncio.Lock()
         self._active_run_task: asyncio.Task | None = None
         self._active_run_finished: asyncio.Future | None = None
+        self._input_preparation_task: asyncio.Task | None = None
+        self._input_preparation_finished: asyncio.Future | None = None
         self._run_driving = False
         self._external_run_cleanup: asyncio.Future | None = None
         self._active_events: Any = None
@@ -127,11 +129,17 @@ class AgentSession:
                 or getattr(self, "_preparing_input", False)):
             raise RuntimeError("session is not available for input")
         self._preparing_input = True
+        self._input_preparation_task = asyncio.current_task()
+        finished = asyncio.get_running_loop().create_future()
+        self._input_preparation_finished = finished
         try:
             await self._ensure_project_service_bindings()
             await self.agent.aadd_user_input(value, **kwargs)
         finally:
             self._preparing_input = False
+            self._input_preparation_task = None
+            self._input_preparation_finished = None
+            finished.set_result(None)
 
     async def _ensure_project_service_bindings(self) -> None:
         await self.agent._ensure_project_services()
@@ -489,10 +497,16 @@ class AgentSession:
 
     async def aclose(self) -> None:
         """Finish the active run, then release only this session's resources."""
+        if self._input_preparation_task is asyncio.current_task():
+            raise RuntimeError("Close the session after its input preparation has finished")
         async with self._close_lock:
             if self._closed:
                 return
             self._closing = True
+            if self._input_preparation_task is not None:
+                finished = self._input_preparation_finished
+                self._input_preparation_task.cancel()
+                await asyncio.shield(finished)
             if self._active_run_task is None and self._run_handle.is_active:
                 await self._run_handle.aclose()
             task = self._active_run_task

@@ -84,7 +84,7 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 
 ### 3.2 权限规则、命令 Hook 与项目批准
 
-共享 settings 中 permissions/hooks 是独立命名空间，不新增 provider YAML 键；`settings set` 继续只接受已声明终端键，命名空间由其各自宿主服务更新。原始文件层保留其他字段，解析与命名空间错误由对应服务报告。项目批准文件 version=1，entries 按工作区/kind/source/entryId/fingerprint 唯一记录；不保存规则外的密钥正文。原子写入、文件锁、取消归属及 CAS 回滚复用既有设置/Session Log 机制。规则与 Hook 快照属于会话，只有 host 显式变更发布，不根据磁盘内容自动扩大权限。
+共享 settings 中 permissions/hooks 是独立命名空间，不新增 provider YAML 键；`settings set` 继续只接受已声明终端键，命名空间由其各自宿主服务更新。原始文件层保留其他字段，解析与命名空间错误由对应服务报告。项目批准文件 version=1，entries 按工作区/kind/source/entryId/fingerprint 唯一记录；不保存规则外的密钥正文。原子写入、文件锁、取消归属及 CAS 回滚复用既有设置/Session Log 机制。规则与 Hook 快照属于会话，只有 host 显式变更发布，不根据磁盘内容自动扩大权限。权限、Hook 与 MCP 的显式 reload 共同读取当前批准文件并只发布当前组件的候选；读取错误或取消不部分发布，缺失文件表示无批准。普通 list、执行与同 ID 重开保持已有快照（D55）。
 
 指令文件为 UTF-8 Markdown，来源/导入摘要由 ProjectInstructionRuntime 派生，不创建第二个记忆数据库。对话日志保留每次实际送入模型的有效指令与输入事实，磁盘指令变更不能重写已经接受的历史输入。
 

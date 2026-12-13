@@ -98,7 +98,32 @@ Glob/Grep 对 src 目录/文件授权后成功访问，但未加载 src/AGENTS.m
 
 ## 集中修复与验收
 
-尚未开始；本报告先行提交。完成后在本节记录实际修复、测试、提交及验证缺口，并立即同步 milestones.md。
+报告先行推送：`84e2bafff24ee990bae641007df4bf4f71346a97`。随后按全部发现进行一次集中修复，没有追加审查轮次。
+
+| 问题 | 已实施处理与回归 |
+| --- | --- |
+| 3B-R01 | 权限/Hook 管理及指令写入保持取消控制流，清理冲突沿原因链保留、CAS 不覆盖后写；`test_permission_rules_manage.py`、`test_project_instruction_edits.py` |
+| 3B-R02 | `ProjectApprovalStore.refreshed` 准备新的批准视图并统一提交；三组件 reload 消费，失败/取消零发布，其他组件与 rebind 保持；MCP 撤销断连及重批准恢复已验证 |
+| 3B-R03 | 两处 Hook 版本冲突使用 SettingsConflictError；ACP 批准前/后冲突均返回 CONFIGURATION_CONFLICT 且不发布 |
+| 3B-R04 | 同步 guard 复用实际 Hook 来源与批准解析；legacy 覆盖、项目待批准/已批准及冻结快照回归 |
+| 3B-R05 | Stop allow 后处理本地回复、取消与待注入输入；普通队列/管理队列/本地回复三种场景均覆盖 |
+| 3B-R06 | 导入展开失败形成父来源诊断；真实会话创建、阻断错误输入、宿主读取/CAS修复后恢复均覆盖 |
+| 3B-R07 | 纯投影函数同时服务请求与预算，字符串/结构化 system 均保持一个块，同步空消息位置保留 |
+| 3B-R08 | 同步文件资源接受前要求异步准备；拒绝零历史、异步目录规则生效、已接受输入幂等回归 |
+| 3B-R09 | Glob/Grep 授权后激活，staged 读取源/提交目标接入门；新规则阻断时保持目标和 chunks，交付后仍经原编辑确认 |
+| 3B-E01 | close 取消并等待本次输入准备完成回执，调用者 finally 再 close 不死锁，已落盘事实保留 |
+
+规格同步：D55/D56、interfaces §9/§12–15、data-model §3.2；没有新增公开配置键、RPC 或持久字段，没有改三份固定提示词模板。
+
+| 集中修复验证 | 实际结果 |
+| --- | --- |
+| 权限/Hook/MCP 四模块（新增 manage、runtime、command_hooks、project_mcp） | 103 passed，24.05 秒 |
+| 指令、搜索/分段写、上下文投影相关模块 | 223 passed，11.99 秒 |
+| project_services、command_hook_gates、run_lifetime | 72 passed，4.78 秒 |
+| compileall / 包构建 | 编译通过；uv build 成功产生 sdist 与 wheel；不等于独立运行时安装或真实 Office 冒烟 |
+| 原全量脚本 `bash general_review/ci/test.sh` | 运行中；候选 tree `2dc7f99b47bd917fe5a3d00097e598dabb499368`，最终结果待补 |
+
+十项审查修复已经完成并立即同步 milestones.md；本次先推送修复与文档，使新 CI 和已启动的原全量验证并行。当前只确认上述定向验证及构建结果，不将正在运行的全量或 CI 计为通过；具体失败在本批继续修正，结果另行补记。Windows 与真实 Office 的证据不互相替代。
 
 ## 路径覆盖
 

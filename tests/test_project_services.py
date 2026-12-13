@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from box_agent.agent import Agent
 from box_agent.agent_session import AgentSession
+from box_agent.api.input import UserInput
 from box_agent.cli_commands import CommandController, SessionSwitch
 from box_agent.cli_settings import CLISettings, save_settings
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
@@ -16,7 +18,7 @@ from box_agent.session_log import SessionLog
 from box_agent.settings_store import read_settings_layers, update_settings
 from box_agent.tools.file_tools import ReadTool, WriteTool
 from box_agent.tools.sub_agent_tool import SubAgentTool
-from tests.test_command_hooks import command_script, definition, record_command_hooks
+from tests.test_command_hooks import command_script, definition, record_command_hooks, runtime_at
 
 
 class TextModel:
@@ -144,6 +146,88 @@ async def test_prompt_hook_blocks_before_history_and_sync_api_cannot_bypass(tmp_
         with pytest.raises(ValueError, match="aadd_user_input"):
             session.agent.add_user_message("sync bypass")
         assert len(session.agent.messages) == 1
+    finally:
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overridden", [False, True])
+async def test_lazy_sync_prompt_guard_uses_effective_legacy_source(tmp_path, monkeypatch, overridden):
+    home, work = tmp_path / "home", tmp_path / "work"
+    work.mkdir()
+    (home / "config").mkdir(parents=True)
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    (home / "config" / "cli-settings.json").write_text(json.dumps({
+        "hooks": definition("UserPromptSubmit", "echo legacy"),
+    }), encoding="utf-8")
+    (home / "settings.json").write_text(json.dumps(
+        {"hooks": {}} if overridden else {"theme": "dark"}), encoding="utf-8")
+    agent = Agent(TextModel(), "system", [], workspace_dir=str(work),
+        enable_builtin_tools=False, deferred_mcp_loading_enabled=False)
+    try:
+        for initialized in (False, True):
+            if initialized:
+                await agent._ensure_project_services()
+            if overridden:
+                agent.add_user_input("ordinary input")
+            else:
+                with pytest.raises(ValueError, match="aadd_user_input"):
+                    agent.add_user_input("ordinary input")
+        assert sum(message.role == "user" for message in agent.messages) == (2 if overridden else 0)
+    finally:
+        await agent.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [False, True])
+async def test_lazy_sync_prompt_guard_uses_project_approval(tmp_path, monkeypatch, approved):
+    runtime = await runtime_at(tmp_path, definition("UserPromptSubmit", "echo project"), "project")
+    monkeypatch.setenv("BOX_AGENT_HOME", str(runtime.home))
+    entry = runtime.snapshot.entries[0]
+    if approved:
+        await runtime.approvals.set_approved(entry.target, True)
+    await runtime.close()
+    agent = Agent(TextModel(), "system", [], workspace_dir=str(runtime.workspace),
+        enable_builtin_tools=False, deferred_mcp_loading_enabled=False)
+    try:
+        for initialized in (False, True):
+            if initialized:
+                await agent._ensure_project_services()
+            if approved:
+                with pytest.raises(ValueError, match="aadd_user_input"):
+                    agent.add_user_input("ordinary input")
+            else:
+                agent.add_user_input("ordinary input")
+        assert sum(message.role == "user" for message in agent.messages) == (0 if approved else 2)
+    finally:
+        await agent.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sync_file_input_requires_preparation_and_preserves_accepted_idempotence(tmp_path, monkeypatch):
+    model = TextModel()
+    session, _, work = await open_session(tmp_path, monkeypatch, model=model)
+    local = work / "src"
+    local.mkdir()
+    (local / "AGENTS.md").write_text("SCOPED_RESOURCE_RULE", encoding="utf-8")
+    target = local / "note.txt"
+    target.write_text("attachment evidence", encoding="utf-8")
+    value = UserInput(({"type": "text", "text": "Summarize the attachment"},
+        {"type": "resource_link", "uri": target.as_uri(), "name": target.name, "mimeType": "text/plain"}),
+        input_id="scoped-file-input")
+    try:
+        with pytest.raises(ValueError, match="aadd_user_input"):
+            session.agent.add_user_input(value)
+        assert session.agent.accepted_input(value) is None
+        assert len(session.agent.messages) == 1
+        await session.add_user_input(value)
+        assert session.agent.accepted_input(value) is not None
+        assert [event async for event in session.run_events()]
+        assert "SCOPED_RESOURCE_RULE" in model.calls[0][0].content
+        target.unlink()
+        before = list(session.agent.messages)
+        session.agent.add_user_input(value)
+        assert session.agent.messages == before
     finally:
         await session.aclose()
 

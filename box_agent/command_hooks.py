@@ -21,7 +21,7 @@ from .kernel.hook_types import (
 from .plugins.hooks import HookSpec
 from .project_approvals import ApprovalTarget, ProjectApprovalStore, config_fingerprint
 from .session_log import run_session_io
-from .settings_store import read_settings_layers
+from .settings_store import SettingsConflictError, read_settings_layers
 from .tools.tool_rules import ToolRule, matching_denied_tool_rule, parse_tool_rules
 from .user_paths import box_agent_home
 
@@ -164,6 +164,12 @@ class CommandHookRuntime:
 
         async with self._lock:
             check_idle()
+            if action == "reload":
+                async with self.approvals.refreshed() as approvals:
+                    entries = await run_session_io(_entries, self.workspace, self.home, approvals)
+                    check_idle()
+                    self.snapshot = CommandHookSnapshot(self.snapshot.generation + 1, entries)
+                return self.list()
             entries = await run_session_io(_entries, self.workspace, self.home, self.approvals)
             check_idle()
             change = None
@@ -173,21 +179,28 @@ class CommandHookRuntime:
                     current = next((e for e in entries if e.id == entry_id), None)
                     if (old is None or current is None or not expected_fingerprint
                             or old.fingerprint != expected_fingerprint or current.fingerprint != expected_fingerprint):
-                        raise ValueError("Hook configuration changed; reload and use its current fingerprint")
+                        raise SettingsConflictError("Hook configuration changed; reload and use its current fingerprint")
                     if current.scope not in {"project", "local"}:
                         raise ValueError("Only project and local command Hooks require approval")
                     change = await self.approvals.set_approved(current.target, action == "approve")
                     checked = await run_session_io(_entries, self.workspace, self.home, self.approvals)
                     if [(e.id, e.fingerprint) for e in checked] != [(e.id, e.fingerprint) for e in entries]:
-                        raise ValueError("Hook configuration changed during approval; reload before retrying")
+                        raise SettingsConflictError("Hook configuration changed during approval; reload before retrying")
                     # Approving one entry must not load unrelated new commands.
                     entries = tuple(replace(e, approved=action == "approve") if e.id == entry_id else e
                                     for e in self.snapshot.entries)
                 check_idle()
                 self.snapshot = CommandHookSnapshot(self.snapshot.generation + 1, entries)
-            except BaseException:
+            except BaseException as error:
                 if change is not None:
-                    await change.rollback()
+                    try:
+                        await change.rollback()
+                    except BaseException as cleanup_error:
+                        if isinstance(error, asyncio.CancelledError):
+                            if error.__cause__ is not None:
+                                cleanup_error.__context__ = error.__cause__
+                            raise error from cleanup_error
+                        raise
                 raise
             return self.list()
 

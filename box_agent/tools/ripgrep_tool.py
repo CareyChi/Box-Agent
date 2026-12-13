@@ -616,6 +616,10 @@ class GlobTool(_RipgrepTool):
             return error
         assert search_path is not None
 
+        from .instruction_access import instruction_access
+        if error := await instruction_access(search_path, is_directory=True):
+            return error
+
         try:
             compiled_patterns = _compile_file_patterns(pattern)
         except ValueError as exc:
@@ -1031,6 +1035,10 @@ class GrepTool(_RipgrepTool):
         if error:
             return error
         assert search_path is not None
+
+        from .instruction_access import instruction_access
+        if error := await instruction_access(search_path, is_directory=search_path.is_dir()):
+            return error
 
         try:
             compiled_include = (

@@ -1237,9 +1237,13 @@ class Agent:
                 needs_async = any(entry.event == "UserPromptSubmit" and entry.approved
                                   for entry in hooks.snapshot.entries)
             else:
-                from .settings_store import read_settings_layers
-                needs_async = any(layer.values.get("hooks", {}).get("UserPromptSubmit")
-                                  for layer in read_settings_layers(self.workspace_dir))
+                from .command_hooks import _entries
+                from .project_approvals import ProjectApprovalStore
+                from .user_paths import box_agent_home
+                home = box_agent_home().resolve()
+                approvals = ProjectApprovalStore.load(self.workspace_dir, home=home)
+                needs_async = any(entry.event == "UserPromptSubmit" and entry.approved
+                                  for entry in _entries(self.workspace_dir.resolve(), home, approvals))
             if needs_async:
                 raise ValueError("UserPromptSubmit command hooks require aadd_user_input")
         self._restore_session_surface_after_replay_failure()
@@ -1251,6 +1255,8 @@ class Agent:
                 getattr(self, "_input_permission_engine", None),
                 extra_allowed_directories=getattr(self, "_input_allowed_directories", ()))
             image_content = [*inline_images, *(image_content or [])]
+        if _prepared_project_input.get() is not self and input_facts["context"].get("files"):
+            raise ValueError("File resources require aadd_user_input for project instruction preparation")
         from .input_preparation import resource_image_paths
         if resource_image_paths(input_facts) and "image_result" not in input_facts:
             raise ValueError("resource images require aadd_user_input")

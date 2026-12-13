@@ -39,6 +39,7 @@
 | 补充 ✔ | 后端审查、六项修复完成 | X01、X02、X03、X10 及 E02 修复；见 [补充审查报告](review/dev-plan1-supplement-review.md)。Windows 完整验证缺口 H03 保留 |
 | 2e 后端 ✔ | L05 审查、八项修复完成 | `11086d2c`、`f835425b`、`ac37295b`；见 [2e 审查报告](review/dev-plan1-2e-review.md)。U17 未实施 |
 | 3a ✔ | L06 审查、五项修复及已定位 CI 失败修复完成 | `5b1a0ab`、`05864da`；见 [3a 审查报告](review/dev-plan1-3a-review.md) |
+| 3b ✔ | 重新完整审查及十项集中修复完成 | 报告先行 `84e2baf`；见 [3b 审查报告](review/dev-plan1-3b-review.md)。定向验证通过，全量和新 CI 结果在当前进度单列 |
 
 上述状态按每批已完成的审查与修复登记。H03 Windows 完整验证、H04 真实 Office 冒烟等缺口不因此变为通过，详见 [当前进度](dev-plan1.md)。
 
@@ -76,7 +77,7 @@
 | 批次 | 任务 | 说明 |
 | --- | --- | --- |
 | 3a ✔ | L06 ✔ | 设置文件分层：用户 `~/.box-agent/settings.json`、项目 `.box-agent/settings.json`、本机 `.box-agent/settings.local.json` 的合并顺序与键（先改 data-model.md 与 interfaces.md） |
-| 3b | T02 ✔、K01 ✔、E01 ✔（开发） | 权限规则 `allow`/`ask`/`deny` 与 `Tool(specifier)` 匹配，“不再询问”写入本机设置；设置中的命令钩子（工具执行前后、提交输入、停止、子代理停止、会话开始与结束、压缩前、通知；退出码 2 阻断）；项目指令分层读取（用户级、工作区及上级目录的 `AGENTS.md` 与 `CLAUDE.md`，子目录按访问加载，`@path` 导入），`/memory` 编辑 |
+| 3b ✔ | T02 ✔、K01 ✔、E01 ✔ | 权限规则 `allow`/`ask`/`deny` 与 `Tool(specifier)` 匹配，“不再询问”写入本机设置；设置中的命令钩子（工具执行前后、提交输入、停止、子代理停止、会话开始与结束、压缩前、通知；退出码 2 阻断）；项目指令分层读取（用户级、工作区及上级目录的 `AGENTS.md` 与 `CLAUDE.md`，子目录按访问加载，`@path` 导入），`/memory` 编辑 |
 | 3c | T03 ✔、P01 ✔、P02 ✔（开发） | 工作区 `.mcp.json`、`box-agent mcp add/list/get/remove`、`${VAR}` 展开与 `@服务器:资源` 引用；自定义斜杠命令（用户与项目 `commands/*.md`、前言、`$ARGUMENTS`）；自定义子代理类型（用户与项目 `agents/*.md`，按类型名委派） |
 | 3d | U18、U19 | `/mcp`、`/agents`、`/permissions`、`/hooks`、`/memory` 管理面板；`/output-style` 与自定义状态行（`statusLine` 命令） |
 

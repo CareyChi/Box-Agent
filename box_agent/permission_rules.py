@@ -76,7 +76,8 @@ class PermissionRulesRuntime:
             runtime.snapshot = PermissionRulesSnapshot(1, (), (str(error),))
         return runtime
 
-    def _candidate(self, generation: int) -> PermissionRulesSnapshot:
+    def _candidate(self, generation: int, *, approvals=None) -> PermissionRulesSnapshot:
+        approvals = self.approvals if approvals is None else approvals
         entries = []
         seen = set()
         layers = [(layer.scope, str(layer.path.resolve()), _namespace(layer.values))
@@ -92,7 +93,7 @@ class PermissionRulesRuntime:
                     entry_id = config_fingerprint(identity)[:24]
                     fingerprint = config_fingerprint({"decision": decision, "rule": rule.text})
                     target = ApprovalTarget("permission", scope, path, entry_id, fingerprint)
-                    approved = scope not in {"project", "local"} or self.approvals.is_approved(target)
+                    approved = scope not in {"project", "local"} or approvals.is_approved(target)
                     entries.append(PermissionRuleEntry(entry_id, rule, decision, scope, path,
                                                       fingerprint, approved, decision != "allow" or approved))
         return PermissionRulesSnapshot(generation, tuple(entries))
@@ -140,6 +141,15 @@ class PermissionRulesRuntime:
         async with self._lock:
             if not is_idle():
                 raise RuntimeError("Change permission rules after the active turn has finished")
+            if action == "reload":
+                async with self.approvals.refreshed() as approvals:
+                    candidate = await run_session_io(
+                        self._candidate, self.snapshot.generation + 1, approvals=approvals,
+                    )
+                    if not is_idle():
+                        raise RuntimeError("Session became active before rule publication")
+                    self.snapshot = candidate
+                return self.list()
             candidate = await run_session_io(self._candidate, self.snapshot.generation + 1)
             change = None
             try:
@@ -151,9 +161,16 @@ class PermissionRulesRuntime:
                 if not is_idle():
                     raise RuntimeError("Session became active before rule publication")
                 self.snapshot = candidate
-            except BaseException:
+            except BaseException as error:
                 if change is not None:
-                    await change.rollback()
+                    try:
+                        await change.rollback()
+                    except BaseException as cleanup_error:
+                        if isinstance(error, asyncio.CancelledError):
+                            if error.__cause__ is not None:
+                                cleanup_error.__context__ = error.__cause__
+                            raise error from cleanup_error
+                        raise
                 raise
             return self.list()
 

@@ -429,3 +429,37 @@ async def test_eager_session_catalog_keeps_only_injected_base_tools_and_never_re
         assert foreign.tools[0].mcp_generation == before
     finally:
         await agent.aclose()
+
+
+async def test_reload_applies_external_approval_changes_to_owned_connections(tmp_path):
+    work = tmp_path / "work"
+    configuration(work)
+    owner = await runtime(work)
+    await approve(owner)
+    target = owner.snapshot.entries[0].target()
+    external = await ProjectApprovalStore.open(work)
+    connection = owner.get_connection("shared")
+    original = owner.snapshot
+    try:
+        await external.set_approved(target, False)
+        assert owner.snapshot is original
+        assert owner.get_connection("shared") is connection
+        await owner.manage("reload", is_idle=lambda: True)
+        assert not owner.snapshot.entries[0].approved
+        assert not owner.catalog.snapshot() and connection.disconnects == 1
+        with pytest.raises(ProjectMCPError, match="approval"):
+            owner.get_connection("shared")
+        await external.set_approved(target, True)
+        assert not owner.snapshot.entries[0].approved
+        await owner.manage("reload", is_idle=lambda: True)
+        restored = owner.get_connection("shared")
+        assert restored is not connection and restored.disconnects == 0
+        assert (await owner.read_resource("shared", "fixture://body"))["contents"][0]["text"] == "project"
+        snapshot, records = owner.snapshot, owner.approvals._records
+        owner.approvals.path.write_text("{invalid", encoding="utf-8")
+        with pytest.raises(ValueError):
+            await owner.manage("reload", is_idle=lambda: True)
+        assert owner.snapshot is snapshot and owner.approvals._records is records
+        assert owner.get_connection("shared") is restored and restored.disconnects == 0
+    finally:
+        await owner.close()

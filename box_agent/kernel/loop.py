@@ -3244,6 +3244,20 @@ async def _run_agent_loop_impl(
                     yield DoneEvent(stop_reason=StopReason.ERROR, final_content=message)
                     return
 
+                async for event in apply_local_replies(step):
+                    yield event
+                if cancelled():
+                    yield await cancellation_done_event()
+                    return
+                if inject_queue is not None and not inject_queue.empty():
+                    elapsed = perf_counter() - step_start
+                    total = perf_counter() - run_start
+                    if hook_mgr.hooks:
+                        await hook_mgr.fire_step_end(step=step + 1, elapsed_seconds=elapsed,
+                                                     total_elapsed_seconds=total)
+                    yield StepEnd(step=step + 1, elapsed_seconds=elapsed, total_elapsed_seconds=total)
+                    continue
+
             elapsed = perf_counter() - step_start
             total = perf_counter() - run_start
             stop_reason = StopReason.MAX_STEPS if step_budget_exhausted else StopReason.END_TURN

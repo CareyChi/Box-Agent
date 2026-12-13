@@ -92,7 +92,7 @@
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| K01 | 命令 Hook 与生命周期 | 按 interfaces.md §13、data-model.md §3.2 实现九事件命令 Hook、来源批准、宿主控制与 CLI/ACP 接线，保留 Python Hook。仅为现有 observer 无法表达的正常完成阻断增加 run.before_finish，为真实压缩前异步命令增加持日志锁之前的接缝，不新增执行循环 | JSON/CJK、大输出、非零/超时/取消进程树；未批准项目不启动；真实会话生命周期、输入幂等、改写后参数与权限复核；父子 Stop 次数、batch阻断保持一次调用与异常退出不复活；压缩尝试门仅执行一次、无阈值不触发、候选cut不改变保护语义，阻断不经 fallback 绕过；旧 Hook 兼容与 ACP stdout 纯净；命令进程、批准及指令等新增跨平台测试精确接入既有三平台terminal门禁和路径触发 | ✔ 完成（开发）；审查见 dev-plan1 |
+| K01 | 命令 Hook 与生命周期 | 按 interfaces.md §13、data-model.md §3.2 实现九事件命令 Hook、来源批准、宿主控制与 CLI/ACP 接线，保留 Python Hook。仅为现有 observer 无法表达的正常完成阻断增加 run.before_finish，为真实压缩前异步命令增加持日志锁之前的接缝，不新增执行循环 | JSON/CJK、大输出、非零/超时/取消进程树；未批准项目不启动；真实会话生命周期、输入幂等、改写后参数与权限复核；父子 Stop 次数、batch阻断保持一次调用与异常退出不复活；压缩尝试门仅执行一次、无阈值不触发、候选cut不改变保护语义，阻断不经 fallback 绕过；旧 Hook 兼容与 ACP stdout 纯净；命令进程、批准及指令等新增跨平台测试精确接入既有三平台terminal门禁和路径触发 | ✔ 完成（开发、审查与修复）；验证见 dev-plan1 |
 | K02 | 文件与会话检查点 | 按interfaces§18、data-model§4.1启用交互CLI回合捕获，复用现有file_changes及SessionLog，提供list/code/conversation/both与共享恢复接口；只捕获受管工作区文件，默认rewind语义不变 | 真实CLI；父/child/线程归属、创建与恢复删除、连续写/跨回合、空回合、未知捕获、外部编辑/符号链接/损坏摘要完整预检；取消、部分提交/补偿、历史IO失败、重开journal与recovery_required、fork/旧数据、保留配额、Windows路径锁；D08边界分别记录 | ✔ 完成（开发）；审查见 dev-plan1 |
 
 ## 3. 终端宿主服务与 CLI 接线（L）
@@ -143,7 +143,7 @@ L06审查修复的持续CI触发：新增focused回归后，后续仅修改对�
 | --- | --- | --- | --- | --- |
 | T04 | 资源卸载与空读效率 | 按interfaces§19及X13取舍表接入资源占位、原全文存储、一次PreCompact门和BashOutput无进展状态；需改kernel实际预算/持久变换接缝，因为普通工具或完成observer无法在请求前安全发布历史变换，不新增循环 | 固定大文件同口径tokens_saved>0，原文可取、占位<=300字符，system/user/pin/配对保留、重读恢复、持久失败/live不变；自动卸载足够零摘要、手动仍摘要、阻断不绕过、gate一次；20次真实空轮询完整提示最多一次/短回执<=160，输出/结束/filter/owner/turn/取消均不丢数据，原公开输入不扩项 | ✔ 完成（开发）；审查见 dev-plan1 |
 | T03 | 会话MCP配置与普通资源 | 按 interfaces.md §15、data-model.md §3.4/§4 实现项目/显式来源所有权、指纹批准、离线与交互/ACP scope管理、环境展开及普通资源冻结输入；保留系统/connector、全局旧入口与Apps边界 | 两会话同名隔离、无凭据串用/共享generation修改、pending不启动、同ID快照、指纹撤销、用户MCP直接写入/原生mcp_config宿主控制与full兼容、resource-only；真实离线CLI与本地MCP/ACP进程、UTF-8/Windows路径、变量缺失与脱敏、资源限额/取消/失败原子性/重放、owned附件不可伪造和精确只读、child继承与旧管理回归 | ✔ 完成（开发）；审查见 dev-plan1 |
-| T02 | 共享权限规则与持久批准 | 按 interfaces.md §12、ui.md §4.8/§5.3 实现带来源的 deny/ask/allow、共享执行与宿主快照发布；approve_rule 写本机规则及指纹批准，保持旧会话许可含义；项目 allow 待批准，直接控制路径写入按D33约束 | 全层合并、Bash 子命令、CLI/ACP/SDK/child、无头 ask 拒绝、单调用不重复 ask；保存失败/CAS冲突/取消；同ID重开不热读、配置变更指纹失效、host-only管理与控制路径别名/祖先检查；事件与契约同步 | ✔ 完成（开发）；审查见 dev-plan1 |
+| T02 | 共享权限规则与持久批准 | 按 interfaces.md §12、ui.md §4.8/§5.3 实现带来源的 deny/ask/allow、共享执行与宿主快照发布；approve_rule 写本机规则及指纹批准，保持旧会话许可含义；项目 allow 待批准，直接控制路径写入按D33约束 | 全层合并、Bash 子命令、CLI/ACP/SDK/child、无头 ask 拒绝、单调用不重复 ask；保存失败/CAS冲突/取消；同ID重开不热读、配置变更指纹失效、host-only管理与控制路径别名/祖先检查；事件与契约同步 | ✔ 完成（开发、审查与修复）；验证见 dev-plan1 |
 | T01 | 工作区编辑确认 | 运行设置 `confirm_workspace_edits` 时，`write_file`、`append_file`、`edit_file` 与 `staged_file_write` 的提交在写入工作区前返回权限请求，携带操作类型（创建或编辑）、路径与统一 diff（新建文件为全部新增行）；批准后按原路径写入，拒绝时不写入并返回拒绝结果；未设置时行为不变。实现：四个工具新增布尔属性 `confirm_workspace_edits`（默认 False），由 `set_permission_mode`（`agent_profiles.py`）与现有权限属性一起改写；为真时在写盘前返回 `permission_request`（`requested_scope: workspace_edit`，新增可选字段 `operation`、`diff`，同步 `PermissionRequestEvent` 与 `tools/engine/execution.py` 的转换），批准经工具的 `approve_permission_request` 放行本次提交，参照 `bash_tool.py` 的现有写法；统一 diff 由新模块生成。CLI 侧的“本会话允许全部编辑”选项与编辑确认界面归 U07 | 单测：设置与未设置两种情况下四个工具的行为、diff 内容、拒绝不写文件、选择会话允许后后续编辑不再请求 | ✔ 完成 |
 
 T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟进节点长期等待；对同started_at的观察按稳定到达次序处理，保留严格旧请求、同内容去重、路径重选、独立请求聚合、停止/取消与原ACP回执。既有shape-flow及路径用例增加相同时间变体和有界驱动；原断言不减少，并接入既有三平台terminal和路径选择门禁。此为已取得CI证据后的定位修复，不追加阶段审查轮次。
@@ -166,7 +166,7 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
 | E02 | 记忆提升批准一致性 | 修复补充批次审查 SUP-X02-E01：提升计划携带核心快照与候选修订，提交边界原子复核；过期计划明确拒绝，不覆盖等待期间的新核心或消费已变更候选。CLI、ACP反向协商与延迟应用共享同一行为，旧计划缺少候选修订时要求重新生成 | 真实批准等待期间的核心追加、同ID候选修改/删除均无写入；无关新增与访问元数据保留；正常批准、拒绝/跳过、取消、旧DTO及ACP载荷兼容失败路径；两个管理实例/线程和真实第二进程的提交边界、busy通知、原有记忆回归 | 已推4b1d194；源码/构建及447b1e5对应Linux主集/ACP通过，Windows验证保留H03 |
-| E01 | 分层项目指令与编辑服务 | 按 interfaces.md §14、data-model.md §3.3 管理用户/祖先/项目/按访问子目录的 AGENTS/CLAUDE 和有限 @ 导入，提供共享宿主 list/read/write 与 /memory 接线；仅动态项目块变更，原生记忆和固定模板不变 | 来源顺序、导入环/深度/大小/越界/符号链接、按摘要刷新不重复、首次写前发现规则及重试、CAS冲突、初始错误保留修复入口、输入接受事实与父子视图；CLI/ACP/SDK接线、指令pin、提示词快照重生成与差异摘要 | ✔ 完成（开发）；审查见 dev-plan1 |
+| E01 | 分层项目指令与编辑服务 | 按 interfaces.md §14、data-model.md §3.3 管理用户/祖先/项目/按访问子目录的 AGENTS/CLAUDE 和有限 @ 导入，提供共享宿主 list/read/write 与 /memory 接线；仅动态项目块变更，原生记忆和固定模板不变 | 来源顺序、导入环/深度/大小/越界/符号链接、按摘要刷新不重复、首次写前发现规则及重试、CAS冲突、初始错误保留修复入口、输入接受事实与父子视图；CLI/ACP/SDK接线、指令pin、提示词快照重生成与差异摘要 | ✔ 完成（开发、审查与修复）；验证见 dev-plan1 |
 
 ## 9. 调研与整理（X）
 

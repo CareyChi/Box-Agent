@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -71,14 +72,25 @@ class ProjectApprovalStore:
         return tuple(records)
 
     @classmethod
-    async def open(cls, workspace: str | Path, *, home: Path | None = None) -> ProjectApprovalStore:
+    def _read_records(cls, path: Path) -> tuple[dict[str, str], ...]:
+        content, _ = _snapshot(path)
+        return cls._records_from(_decode(path, content)) if content is not None else ()
+
+    @classmethod
+    def load(cls, workspace: str | Path, *, home: Path | None = None) -> ProjectApprovalStore:
         path = Path(home or box_agent_home()) / "host-control" / "project-approvals.json"
+        return cls(Path(workspace), path, cls._read_records(path))
 
-        def read():
-            content, _ = _snapshot(path)
-            return cls._records_from(_decode(path, content)) if content is not None else ()
+    @classmethod
+    async def open(cls, workspace: str | Path, *, home: Path | None = None) -> ProjectApprovalStore:
+        return await run_session_io(cls.load, workspace, home=home)
 
-        return cls(Path(workspace), path, await run_session_io(read))
+    @asynccontextmanager
+    async def refreshed(self):
+        async with self._lock:
+            records = await run_session_io(self._read_records, self.path)
+            yield ProjectApprovalStore(self.workspace, self.path, records)
+            self._records = records
 
     def is_approved(self, target: ApprovalTarget) -> bool:
         return target.record(self.workspace) in self._records

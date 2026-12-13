@@ -15,6 +15,7 @@ from box_agent.command_hook_process import CommandProcessResult, run_command_hoo
 from box_agent.composition import standalone_tool_hooks
 from box_agent.kernel.hook_types import ResultText
 from box_agent.project_approvals import ProjectApprovalStore
+from box_agent.settings_store import SettingsConflictError
 
 
 def command_script(tmp_path, body, name="hook"):
@@ -197,7 +198,7 @@ async def test_project_requires_exact_approval_and_keeps_running_snapshot_until_
     await reopened.require("Notification", {})
     assert marker.exists()
     marker.unlink()
-    with pytest.raises(ValueError, match="changed"):
+    with pytest.raises(SettingsConflictError, match="changed"):
         await runtime.manage("approve", entry_id=entry["id"], expected_fingerprint=entry["fingerprint"], is_idle=lambda: True)
     await runtime.manage("reload", is_idle=lambda: True)
     assert not runtime.list()["entries"][0]["approved"]
@@ -244,7 +245,7 @@ async def test_approval_failure_keeps_snapshot_and_rolls_back_persistent_grant(t
         return change
 
     monkeypatch.setattr(runtime.approvals, "set_approved", interrupted)
-    error = {"write": OSError, "configuration_race": ValueError, "busy": RuntimeError,
+    error = {"write": OSError, "configuration_race": SettingsConflictError, "busy": RuntimeError,
              "cancel": asyncio.CancelledError}[failure]
     with pytest.raises(error):
         await runtime.manage("approve", entry_id=entry.id, expected_fingerprint=entry.fingerprint,

@@ -1,10 +1,11 @@
 """Finished runs release execution inputs while preserving host-facing state."""
 
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, closing
 import gc
 from pathlib import Path
 from types import SimpleNamespace
+import threading
 import weakref
 
 import pytest
@@ -12,8 +13,110 @@ import pytest
 from box_agent.agent_run import AgentRunHandle
 from box_agent.agent_service import AgentService
 from box_agent.api import ControlCommand, RunRequest
+from box_agent.api.input import UserInput
 from box_agent.events import ContentEvent, DoneEvent, StopReason
 from box_agent.run_control import RunControl
+from box_agent.session_log import SessionLog
+from tests.test_project_services import open_session
+
+
+@pytest.mark.asyncio
+async def test_session_close_joins_input_cleanup_without_waiting_for_caller_finally(tmp_path, monkeypatch):
+    session, _, _ = await open_session(tmp_path, monkeypatch)
+    preparing, cleaning, release, cleaned, caller_finally = (asyncio.Event() for _ in range(5))
+    end_states = []
+    original_dispatch = session.command_hooks.dispatch
+
+    async def pause_input(record, images):
+        preparing.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+            cleaned.set()
+
+    async def dispatch(event, payload, **kwargs):
+        if event == "SessionEnd":
+            end_states.append(cleaned.is_set())
+        return await original_dispatch(event, payload, **kwargs)
+
+    monkeypatch.setattr(session.agent, "_prepare_input_attachments", pause_input)
+    monkeypatch.setattr(session.command_hooks, "dispatch", dispatch)
+    value = UserInput.text("pending input", input_id="not-accepted")
+
+    async def submit():
+        try:
+            await session.add_user_input(value)
+        finally:
+            caller_finally.set()
+            await session.aclose()
+
+    pending = asyncio.create_task(submit())
+    closer = None
+    try:
+        await asyncio.wait_for(preparing.wait(), 2)
+        closer = asyncio.create_task(session.aclose())
+        await asyncio.wait_for(cleaning.wait(), 2)
+        assert not session._closed and not closer.done() and not pending.done()
+        assert not caller_finally.is_set() and not end_states
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(pending, closer, return_exceptions=True), 3)
+        assert isinstance(results[0], asyncio.CancelledError) and results[1] is None
+        assert caller_finally.is_set() and session._closed
+        assert end_states == [True]
+        assert session.agent.accepted_input(value) is None
+        assert not any(message.role == "user" for message in session.agent.messages)
+        assert session._input_preparation_task is None and session._input_preparation_finished is None
+    finally:
+        release.set()
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, *([closer] if closer else []), return_exceptions=True)
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_session_close_waits_for_accepted_input_write_to_settle(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    with closing(SessionLog.create(tmp_path / "logs", session_id="fixture-session", cwd=work)) as log:
+        session, _, _ = await open_session(tmp_path, monkeypatch, session_log=log)
+        committed = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        original_add = session.agent.add_user_message
+        value = UserInput.text("committed input", input_id="accepted-before-close")
+
+        def pause_after_commit(*args, **kwargs):
+            original_add(*args, **kwargs)
+            loop.call_soon_threadsafe(committed.set)
+            assert release.wait(4)
+
+        monkeypatch.setattr(session.agent, "add_user_message", pause_after_commit)
+        pending = asyncio.create_task(session.add_user_input(value))
+        closer = None
+        try:
+            await asyncio.wait_for(committed.wait(), 2)
+            assert session.agent.accepted_input(value) is not None
+            closer = asyncio.create_task(session.aclose())
+            await asyncio.sleep(0)
+            assert session._closing and not session._closed
+            assert not closer.done() and not pending.done()
+            release.set()
+            results = await asyncio.wait_for(asyncio.gather(pending, closer, return_exceptions=True), 3)
+            assert isinstance(results[0], asyncio.CancelledError) and results[1] is None
+            assert session._closed and not session._preparing_input
+            accepted = [message for message in log.replay().messages
+                        if (message.input_facts or {}).get("id") == value.input_id]
+            assert len(accepted) == 1 and accepted[0].content == value.user_text
+            assert session.agent.accepted_input(value) is not None
+        finally:
+            release.set()
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, *([closer] if closer else []), return_exceptions=True)
+            await session.aclose()
 
 
 @pytest.fixture

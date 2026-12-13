@@ -248,7 +248,8 @@ async def test_cancelled_atomic_write_settles_and_rolls_back_without_blocking_lo
     assert "original" in (await runtime.snapshot_for_request()).prompt
 
 
-async def test_cancelled_write_never_rolls_back_an_external_edit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cleanup_failure", ["conflict", "io"])
+async def test_cancelled_write_never_rolls_back_an_external_edit(tmp_path, monkeypatch, cleanup_failure):
     runtime = _runtime(tmp_path)
     path = runtime.workspace / "AGENTS.md"
     path.write_bytes(b"original")
@@ -263,6 +264,10 @@ async def test_cancelled_write_never_rolls_back_an_external_edit(tmp_path, monke
         return identity
 
     monkeypatch.setattr(instructions, "_write_bytes", held_write)
+    if cleanup_failure == "io":
+        def failed_rollback(self):
+            raise OSError("fixture rollback IO failure")
+        monkeypatch.setattr(instructions.SettingsWrite, "rollback", failed_rollback)
     task = asyncio.create_task(runtime.write_source(source.id, "our change", expected_revision=source.revision))
     try:
         assert await asyncio.to_thread(committed.wait, 5)
@@ -270,8 +275,20 @@ async def test_cancelled_write_never_rolls_back_an_external_edit(tmp_path, monke
         task.cancel()
     finally:
         release.set()
-    with pytest.raises(ProjectInstructionConflict, match="newer contents kept"):
+    with pytest.raises(asyncio.CancelledError) as cancelled:
         await task
+    assert task.cancelled()
+    pending, seen, diagnostics = [cancelled.value], set(), []
+    while pending:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        diagnostics.append(error)
+        pending.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
+    expected_type = instructions.SettingsConflictError if cleanup_failure == "conflict" else OSError
+    expected_message = "newer contents kept" if cleanup_failure == "conflict" else "fixture rollback IO failure"
+    assert any(isinstance(error, expected_type) and expected_message in str(error) for error in diagnostics)
     assert path.read_bytes() == b"external editor"
 
 

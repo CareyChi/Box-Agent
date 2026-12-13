@@ -250,20 +250,12 @@ class DefaultContextEngine:
 
     def _project_visible(self, visible: list[Message]) -> list[Message]:
         from .memory import project_memory_system
-        from .project_instructions import current_project_instructions
-        from .project_context import replace_project_instruction_block
+        from .project_instructions import current_project_instructions, project_instruction_messages
 
         instructions = current_project_instructions()
         if instructions is not None:
             prompt = getattr(self, "_project_instruction_prompt", instructions.snapshot.prompt)
-            projected_instructions = []
-            for message in visible:
-                if message.role == "system" and isinstance(message.content, str):
-                    content = replace_project_instruction_block(message.content, prompt)
-                    if content != message.content:
-                        message = message.model_copy(update={"content": content})
-                projected_instructions.append(message)
-            visible = projected_instructions
+            visible = project_instruction_messages(visible, prompt, preserve_positions=True)
 
         memory = self._memory_history
         system_memory = memory is not None and memory.uses_system_prompt

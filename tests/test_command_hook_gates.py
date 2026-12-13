@@ -5,8 +5,11 @@ import json
 import pytest
 
 from box_agent.agent import Agent
+from box_agent.api.input import UserInput
 from box_agent.context_control import compact_session
 from box_agent.events import DoneEvent, ErrorEvent, StopReason
+from box_agent.injections import InjectionKind, InjectionManager, InjectionStatus, MessageInjection
+from box_agent.input_preparation import prepare_user_input
 from box_agent.kernel.compact_engine import DefaultCompactEngine
 from box_agent.kernel.context_types import CompactionInput
 from box_agent.kernel.hook_types import BeforeCompactDecision
@@ -138,6 +141,62 @@ async def test_cancellation_during_stop_waits_for_process_and_never_continues_mo
         await asyncio.wait_for(running, 4)
     assert len(model.calls) == 1 and not runtime._tasks
     await runtime.close()
+
+
+@pytest.mark.parametrize("queue_kind", ["legacy", "managed", "local_reply"])
+async def test_input_arriving_during_stop_is_applied_before_completion(tmp_path, queue_kind):
+    ready, release = tmp_path / "stop-ready", tmp_path / "stop-release"
+    capture = tmp_path / "stop-events.jsonl"
+    command = command_script(tmp_path, "import json,sys,time\nfrom pathlib import Path\n"
+        "document=json.load(sys.stdin)\n"
+        f"with Path({str(capture)!r}).open('a', encoding='utf-8') as stream:\n"
+        "    stream.write(json.dumps(document)+'\\n')\n"
+        f"Path({str(ready)!r}).touch()\n"
+        f"while not Path({str(release)!r}).exists(): time.sleep(0.01)\n")
+    runtime = await runtime_at(tmp_path, definition("Stop", command))
+    queue = asyncio.Queue() if queue_kind == "legacy" else InjectionManager()
+    model = TextModel()
+    messages = [Message(role="system", content="system"), Message(role="user", content="Do the task")]
+
+    async def collect():
+        return [event async for event in run_agent_loop(llm=model, messages=messages, tools={},
+            hooks=[runtime.provider()], workspace_dir=str(runtime.workspace), max_steps=4,
+            inject_queue=queue)]
+
+    running = asyncio.create_task(collect())
+    try:
+        async def wait_ready():
+            while not ready.exists() and not running.done():
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(wait_ready(), 4)
+        assert ready.exists()
+        value = UserInput.text("Check the new evidence", input_id="during-stop")
+        record, _ = prepare_user_input(value, runtime.workspace,
+            local_reply="The local status is unchanged." if queue_kind == "local_reply" else None)
+        record["kind"] = "user_supplement"
+        queue.put_nowait(MessageInjection(InjectionKind.USER_SUPPLEMENT, value.user_text,
+            value.input_id, input_facts=record))
+        release.touch()
+        events = await asyncio.wait_for(running, 5)
+        assert queue.empty()
+        if isinstance(queue, InjectionManager):
+            assert queue.status(value.input_id) is InjectionStatus.INJECTED
+        assert sum(message.content == value.user_text for message in messages) == 1
+        assert len(model.calls) == (1 if queue_kind == "local_reply" else 2)
+        if queue_kind == "local_reply":
+            assert any(message.runtime_kind == "local_reply" for message in messages)
+        else:
+            assert any(value.user_text in str(message.content) for message in model.calls[1])
+        done = [event for event in events if isinstance(event, DoneEvent)]
+        assert len(done) == 1 and done[0].stop_reason is StopReason.END_TURN
+        documents = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
+        assert [document["payload"]["continuations"] for document in documents] == [0] * len(model.calls)
+    finally:
+        release.touch()
+        if not running.done():
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+        await runtime.close()
 
 
 async def test_parallel_children_have_independent_stop_counts_and_parent_identity(tmp_path):

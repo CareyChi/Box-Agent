@@ -202,7 +202,8 @@ class ProjectMCPRuntime:
                 names.update(item for item in parsed if isinstance(item, str))
         return frozenset(names)
 
-    def _candidate(self, generation):
+    def _candidate(self, generation, *, approvals=None):
+        approvals = self.approvals if approvals is None else approvals
         protected = self.protected_names()
         project_path = mcp_configuration_path(self.workspace, "project", home=self.home)
         sources = [("project", str(project_path), read_mcp_configuration(project_path)["mcpServers"])]
@@ -220,7 +221,7 @@ class ProjectMCPRuntime:
                 fingerprint = config_fingerprint(config)
                 entry = MCPSourceEntry(name, scope, path, json.dumps(config, ensure_ascii=False, sort_keys=True),
                                        fingerprint, scope == "session")
-                entries[name] = replace(entry, approved=scope == "session" or self.approvals.is_approved(entry.target()))
+                entries[name] = replace(entry, approved=scope == "session" or approvals.is_approved(entry.target()))
         return ProjectMCPSnapshot(generation, tuple(entries.values()))
 
     def rebind(self, session_id, approvals):
@@ -437,11 +438,26 @@ class ProjectMCPRuntime:
         async with self._lock:
             if self.closed or not is_idle():
                 raise ProjectMCPError("SESSION_BUSY", "Finish the active turn before changing MCP sources")
-            candidate = await run_session_io(self._candidate, self.snapshot.generation + 1)
             change = None
             published = False
+
+            def publish(candidate):
+                nonlocal published
+                if not is_idle() or self.closed:
+                    raise ProjectMCPError("SESSION_BUSY", "Session became active before MCP publication")
+                self.snapshot = candidate
+                self._diagnostics.clear()
+                published = True
+
             try:
-                if action != "reload":
+                if action == "reload":
+                    async with self.approvals.refreshed() as approvals:
+                        candidate = await run_session_io(
+                            self._candidate, self.snapshot.generation + 1, approvals=approvals,
+                        )
+                        publish(candidate)
+                else:
+                    candidate = await run_session_io(self._candidate, self.snapshot.generation + 1)
                     current = self._entry(name)
                     proposed = next((entry for entry in candidate.entries if entry.name == name), None)
                     if (current is None or proposed is None or current.scope != "project" or proposed.scope != "project"
@@ -455,11 +471,7 @@ class ProjectMCPRuntime:
                     candidate = ProjectMCPSnapshot(candidate.generation, tuple(
                         replace(entry, approved=action == "approve") if entry.name == name else entry
                         for entry in self.snapshot.entries))
-                if not is_idle() or self.closed:
-                    raise ProjectMCPError("SESSION_BUSY", "Session became active before MCP publication")
-                self.snapshot = candidate
-                self._diagnostics.clear()
-                published = True
+                    publish(candidate)
                 for key, connection in tuple(self.connections.items()):
                     entry = self._entry(key)
                     if entry is None or not entry.approved or entry.config.get("disabled") or action == "reload" or key == name:
