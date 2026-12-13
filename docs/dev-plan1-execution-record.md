@@ -267,3 +267,108 @@ D46 Windows job150897793494于03:03:32 UTC结束cancelled，[公开Annotations](
 本次用户明确要求无法自行解决的卡点记入遗留事项并继续其他工作。H03已达到该条件：当前授权渠道无可读日志或产物，网页登录需要人工参与。后续继续已有同执行树Linux主集/ACP、Ubuntu/macOS终端和辅助成功证据的后端审查；Windows完整验证继续标为未通过。此处理仅用于本轮H03，不更改§1.8的一般标准、不减少Windows作业或断言、不把未知错误当作环境原因。后续每次真实推送仍观察ci，对可取得的具体失败先修复；若仍为同类无法取证的Windows取消，继续记录，不用盲目重跑阻塞其他已授权工作。
 
 进度检查点已推`868e4529e6ee5d24a8afc7f0a4e95b43584b67d1`，parent447b1e5c、tree`502dfd4ee016603a8f02919f3508488d3aa54460`；只改4份文档（48增/9删）。docs/外2417个条目的路径、mode、类型和blob逐项相同，序列SHA256为`5d9d7737f24f8286087ff9e0a20c2442ad9035ca3a0dc2ace76bbbada89e58ed`。新提交两次push工作流查询均为空，主/两隔离副本正常快进，备份保留；2e固定该HEAD，未把未运行的新CI计作通过。
+
+## 阶段二2e：集中修复与原生CI历史
+
+### 2e修复跟踪
+
+整批只读报告已经完成，以下均按D48先行契约修复，测试和CI验收后记录结果；不追加审查轮次。审查基线868e4529，集中修复已推11086d2c，原生CI验证进行中。
+
+| 问题/接线 | 实施归属 | 状态与验证 | 提交 |
+| --- | --- | --- | --- |
+| 2E-CLI-01 | CLI命令与实际运行桥接 | 源码及定向完成；98通过/10.52秒、兼容51通过/65.74秒，均exit0；待集成与CI | `11086d2c` |
+| 2E-DIR-01 | 目录事务与项目指令发布 | 源码及定向完成；24通过/3.04秒/exit0，含候选失败、取消窗口、实际输入/指令消费及既有增删root；待集成与CI | `11086d2c` |
+| 2E-DIR-02 | CLI同ID待发状态交接 | 源码及定向完成；上述98项含附件/重试/队列/草稿交接，51项兼容组含真实PTY/跨ID清空 | `11086d2c` |
+| 2E-DIR-03 | CLI最终writer恢复 | 源码及定向完成；上述98项含真实writer恢复及目录失效校验，最终兼容组通过 | `11086d2c` |
+| 2E-GIT-01 | 共享只读Git服务与两入口 | 源码及定向完成；20项新回归在旧实现失败，修复后42个Git场景纳入98项通过；最后超时异常转换仅语法检查 | `11086d2c` |
+| 2E-UTIL-01 | 剪贴板进程归属与收束 | 源码及定向完成；最终工具/归属组56通过/32 Windows跳过/7.48秒/exit0，含迟到写入/背压/重复取消/成功daemon | `11086d2c` |
+| 2E-UTIL-02 | 能力诊断与CLI输入类型接线 | 源码及定向完成；input_mode服务和两CLI接线一致，纳入上述组 | `11086d2c` |
+| 2E-UTIL-03 | PowerShell合法解析与编码 | 源码及原生修复完成；ac37295b的PowerShell完整29项随95项快速作业实际通过，完整Windows终端仍待验收 | `11086d2c`、`f835425b`、`ac37295b` |
+| D49（验证接线，不增加问题数） | 既有Windows快速作业与选择守卫 | 接线完成；12项预检通过/2.07秒/exit0；源码冻结后真实workflow参数90项仅收集/2.03秒/exit0；原七节点/完整作业/41段其他run保持，ac37295b现有快速作业实际95通过 | `11086d2c` |
+
+最小集成验证已完成：16个既有节点参数展开为17通过（9.77秒、exit0），覆盖架构/适配层、权限与profile隔离、指令编辑/取消、ACP重绑与真实stdio、上下文压缩及原生goal/plan/todo快照；与上述作者组不重复。新增terminal_git复用现有AST依赖检查器，无违规、exit0。最终Windows快速选择为原13项+PowerShell24项+utilities53项，共90项收集，属于收集证据。19个执行/测试文件在验证前后与作者冻结SHA逐项一致，没有新的集成失败，停止本机扩测。
+
+契约位置同步完成：现行规范37个受影响已有锚点均通过唯一qualified symbol对齐，25处行号更新、4个新服务来源引用，未能定位数0。只改interfaces/data-model的位置引用；X16中346处固定41bf5f8/714f972历史引用保留，另追加2e后续记录，未进行5a提前审查。源码与测试均保持作者冻结内容；公开仓库新增文本扫描未命中真实凭据或执行机私有路径。
+
+### 2e发布与新CI
+
+集中修复已普通推送`11086d2cd07cb735fca5367062ee7eade7b5ef63`，parent`868e4529e6ee5d24a8afc7f0a4e95b43584b67d1`，tree`115bab185d0f55d74e27767729a03852204b7542`。共27路径（25改/2增）、1790增/96删，新增terminal_git及本轮报告；4次tree上传仅组装同一个提交。远端parent/tree核对一致，主/两隔离副本正常快进；27文件逐字等于冻结备份，19执行/测试文件与作者及集成清单相同，备份保留。
+
+新[CI49062516713](https://github.com/CareyChi/Box-Agent/actions/runs/49062516713)源11086d2c已核实。baseline按普通条件跳过。Windows console-and-pipes job150917262672于03:39:20 UTC完成failure；完整日志确认原七selector与新增两完整模块均执行，17失败/73通过/1警告（32.30秒、exit1），合计90项。失败节点与trace已保存，不把此前收集结果当作实际通过。
+
+本次CI修复只处理已取得的四组失败：1项既有命令日志断言与编码后传输不一致；9项using解析边界用例遇到动态shell审批或原生模块载入错误，须区分夹具合法性与产品解析；6项实际原生命令/非终止错误的隐式失败被返回0，须保留应为1的语义；1项后台取消找不到登记shell。全部失败保持原验收意图，不能通过跳过、放宽审批或降低清理断言消除。修复由工具组原作者负责，属于同一轮审查后的CI修复，不追加审查。
+
+定向诊断已确认：退出状态六例为产品缺陷，ScriptBlock调用边界丢失内部末尾失败状态，不能仅在外层读取`$?`；后台取消例首次terminate已清理并删除登记，finally重复terminate属于夹具归属错误，需在成功收束后消耗该登记；日志例现有脱敏输出正确，需解码传输载荷后验证原命令，同时保持脱敏和预览断言。using组仍须分别验证原生脚本合法性与调用审批。以上为失败诊断，修复及新Windows执行结果尚未确认。
+
+八份已成功辅助/元数据日志已保存。随后Ubuntu terminal job150917262745于03:50:40 UTC完成failure，1失败/2201通过/25跳过（721.34秒、exit1）；macOS terminal job150917262712为1失败/2198通过/28跳过（738.42秒、exit1）。两份完整日志确认同一节点`test_interactive_cli_delivers_explicit_skill_as_ordinary_reference`失败：预期一次运行实际为0，前置输出提示Skill集合不符。CLI原作者本机同节点复现1失败（2.26秒、exit1），确认原测试只向loaded_skills写对象，没有SKILL.md；新增完整legacy初始化经真实runtime绑定将loader标记force_reload，正常重扫后集合为空。将用原测试已有助手创建真实用户Skill，保留原断言、重载与权限路径，未改生产行为。CLI与Windows工具作者按文件分工并行，最多两个本机测试作者。快速作业使用-q，日志没有完整逐项PASSED名单，不据总数补造通过节点。所有可读具体失败须在进入下一批前修复。
+
+CLI定向修复已完成，仅修改原test_cli_runtime夹具：用真实SKILL.md建立发现来源，并将fake generate_stream与原生(messages,tools)签名对齐；前一修正恢复Skill断言后暴露的签名失败也已保留记录。原断言、生产源码、共享reload/审批和能力上限保持。原节点及无头按需Skill、真实扩展reload、profile/child上限共5通过（2.45秒、exit0），diff检查exit0；测试槽2释放，停止扩测，待合并发布。
+
+Linux3.12 job150917206993于03:53:21 UTC完成failure，主集2失败/17096通过/516跳过（893.20秒、exit1），未取得独立ACP汇总。两个失败分别为已定位的编码日志断言与显式Skill夹具节点，没有新增根因；完整日志和trace已保存，随上述两作者修复合并处理。
+
+工具组CI修复已冻结：只改bash_tool及其日志/编码两个测试文件，按D50使用同一PowerShell进程的独立顶层pipeline，完整原文无改写，保留Host、目录、环境、线程、错误/退出及既有Job；真实一次性审批和直接原生对照都在回归中。最小组54通过/30平台跳过（5.48秒、exit0）：日志mock两变体通过、utilities52通过/1 Windows跳过，PowerShell29项均未在本机执行。原24项保留，新增完整流程三例、宿主环境一例、运行期流式输出一例；现有完整模块选择保持，理论Windows快作业95项，以实际CI为准。两作者已释放测试槽并停止扩测，生产只改共享Shell一个文件，CLI修复仅夹具；四个源码/测试文件和文档统一普通推送。
+
+发布前位置同步只检查本次bash_tool变动：四个现行规范锚点均唯一对应，三处行号更新、一处不变，无未定位；只改interfaces.md，data-model及历史固定引用保持。未启动新的源码审查或补充产品测试。
+
+#### f835425b实际CI与离线续作
+
+CI修复已推`f835425b58e1cbf92fb9c88a5564a98a079bdef1`，parent11086d2c，tree`75dfe5b4f4e266de2a1f3171583d2b0400968e2e`。9文件（4源码/测试、5文档）共283增/77删；远端与冻结一致，主和两隔离副本在环境离线前已正常快进，九文件逐字保全、备份保留。
+
+旧run49062516713已封存：8 success、5 failure、2 skipped、1 cancelled，13份完整作业日志与5份失败trace保存。两Linux主集分别17096通过/516跳过/2失败（3.12，893.20秒）、17093通过/519跳过/2失败（3.10，1101.64秒），均exit1且未取得独立ACP汇总，失败仅为已修的日志断言及显式Skill夹具。Windows terminal150917262730于04:02:56 UTC取消，唯一终态日志请求04:04:26.2346275 UTC返回404，artifact为空；取消原因未证实，不按并发配置或时间推断。旧run不再查询。
+
+新[CI49064178123](https://github.com/CareyChi/Box-Agent/actions/runs/49064178123)已核实精确源f835425b。创建03:57:55 UTC，一度pending且无jobs；API无明确排队原因、pending_deployments为空。04:03:42 UTC已in_progress，未改工作流或请求审批。console job150923958897于04:04:35 UTC failure，实际2失败/93通过（51.08秒、exit1），95项均有结果。5个辅助/元数据作业success，完整日志已保存；baseline/render/export按条件skipped，不计通过。两Linux及三平台terminal当时仍运行，后续结果单独追加。
+
+04:13:36 UTC，f835的Ubuntu terminal job150923958867完成success，完整日志汇总2202通过/30跳过/44警告（599.57秒），无FAILED/ERROR或D44失败事件。日志与metadata已取得并暂存工具会话，因环境offline尚未落盘；其他主矩阵当时仍运行。
+
+两个原生失败都在新增边界：命名块先在未经包装的原生命令输出断言失败；PROFILE字符串相同而AllUsersAllHosts扩展属性丢失。同份对照还显示含方括号cwd退回PSHOME。按D51保留完整PROFILE、使用宿主明确cwd并保持DEVNULL的空外部输入，回归保留退出码、指定目录与process次数对照；这是同一轮审查后的CI修复，未追加审查。
+
+执行环境随后由reconnecting转offline，工具作者的一次在途apply_patch返回exec-server transport closed，无成功写入回执，不能据此判定本地候选已完成。root此前未提交的规格和进度、本地候选状态均保留待恢复核对。远端GitHub/CI仍可用，按D52由固定f835原文制作云端候选并逐字回读，最终普通提交；本机未执行新增验证，以新CI实际结果验收。原始CI日志不上传公共仓库。
+
+f835后续实际结果：Linux3.12 job150923878359于04:15:51 UTC success，主集17098通过/521跳过/4警告（736.84秒），独立ACP247通过/1跳过（10.20秒）；Linux3.10 job150923878541于04:16:29 UTC success，主集17095通过/524跳过/2警告（773.03秒），ACP247通过/1跳过（10.40秒）。macOS terminal150923958913于04:17:16 UTC success，2199通过/33跳过/44警告（799.92秒）。这些完整日志已取得并在工具会话缓存，因offline未落盘；Windows terminal当时仍在途，console的2项失败保持原记录。
+
+后续边界修复已云端普通推送`ac37295b4f95815158d517c82fd142bab2039cfc`，parent f835425b、tree`1f537a42179cf1b416930f67ae2a0dbcb305fb07`。7个修改路径、61增/15删，无新增删除；冻结blob/mode与远端树相同，其余已比较844目录项及其子树SHA保持。无本机pytest/编译或原生执行，未访问或同步本地WIP；候选完成13处唯一替换的逆向原文一致与全文回读核验。H11仍待恢复核对。
+
+新[CI49066034794](https://github.com/CareyChi/Box-Agent/actions/runs/49066034794)已核实精确源ac37295b；04:21:41 UTC为pending、jobs=0、artifact=0，尚无测试结果。旧f835届时仍只有Windows terminal在途，后续取消原因只按实际证据记录。
+
+ac37295b的console-and-pipes job150929879668于04:26:14 UTC success，完整原生日志汇总95通过/1警告（43.05秒），无失败或跳过汇总项。原模块及新增边界均实际执行；完整日志已取得并暂存工具会话，offline未落盘。两Linux与三平台完整terminal仍在途，该快作业不能代替完整Windows验证。
+
+旧f835已封存为9 success、1 failure（console2失败/93通过）、1 cancelled（Windows terminal）、3 skipped；唯一终态日志读取04:26:02.6089931 UTC返回404，artifact为空，取消原因未证实。6份日志先前落盘、4份新成功日志及handoff因offline仅在工具会话缓存；不再查询该旧run。
+
+剩余阶段二的历史归属已另存不可变规划blob989c1c481316c2ecc706913a33831910fbc52d90：3a21、3b85、3c75、4a42、5a9路径，共153去重路径全部在ac树中存在，8个历史提交祖先关系已核对，无未匹配；fbab890排除ci.yml和test_windows_baseline_diagnostics两条归补充批次，其余13归3c。此为元数据规划，不提前开展审查，开审时使用最新已验收源码。
+
+### ac37295b同源矩阵后续实测
+
+同一[CI49066034794](https://github.com/CareyChi/Box-Agent/actions/runs/49066034794)的源码保持`ac37295b4f95815158d517c82fd142bab2039cfc`。随后取得四个作业的实际终态与完整日志：
+
+| 作业 | 真实终态与汇总 |
+| --- | --- |
+| Ubuntu terminal，150929879682 | 04:35:16 UTC success；2202通过/30跳过/44警告（594.98秒） |
+| Linux Python3.12，150929822457 | 04:37:11 UTC success；主集17098通过/521跳过/4警告（711.23秒），独立ACP247通过/1跳过（10.09秒） |
+| macOS terminal，150929879662 | 04:39:07 UTC success；2199通过/33跳过/44警告（802.24秒） |
+| Linux Python3.10，150929822531 | 04:41:48 UTC success；主集17095通过/524跳过/2警告（981.65秒），独立ACP247通过/1跳过（12.88秒） |
+
+加上此前已记录的Windows快速作业与五个辅助作业，当前合计10 success、3个条件作业skipped。仅Windows terminal完整作业150929879629仍in_progress，Verify从04:25:32 UTC开始；run与完整Windows验证尚未确认通过，3a仍未开始。本轮已取得的完整日志均仅在工具会话store缓存，执行环境offline尚未落盘；H11保持。
+
+### ac37295b的04:58:11.158 UTC快照与D47应用
+
+04:58:11.158 UTC，源`ac37295b4f95815158d517c82fd142bab2039cfc`的[CI49066034794](https://github.com/CareyChi/Box-Agent/actions/runs/49066034794)仍为in_progress。Windows terminal完整作业150929879629仍为in_progress，conclusion=null、completed_at=null；Verify自04:25:32 UTC开始，此时已超过配置30分钟时间点。artifact=[]、终态日志尝试0，原因与最终用例计数未知；达到配置时间点不是取消或超时原因的证据，未虚构终态。
+
+此前记录的10个成功作业均已取得完整日志，另3个条件作业skipped；原生focused95通过属于其中一个成功作业，不能代替完整Windows验证。目前没有已取得的可定位失败。本轮完整日志只在工具会话store缓存，执行环境offline尚未落盘；本机验证与同步缺口保持H11。
+
+root据现行D47/H03执行有界推进：2e八项修复及已取得具体失败的同轮修复完成，Windows完整验证单列尚未验证，下一批3a待开启独立只读审查，不追加2e审查。observer继续原run取证，不停止、不重跑；若后续取得具体失败必须修复。该处置不新建决策号，不改变§1.8一般门禁、CI范围或断言，也不宣称run或Windows通过。
+
+### ac37295b终态取证封存与2e验证边界
+
+05:00:12.938 UTC首次取得终态：精确源`ac37295b4f95815158d517c82fd142bab2039cfc`的run49066034794为completed/cancelled；Windows terminal完整作业150929879629同为completed/cancelled，completed_at为05:00:01 UTC。整次run为10 success、1 cancelled、3个条件作业skipped。具体取消原因未经证实，不记为timeout或推送取消。
+
+Windows完整作业的终态日志取证共三次，实际结果如下：
+
+| 请求时间（UTC） | 结果 |
+| --- | --- |
+| 05:00:26.0545179 | 404 BlobNotFound |
+| 05:01:27.6353737 | 404 BlobNotFound |
+| 05:02:29.2979703 | 404 BlobNotFound |
+
+05:02:29.419 UTC复核run/job仍为completed/cancelled，源SHA精确匹配ac37295b，最后artifact=[]。没有取得FAILED/ERROR节点、最终suite计数、退出码或可确认取消原因。此前10个成功作业的完整日志仅在observer会话store，环境offline尚未落盘；原生focused95及各平台实际计数保留前文，不能替代Windows完整验证。
+
+该run现封存，不再查询、停止或重跑。root按既有D47/H03继续3a：2e八项修复及已取得可定位失败的同轮修复完成，Windows完整验证仍单列未验证；3a在本检查点待开启独立审查。之后真实CI取得具体失败必须修复。此为现行D47应用，不新增决策号，不改变一般§1.8、CI范围或断言，不宣称总体CI或Windows完整作业通过；H11继续保留本机验证与同步缺口。
