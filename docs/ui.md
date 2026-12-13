@@ -1,5 +1,7 @@
 # 终端交互设计
 
+D62检查点仅同步后端契约与编号：本轮普通Yes/精确规则的增强规范见D57，合并候选已交付、统一验证尚未完成；U/W界面任务不在本轮实施范围，不能据规范变更标为界面已完成。
+
 本文件规定终端 CLI 的可观察行为。命令表以 `box_agent/cli_commands.py` 的 `COMMANDS` 为准；新增、改名或删除命令按 AGENTS.md「功能范围」先改本文件并经用户确认。界面实现规则见 [dev-ui.md](dev-ui.md) §1。
 
 ## 1. 总则
@@ -180,7 +182,11 @@
   - `3. No, and tell Box Agent what to do differently (esc)`
 - 实际可见选项按显示顺序连续编号；条件项隐藏或增加持久规则项后，数字随列表变化。数字键直选，↑/↓ 与 Enter 选择，Esc 始终等同拒绝选项；拒绝本次调用后回到输入框等待用户输入。
 
-- T02 的持久规则批准是独立的 `approve_rule` 选项，只在后端提供可安全保存的 suggested_rule 且 persist_rule_supported 为真时可用，文案说明将规则保存到本机项目设置。原会话授权与切换 acceptEdits 的选项含义不变；显式 ask 不提供持久放行。此批提供选项与应答接线，U18 管理面板不在本轮实施。
+- `Yes`/普通approve只授权当前请求所属这一次调用实际请求的路径与操作，不附送prompt级父目录或workspace_edit通配授权；同一调用为完成原生重试可累计精确批准，离开调用即释放，新的、嵌套或并行child调用不继承。ask已批准本调用不重复原生询问，能力、plan和目录上限仍有效（D57，[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R04）。
+
+- T02 的持久规则批准是独立的 `approve_rule` 选项，只在后端提供可安全保存的 suggested_rule 且 persist_rule_supported 为真时可用，文案说明将规则保存到本机项目设置。approve_rule只保存准确建议规则并让本次调用继续，不额外附送目录或粗prompt授权。原会话授权与切换 acceptEdits 的选项含义不变；显式 ask 不提供持久放行。此批提供选项与应答接线，U18 管理面板不在本轮实施。
+
+本次只同步后端权限选择规格，不实施U/W界面；B23按本节及interfaces§12解释，不启动Claude Code或其他参考程序。
 
 ### 4.9 压缩、退出
 
