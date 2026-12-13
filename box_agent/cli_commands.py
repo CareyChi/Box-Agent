@@ -11,7 +11,8 @@ import sys
 import os
 import re
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from copy import copy
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -23,6 +24,7 @@ from box_agent.api import ControlCommand
 from box_agent.cli_input import KEYBINDINGS, _context_remaining, file_reference, format_footer_line, prepare_input
 from box_agent.cli_settings import (
     PERMISSION_MODES,
+    SettingsActivation,
     cyclable_permission_modes as _cyclable_permission_modes,
     switch_permission_mode,
     validate_settings,
@@ -57,6 +59,7 @@ class CommandOutcome:
     exit: bool = False
     command_invocation: dict[str, Any] | None = None
     explicit_skill_invocation: bool = False
+    settings_reopen: SettingsReopen | None = None
 
 
 @dataclass(frozen=True)
@@ -70,13 +73,106 @@ class PendingTerminalState:
     last_attachments: tuple[str, ...]
 
 
+@dataclass
+class SettingsReopen:
+    activation: SettingsActivation
+    session_id: str
+    workspace: Path
+    sessions: Any
+    previous_metadata: dict[str, Any]
+    pending_input: PendingTerminalState | None = None
+    settled: bool = False
+    _metadata_events: dict[int, dict[str, Any]] = field(default_factory=dict, repr=False)
+
+    _keys = ("model", "model_profile_revision", "effort", "model_reset_pending")
+
+    def _changed_metadata(self, log) -> set[str]:
+        from .settings_store import SettingsConflictError
+
+        if not self._metadata_events:
+            return set()
+        events = log.events
+        for seq, event in self._metadata_events.items():
+            if seq >= len(events) or events[seq] != event:
+                raise SettingsConflictError("Session model settings no longer belong to this reset; newer metadata kept")
+        changed = {key for event in events[min(self._metadata_events):]
+                   if event["type"] == "cli/metadata" and event["seq"] not in self._metadata_events
+                   for key in self._keys if key in event["data"]}
+        if changed.intersection({"model", "model_profile_revision"}):
+            changed.update(("model", "model_profile_revision"))
+        return changed
+
+    def check_metadata(self, log) -> None:
+        from .settings_store import SettingsConflictError
+
+        if self._changed_metadata(log):
+            raise SettingsConflictError("Session model settings changed while reopening; newer metadata kept")
+
+    def record_metadata(self, log, values: dict[str, Any]) -> None:
+        self.check_metadata(log)
+        start = log.event_count
+        self.sessions.record_metadata(log, values)
+        self._metadata_events.update({
+            event["seq"]: event for event in log.events[start:]
+            if event["type"] == "cli/metadata" and any(key in event["data"] for key in self._keys)
+        })
+
+    def commit(self) -> None:
+        self.activation.commit()
+        self.settled = True
+
+    def _restore_metadata(self, log) -> None:
+        from .settings_store import SettingsConflictError
+
+        changed = self._changed_metadata(log)
+        self.sessions.record_metadata(log, {
+            key: self.previous_metadata.get(key) for key in self._keys if key not in changed
+        })
+        if changed:
+            raise SettingsConflictError("Session model settings changed while reopening; newer metadata kept")
+
+    def rollback(self, *, log=None) -> None:
+        if self.settled:
+            return
+        failures = []
+        try:
+            if log is None:
+                owned_log = self.sessions.open(self.session_id, cwd=self.workspace)
+                try:
+                    self._restore_metadata(owned_log)
+                finally:
+                    owned_log.close()
+            else:
+                self._restore_metadata(log)
+        except BaseException as error:
+            failures.append(error)
+        try:
+            self.activation.rollback()
+        except BaseException as error:
+            failures.append(error)
+        self.settled = True
+        if failures:
+            failures[0].settings_cleanup_errors = tuple(failures)
+            raise failures[0]
+
+    async def arollback(self, error: BaseException, *, log=None) -> None:
+        from .cli_settings import _settle_settings_rollback
+
+        try:
+            await _settle_settings_rollback(lambda: self.rollback(log=log), error)
+        except BaseException as cleanup_error:
+            cleanup_error.settings_reopen = self
+            raise
+
+
 class SessionSwitch(Exception):
     def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None,
-                 *, previous_session=None) -> None:
+                 *, previous_session=None, settings_reopen: SettingsReopen | None = None) -> None:
         self.session_id = session_id
         self.config_file = config_file
         self.workspace = workspace
         self.pending_input: PendingTerminalState | None = None
+        self.settings_reopen = settings_reopen
         self.project_services = None
         self.extra_allowed_directories = ()
         if (previous_session is not None and previous_session.agent.session_id == session_id
@@ -481,7 +577,51 @@ class CommandController:
             if prepared is not None:
                 await prepared.aclose()
 
-    async def apply_setting(self, key: str, value: Any) -> None:
+    async def _reset_model(self, scope: str) -> CommandOutcome:
+        from .cli_settings import asaved_settings, load_settings
+        from .settings_store import SettingsConflictError
+        from .terminal_models import prepare_model_selection
+
+        previous = self.sessions.metadata(self.log)
+        inherited_metadata = {key: value for key, value in previous.items()
+                              if key not in {"model", "model_profile_revision"}}
+        profile = self.session.agent_profile.to_dict()
+        inherited = load_settings(self.workspace, session=inherited_metadata, profile=profile,
+                                  _layer_updates={scope: {"model": None}})
+        baseline = copy(self.session)
+        baseline.agent = copy(self.session.agent)
+        baseline.agent.llm = self.session._terminal_base_client
+        baseline._terminal_model_profile_revision = None
+        prepared = await prepare_model_selection(
+            baseline, inherited.model, profile_revision=inherited.model_profile_revision,
+            effort=inherited.effort or "default",
+            previous_selection={"model": self.session.config.llm.model,
+                                "profile_revision": self.settings.model_profile_revision},
+        )
+        try:
+            receipt = prepared.receipt
+        finally:
+            await prepared.aclose()
+        values = {"model": None if inherited.model is None else receipt["model"],
+                  "model_profile_revision": receipt["profile_revision"],
+                  "effort": None if receipt["effort"] == "default" else receipt["effort"]}
+        activation = SettingsActivation()
+        async with asaved_settings({"model": None}, workspace=self.workspace, scope=scope,
+                                   activation=activation) as path:
+            current = load_settings(self.workspace, session=inherited_metadata, profile=profile)
+            if any(getattr(current, key) != getattr(inherited, key)
+                   for key in ("model", "model_profile_revision", "effort")):
+                raise SettingsConflictError("Inherited model settings changed during preparation; retry the reset")
+            reopening = SettingsReopen(
+                activation, self.session_id, self.workspace, self.sessions,
+                {key: previous.get(key) for key in SettingsReopen._keys},
+            )
+            print(f"Saved {path}; reopening the session with inherited model settings")
+            reopening.record_metadata(self.log, {**values, "model_reset_pending": True})
+        return CommandOutcome(resume=self.session_id, settings_reopen=reopening)
+
+    async def apply_setting(self, key: str, value: Any, *,
+                            activation: SettingsActivation | None = None) -> None:
         from box_agent.agent_profiles import set_execution_profile
         from box_agent.context_control import configure_context
         from box_agent.terminal_models import set_effort, set_model
@@ -499,8 +639,12 @@ class CommandController:
         elif key == "effort":
             set_effort(self.session, value or "default")
         elif key == "permission_mode":
-            permission = await switch_permission_mode(self.session, value)
-            self.settings = validate_settings({key: permission[key]}, current=self.settings)
+            def committed(permission: dict) -> None:
+                if activation is not None:
+                    activation.commit()
+                self.settings = validate_settings({key: permission[key]}, current=self.settings)
+
+            await switch_permission_mode(self.session, value, _on_committed=committed)
             return
         elif key in {"auto_compact", "compact_threshold", "token_budget"}:
             context = {name: getattr(self.settings, name)
@@ -701,7 +845,7 @@ class CommandController:
         elif command in {"/agent", "/agents"}:
             return await self._agents(command, args)
         elif command in {"/settings", "/config"}:
-            from box_agent.cli_settings import validate_settings, asaved_settings, load_settings
+            from box_agent.cli_settings import validate_settings, asaved_settings
             if not args or args == ["show"]:
                 print_value(asdict(self.settings))
             elif args[0] == "get" and len(args) == 2:
@@ -727,21 +871,15 @@ class CommandController:
                         await prepared.aclose()
                     print(f"Saved {path}")
                     return CommandOutcome()
-                async with asaved_settings({key: value}, workspace=self.workspace, scope=scope) as path:
-                    if key == "model" and value is None:
-                        metadata = self.sessions.metadata(self.log)
-                        for name in ("model", "model_profile_revision"):
-                            metadata.pop(name, None)
-                        inherited = load_settings(self.workspace, session=metadata,
-                                                  profile=self.session.agent_profile.to_dict())
-                        values = {"model": inherited.model, "model_profile_revision": inherited.model_profile_revision,
-                                  "effort": inherited.effort}
-                        updated = validate_settings(values, current=self.settings)
-                        self.sessions.record_metadata(self.log, {**values, "model_reset_pending": True})
-                        self.settings = updated
-                        print(f"Saved {path}; reopening the session with inherited model settings")
-                        return CommandOutcome(resume=self.session_id)
-                    await self.apply_setting(key, value)
+                if key == "model" and value is None:
+                    return await self._reset_model(scope)
+                activation = SettingsActivation()
+                async with asaved_settings({key: value}, workspace=self.workspace, scope=scope,
+                                           activation=activation) as path:
+                    if key == "permission_mode":
+                        await self.apply_setting(key, value, activation=activation)
+                    else:
+                        await self.apply_setting(key, value)
                 print(f"Saved {path}")
             else:
                 raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project|--local]]")
@@ -758,8 +896,10 @@ class CommandController:
             ], self.settings.permission_mode))
             if selected:
                 if persist:
-                    async with asaved_settings({"permission_mode": selected}, workspace=self.workspace):
-                        await self.apply_setting("permission_mode", selected)
+                    activation = SettingsActivation()
+                    async with asaved_settings({"permission_mode": selected}, workspace=self.workspace,
+                                               activation=activation):
+                        await self.apply_setting("permission_mode", selected, activation=activation)
                 else:
                     await self.apply_setting("permission_mode", selected)
                 print(f"Permissions: {selected}" + (" (saved as default)" if persist else ""))

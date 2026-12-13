@@ -322,6 +322,35 @@ def test_windows_console_gate_collects_terminal_platform_modules(source_path, te
     test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(test_path)
 
 
+@pytest.mark.parametrize(("path", "expected"), [
+    ("box_agent/command_hooks.py", True),
+    ("box_agent/cli_settings.py", True),
+    ("box_agent/cli_commands.py", True),
+    ("box_agent/cli.py", True),
+    ("box_agent/agent_profiles.py", True),
+    ("box_agent/permission_rules.py", True),
+    ("box_agent/project_approvals.py", True),
+    ("tests/test_command_hooks.py", True),
+    ("tests/test_project_services.py", True),
+    ("tests/test_cli_settings.py", True),
+    ("tests/test_cli_commands.py", True),
+    ("tests/test_settings_cli_process.py", True),
+    ("tests/test_cli_experience_process.py", True),
+    ("tests/test_permission_rules_runtime.py", True),
+    ("docs/settings.md", False),
+    ("docs/command-hooks.md", False),
+    ("README.md", False),
+])
+def test_windows_console_gate_scopes_each_changed_path(path, expected, monkeypatch, capsys):
+    from general_review.ci import changed_scopes
+
+    monkeypatch.setattr(sys, "argv", ["changed_scopes.py", "push", "a" * 40, "b" * 40, ""])
+    monkeypatch.setattr(changed_scopes.subprocess, "check_output", lambda command, **kwargs: path + "\n")
+    changed_scopes.main()
+    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert outputs["windows_acp"] == str(expected).lower()
+
+
 @pytest.mark.parametrize("path", [
     "tests/test_permission_rules_runtime.py", "tests/test_permission_rules_execution.py",
     "tests/test_tool_rules.py", "tests/test_control_paths.py", "tests/test_command_hooks.py",

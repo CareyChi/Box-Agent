@@ -6,17 +6,17 @@ import pytest
 
 from box_agent.agent_session import AgentSession
 from box_agent.cli_commands import CommandController, SessionSwitch
-from box_agent.cli_settings import CLISettings
+from box_agent.cli_settings import CLISettings, save_settings
 from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
 from box_agent.project_instructions import bind_project_instructions, project_request_messages
 from box_agent.schema import FunctionCall, LLMResponse, Message, StreamEvent, ToolCall
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.session_control import manage_project_instructions, manage_session_rules
 from box_agent.session_log import SessionLog
-from box_agent.settings_store import update_settings
+from box_agent.settings_store import read_settings_layers, update_settings
 from box_agent.tools.file_tools import ReadTool, WriteTool
 from box_agent.tools.sub_agent_tool import SubAgentTool
-from tests.test_command_hooks import command_script, definition
+from tests.test_command_hooks import command_script, definition, record_command_hooks
 
 
 class TextModel:
@@ -36,7 +36,8 @@ class TextModel:
         return LLMResponse(content="Complete.", finish_reason="stop")
 
 
-async def open_session(tmp_path, monkeypatch, *, settings=None, snapshot=None, model=None, session_log=None):
+async def open_session(tmp_path, monkeypatch, *, settings=None, snapshot=None, model=None, session_log=None,
+                       session_id="fixture-session"):
     home, work = tmp_path / "home", tmp_path / "work"
     home.mkdir(exist_ok=True)
     work.mkdir(exist_ok=True)
@@ -47,7 +48,7 @@ async def open_session(tmp_path, monkeypatch, *, settings=None, snapshot=None, m
                     tools=ToolsConfig(enable_mcp=False, enable_skills=False))
     session = await AgentSession.open(config=config,
         options=SessionOptions(profile="python", workspace_dir=work,
-            state={"session_id": "fixture-session", "project_service_snapshot": snapshot}),
+            state={"session_id": session_id, "project_service_snapshot": snapshot}),
         host=HostBindings(llm_client=model or TextModel(), tools=[ReadTool(str(work), allow_full_access=False),
                           WriteTool(str(work), allow_full_access=False)], system_prompt="Fixed system contract.",
                           session_log=session_log))
@@ -81,6 +82,56 @@ async def test_session_lifecycle_prompt_and_internal_continuation_hooks(tmp_path
     assert events[1]["payload"]["text"] == "用户输入"
     assert events[0]["payload"]["reason"] == "startup"
     assert events[-1]["payload"]["reason"] == "close"
+
+
+@pytest.mark.asyncio
+async def test_first_user_save_keeps_one_legacy_session_start(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    legacy_path = home / "config" / "cli-settings.json"
+    legacy_path.parent.mkdir(parents=True)
+    legacy_values = {
+        "theme": "light",
+        "hooks": definition("SessionStart", "legacy-hook"),
+        "future": {"nested": ["保留", {"enabled": True}]},
+    }
+    legacy_bytes = (json.dumps(legacy_values, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    legacy_path.write_bytes(legacy_bytes)
+    assert not (home / "settings.json").exists()
+    calls = record_command_hooks(monkeypatch)
+    session, home, work = await open_session(tmp_path, monkeypatch, session_id="legacy-session")
+    try:
+        snapshot = session.command_hooks.snapshot
+        assert [entry.scope for entry in snapshot.entries] == ["legacy_user"]
+        assert [(command, document["event"], document["sessionId"]) for command, document in calls] == [
+            ("legacy-hook", "SessionStart", "legacy-session"),
+        ]
+        path = save_settings({"theme": "dark"}, workspace=work, home=home)
+        migrated = json.loads(path.read_text(encoding="utf-8"))
+        assert migrated == {**legacy_values, "theme": "dark"}
+        assert [(layer.scope, layer.values) for layer in read_settings_layers(work, home=home)] == [
+            ("legacy_user", legacy_values), ("user", migrated), ("project", {}), ("local", {}),
+        ]
+        save_settings({"verbose": True}, workspace=work, home=home)
+        assert json.loads(path.read_text(encoding="utf-8")) == {**migrated, "verbose": True}
+        assert legacy_path.read_bytes() == legacy_bytes
+        assert session.command_hooks.snapshot is snapshot
+        assert [entry.scope for entry in session.command_hooks.snapshot.entries] == ["legacy_user"]
+        assert len(calls) == 1
+    finally:
+        await session.aclose()
+
+    previous_count = len(calls)
+    migrated_session, _, _ = await open_session(tmp_path, monkeypatch, session_id="migrated-session")
+    try:
+        assert len(calls) == previous_count + 1
+        assert [(command, document["event"], document["sessionId"]) for command, document in calls] == [
+            ("legacy-hook", "SessionStart", "legacy-session"),
+            ("legacy-hook", "SessionStart", "migrated-session"),
+        ]
+        assert [entry.scope for entry in migrated_session.command_hooks.snapshot.entries] == ["user"]
+        assert legacy_path.read_bytes() == legacy_bytes
+    finally:
+        await migrated_session.aclose()
 
 
 @pytest.mark.asyncio

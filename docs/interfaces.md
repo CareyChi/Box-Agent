@@ -72,7 +72,7 @@ X16 定位基线为 `714f972`。下列类名、方法名、字段及行号经源
 - 一轮协议的 `status: completed` 不等于任务完成；自动化同时读取退出码与 `task_status`、`completed`。
 - 无头模式不弹出交互确认：需要确认的危险操作直接拒绝。
 
-输入入口为 `main`（`box_agent/cli.py:4085`）、`_parse_stream_input`（`box_agent/cli.py:4260`）、`_read_print_stdin`（`box_agent/cli.py:4281`）；输出 DTO 和序列化入口见 §9.4。参数校验、stdin 读取与运行结果属于不同阶段，初始化失败不能伪造已创建的运行字段。
+输入入口为 `main`（`box_agent/cli.py:4109`）、`_parse_stream_input`（`box_agent/cli.py:4284`）、`_read_print_stdin`（`box_agent/cli.py:4305`）；输出 DTO 和序列化入口见 §9.4。参数校验、stdin 读取与运行结果属于不同阶段，初始化失败不能伪造已创建的运行字段。
 
 ## 4. Python SDK
 
@@ -237,7 +237,7 @@ X16 定位基线为 `714f972`。下列类名、方法名、字段及行号经源
 | `memory_proposal_list` | `sessionId?`、`includeCooldown?:bool`、`includePlan?:bool` | `{candidates:[{id,content,hits,confidence,created,last_used,last_proposed}],plan?}`；无可用本地记忆为空列表。`plan={currentCore,newCore,consumedEntryIds:string[],rationale,candidateRevisions:{条目ID:SHA256}}`。 | `BoxACPAgent._memory_proposal_list`（`box_agent/acp/__init__.py:5988`） |
 | `memory_proposal_apply` | `sessionId?`；旧格式 `decisions:{条目ID:"pin"/"skip"/"reject"}`；整合格式 `plan` 与 `decision:"apply"/"reject"/"skip"` | 旧格式 `{pinned,rejected,skipped,core}`；整合格式按分支返回 `{applied,consumed,core}`、`{rejected,core}` 或 `{skipped:1,core}`。非法决策/计划/会话/记忆状态返回 `error`。 | `BoxACPAgent._memory_proposal_apply`（`box_agent/acp/__init__.py:6103`） |
 | `permissions/rules` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目与结构化错误见 §12 | `PermissionRulesRuntime`（`box_agent/permission_rules.py:57`）、`manage_session_rules`（`box_agent/session_control.py:52`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5234`） |
-| `hooks/commands` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目含准确command供宿主审批，见 §13 | `CommandHookRuntime`（`box_agent/command_hooks.py:116`）、`manage_session_rules`（`box_agent/session_control.py:52`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5234`） |
+| `hooks/commands` | `sessionId,action:list/reload/approve/revoke,entryId?,expectedFingerprint?` | `{generation,entries,diagnostics}`；条目含准确command供宿主审批，见 §13 | `CommandHookRuntime`（`box_agent/command_hooks.py:120`）、`manage_session_rules`（`box_agent/session_control.py:52`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5234`） |
 | `project/instructions/list`、`project/instructions/read`、`project/instructions/write` | `sessionId`；read 加 `id`；write 加 `id,content,expectedRevision` | list为`{revision,sources,diagnostics}`；read为来源字段加content及本来源diagnostics，write为来源字段加content和新revision；见 §14 | `ProjectInstructionRuntime`（`box_agent/project_instructions.py:366`）、`manage_project_instructions`（`box_agent/session_control.py:77`）、`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5234`） |
 | `llm/prompt` | `prompt:非空字符串`、`systemPrompt?:string`、`timeoutMs?:number`（默认 30000）、`purpose?`、`workspaceLabel?`；`_meta` 可含 `host_client_info,llm_binding,session_id,turn_id/turnId,title/session_title/sessionTitle,purpose` | `{text,finishReason,usage:{inputTokens,outputTokens},durationMs}`；错误为 `{error:{code,message}}`。独立单次、无工具、无记忆、无历史；不创建会话。 | `BoxACPAgent._run_llm_prompt`（`box_agent/acp/__init__.py:5806`） |
 | `workspace/list` | 无必填参数 | `{workspaces:[{path,task_type,updated_at}],configPath}`。 | `BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5234`）；`WorkspaceProfile`（`box_agent/workspace_registry.py:28`） |
@@ -509,7 +509,7 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 ## 11. 分层设置服务
 
-文件、键及顺序见 [data-model.md](data-model.md) §3.1，命令语法见 [ui.md](ui.md) §5.2。L06 保留 `cli_settings.CLISettings`、`load_settings`、`settings_path`、`prepare_settings`、`save_settings`、`saved_settings` 的已有调用方式，范围参数新增 `local`。新用户路径为 `<home>/settings.json`，旧用户文件继续只读参与合并。
+文件、键及顺序见 [data-model.md](data-model.md) §3.1，命令语法见 [ui.md](ui.md) §5.2。L06 保留 `cli_settings.CLISettings`、`load_settings`、`settings_path`、`prepare_settings`、`save_settings`、`saved_settings` 的已有调用方式，范围参数新增 `local`。新用户路径为 `<home>/settings.json`，旧用户文件继续只读参与合并。 四个原始层API继续原样返回，不在文件服务中筛掉legacy_user；Hook用户命名空间按§13选择兼容后备，permissions的既有追加去重语义保持（D53）。
 
 共享文件服务提供带 `scope/path/values` 的原始层视图，以及针对一个范围的原子读取、合并和写入；不把 CLISettings 或终端权限枚举传入 ACP。终端适配器筛选并校验已声明键，未知持久字段原样保留。显式写入非法范围、未知终端键、非法已知值或项目/本机 full 权限时，在修改文件前报错。
 
@@ -526,13 +526,40 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 锁文件为目标文件旁的 `<文件名>.lock`，复用 Session Log 的跨平台锁；读、回调和替换处于同一临界段，释放锁后才激活会话。锁占用超过10秒同样抛 `SettingsConflictError`。`cli_settings.write_json` 继续兼容已有完整 JSON 文件写入调用；共享设置的字段更新使用 `update_settings`，不通过该兼容函数绕过读取与合并。
 
-异步终端调用使用 `cli_settings.asaved_settings(values, *, workspace, scope="user", home=None)`（异步上下文管理器）或 `await cli_settings.asave_settings(...) -> Path`。它们复用同一更新服务，通过 `run_session_io` 将锁等待、原子写入与回滚移出事件循环。等待期间取消时先等磁盘操作结束取得回执，再回滚未激活写入并传播取消；若后续写入已接管，仍按冲突规则保留后写内容。模型候选先准备，保存完成后才提交绑定。
+异步终端调用使用 `cli_settings.asaved_settings(values, *, workspace, scope="user", home=None, activation=None)`（异步上下文管理器）或 `await cli_settings.asave_settings(...) -> Path`。它们复用同一更新服务，通过 `run_session_io` 将锁等待、原子写入与回滚移出事件循环。设置事务以实际激活提交为边界，内部完成回执可记录该边界，不新增设置键、ACP枚举/RPC或公开持久字段（D54）。
+
+取消发生在尚未激活时，先等待本次拥有的IO收束并取得写入回执，再CAS回滚未激活写入。后续写入已接管时保留后写内容，原取消仍作为取消传播；取消回滚发生CAS冲突时，原`CancelledError`保持主异常，`SettingsConflictError`作为其明确`__cause__`附随，兼容Python3.10；不能替换取消而被一般`RuntimeError`处理吞掉。原生激活已经提交后才收到取消，则先完成该提交的实际状态、恢复metadata与控制器视图发布，不回滚已生效设置；仍按版本归属保护并发后写，完成收束后把取消归还原拥有者。
 
 `cli_settings.prepare_settings` 仍提供不写文件的预验证与合并预览；`save_settings`、`saved_settings` 在真正写入时重新在锁内合并，预览不会成为过期覆盖。`cli_commands.parse_settings_assignment(arguments)` 为离线与交互入口共同解析 `KEY VALUE [--project|--local]`，返回 `(key, value, scope)`。`cli_settings.validate_agent_settings_scope(profile, *, scope)` 在显式保存项目/本机 Agent 选择前拒绝默认 full 的候选；读取现有选择时按最终有效权限裁定，安全权限覆盖不被拒绝。
 
-保存及当前会话激活使用既有先保存后激活顺序；写入失败不激活，激活失败只回滚本次写入，后续并发写入存在时报告冲突并保留后续内容。未存在的目标在成功回滚时删除，既有文件恢复原字节。终端与离线入口使用同一解析及保存接口；无需凭据、模型调用或新的 ACP RPC。后续任务通过共享原始层接入自己的权限规则与 hooks 格式，不复制设置文件查找逻辑。
+保存及当前会话激活保持先保存后激活，事务覆盖实际激活完成。写入失败不激活；未提交的激活失败只回滚本次文件与metadata版本，后续并发写入存在时报告冲突并保留后续内容。未存在的目标在成功回滚时删除，既有文件恢复原字节；激活已提交的取消按上述收束规则处理，不能把已提交状态当作未激活写入恢复。
 
-定位：共享层 `SettingsLayer/read_settings_layers/settings_path/legacy_settings_path/read_settings_file/update_settings/SettingsWrite.rollback`（`SettingsLayer`（`box_agent/settings_store.py:20`）、`read_settings_layers`（`box_agent/settings_store.py:58`）、`settings_path`（`box_agent/settings_store.py:30`）、`legacy_settings_path`（`box_agent/settings_store.py:39`）、`read_settings_file`（`box_agent/settings_store.py:43`）、`update_settings`（`box_agent/settings_store.py:135`）、`SettingsWrite.rollback`（`box_agent/settings_store.py:124`））；终端校验与异步写入（`CLISettings`（`box_agent/cli_settings.py:25`）、`load_settings`（`box_agent/cli_settings.py:114`）、`validate_agent_settings_scope`（`box_agent/cli_settings.py:141`）、`prepare_settings`（`box_agent/cli_settings.py:155`）、`save_settings`（`box_agent/cli_settings.py:165`）、`saved_settings`（`box_agent/cli_settings.py:181`）、`asaved_settings`（`box_agent/cli_settings.py:193`）、`asave_settings`（`box_agent/cli_settings.py:211`））；参数解析（`parse_settings_assignment`（`box_agent/cli_commands.py:103`））。
+`model null`在写文件前完整准备最终继承的模型和`model_profile_revision`。准备失败不得写入；真正的同ID重开须与设置回执、metadata及草稿/附件等输入归属处于同一收尾范围，不能只在设置`model_reset_pending`后结束事务。真实重开失败时按本次版本归属恢复设置与metadata，不遗留无效pending或丢失已接受输入，保留可用或可恢复的原会话，不静默换ID（D54）。
+
+终端与离线入口使用同一解析及保存接口；离线settings管理仍无需凭据或模型调用，交互激活沿既有启动流程完成下面的真实成功点，不新增ACP RPC。后续任务通过共享原始层接入自己的权限规则与hooks格式，不复制设置文件查找逻辑。
+
+定位：共享层 `SettingsLayer/read_settings_layers/settings_path/legacy_settings_path/read_settings_file/update_settings/SettingsWrite.rollback`（`SettingsLayer`（`box_agent/settings_store.py:20`）、`read_settings_layers`（`box_agent/settings_store.py:58`）、`settings_path`（`box_agent/settings_store.py:30`）、`legacy_settings_path`（`box_agent/settings_store.py:39`）、`read_settings_file`（`box_agent/settings_store.py:43`）、`update_settings`（`box_agent/settings_store.py:135`）、`SettingsWrite.rollback`（`box_agent/settings_store.py:124`））；终端校验与异步写入（`CLISettings`（`box_agent/cli_settings.py:27`）、`load_settings`（`box_agent/cli_settings.py:118`）、`validate_agent_settings_scope`（`box_agent/cli_settings.py:148`）、`prepare_settings`（`box_agent/cli_settings.py:162`）、`save_settings`（`box_agent/cli_settings.py:172`）、`saved_settings`（`box_agent/cli_settings.py:188`）、`asaved_settings`（`box_agent/cli_settings.py:232`）、`asave_settings`（`box_agent/cli_settings.py:250`））；参数解析（`parse_settings_assignment`（`box_agent/cli_commands.py:199`））。
+
+L06验证接线：新增focused回归对应的实现或测试在后续单路径变更时，也必须命中现有`windows_acp`选择；只向既有patterns补尚未覆盖的本批精确路径，并由现有预检逐路径守卫。路径清单见[dev-core.md](dev-core.md) L06；原95项选择、15分钟时限及完整terminal矩阵保持，不新增job或依赖，实际执行结果另行记录。
+
+### 11.1 内部CLI激活与重开回执（D54）
+
+以下均为内部CLI协调接口；既有Path返回、设置键、ACP枚举/RPC和公开持久字段保持。提交回调的完整内部参数声明为`_on_committed: Callable[[dict], None] | None = None`。
+
+| 内部接口 | 完成回执与归属契约 |
+| --- | --- |
+| `cli_settings.SettingsActivation` | 一次操作的内存写入/激活回执，保存`written`和`committed`；`commit()`仅标记本次成功提交边界。`asaved_settings`新增可选`activation`，省略时兼容原调用，仍yield `Path`。 |
+| `agent_profiles.set_permission_mode`、内部`_set_permission_mode` | 新增上述可选内部关键字`_on_committed`。原生metadata与session/config/tools全部发布后，在`run_on_session_loop`所属循环执行提交回调。回调先标记`SettingsActivation.commit()`事实，再在同一循环同步`controller.settings`和视图；不得由worker操作UI，也不凭读取当前mode猜测提交归属。 |
+| `cli_settings.switch_permission_mode` | 该顶层async包装函数位于`box_agent/cli_settings.py`，由`cli_commands`导入使用；新增同名内部`_on_committed`关键字并转交原生入口，保留`interactive_terminal=True`。`CommandController.apply_setting`是其调用方，不把包装函数误记为该控制器方法。 |
+| `cli_commands.SettingsReopen` | 仅内存的同ID重开回执，承载`SettingsActivation`、session ID/workspace、原`model`/`model_profile_revision`/`effort`/`model_reset_pending`四个既有metadata键、本次metadata事件归属和`PendingTerminalState`。初次pending与重开`resolved_metadata`按seq及事件内容登记本次写入；后写保留，不只按当前值相等推断归属。 |
+| `cli_settings.load_settings(..., _layer_updates=...)` | 内部可选预览参数，为目标scope的`model:null`计算候选有效层；只构造预览，不写文件或修改活跃会话。 |
+| `run_agent`内部的`agent_session._terminal_base_client` | 会话上的内存引用指向最初YAML基线client，不是`run_agent`入参；该client在`owned_clients`生命周期内保持活着。模型/revision/effort必须在隔离候选中完整prepare，不修改活跃session/agent、不关闭借用的原client，只关闭候选实际拥有的transport等资源。 |
+
+重开回执沿`CommandOutcome.settings_reopen` → `SessionSwitch.settings_reopen` → `_run_configured_terminal`/`run_agent` → `_run_interactive_terminal`传递。`run_agent`及`_run_interactive_terminal`通过内部`settings_reopen`参数接收回执。提交成功点必须同时满足：真实同ID启动的路由/API probe、权限、Agent/context和`resolved_metadata`均完成，现代或legacy Controller已经创建并接收`PendingTerminalState`，输入配置完成且尚未进入读入循环；不能在只返回重开请求或写pending标记时提前提交。
+
+前置准备或真实启动失败时，按文件CAS及metadata事件归属执行abort，保留后写。普通失败携原`pending_input`最多同ID恢复一次，并立即消费、清空该重开回执；二次失败走既有错误出口，不继续自动重试。保留可用或可恢复的原会话，不静默换ID；取消先完成所属清理再保持取消传播。`SettingsActivation`、`SettingsReopen`、`_layer_updates`预览及最初YAML基线引用仅存在于内存，不写会话日志、机器输出或公开持久schema。
+
+当前内部实现定位：激活与重开回执为`SettingsActivation`（`box_agent/cli_settings.py:200`）、`SettingsReopen`（`box_agent/cli_commands.py:77`）；权限完成通知经`switch_permission_mode`（`box_agent/cli_settings.py:110`）、`set_permission_mode`（`box_agent/agent_profiles.py:507`）、`_set_permission_mode`（`box_agent/agent_profiles.py:520`），由`CommandController.apply_setting`（`box_agent/cli_commands.py:623`）消费；同ID重开由`SessionSwitch`（`box_agent/cli_commands.py:168`）经`_run_configured_terminal`（`box_agent/cli.py:4345`）、`run_agent`（`box_agent/cli.py:2228`）抵达`_run_interactive_terminal`（`box_agent/cli.py:3711`）。
 
 ## 12. 权限规则与项目批准
 
@@ -548,13 +575,17 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 批准记录位于 `<home>/host-control/project-approvals.json`，只记录规范工作区、kind、source、entryId 与 SHA-256 配置指纹，不复制凭据。仓库中的 trusted 字段不构成授权，配置改变使原批准失效。保存规则、保存批准及发布快照的顺序固定；失败不先发布，可 CAS 回滚或明确保留 pending，不能显示持久批准成功。刷新某组件不顺便加载其他组件的新权限。
 
+`PermissionRulesRuntime.save_rule`及其`ProjectApprovalStore.set_approved`叶调用在取消时须收束审批回执与设置回执的清理；原取消保持主异常，审批与设置两层清理失败均以明确的`__cause__`/`__context__`保留，不得覆盖已有原因而丢失诊断；两层CAS均保护后写，不回滚后写内容；普通非取消错误语义不变（D54，3A-R02同根因共享调用点）。
+
 默认、acceptEdits、plan 下，模型文件写入和现有可识别直接 shell/Jupyter 文件操作不能修改新用户 settings、旧 cli-settings 或 host-control 目录；目标规范化、符号链接别名及删除/移动祖先均参与检查，宿主设置服务仍可写入。此约束先于产品数据目录的宽放行。批准文件表示宿主曾批准该配置，不承诺对任意同 UID 原生程序的 OS 隔离；既有 shell/Jupyter 边界不扩大。full 是显式广泛执行授权，切回其他模式仍沿用内存快照而不隐式重读。
 
 定位：列表条目与不可变快照 `PermissionRuleEntry/PermissionRulesSnapshot`，宿主变更与当前请求保存 `PermissionRulesRuntime.manage/save_rule`（`PermissionRuleEntry`（`box_agent/permission_rules.py:18`）、`PermissionRulesSnapshot`（`box_agent/permission_rules.py:38`）、`PermissionRulesRuntime.manage`（`box_agent/permission_rules.py:134`）、`PermissionRulesRuntime.save_rule`（`box_agent/permission_rules.py:160`））；批准来源与原子记录（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:89`））；共享空闲门及两入口派发（`session_configuration_change`（`box_agent/session_control.py:39`）、`manage_session_rules`（`box_agent/session_control.py:52`））。批准文件的实际 snake_case 字段见 [data-model.md](data-model.md) §3.2，不能把管理响应的 sourcePath/entryId 名直接写入该文件。
 
 ## 13. 命令 Hook
 
-保留现有 `config.yaml` 的 Python Hook 和 `/hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload`。新增共享设置 `hooks` 中的命令 Hook：事件名映射为 group 数组，每个 group 含 `matcher`（缺省 `*`）与 `hooks` 数组；命令项为 `{type:"command",command:string,timeout?:number}`。timeout 缺省 5 秒，必须大于 0 且不大于 5；一个事件的命令链总预算为 10 秒。工具事件的 matcher 使用共享工具规则，其他事件首版只接受 `*`。文件层按来源顺序追加；用户来源可执行，项目和本机来源须批准当前指纹。
+保留现有 `config.yaml` 的 Python Hook 和 `/hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload`。新增共享设置 `hooks` 中的命令 Hook：事件名映射为 group 数组，每个 group 含 `matcher`（缺省 `*`）与 `hooks` 数组；命令项为 `{type:"command",command:string,timeout?:number}`。timeout 缺省 5 秒，必须大于 0 且不大于 5；一个事件的命令链总预算为 10 秒。工具事件的 matcher 使用共享工具规则，其他事件首版只接受 `*`。先按用户兼容后备规则选取一个用户Hook来源，再按用户、项目、本机来源顺序追加；用户来源可执行，项目和本机来源须批准当前指纹。
+
+`legacy_user`仅作为新`user`的`hooks`命名空间兼容后备：新用户原始对象没有`hooks`键时才采用旧用户hooks；一旦明确声明该键（包括`{}`），用户层Hook完全由新用户字段提供，不按事件回退或重复追加旧用户Hook。活动命名空间非法时仍报错，不能回退旧值或当空配置。project/local及同一来源中显式多条Hook保留原顺序和次数，不按命令文本去重。首次迁移继续保留未知raw字段，不删改旧文件，不新增迁移持久标记；四原始层API与permissions的追加去重语义均保持（D53）。
 
 事件为 PreToolUse、PostToolUse、UserPromptSubmit、Stop、SubagentStop、SessionStart、SessionEnd、PreCompact、Notification。输入为 UTF-8 JSON stdin，至少含 event、workspace、sessionId、runId（会话事件可为空）和相应 payload；子代理带 parentToolCallId、subAgentId。事件数据不拼入 shell 命令。stdout/stderr 分别最多保留 32 KiB，超限继续排空并标记截断；输出不能直接进入 ACP stdout 或作为权限批准。
 
@@ -581,7 +612,7 @@ Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用
 
 服务实现为 `command_hooks.CommandHookRuntime` 与 `command_hook_process.run_command_hook`；运行门类型见 `HookRunGatePort`（`box_agent/kernel/ports.py:235`）。新增真实入口验收为 `tests/test_project_services_process.py`，覆盖生产ACP stdio、两工作区、批准/修订冲突、Hook阻断及stdout隔离。
 
-定位：`CommandHookRuntime.load/list/manage/provider/dispatch/require/before_compact/close` 与 `CommandHookProvider.get_hooks`（`CommandHookRuntime`（`box_agent/command_hooks.py:116`）、`CommandHookProvider.get_hooks`（`box_agent/command_hooks.py:294`））；子进程结果为 `CommandProcessResult(returncode,stdout,stderr,stdout_truncated,stderr_truncated,error=None)`（`CommandProcessResult`（`box_agent/command_hook_process.py:19`）、`run_command_hook`（`box_agent/command_hook_process.py:54`））。这些是共享服务接缝，命令结果不直接作为模型或 ACP 输出。
+定位：`CommandHookRuntime.load/list/manage/provider/dispatch/require/before_compact/close` 与 `CommandHookProvider.get_hooks`（`CommandHookRuntime`（`box_agent/command_hooks.py:120`）、`CommandHookProvider.get_hooks`（`box_agent/command_hooks.py:298`））；子进程结果为 `CommandProcessResult(returncode,stdout,stderr,stdout_truncated,stderr_truncated,error=None)`（`CommandProcessResult`（`box_agent/command_hook_process.py:19`）、`run_command_hook`（`box_agent/command_hook_process.py:54`））。这些是共享服务接缝，命令结果不直接作为模型或 ACP 输出。
 
 ## 14. 分层项目指令
 
@@ -669,7 +700,7 @@ CLI 与 ACP 共用配置/会话服务，不注册为模型工具。list/get/stat
 | blob内容引用 | `contentRef="resources/<sha256>"`；投影文件URI绑定当前owner，fork复制正文并重新绑定URI；无日志SDK仅临时store | `SessionResourceStore`（`box_agent/mcp_input_resources.py:78`）、`rebind_resource_links`（`box_agent/mcp_input_resources.py:218`）、`copy_session_resources`（`box_agent/mcp_input_resources.py:226`）；`SessionService.fork`（`box_agent/session_control.py:387`） |
 | 来源及真实调用门 | 初始配置错误、失效来源和owner在目录与实际执行前检查；逐iterator pull绑定，不改借入工具 | `ProjectMCPEvents`（`box_agent/project_mcp.py:40`）、`ProjectMCPRuntime.require_tool_binding`（`box_agent/project_mcp.py:262`）、`ProjectMCPRuntime.get_connection`（`box_agent/project_mcp.py:272`）；`invoke_tool_once`（`box_agent/tools/engine/execution.py:131`） |
 | 资源与Apps | 普通资源沿当前可见连接；Apps保留原completed_call的EOF后验绑定 | `ProjectMCPRuntime.read_resource`（`box_agent/project_mcp.py:503`）、`current_mcp_app_binding`（`box_agent/tools/mcp_loader.py:4119`） |
-| CLI及共享管理 | 离线JSON/显式@FILE、交互scope与会话管理共用服务 | `parse_mcp_server_json`（`box_agent/mcp_configuration.py:41`）、`_local_terminal_command`（`box_agent/cli.py:3977`）、`manage_mcp`（`box_agent/terminal_mcp.py:163`）、`manage_session_mcp_project`（`box_agent/session_control.py:90`） |
+| CLI及共享管理 | 离线JSON/显式@FILE、交互scope与会话管理共用服务 | `parse_mcp_server_json`（`box_agent/mcp_configuration.py:41`）、`_local_terminal_command`（`box_agent/cli.py:4000`）、`manage_mcp`（`box_agent/terminal_mcp.py:163`）、`manage_session_mcp_project`（`box_agent/session_control.py:90`） |
 
 ACP管理错误保持`data.code`：`CONFIGURATION_CONFLICT`、`SESSION_BUSY`、`MCP_CONFIGURATION_IO_FAILED`及其他ProjectMCPError为`-32000`，参数和类型错误为`-32602`（`BoxACPAgent._dispatch_ext_method`（`box_agent/acp/__init__.py:5234`））。资源/命令输入准备中，带code的ValueError为`-32602`，带code的RuntimeError为`-32000`（`BoxACPAgent._freeze_prompt_input`（`box_agent/acp/__init__.py:3668`））。
 
@@ -712,7 +743,7 @@ model 只允许当前绑定或宿主已授权自动路由池；手动锁定时�
 
 `CommandInvocation.snapshot()`（`CommandInvocation.snapshot`（`box_agent/custom_commands.py:110`））保存以下纯JSON字段：`schemaVersion:1,name,source:{scope,path},revision,originalFingerprint,originalInput,expandedInput,model,allowedTools`。两份Input均为`{blocks,context,input_id}`；model为字符串或null，allowedTools为字符串数组或null，空数组与null的能力语义按§16.1。反序列化校验字段集合、版本和原输入指纹，不能把新的快照当作已经接受的输入记录。
 
-CLI `CommandOutcome.command_invocation`与宿主`explicit_skill_invocation`位于`CommandOutcome`（`box_agent/cli_commands.py:51`）、`CommandOutcome.command_invocation`（`box_agent/cli_commands.py:58`）；显式Skill入口在`CommandController._skills`（`box_agent/cli_commands.py:1041`）。共享原身份判断为`AgentService.start`（`box_agent/agent_service.py:45`），可调用目录与准备服务为`invocable_command_catalog`（`box_agent/input_preparation.py:42`）、`aprepare_user_input`（`box_agent/input_preparation.py:66`），异步补充输入为`asubmit_user_input`（`box_agent/injections.py:181`）。
+CLI `CommandOutcome.command_invocation`与宿主`explicit_skill_invocation`位于`CommandOutcome`（`box_agent/cli_commands.py:53`）、`CommandOutcome.command_invocation`（`box_agent/cli_commands.py:60`）；显式Skill入口在`CommandController._skills`（`box_agent/cli_commands.py:1181`）。共享原身份判断为`AgentService.start`（`box_agent/agent_service.py:45`），可调用目录与准备服务为`invocable_command_catalog`（`box_agent/input_preparation.py:42`）、`aprepare_user_input`（`box_agent/input_preparation.py:66`），异步补充输入为`asubmit_user_input`（`box_agent/injections.py:181`）。
 
 标准`session/update`的update对象含`sessionUpdate:"available_commands_update",availableCommands:[{name,description,input?:{hint},_meta:{source,revision}}],_meta:{diagnostics}`（`BoxACPAgent._publish_custom_commands`（`box_agent/acp/__init__.py:3652`））。列表先应用名称冲突和当前模型授权，不发布无法实际调用的定义；初始化及prompt前更新，同一目录不重复通知。
 
@@ -797,7 +828,7 @@ CheckpointError代码按真实失败区分：`AFTER_UNCONFIRMED,BEFORE_UNAVAILAB
 | 历史准备、durable提交、live发布 | `prepare_agent_history_revision`（`box_agent/session_history.py:109`）、`commit_history_revision`（`box_agent/session_history.py:137`）、`activate_agent_history_revision`（`box_agent/session_history.py:148`） |
 | 已flush恢复事实的严格识别 | `is_code_restore_fact`（`box_agent/session_history.py:55`）；`SessionLog.has_committed_code_restore`（`box_agent/session_log.py:526`） |
 | recorder、完成回执与稳定锁键 | `ChangeCheckpointTarget.recorder`（`box_agent/tools/file_change_receipts.py:97`）、`file_change_result`（`box_agent/tools/file_change_receipts.py:449`）、`_destination_lock_keys`（`box_agent/tools/file_change_receipts.py:459`） |
-| CLI交互启用与文字入口 | `run_agent`（`box_agent/cli.py:2228`）；`CommandController._session`（`box_agent/cli_commands.py:967`） |
+| CLI交互启用与文字入口 | `run_agent`（`box_agent/cli.py:2228`）；`CommandController._session`（`box_agent/cli_commands.py:1107`） |
 
 ## 19. 自动资源卸载与后台输出
 

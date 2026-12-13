@@ -11,6 +11,13 @@ SCOPES = {'terminal': ['box_agent/**', 'tests/test_cli*.py', 'tests/test_termina
 SCOPES["windows_acp"].extend([
     "box_agent/terminal_utilities.py", "box_agent/tools/bash_windows_job.py",
     "tests/test_terminal_shell_encoding.py", "tests/test_terminal_utilities.py",
+    "box_agent/command_hooks.py", "box_agent/cli_settings.py",
+    "box_agent/cli_commands.py", "box_agent/cli.py", "box_agent/agent_profiles.py",
+    "box_agent/permission_rules.py", "box_agent/project_approvals.py",
+    "tests/test_command_hooks.py", "tests/test_project_services.py",
+    "tests/test_cli_settings.py", "tests/test_cli_commands.py",
+    "tests/test_settings_cli_process.py", "tests/test_cli_experience_process.py",
+    "tests/test_permission_rules_runtime.py",
 ])
 
 

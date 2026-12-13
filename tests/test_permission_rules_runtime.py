@@ -133,3 +133,96 @@ async def test_event_binding_ends_at_yield_and_allows_other_task_close(tmp_path)
     await asyncio.create_task(wrapped.aclose())
     assert invocation_tool_rules.get() is None
     assert all(rule.workspace == runtime.workspace for rule in seen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict_at", ["leaf", "settings", "both"])
+async def test_cancelled_rule_save_keeps_newer_settings_and_approval_writes(tmp_path, monkeypatch, conflict_at):
+    import box_agent.project_approvals as approvals_module
+
+    runtime, store, home, workspace = await runtime_at(tmp_path, permissions={"ask": ["Read(secret)"]})
+    original = runtime.snapshot
+    original_records = store._records
+    path = settings_path(workspace, scope="local", home=home)
+    before = path.read_bytes()
+    entered, release = threading.Event(), threading.Event()
+    candidate = runtime._candidate
+    original_io = approvals_module.run_session_io
+    held = False
+    candidates = 0
+
+    async def hold_approval_receipt(operation, *args, **kwargs):
+        nonlocal held
+        if operation.__name__ == "persist" and not held:
+            held = True
+
+            def completed_write():
+                value = operation(*args, **kwargs)
+                entered.set()
+                assert release.wait(5)
+                return value
+
+            return await original_io(completed_write)
+        return await original_io(operation, *args, **kwargs)
+
+    def hold_prepublication(generation):
+        nonlocal candidates
+        value = candidate(generation)
+        candidates += 1
+        if candidates == 2:
+            entered.set()
+            assert release.wait(5)
+        return value
+
+    if conflict_at in {"leaf", "both"}:
+        monkeypatch.setattr(approvals_module, "run_session_io", hold_approval_receipt)
+    else:
+        monkeypatch.setattr(runtime, "_candidate", hold_prepublication)
+    task = asyncio.create_task(runtime.save_rule("Bash(echo exact)", original.generation))
+    newer = {}
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        settings_written, approvals_written = path.read_bytes(), store.path.read_bytes()
+        task.cancel()
+        if conflict_at in {"leaf", "both"}:
+            target = next(entry.target() for entry in candidate(original.generation + 1).entries
+                          if entry.decision == "allow")
+            later_store = await ProjectApprovalStore.open(workspace, home=home)
+            await later_store.set_approved(target, True)
+            assert store.path.read_bytes() == approvals_written
+            newer[store.path] = (approvals_written, store.path.stat())
+        if conflict_at in {"settings", "both"}:
+            await asyncio.to_thread(update_settings, lambda raw: dict(raw),
+                                    workspace=workspace, scope="local", home=home)
+            assert path.read_bytes() == settings_written
+            newer[path] = (settings_written, path.stat())
+        release.set()
+        with pytest.raises(asyncio.CancelledError) as cancelled:
+            await asyncio.wait_for(task, 5)
+        assert task.cancelled() and isinstance(cancelled.value.__cause__, SettingsConflictError)
+        pending, seen, conflicts = [cancelled.value], set(), []
+        while pending:
+            error = pending.pop()
+            if id(error) in seen:
+                continue
+            seen.add(id(error))
+            if isinstance(error, SettingsConflictError):
+                conflicts.append(error)
+            pending.extend(item for item in (error.__cause__, error.__context__) if item is not None)
+        assert len(conflicts) == len(newer)
+        assert all(any(str(target) in str(error) for error in conflicts) for target in newer)
+        for target, (content, identity) in newer.items():
+            assert target.read_bytes() == content
+            current = target.stat()
+            assert (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == (
+                identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+            )
+        assert runtime.snapshot is original and store._records is original_records
+        if conflict_at == "leaf":
+            assert path.read_bytes() == before
+        if conflict_at == "settings":
+            assert not store.path.exists()
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

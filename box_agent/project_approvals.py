@@ -115,9 +115,16 @@ class ProjectApprovalStore:
             previous = self._records
             try:
                 await run_session_io(persist)
-            except BaseException:
+            except BaseException as error:
                 if written is not None:
-                    await run_session_io(written.rollback)
+                    try:
+                        await run_session_io(written.rollback)
+                    except BaseException as cleanup_error:
+                        if isinstance(error, asyncio.CancelledError):
+                            if error.__cause__ is not None:
+                                cleanup_error.__context__ = error.__cause__
+                            raise error from cleanup_error
+                        raise
                 raise
             self._records = records
             return ApprovalChange(self, written, previous, records)

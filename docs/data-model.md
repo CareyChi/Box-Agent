@@ -72,9 +72,13 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 | `execution_profile` | `fast`、`standard`、`deep` |
 | `theme` | `auto`、`dark`、`light`、`plain` |
 
-写入范围为 `user`、`project`、`local`。用户范围只写新文件；首次写入合并旧用户字段和新用户字段，后者优先，原旧文件不修改或删除。所有更新保留目标文件未改动字段；同一路径的读取、合并和原子替换串行，避免并发写入丢字段。保存后才激活当前会话；激活失败回滚该次写入，若目标已被其他写入更新则保留较新内容并明确报告冲突，不能覆盖它。
+写入范围为 `user`、`project`、`local`。用户范围只写新文件；首次写入合并旧用户字段和新用户字段，后者优先，原旧文件不修改或删除。所有更新保留目标文件未改动字段；同一路径的读取、合并和原子替换串行，避免并发写入丢字段。保存后才激活当前会话，事务以实际激活提交为边界：未提交的激活失败只恢复本次文件与metadata版本，后续写入已接管时保留较新内容并明确报告冲突。未激活的取消先等待本次IO完成并CAS回滚，原取消保持取消身份，冲突附为可检查原因或诊断；激活已提交后取消先完成实际状态、metadata和控制器视图的发布，不回滚已生效设置，最终取消归还原拥有者（D54）。
 
-`settings_store.read_settings_layers` 返回每层的 `SettingsLayer(scope, path, values)`；`legacy_user` 是只读来源，三个可写范围由 `settings_store.settings_path` 定位。`settings_store.update_settings` 的回调接收当前原始对象；只有新用户文件尚不存在时才以旧用户字段作为初始对象，已存在的新文件保持独立覆盖层。`cli_settings` 负责终端字段验证、Agent 别名和模型/revision 配对；后续共享调用方可直接读写自己的命名空间，调用和回滚契约见 [interfaces.md](interfaces.md) §11。
+`settings_store.read_settings_layers` 返回每层的 `SettingsLayer(scope, path, values)`；`legacy_user` 是只读来源，三个可写范围由 `settings_store.settings_path` 定位。`settings_store.update_settings` 的回调接收当前原始对象；只有新用户文件尚不存在时才以旧用户字段作为初始对象，已存在的新文件保持独立覆盖层。`cli_settings` 负责终端字段验证、Agent 别名和模型/revision 配对；后续共享调用方可直接读写自己的命名空间，调用和回滚契约见 [interfaces.md](interfaces.md) §11。 原始四层继续全部返回；Hook的用户兼容后备只在对应命名空间消费时选择（§3.2），不改变未知字段保留或permissions合并，也不增加迁移标记（D53）。
+
+`model null`写入前先完整准备最终继承模型及revision；准备失败零写入。实际同ID重开与设置回执、metadata及输入归属共同收尾，重开失败按本次版本恢复，不留下无效`model_reset_pending`或丢失草稿/附件，并保留可用或可恢复的原会话，不静默换ID（D54）。
+
+`SettingsActivation`、`SettingsReopen`及其传递字段、`_layer_updates`预览和`_terminal_base_client`的最初YAML基线引用均为内部内存协调状态，不写入Session Log、机器输出或公开持久schema；文件和metadata版本归属仍使用既有回执/事件记录，不增加设置键或迁移标记。
 
 会话选择和显式 CLI 参数仍在文件层之后合并，用户/项目文件中的 null 模型语义与既有版本一致。权限循环读取合并后的用户层；新增本机层不改变 ACP 已有权限模式枚举。共享文件层不依赖 CLI 或 ACP，后续权限规则与 hooks 复用其原始层及写入服务。
 
@@ -84,11 +88,13 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 
 指令文件为 UTF-8 Markdown，来源/导入摘要由 ProjectInstructionRuntime 派生，不创建第二个记忆数据库。对话日志保留每次实际送入模型的有效指令与输入事实，磁盘指令变更不能重写已经接受的历史输入。
 
-`permissions` 的值为 `{allow:string[],ask:string[],deny:string[]}`；各键缺省为空数组，规则匹配与会话发布见 [interfaces.md](interfaces.md) §12。`hooks` 为事件名到 `{matcher?:string,hooks:[{type:"command",command:string,timeout?:number}]}` 数组的映射，事件、预算与退出语义见 [interfaces.md](interfaces.md) §13。它们与终端键保存在同一文件，互不丢弃未知字段。命名空间非法值不能被当作空配置继续执行。
+`permissions` 的值为 `{allow:string[],ask:string[],deny:string[]}`；各键缺省为空数组，规则匹配与会话发布见 [interfaces.md](interfaces.md) §12。`hooks` 为事件名到 `{matcher?:string,hooks:[{type:"command",command:string,timeout?:number}]}` 数组的映射，事件、预算与退出语义见 [interfaces.md](interfaces.md) §13。它们与终端键保存在同一文件，互不丢弃未知字段。活动命名空间非法值不能被当作空配置继续执行或回退到旧用户值。
+
+命令Hook按整个用户`hooks`命名空间选取兼容后备：新用户原始对象未声明`hooks`时使用legacy_user的hooks；新用户明确声明该键（包括空对象）后，用户Hook完全由新值提供。活动值非法仍报错，不向旧用户回退；project/local及同一来源中显式多条Hook继续按原顺序保留。四原始层返回、旧文件、未知raw字段及permissions既有追加去重语义保持；不按命令文本去重，不新增持久迁移标记（D53）。
 
 批准文件的实际 JSON 为 `{version:1,entries:[...]}`，entry 字段是 `workspace,kind,scope,source_path,entry_id,fingerprint`，均为非空字符串；kind 为 `permission/hook/mcp`，fingerprint 为 64 位小写十六进制 SHA-256，workspace/source_path 为规范路径。同一工作区、kind、scope、source_path、entry_id 的新批准替换旧指纹。它与管理响应中的 camelCase `sourcePath/entryId` 不同；不存执行输出、环境变量展开结果或认证正文（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore._records_from`（`box_agent/project_approvals.py:57`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:89`））。
 
-共享文件层的来源与未知字段保留见 `SettingsLayer/read_settings_layers/update_settings`（`SettingsLayer`（`box_agent/settings_store.py:20`）、`read_settings_layers`（`box_agent/settings_store.py:58`）、`update_settings`（`box_agent/settings_store.py:135`））；终端字段和模型/revision配对在 `CLISettings/load_settings`（`CLISettings`（`box_agent/cli_settings.py:25`）、`load_settings`（`box_agent/cli_settings.py:114`）），权限/Hook各自的解析入口为 `PermissionRulesRuntime.load`、`CommandHookRuntime.load`（`PermissionRulesRuntime.load`（`box_agent/permission_rules.py:70`）、`CommandHookRuntime.load`（`box_agent/command_hooks.py:130`））。
+共享文件层的来源与未知字段保留见 `SettingsLayer/read_settings_layers/update_settings`（`SettingsLayer`（`box_agent/settings_store.py:20`）、`read_settings_layers`（`box_agent/settings_store.py:58`）、`update_settings`（`box_agent/settings_store.py:135`））；终端字段和模型/revision配对在 `CLISettings/load_settings`（`CLISettings`（`box_agent/cli_settings.py:27`）、`load_settings`（`box_agent/cli_settings.py:118`）），权限/Hook各自的解析入口为 `PermissionRulesRuntime.load`、`CommandHookRuntime.load`（`PermissionRulesRuntime.load`（`box_agent/permission_rules.py:70`）、`CommandHookRuntime.load`（`box_agent/command_hooks.py:134`））。
 
 ### 3.3 项目指令
 

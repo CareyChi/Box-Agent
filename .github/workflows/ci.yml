@@ -299,6 +299,21 @@ jobs:
           tests/test_jupyter_runtime_python.py::test_sandbox_kernel_survives_its_own_python_interrupt
           tests/test_terminal_shell_encoding.py
           tests/test_terminal_utilities.py
+          tests/test_project_services.py::test_first_user_save_keeps_one_legacy_session_start
+          tests/test_command_hooks.py::test_user_hook_fallback_and_empty_override_keep_session_snapshot
+          tests/test_command_hooks.py::test_invalid_active_user_hook_namespace_is_rejected
+          tests/test_command_hooks.py::test_user_project_and_local_hooks_keep_explicit_order_and_duplicates
+          tests/test_cli_settings.py::test_cancelled_save_keeps_later_writer_and_cancellation
+          tests/test_cli_settings.py::test_async_activation_error_keeps_conflict_as_primary
+          tests/test_cli_commands.py::test_cancelled_committed_permission_keeps_file_metadata_and_controller
+          tests/test_cli_commands.py::test_cancelled_permission_before_native_commit_restores_saved_default
+          tests/test_cli_commands.py::test_saved_permission_commit_publishes_consistent_native_state
+          tests/test_cli_commands.py::test_model_reset_rollback_preserves_later_file_and_metadata_owners
+          tests/test_settings_cli_process.py::test_offline_agent_container_is_a_usage_error_without_writing
+          tests/test_cli_experience_process.py::test_real_setting_cancellation_preserves_owner_in_both_hosts
+          tests/test_cli_experience_process.py::test_real_model_reset_rejects_inherited_revision_before_any_write
+          tests/test_cli_experience_process.py::test_real_model_reset_reopen_failure_restores_same_id_and_pending_input
+          tests/test_permission_rules_runtime.py::test_cancelled_rule_save_keeps_newer_settings_and_approval_writes
   code-search:
     name: ripgrep
     needs: changes

@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def test_real_offline_settings_layers_and_scope_validation_without_credentials(tmp_path):
     root = Path(__file__).resolve().parents[1]
@@ -73,3 +75,26 @@ def test_offline_project_agent_cannot_enable_full_by_default(tmp_path):
     result = subprocess.run([*base, "show"], cwd=root, env=environment, capture_output=True,
                             text=True, encoding="utf-8", timeout=20)
     assert result.returncode == 2 and "Project Agent selection" in result.stderr
+
+
+@pytest.mark.parametrize("value", ["[]", "{}"], ids=["list", "object"])
+def test_offline_agent_container_is_a_usage_error_without_writing(tmp_path, value):
+    root = Path(__file__).resolve().parents[1]
+    home, workspace = tmp_path / "home", tmp_path / "workspace"
+    workspace.mkdir()
+    home.mkdir()
+    path = home / "settings.json"
+    before = b'{ "theme": "plain", "future": {"keep": true} }\n'
+    path.write_bytes(before)
+    environment = {**os.environ, "BOX_AGENT_HOME": str(home), "PYTHONPATH": str(root),
+                   "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+    result = subprocess.run(
+        [sys.executable, "-m", "box_agent.cli", "--workspace", str(workspace),
+         "settings", "set", "agent", value],
+        cwd=root, env=environment, capture_output=True, text=True, encoding="utf-8", timeout=20,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "agent must be a nonempty name" in result.stderr
+    assert "Traceback" not in result.stderr + result.stdout
+    assert path.read_bytes() == before
+    assert not (home / "config.yaml").exists()

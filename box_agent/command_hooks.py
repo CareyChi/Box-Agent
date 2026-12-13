@@ -76,7 +76,11 @@ class CommandHookError(RuntimeError):
 
 def _entries(workspace: Path, home: Path, approvals: ProjectApprovalStore) -> tuple[CommandHookEntry, ...]:
     result = []
-    for layer in read_settings_layers(workspace, home=home):
+    layers = read_settings_layers(workspace, home=home)
+    user_has_hooks = any(layer.scope == "user" and "hooks" in layer.values for layer in layers)
+    for layer in layers:
+        if layer.scope == "legacy_user" and user_has_hooks:
+            continue
         namespace = layer.values.get("hooks", {})
         if not isinstance(namespace, dict) or namespace.keys() - EVENTS:
             raise ValueError(f"Invalid command Hook event mapping: {layer.path}")

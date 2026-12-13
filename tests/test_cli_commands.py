@@ -1009,7 +1009,7 @@ async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session
     release_first = asyncio.Event()
     requested_modes: list[str] = []
 
-    async def delayed_switch(sess, mode: str):
+    async def delayed_switch(sess, mode: str, *, _on_committed=None):
         requested_modes.append(mode)
         sess.permission_mode = mode
         if len(requested_modes) == 1:
@@ -1017,6 +1017,8 @@ async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session
             await release_first.wait()
         else:
             await asyncio.sleep(0.01)
+        if _on_committed is not None:
+            _on_committed({"permission_mode": mode})
         return {"permission_mode": mode}
 
     monkeypatch.setattr(cli_commands, "switch_permission_mode", delayed_switch)
@@ -1043,7 +1045,7 @@ async def test_concurrent_cycle_permission_mode_advances_two_steps_using_session
     assert controller.settings.permission_mode == "default"
 
     # 切换失败时异常上抛且释放锁，不影响后续切换
-    async def failing_once(sess, mode: str):
+    async def failing_once(sess, mode: str, *, _on_committed=None):
         raise RuntimeError("switch failed")
 
     monkeypatch.setattr(cli_commands, "switch_permission_mode", failing_once)
@@ -1066,3 +1068,203 @@ def test_during_run_rejects_shell_command_without_queuing(tmp_path, capsys):
 
     assert controller.queued == []
     assert "Wait for the current run to finish before running shell commands." in capsys.readouterr().out
+
+
+@pytest.fixture
+async def native_settings_controller(tmp_path, monkeypatch):
+    from box_agent.agent_profiles import AgentProfile, apply_agent_profile, set_permission_mode
+    from box_agent.agent_session import AgentSession
+    from box_agent.config import AgentConfig, Config, LLMConfig, ToolsConfig
+    from box_agent.llm import LLMClient, SessionBoundLLM
+    from box_agent.session_context import HostBindings, SessionOptions
+    from box_agent.session_control import SessionService
+    from box_agent.session_log import SessionLog
+
+    home, workspace = tmp_path / "state", tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    raw = LLMClient(api_key="fixture", model="working-model")
+    config = Config(llm=LLMConfig(api_key="fixture", model="working-model"),
+                    agent=AgentConfig(enable_memory=False, enable_memory_extraction=False),
+                    tools=ToolsConfig(enable_mcp=False, enable_skills=False))
+    log = SessionLog.create(home / "sessions", session_id="settings-activation", cwd=workspace)
+    session = await AgentSession.open(
+        config=config, options=SessionOptions(profile="cli", workspace_dir=workspace),
+        host=HostBindings(llm_client=SessionBoundLLM(raw), tools=[],
+                          system_prompt="Original Box system", session_log=log),
+    )
+    await set_permission_mode(session, "default")
+    await apply_agent_profile(session, AgentProfile("original"))
+    session._terminal_base_client = raw
+    controller, _ = _controller(workspace)
+    controller.session = session
+    controller.session_id = "settings-activation"
+    controller.sessions = SessionService(home / "sessions")
+    controller.settings = CLISettings(agent="original", model="working-model")
+    controller.remember(**controller.settings.to_dict())
+    try:
+        yield controller
+    finally:
+        await session.aclose()
+        await raw.aclose()
+        log.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/permissions default full", "/settings set permission_mode full"],
+                         ids=["permissions", "settings"])
+@pytest.mark.parametrize("later_writer", [None, "same", "different"], ids=["none", "same-bytes", "different-bytes"])
+async def test_cancelled_committed_permission_keeps_file_metadata_and_controller(
+    native_settings_controller, monkeypatch, command, later_writer,
+):
+    import threading
+    from box_agent.cli_settings import SettingsActivation, save_settings
+    from box_agent.session_control import SessionService
+
+    controller = native_settings_controller
+    session, log = controller.session, controller.log
+    path = save_settings({"permission_mode": "default"}, workspace=controller.workspace)
+    written, release = threading.Event(), threading.Event()
+    record = SessionService.record_metadata
+    commit = SettingsActivation.commit
+    owner_thread = threading.get_ident()
+    publication_threads = []
+
+    def committed(activation):
+        assert session.permission_mode == "full"
+        assert controller.settings.permission_mode == "default"
+        publication_threads.append(threading.get_ident())
+        commit(activation)
+
+    def hold_after_metadata(log, values):
+        record(log, values)
+        if values.get("permission_mode") == "full":
+            written.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(SettingsActivation, "commit", committed)
+    monkeypatch.setattr(SessionService, "record_metadata", staticmethod(hold_after_metadata))
+    task = asyncio.create_task(controller.dispatch(command))
+    try:
+        assert await asyncio.to_thread(written.wait, 5)
+        assert session.permission_mode == controller.settings.permission_mode == "default"
+        assert controller.sessions.metadata(log)["permission_mode"] == "full"
+        task.cancel()
+        if later_writer is not None:
+            await asyncio.to_thread(save_settings, {"permission_mode": "full" if later_writer == "same" else "default"},
+                                    workspace=controller.workspace)
+        before, identity = path.read_bytes(), path.stat()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert task.cancelled()
+        assert session.permission_mode == controller.settings.permission_mode == "full"
+        assert session.config.tools.allow_full_access is True
+        assert session.agent._input_allow_full_access is True
+        assert controller.sessions.metadata(log)["permission_mode"] == "full"
+        assert publication_threads == [owner_thread]
+        assert path.read_bytes() == before
+        after = path.stat()
+        assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+            identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+        )
+        assert json.loads(path.read_text())["permission_mode"] == (
+            "default" if later_writer == "different" else "full"
+        )
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_permission_before_native_commit_restores_saved_default(
+    native_settings_controller, monkeypatch,
+):
+    import threading
+    import box_agent.cli_settings as settings
+
+    controller = native_settings_controller
+    path = settings.save_settings({"permission_mode": "default"}, workspace=controller.workspace)
+    before_file, before_metadata = path.read_bytes(), controller.sessions.metadata(controller.log)
+    saved = threading.Event()
+    persist = settings._persist_settings
+
+    def persisted(*args, **kwargs):
+        written = persist(*args, **kwargs)
+        saved.set()
+        return written
+
+    monkeypatch.setattr(settings, "_persist_settings", persisted)
+    lock = controller.session._permission_switch_lock
+    await lock.acquire()
+    task = asyncio.create_task(controller.dispatch("/permissions default full"))
+    try:
+        assert await asyncio.to_thread(saved.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+    finally:
+        lock.release()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert path.read_bytes() == before_file
+    assert controller.sessions.metadata(controller.log) == before_metadata
+    assert controller.session.permission_mode == controller.settings.permission_mode == "default"
+    assert controller.session.config.tools.allow_full_access is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/permissions default full", "/settings set permission_mode full"],
+                         ids=["permissions", "settings"])
+async def test_saved_permission_commit_publishes_consistent_native_state(native_settings_controller, command):
+    from box_agent.cli_settings import settings_path
+
+    controller = native_settings_controller
+    await controller.dispatch(command)
+    assert controller.settings.permission_mode == controller.session.permission_mode == "full"
+    assert controller.session.config.tools.allow_full_access is True
+    assert controller.sessions.metadata(controller.log)["permission_mode"] == "full"
+    assert json.loads(settings_path(controller.workspace).read_text())["permission_mode"] == "full"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+async def test_model_reset_rollback_preserves_later_file_and_metadata_owners(
+    native_settings_controller, same_bytes,
+):
+    from box_agent.cli_commands import PendingTerminalState
+    from box_agent.cli_settings import save_settings
+    from box_agent.settings_store import SettingsConflictError
+
+    controller = native_settings_controller
+    save_settings({"model": "fallback-model"}, workspace=controller.workspace)
+    path = save_settings({"model": "working-model"}, workspace=controller.workspace, scope="local")
+    original_settings = controller.settings
+    original_client = controller.session.agent.llm
+    outcome = await controller.dispatch("/settings set model null --local")
+    reopening = outcome.settings_reopen
+    assert outcome.resume == controller.session_id and not reopening.settled
+    assert controller.settings is original_settings and controller.session.agent.llm is original_client
+    assert controller.sessions.metadata(controller.log)["model_reset_pending"] is True
+    pending = PendingTerminalState(controller.session_id, controller.workspace.resolve(),
+                                   ("/status",), ("pending.txt",), "unsent draft", "previous", ())
+    reopening.pending_input = pending
+    save_settings({"model": None} if same_bytes else {"theme": "dark"},
+                  workspace=controller.workspace, scope="local")
+    before, identity = path.read_bytes(), path.stat()
+    controller.sessions.record_metadata(controller.log, {"model": "newer-model", "model_profile_revision": None})
+    with pytest.raises(SettingsConflictError, match="newer metadata kept") as conflict:
+        await reopening.arollback(ValueError("fixture reopening failed"), log=controller.log)
+    assert len(conflict.value.settings_cleanup_errors) == 2
+    assert all(isinstance(error, SettingsConflictError) for error in conflict.value.settings_cleanup_errors)
+    metadata = controller.sessions.metadata(controller.log)
+    assert metadata["model"] == "newer-model" and metadata.get("model_profile_revision") is None
+    assert not metadata.get("model_reset_pending")
+    assert path.read_bytes() == before
+    after = path.stat()
+    assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+        identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+    )
+    assert reopening.pending_input is pending
+    assert reopening.settled and not reopening.activation.committed

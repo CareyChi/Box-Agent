@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from box_agent.command_hooks import CommandHookError, CommandHookRuntime
-from box_agent.command_hook_process import run_command_hook
+from box_agent.command_hook_process import CommandProcessResult, run_command_hook
 from box_agent.composition import standalone_tool_hooks
 from box_agent.kernel.hook_types import ResultText
 from box_agent.project_approvals import ProjectApprovalStore
@@ -25,8 +25,11 @@ def command_script(tmp_path, body, name="hook"):
 
 
 def save_hooks(home, workspace, hooks, scope="user"):
-    path = home / "settings.json" if scope == "user" else workspace / ".box-agent" / (
-        "settings.local.json" if scope == "local" else "settings.json")
+    if scope == "legacy_user":
+        path = home / "config" / "cli-settings.json"
+    else:
+        path = home / "settings.json" if scope == "user" else workspace / ".box-agent" / (
+            "settings.local.json" if scope == "local" else "settings.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"hooks": hooks}, ensure_ascii=False), encoding="utf-8")
     return path
@@ -43,6 +46,89 @@ async def runtime_at(tmp_path, hooks, scope="user"):
     save_hooks(home, workspace, hooks, scope)
     approvals = await ProjectApprovalStore.open(workspace, home=home)
     return await CommandHookRuntime.load(workspace, "fixture-session", home=home, approvals=approvals)
+
+
+def record_command_hooks(monkeypatch):
+    calls = []
+
+    async def run(command, document, **kwargs):
+        calls.append((command, document))
+        return CommandProcessResult(0)
+
+    monkeypatch.setattr("box_agent.command_hooks.run_command_hook", run)
+    return calls
+
+
+async def test_user_hook_fallback_and_empty_override_keep_session_snapshot(tmp_path, monkeypatch):
+    calls = record_command_hooks(monkeypatch)
+    runtime = await runtime_at(tmp_path, definition("Notification", "legacy-hook"), "legacy_user")
+    try:
+        (runtime.home / "settings.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
+        await runtime.manage("reload", is_idle=lambda: True)
+        assert [entry.scope for entry in runtime.snapshot.entries] == ["legacy_user"]
+        await runtime.require("Notification", {})
+        snapshot = runtime.snapshot
+
+        save_hooks(runtime.home, runtime.workspace, {})
+        await runtime.require("Notification", {})
+        assert runtime.snapshot is snapshot
+        assert [command for command, _ in calls] == ["legacy-hook", "legacy-hook"]
+
+        await runtime.manage("reload", is_idle=lambda: True)
+        assert runtime.list()["entries"] == []
+        assert (await runtime.require("Notification", {})).results == ()
+        assert [command for command, _ in calls] == ["legacy-hook", "legacy-hook"]
+
+        save_hooks(runtime.home, runtime.workspace, [], "legacy_user")
+        await runtime.manage("reload", is_idle=lambda: True)
+        assert runtime.list()["entries"] == []
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("scope", ["legacy_user", "user"])
+@pytest.mark.parametrize("hooks", [None, []], ids=["null", "array"])
+async def test_invalid_active_user_hook_namespace_is_rejected(tmp_path, scope, hooks):
+    home, workspace = tmp_path / "home", tmp_path / "workspace"
+    save_hooks(home, workspace, definition("SessionStart", "legacy-hook"), "legacy_user")
+    if scope == "legacy_user":
+        (home / "settings.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid command Hook event mapping"):
+        await runtime_at(tmp_path, hooks, scope)
+
+
+async def test_user_project_and_local_hooks_keep_explicit_order_and_duplicates(tmp_path, monkeypatch):
+    calls = record_command_hooks(monkeypatch)
+    home, workspace = tmp_path / "home", tmp_path / "workspace"
+    legacy = {**definition("Notification", "legacy-notification"),
+              **definition("SessionStart", "legacy-start")}
+    save_hooks(home, workspace, legacy, "legacy_user")
+    user = definition("Notification", "same-hook")
+    user["Notification"][0]["hooks"].append({"type": "command", "command": "user-middle"})
+    user["Notification"].append({"hooks": [{"type": "command", "command": "same-hook"}]})
+    for scope, tail in (("project", "project-tail"), ("local", "local-tail")):
+        hooks = definition("Notification", "same-hook")
+        hooks["Notification"][0]["hooks"].append({"type": "command", "command": tail})
+        save_hooks(home, workspace, hooks, scope)
+    runtime = await runtime_at(tmp_path, user)
+    try:
+        assert [entry.scope for entry in runtime.snapshot.entries] == [
+            "user", "user", "user", "project", "project", "local", "local",
+        ]
+        for entry in runtime.snapshot.entries:
+            if entry.scope in {"project", "local"}:
+                await runtime.manage("approve", entry_id=entry.id,
+                    expected_fingerprint=entry.fingerprint, is_idle=lambda: True)
+        assert (await runtime.require("SessionStart", {})).results == ()
+        assert calls == []
+        outcome = await runtime.require("Notification", {})
+        assert len(outcome.results) == 7
+        assert [command for command, _ in calls] == [
+            "same-hook", "user-middle", "same-hook", "same-hook", "project-tail",
+            "same-hook", "local-tail",
+        ]
+    finally:
+        await runtime.close()
 
 
 async def test_json_stdin_is_utf8_literal_and_both_streams_are_drained_and_bounded(tmp_path):

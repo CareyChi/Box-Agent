@@ -237,3 +237,68 @@ def test_failed_activation_reports_conflict_and_retains_concurrent_fields(tmp_pa
             raise ValueError("fixture activation failed")
     assert isinstance(error.value.__context__, ValueError)
     assert json.loads(path.read_text()) == {"theme": "plain", "verbose": True, "token_budget": 1024}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+async def test_cancelled_save_keeps_later_writer_and_cancellation(tmp_path, monkeypatch, same_bytes):
+    import asyncio
+    import threading
+    import box_agent.cli_settings as settings
+    from box_agent.settings_store import SettingsConflictError
+
+    path = save_settings({"verbose": False}, workspace=tmp_path, home=tmp_path, scope="local")
+    persisted, release = threading.Event(), threading.Event()
+    persist = settings._persist_settings
+
+    def hold_receipt(*args, **kwargs):
+        written = persist(*args, **kwargs)
+        persisted.set()
+        assert release.wait(5)
+        return written
+
+    monkeypatch.setattr(settings, "_persist_settings", hold_receipt)
+    activated = []
+
+    async def save():
+        async with settings.asaved_settings({"verbose": True}, workspace=tmp_path, home=tmp_path, scope="local"):
+            activated.append(True)
+
+    task = asyncio.create_task(save())
+    try:
+        assert await asyncio.to_thread(persisted.wait, 5)
+        task.cancel()
+        newer = await asyncio.to_thread(persist, {"verbose": same_bytes},
+                                       workspace=tmp_path, home=tmp_path, scope="local")
+        before, identity = path.read_bytes(), path.stat()
+        release.set()
+        with pytest.raises(asyncio.CancelledError) as cancelled:
+            await asyncio.wait_for(task, 5)
+        assert task.cancelled()
+        assert isinstance(cancelled.value.__cause__, SettingsConflictError)
+        assert "newer contents kept" in str(cancelled.value.__cause__)
+        assert activated == []
+        assert newer.path == path
+        assert path.read_bytes() == before
+        after = path.stat()
+        assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+            identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+        )
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_async_activation_error_keeps_conflict_as_primary(tmp_path):
+    from box_agent.cli_settings import asaved_settings
+    from box_agent.settings_store import SettingsConflictError
+
+    path = save_settings({"theme": "plain"}, workspace=tmp_path, home=tmp_path)
+    with pytest.raises(SettingsConflictError, match="newer contents kept") as error:
+        async with asaved_settings({"verbose": True}, workspace=tmp_path, home=tmp_path):
+            save_settings({"token_budget": 1024}, workspace=tmp_path, home=tmp_path)
+            raise ValueError("fixture activation failed")
+    assert isinstance(error.value.__context__, ValueError)
+    assert json.loads(path.read_text()) == {"theme": "plain", "verbose": True, "token_budget": 1024}

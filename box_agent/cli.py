@@ -2242,6 +2242,7 @@ async def run_agent(
     attachments: tuple[str, ...] = (),
     config_file: str | Path | None = None,
     pending_input: "PendingTerminalState | None" = None,
+    settings_reopen=None,
     stream_input: bool = False,
     replay_history: bool = True,
 ) -> int:
@@ -2543,6 +2544,8 @@ async def run_agent(
             cwd=workspace_dir, origin="cli", prepare_resume=False,
         )
         session_log = session_open.log
+        if settings_reopen is not None:
+            settings_reopen.check_metadata(session_log)
         try:
             latest_metadata = session_service.metadata(session_log)
             extra_allowed_directories = normalize_directories(
@@ -2619,6 +2622,7 @@ async def run_agent(
 
                 await extensions.bind_skills(agent_session)
                 agent_session.session_llm = llm_client
+                agent_session._terminal_base_client = llm_client._delegate
                 agent_session._terminal_settings = terminal_settings
                 agent_session._terminal_started_with_full_permissions = terminal_options.get("permission_mode") == "full"
                 agent_session._terminal_output = output
@@ -2680,7 +2684,10 @@ async def run_agent(
                 resolved_metadata = terminal_settings.to_dict()
                 if model_reset:
                     resolved_metadata["model_reset_pending"] = False
-                session_service.record_metadata(session_log, resolved_metadata)
+                if settings_reopen is None:
+                    session_service.record_metadata(session_log, resolved_metadata)
+                else:
+                    settings_reopen.record_metadata(session_log, resolved_metadata)
                 agent_session._terminal_settings = terminal_settings
                 agent_session.agent._cli_renderer = TerminalRenderer(
                     verbose=terminal_settings.verbose,
@@ -3058,7 +3065,7 @@ async def run_agent(
                     select_skills=_select_cli_skills, filter_skills=_apply_skill_filter,
                     save_goal=_save_cli_goal, mcp_task=mcp_task,
                     sandbox_mode=sandbox_mode, pending_input=pending_input,
-                    attachments=attachments,
+                    settings_reopen=settings_reopen, attachments=attachments,
                 )
 
             # 9. Setup prompt_toolkit session
@@ -3114,6 +3121,8 @@ async def run_agent(
             command_completer.choices = command_controller.choices
             for path in attachments:
                 await command_controller.dispatch(f"/attach {shlex.quote(path)}")
+            if settings_reopen is not None:
+                settings_reopen.commit()
 
             # 10. Interactive loop
             while True:
@@ -3164,7 +3173,8 @@ async def run_agent(
                             outcome = await command_controller.dispatch(raw_user_input)
                             if outcome.resume:
                                 raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
-                                                    previous_session=agent_session)
+                                                    previous_session=agent_session,
+                                                    settings_reopen=outcome.settings_reopen)
                             if outcome.exit:
                                 break
                             if outcome.prompt is not None:
@@ -3434,6 +3444,8 @@ async def run_agent(
 
                 except SessionSwitch as switch:
                     switch.pending_input = command_controller.take_pending_input()
+                    if switch.settings_reopen is not None:
+                        switch.settings_reopen.pending_input = switch.pending_input
                     raise
 
                 except Exception as e:
@@ -3700,7 +3712,7 @@ async def _run_interactive_terminal(
     session, *, workspace_dir: Path, config_path: Path, settings, session_id: str,
     trace_writer, session_start, select_skills, filter_skills, save_goal,
     mcp_task, sandbox_mode: bool, pending_input: "PendingTerminalState | None" = None,
-    attachments: tuple[str, ...] = (),
+    settings_reopen=None, attachments: tuple[str, ...] = (),
 ) -> int:
     from prompt_toolkit.patch_stdout import patch_stdout
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
@@ -3775,6 +3787,8 @@ async def _run_interactive_terminal(
                 await controller.dispatch(f"/attach {shlex.quote(path)}")
             except (ValueError, KeyError, OSError, RuntimeError) as exc:
                 print(f"Error: {exc}")
+        if settings_reopen is not None:
+            settings_reopen.commit()
         while True:
             try:
                 if controller.queued:
@@ -3797,7 +3811,7 @@ async def _run_interactive_terminal(
                     outcome = await controller.dispatch(submitted_text)
                     if outcome.resume:
                         raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
-                                            previous_session=session)
+                                            previous_session=session, settings_reopen=outcome.settings_reopen)
                     if outcome.exit:
                         break
                     if outcome.prompt is not None:
@@ -3958,13 +3972,22 @@ async def _run_interactive_terminal(
                         controller.queued.insert(0, outcome.prompt)
             except SessionSwitch as switch:
                 try:
-                    submitted = await terminal.finish_read(idle_input_task)
-                except (EOFError, KeyboardInterrupt):
-                    controller.queued.append("/exit")
-                else:
-                    if submitted is not None and submitted.strip():
-                        controller.queued.append(submitted)
+                    try:
+                        submitted = await terminal.finish_read(idle_input_task)
+                    except (EOFError, KeyboardInterrupt):
+                        controller.queued.append("/exit")
+                    else:
+                        if submitted is not None and submitted.strip():
+                            controller.queued.append(submitted)
+                except BaseException as error:
+                    if switch.settings_reopen is not None:
+                        switch.settings_reopen.pending_input = controller.take_pending_input()
+                        error.settings_reopen = switch.settings_reopen
+                        await switch.settings_reopen.arollback(error, log=controller.log)
+                    raise
                 switch.pending_input = controller.take_pending_input()
+                if switch.settings_reopen is not None:
+                    switch.settings_reopen.pending_input = switch.pending_input
                 raise
             except (EOFError, KeyboardInterrupt):
                 break
@@ -3977,7 +4000,7 @@ async def _run_interactive_terminal(
 def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | None:
     from dataclasses import asdict
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
-    from box_agent.cli_settings import load_settings, save_settings, validate_agent_settings_scope
+    from box_agent.cli_settings import load_settings, save_settings, validate_agent_settings_scope, validate_settings
     from box_agent.cli_commands import auth_command, initialize_project, parse_settings_assignment, print_value
     from box_agent.session_control import SessionService
 
@@ -4039,6 +4062,7 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
             print_value(asdict(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict()))[values[0]])
         elif action == "set" and len(values) >= 2:
             key, value, scope = parse_settings_assignment(values)
+            validate_settings({key: value})
             if key == "agent":
                 profile = AgentRegistry(workspace).get(value)
                 validate_agent_settings_scope(profile.to_dict(), scope=scope)
@@ -4427,30 +4451,33 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     force_plan_start = args.force_plan_start
     attachments = tuple(getattr(args, "attach", ()))
     pending_input = None
+    settings_reopen = None
+    failed_reopen = None
     replay_history = True
     while True:
         try:
-            return asyncio.run(
-            run_agent(
-                workspace_dir,
-                task=task,
-                initial_goal=initial_goal,
-                session_id=session_id,
-                sandbox_mode=not args.no_sandbox,
-                verify_api=not args.no_verify_api,
-                json_summary=args.json,
-                deep_think=args.deep_think,
-                force_plan_start=force_plan_start,
-                goal_autopilot_enabled=not args.no_goal_autopilot,
-                cli_options=options,
-                output=output,
-                attachments=attachments,
-                config_file=config_path,
-                pending_input=pending_input,
-                stream_input=args.input_format == "stream-json",
-                replay_history=replay_history,
+            status = asyncio.run(
+                run_agent(
+                    workspace_dir,
+                    task=task,
+                    initial_goal=initial_goal,
+                    session_id=session_id,
+                    sandbox_mode=not args.no_sandbox,
+                    verify_api=not args.no_verify_api,
+                    json_summary=args.json,
+                    deep_think=args.deep_think,
+                    force_plan_start=force_plan_start,
+                    goal_autopilot_enabled=not args.no_goal_autopilot,
+                    cli_options=options,
+                    output=output,
+                    attachments=attachments,
+                    config_file=config_path,
+                    pending_input=pending_input,
+                    settings_reopen=settings_reopen,
+                    stream_input=args.input_format == "stream-json",
+                    replay_history=replay_history,
+                )
             )
-        )
         except SessionSwitch as switch:
             replay_history = False
             session_id = switch.session_id
@@ -4469,6 +4496,34 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             force_plan_start = False
             attachments = ()
             pending_input = switch.pending_input
+            settings_reopen = switch.settings_reopen
+            failed_reopen = None
+            continue
+        except BaseException as error:
+            if settings_reopen is None or settings_reopen.settled:
+                if failed_reopen is not None:
+                    error.settings_reopen = failed_reopen
+                raise
+            failure = error
+        else:
+            if settings_reopen is None or settings_reopen.settled:
+                return status
+            failure = RuntimeError(f"Session initialization failed with exit status {status}")
+        from box_agent.settings_store import SettingsConflictError
+
+        failed_reopen, settings_reopen = settings_reopen, None
+        pending_input = failed_reopen.pending_input
+        try:
+            asyncio.run(failed_reopen.arollback(failure))
+        except SettingsConflictError as conflict:
+            print(f"Model reset rollback: {conflict}", file=sys.stderr)
+        except BaseException as cleanup_error:
+            cleanup_error.settings_reopen = failed_reopen
+            raise
+        if not isinstance(failure, Exception):
+            failure.settings_reopen = failed_reopen
+            raise failure
+        print(f"Model reset could not reopen the session: {failure}. Restoring the previous session.", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ def terminal_process(tmp_path):
                 request_targets[-1]["api_key"] = self.headers["x-api-key"]
             user = next((str(message.get("content", "")) for message in reversed(payload["messages"])
                          if message["role"] == "user"), "")
-            if behavior.get("probe_failure") and not payload.get("stream"):
+            if (behavior.get("probe_failure") or behavior.get("probe_failure_model") == payload.get("model")) and not payload.get("stream"):
                 self.send_response(401)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -1808,3 +1808,328 @@ def test_real_pty_permission_picker_retains_busy_draft(terminal_process, tmp_pat
     finally:
         if child.isalive():
             child.close(force=True)
+
+
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+@pytest.mark.parametrize("same_bytes", [False, True], ids=["different-bytes", "same-bytes"])
+def test_real_setting_cancellation_preserves_owner_in_both_hosts(terminal_process, adapter, same_bytes):
+    case = terminal_process
+    driver = r'''
+import asyncio
+import sys
+import threading
+from pathlib import Path
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+from box_agent.cli_commands import CommandController
+import box_agent.cli_settings as settings
+from box_agent.settings_store import SettingsConflictError
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+same_bytes = sys.argv[4] == "true"
+path = settings.save_settings({"verbose": False}, workspace=workspace, scope="local")
+persisted, release = threading.Event(), threading.Event()
+persist = settings._persist_settings
+activated = []
+reads = []
+original_prompt = PromptSession.prompt_async
+original_apply = CommandController.apply_setting
+
+def hold_receipt(*args, **kwargs):
+    written = persist(*args, **kwargs)
+    persisted.set()
+    assert release.wait(10)
+    return written
+
+async def apply(self, key, value, **kwargs):
+    activated.append(key)
+    return await original_apply(self, key, value, **kwargs)
+
+async def scripted_prompt(self, *args, **kwargs):
+    reads.append(True)
+    pipe.send_text("/settings set verbose true --local\r" if len(reads) == 1 else "/exit\r")
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+settings._persist_settings = hold_receipt
+CommandController.apply_setting = apply
+PromptSession.prompt_async = scripted_prompt
+
+async def exercise():
+    options = {"agent": "original", "theme": "plain"} if adapter == "modern" else None
+    task = asyncio.create_task(cli.run_agent(
+        workspace, sandbox_mode=False, verify_api=False, session_id="cancel-owner-" + adapter,
+        config_file=config, cli_options=options, goal_autopilot_enabled=False,
+    ))
+    try:
+        assert await asyncio.to_thread(persisted.wait, 10)
+        task.cancel()
+        await asyncio.to_thread(persist, {"verbose": same_bytes}, workspace=workspace, scope="local", home=None)
+        before, identity = path.read_bytes(), path.stat()
+        release.set()
+        try:
+            await asyncio.wait_for(task, 10)
+        except asyncio.CancelledError as error:
+            assert isinstance(error.__cause__, SettingsConflictError)
+            assert "newer contents kept" in str(error.__cause__)
+        else:
+            raise AssertionError("The terminal consumed cancellation as an ordinary command error")
+        assert task.cancelled() and activated == [] and len(reads) == 1
+        assert path.read_bytes() == before
+        after = path.stat()
+        assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+            identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns,
+        )
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        asyncio.run(exercise())
+print("HOST_CANCELLATION_PRESERVED")
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter,
+         "true" if same_bytes else "false"],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "HOST_CANCELLATION_PRESERVED" in result.stdout
+    assert "Error: Settings changed" not in result.stdout + result.stderr
+    assert case["requests"] == []
+
+
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+def test_real_model_reset_rejects_inherited_revision_before_any_write(terminal_process, adapter):
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    user = case["home"] / "settings.json"
+    user.write_text('{"model":"fallback-model","model_profile_revision":"missing-revision"}', encoding="utf-8")
+    local = case["workspace"] / ".box-agent" / "settings.local.json"
+    local.parent.mkdir()
+    local.write_text('{ "model": "working-model", "future": {"keep": true} }\n', encoding="utf-8")
+    before = user.read_bytes(), local.read_bytes()
+    driver = r'''
+import asyncio
+import sys
+from pathlib import Path
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+from box_agent.cli_commands import CommandController
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+commands = iter(("/settings set model null --local\r", "/status\r", "/exit\r"))
+original_prompt = PromptSession.prompt_async
+original_init = CommandController.__init__
+controllers = []
+
+def controller_init(self, **kwargs):
+    original_init(self, **kwargs)
+    controllers.append(self)
+
+async def scripted_prompt(self, *args, **kwargs):
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+CommandController.__init__ = controller_init
+PromptSession.prompt_async = scripted_prompt
+options = {"agent": "original", "theme": "plain"} if adapter == "modern" else None
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        status = asyncio.run(cli.run_agent(
+            workspace, sandbox_mode=False, verify_api=False,
+            session_id="invalid-reset-" + adapter, config_file=config,
+            cli_options=options, goal_autopilot_enabled=False,
+        ))
+assert status == 0 and len(controllers) == 1
+assert controllers[0].settings.model == controllers[0].session.config.llm.model == "working-model"
+print("RESET_PREPARATION_REJECTED")
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Requested model profile revision is unavailable" in result.stdout + result.stderr
+    assert "RESET_PREPARATION_REJECTED" in result.stdout
+    assert "reopening the session" not in result.stdout
+    assert (user.read_bytes(), local.read_bytes()) == before
+    service = SessionService(case["home"] / "sessions")
+    log = service.open("invalid-reset-" + adapter)
+    try:
+        metadata = service.metadata(log)
+        assert metadata["model"] == "working-model"
+        assert metadata.get("model_profile_revision") is None
+        assert not metadata.get("model_reset_pending")
+        assert all(not event["data"].get("model_reset_pending")
+                   for event in log.events if event["type"] == "cli/metadata")
+    finally:
+        log.close()
+    assert case["requests"] == []
+
+
+@pytest.mark.parametrize("adapter", ["modern", "legacy"])
+@pytest.mark.parametrize("failure", ["probe", "cancel"])
+def test_real_model_reset_reopen_failure_restores_same_id_and_pending_input(terminal_process, adapter, failure):
+    from box_agent.session_control import SessionService
+
+    case = terminal_process
+    session_id = "reset-recovery-" + adapter + "-" + failure
+    (case["home"] / "settings.json").write_text('{"model":"fallback-model"}', encoding="utf-8")
+    local = case["workspace"] / ".box-agent" / "settings.local.json"
+    local.parent.mkdir()
+    local.write_text('{ "model": "working-model", "future": {"keep": true} }\n', encoding="utf-8")
+    (case["workspace"] / "pending.txt").write_text("pending attachment", encoding="utf-8")
+    initial = case["run"]("--session-id", session_id, "--agent", "original",
+                          "-p", "history-before-reset", "--output-format", "json", input="")
+    assert initial.returncode == 0, initial.stderr
+    before = local.read_bytes()
+    if failure == "probe":
+        case["behavior"]["probe_failure_model"] = "fallback-model"
+    driver = r'''
+import asyncio
+import sys
+from pathlib import Path
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+from box_agent.cli_commands import CommandController
+
+class PlainOutput(DummyOutput):
+    def write(self, data):
+        sys.__stdout__.write(data)
+        sys.__stdout__.flush()
+    write_raw = write
+
+workspace, config, adapter, failure, session_id = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+commands = iter(("/attach pending.txt\r", "/settings set model null --local\r", "\x15/exit\r"))
+original_prompt = PromptSession.prompt_async
+original_init = CommandController.__init__
+original_dispatch = CommandController.dispatch
+original_run = cli.run_agent
+original_probe = cli._probe_llm_api
+controllers, resets, cancellations = [], [], []
+reads = []
+
+def controller_init(self, **kwargs):
+    original_init(self, **kwargs)
+    controllers.append(self)
+    if len(controllers) == 2:
+        assert failure == "probe"
+        pending = kwargs["pending_input"]
+        assert pending is resets[0].pending_input
+        assert pending.session_id == self.session_id == session_id
+        assert pending.workspace == workspace.resolve()
+        assert self.queued == ["/status"] and self.attachments == ["pending.txt"]
+        assert self.last_prompt == "retry prompt" and self.last_attachments == ("retry.txt",)
+        assert self.terminal.take_draft() == "unsent draft"
+        self.terminal.restore_draft("unsent draft")
+        assert self.settings.model == self.session.config.llm.model == "working-model"
+
+async def dispatch(self, text):
+    outcome = await original_dispatch(self, text)
+    if text == "/settings set model null --local":
+        assert outcome.settings_reopen is not None
+        resets.append(outcome.settings_reopen)
+        self.queued.append("/status")
+        self.terminal.restore_draft("unsent draft")
+        self.last_prompt, self.last_attachments = "retry prompt", ("retry.txt",)
+    return outcome
+
+async def scripted_prompt(self, *args, **kwargs):
+    reads.append(True)
+    pipe.send_text(next(commands))
+    return await asyncio.wait_for(original_prompt(self, *args, **kwargs), 5)
+
+async def run_agent(*args, **kwargs):
+    if adapter == "legacy":
+        kwargs["cli_options"] = None
+    return await original_run(*args, **kwargs)
+
+async def probe(client):
+    if failure == "cancel" and client.model == "fallback-model":
+        asyncio.current_task().cancel()
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError as error:
+            cancellations.append(error)
+            raise
+    return await original_probe(client)
+
+CommandController.__init__ = controller_init
+CommandController.dispatch = dispatch
+PromptSession.prompt_async = scripted_prompt
+cli.run_agent = run_agent
+cli._probe_llm_api = probe
+sys.argv = ["box-agent", "--config", str(config), "--workspace", str(workspace), "--resume", session_id,
+            "--agent", "original", "--theme", "plain", "--no-sandbox"]
+caught = None
+with create_pipe_input() as pipe:
+    with create_app_session(input=pipe, output=PlainOutput()):
+        try:
+            status = cli.main()
+        except asyncio.CancelledError as error:
+            caught = error
+if failure == "cancel":
+    assert caught is cancellations[0]
+    assert caught.settings_reopen is resets[0]
+    pending = caught.settings_reopen.pending_input
+    assert pending.session_id == session_id and pending.queued == ("/status",)
+    assert pending.attachments == ("pending.txt",) and pending.draft == "unsent draft"
+    assert pending.last_prompt == "retry prompt" and pending.last_attachments == ("retry.txt",)
+    assert len(controllers) == 1 and len(reads) == 2
+else:
+    assert caught is None and status == 0 and len(controllers) == 2
+assert len(resets) == 1 and resets[0].settled and not resets[0].activation.committed
+print("SAME_ID_RESET_RECOVERED")
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), adapter, failure, session_id],
+        cwd=case["cwd"], env=case["env"] | {"PYTHONUTF8": "1"},
+        input="", capture_output=True, text=True, encoding="utf-8", timeout=50,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SAME_ID_RESET_RECOVERED" in result.stdout
+    assert local.read_bytes() == before
+    if failure == "probe":
+        assert "Model reset could not reopen the session" in result.stdout + result.stderr
+        assert "Fixture probe rejected" in result.stdout + result.stderr
+        assert any(request["model"] == "fallback-model" for request in case["requests"])
+    service = SessionService(case["home"] / "sessions")
+    log = service.open(session_id)
+    try:
+        metadata = service.metadata(log)
+        assert metadata["model"] == "working-model"
+        assert metadata.get("model_profile_revision") is None
+        assert not metadata.get("model_reset_pending")
+        assert "history-before-reset" in str([message.content for message in log.replay().messages])
+    finally:
+        log.close()
+    resumed = case["run"]("--resume", session_id, "-p", "after-failed-reset", "--output-format", "json", input="")
+    assert resumed.returncode == 0, resumed.stderr
+    assert case["requests"][-1]["model"] == "working-model"
+    assert "history-before-reset" in json.dumps(case["requests"][-1]["messages"])

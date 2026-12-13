@@ -9,7 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import yaml
 
@@ -506,18 +506,21 @@ def _check_permission_switch_activity(session: Any, mode: str) -> None:
 
 async def set_permission_mode(
     session: Any, mode: str, *, interactive_terminal: bool = False,
+    _on_committed: Callable[[dict], None] | None = None,
 ) -> dict[str, Any]:
     """串行准备会话权限，并在所属事件循环统一发布。"""
     mode = validate_permission_mode(session, mode)
     if not hasattr(session, "_permission_switch_lock"):
         session._permission_switch_lock = asyncio.Lock()
     async with session._permission_switch_lock:
-        return await _set_permission_mode(session, mode, interactive_terminal=interactive_terminal)
+        return await _set_permission_mode(session, mode, interactive_terminal=interactive_terminal,
+                                          _on_committed=_on_committed)
 
 
 async def _set_permission_mode(
     session: Any, mode: str, *, interactive_terminal: bool,
     extra_allowed_directories: tuple[str, ...] | None = None,
+    _on_committed: Callable[[dict], None] | None = None,
 ) -> dict[str, Any]:
     from .agent_runtime import build_permission_engine
     from .session_assembly import build_session_permission_policy
@@ -570,6 +573,8 @@ async def _set_permission_mode(
     exposure = session.agent.mcp_tool_exposure
     mode_changed = getattr(session, "permission_mode", None) != mode
     publish_instructions = None
+    receipt = {"permission_mode": mode, "allow_full_access": full, "plan_approval": plan,
+               "confirm_workspace_edits": confirm_workspace_edits}
 
     def publish() -> bool:
         if (_permission_switch_blocked(session, mode)
@@ -606,6 +611,8 @@ async def _set_permission_mode(
             exposure.require_plan_approval_provider = lambda: plan
         if publish_instructions is not None:
             publish_instructions()
+        if _on_committed is not None:
+            _on_committed(dict(receipt))
         return True
 
     log = session.agent.session_log
@@ -638,8 +645,7 @@ async def _set_permission_mode(
                 )
                 snapshot.require_valid()
         await run_session_write(log, commit)
-    return {"permission_mode": mode, "allow_full_access": full, "plan_approval": plan,
-            "confirm_workspace_edits": confirm_workspace_edits}
+    return receipt
 
 
 async def apply_agent_profile(

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass, fields
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .settings_store import (
+    SettingsWrite,
     legacy_settings_path,
     read_settings_file,
     read_settings_layers,
@@ -105,10 +107,12 @@ def cyclable_permission_modes(session: Any, *, home: Path | None = None) -> list
     return list(PERMISSION_MODES if user.get("permission_mode") == "full" else PERMISSION_MODES[:-1])
 
 
-async def switch_permission_mode(session: Any, mode: str) -> dict[str, Any]:
+async def switch_permission_mode(
+    session: Any, mode: str, *, _on_committed: Callable[[dict], None] | None = None,
+) -> dict[str, Any]:
     from .agent_profiles import set_permission_mode
 
-    return await set_permission_mode(session, mode, interactive_terminal=True)
+    return await set_permission_mode(session, mode, interactive_terminal=True, _on_committed=_on_committed)
 
 
 def load_settings(
@@ -118,13 +122,16 @@ def load_settings(
     profile: Mapping[str, Any] | None = None,
     session: Mapping[str, Any] | None = None,
     overrides: Mapping[str, Any] | None = None,
+    _layer_updates: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> CLISettings:
     values = {key: value for key, value in (profile or {}).items() if key in SETTING_KEYS and value is not None}
     if profile and profile.get("name"):
         values["agent"] = profile["name"]
     origins = {key: "profile" for key in values}
-    layers = [(layer.scope, _terminal_values(layer.values, scope=layer.scope))
-              for layer in read_settings_layers(workspace, home=home)]
+    layers = [(layer.scope, _terminal_values(
+        _updated_values(layer.values, _layer_updates[layer.scope], scope=layer.scope)
+        if _layer_updates and layer.scope in _layer_updates else layer.values, scope=layer.scope,
+    )) for layer in read_settings_layers(workspace, home=home)]
     layers.extend([
         ("session", {key: value for key, value in (session or {}).items() if key in SETTING_KEYS}),
         ("overrides", {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None}),
@@ -189,22 +196,54 @@ def saved_settings(values: Mapping[str, Any], *, workspace: str | Path,
         raise
 
 
+@dataclass
+class SettingsActivation:
+    written: SettingsWrite | None = None
+    committed: bool = False
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> None:
+        if self.written is not None and not self.committed:
+            self.written.rollback()
+
+
+async def _settle_settings_rollback(rollback: Callable[[], None], error: BaseException) -> None:
+    failure = None
+
+    def restore() -> None:
+        nonlocal failure
+        try:
+            rollback()
+        except BaseException as cleanup_error:
+            failure = cleanup_error
+            raise
+
+    try:
+        await run_session_io(restore)
+    except BaseException as cleanup_error:
+        if isinstance(error, asyncio.CancelledError):
+            raise error from (failure or cleanup_error)
+        raise
+
+
 @asynccontextmanager
 async def asaved_settings(values: Mapping[str, Any], *, workspace: str | Path,
-                          scope: str = "user", home: Path | None = None):
-    """Settle off-loop persistence and rollback before propagating cancellation."""
-    written = None
+                          scope: str = "user", home: Path | None = None,
+                          activation: SettingsActivation | None = None):
+    """Settle this write, preserving cancellation and the actual activation boundary."""
+    activation = activation if activation is not None else SettingsActivation()
 
     def persist():
-        nonlocal written
-        written = _persist_settings(values, workspace=workspace, scope=scope, home=home)
+        activation.written = _persist_settings(values, workspace=workspace, scope=scope, home=home)
 
     try:
         await run_session_io(persist)
-        yield written.path
-    except BaseException:
-        if written is not None:
-            await run_session_io(written.rollback)
+        yield activation.written.path
+    except BaseException as error:
+        if activation.written is not None and not activation.committed:
+            await _settle_settings_rollback(activation.rollback, error)
         raise
 
 

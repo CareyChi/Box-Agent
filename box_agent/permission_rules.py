@@ -193,13 +193,27 @@ class PermissionRulesRuntime:
                 self.snapshot = PermissionRulesSnapshot(candidate.generation, (*previous, added),
                                                         self.snapshot.diagnostics)
                 return True
-            except BaseException:
+            except BaseException as error:
                 try:
                     if change is not None:
-                        await change.rollback()
+                        try:
+                            await change.rollback()
+                        except BaseException as cleanup_error:
+                            if isinstance(error, asyncio.CancelledError):
+                                if error.__cause__ is not None:
+                                    cleanup_error.__context__ = error.__cause__
+                                raise error from cleanup_error
+                            raise
                 finally:
                     if written is not None:
-                        await run_session_io(written.rollback)
+                        try:
+                            await run_session_io(written.rollback)
+                        except BaseException as cleanup_error:
+                            if isinstance(error, asyncio.CancelledError):
+                                if error.__cause__ is not None:
+                                    cleanup_error.__context__ = error.__cause__
+                                raise error from cleanup_error
+                            raise
                 raise
 
 
