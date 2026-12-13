@@ -41,7 +41,9 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 | --- | --- |
 | Enter | 提交；运行中排入下一轮 |
 | `\` 后 Enter、Shift+Enter（终端支持时）、Ctrl+J、Alt+Enter | 插入换行 |
-| 粘贴 | 超过 800 字符或多于 3 行时输入框内折叠显示为 `[Pasted text #N +M lines]`，提交时送出全文；较短的粘贴原样插入 |
+| 粘贴 | 超过 800 字符或多于 3 行时输入框内折叠显示为 `[Pasted text #N +M lines]`，提交时送出全文；较短的粘贴原样插入。折叠后输入框下方显示 `paste again to expand`（§4.3），紧接着再次粘贴同一内容则占位展开为全文 |
+| Ctrl+S | 输入非空时暂存当前输入并清空，下一次提交后自动放回；输入为空且有暂存时立即放回 |
+| Ctrl+X Ctrl+S | 运行中把排队消息立即注入当前运行（等同 `/steer`） |
 | `/`（输入开头） | 弹出命令联想菜单（§3.2） |
 | `@` | 弹出工作区文件联想菜单（§3.3） |
 | `!`（输入开头） | 进入 shell 模式：输入框边框与提示符改用 `bashBorder` 色，提示符为 `!`；提交后在工作区直接执行该命令（不经模型、不走审批，2 分钟超时，Esc 中断），对话中显示 `! <命令>`（`bashBorder` 色）与按 §4.6 折叠的输出；命令与输出作为一条用户消息写入会话上下文，供下一轮使用，模型不自动回应；输入为空时 Esc、Backspace 或 Ctrl+U 退出该模式 |
@@ -51,8 +53,8 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 | Ctrl+R | 反向搜索输入历史 |
 | Esc | 运行中中断本次运行（已完成的工具结果保留）；菜单或选择器打开时关闭；权限对话中等同拒绝 |
 | Esc Esc | 输入非空时清空输入并存入历史（↑ 可找回）；输入为空时打开回退选择器（`/rewind`） |
-| Ctrl+C | 运行中中断本次运行；空闲时输入非空则清空；输入为空时显示 `Press Ctrl-C again to exit`，再按一次退出 |
-| Ctrl+D | 输入为空时显示 `Press Ctrl-D again to exit`，800 毫秒内再按退出；输入非空时删除光标后的字符 |
+| Ctrl+C | 运行中中断本次运行；空闲时输入非空则清空；输入为空时显示 `ctrl+c again to exit`，再按一次退出 |
+| Ctrl+D | 输入为空时显示 `ctrl+d again to exit`，800 毫秒内再按退出；输入非空时删除光标后的字符 |
 | Ctrl+U | 删除光标到行首 |
 | Ctrl+L | 重绘屏幕，保留输入与对话 |
 | Ctrl+O | 打开完整记录视图（§4.10）；视图内再按关闭 |
@@ -97,8 +99,8 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 
 | 令牌 | 用途 | dark | light |
 | --- | --- | --- | --- |
-| `claude` | 品牌色：旋转指示器、欢迎框边框 | 215,119,87 | 215,119,87 |
-| `text` | 正文 | 255,255,255 | 0,0,0 |
+| `claude` | 品牌色：旋转指示器、欢迎区徽标 | 215,119,87 | 215,119,87 |
+| `text` | 正文 | 终端默认前景色 | 终端默认前景色 |
 | `inactive` | 次要文字、菜单说明、用户消息回显 | 153,153,153 | 102,102,102 |
 | `subtle` | 提示行、分隔 | 80,80,80 | 175,175,175 |
 | `suggestion` | 菜单与选择器的选中项 | 177,185,249 | 87,105,247 |
@@ -115,40 +117,40 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 
 代码块语法高亮：dark 用 `monokai`，light 用 `default`（pygments）。
 
-### 4.2 欢迎框与输入框
+### 4.2 欢迎区与输入框
 
 - 现代输入的交互终端在未开启 verbose 时，不输出工具加载、技能数量、安全模式、会话 ID 等启动状态行；警告与错误照常输出。无头、管道与兼容输入不变。
-- 启动时输出一次欢迎框（圆角边框，`claude` 色，宽度为 `min(终端宽度, 60)`）：
+- 启动时输出一次欢迎区，无边框，三行，左侧为徽标（`claude` 色）：
 
 ```
-╭──────────────────────────────────────────────╮
-│ ✻ Welcome to Box Agent!                      │
-│                                              │
-│   /help for help, /status for your current   │
-│   setup                                      │
-│                                              │
-│   cwd: <工作目录>                             │
-╰──────────────────────────────────────────────╯
+ ▛▀▀▀▜   Box Agent v<版本>
+ ▌ ▪ ▐   <模型 ID> · <服务商名>
+ ▙▄▄▄▟   <工作目录>
 ```
 
-  `✻` 为 `claude` 色，`Welcome to Box Agent!` 粗体，其余 `inactive` 色。版本号不在框内显示，在 `/status` 与 `--version` 中显示；既有显式 `/version` 查询命令保留。恢复会话时在欢迎框后按 §4.4 重放会话记录。
-- 输入框为占满终端宽度的圆角边框（`promptBorder` 色），提示符 `> `；续行缩进与提示符对齐；无占位文字。
-- 输入框上方依次为：排队消息（每条一行，`inactive` 色）、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）。
+  `Box Agent` 粗体、默认前景色，版本号与后两行 `inactive` 色。服务商名与 `/status` 显示的一致。超出终端宽度的行按显示宽度以 `…` 截断。恢复会话时在欢迎区后按 §4.4 重放会话记录。
+- 输入框上下各一条占满终端宽度的 `─` 横线（`promptBorder` 色），无左右边框，提示符 `❯ `（shell 模式为 `! `），续行缩进两格。仅两种占位文字（`inactive` 色）：有排队消息时 `Press up to edit queued messages`；上一回合因请求错误结束时 `Resend your message to try again`。
+- 输入框上方依次为：排队消息、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）。排队消息每条显示为 `❯ <首行>`，最后一条下方一行 `  ⎿  Queued · ctrl+x ctrl+s to send now`，均为 `inactive` 色；排队时不另外打印提示行。
 
 ### 4.3 输入框下方
 
-- 左侧一行：默认 `? for shortcuts`（`subtle` 色）；非默认权限模式时改为模式标签（括号部分 `subtle` 色）：
-  - `⏵⏵ accept edits on (shift+tab to cycle)`，`autoAccept` 色
-  - `⏸ plan mode on (shift+tab to cycle)`，`planMode` 色
-  - `⏵⏵ bypass permissions on (shift+tab to cycle)`，`error` 色（`full` 模式）
+- 左侧一行（缩进两格）常驻当前权限模式标签：
+  - `default`：`⏸ manual mode on · ? for shortcuts`，`inactive` 色
+  - `acceptEdits`：`⏵⏵ accept edits on (shift+tab to cycle)`，`autoAccept` 色
+  - `plan`：`⏸ plan mode on (shift+tab to cycle)`，`planMode` 色
+  - `full`：`⏵⏵ bypass permissions on (shift+tab to cycle)`，`error` 色
+  - 括号部分为 `inactive` 色。运行中 `default` 显示 `⏸ manual mode on · esc to interrupt`，其他模式在标签后追加 ` · esc to interrupt`。
 - 右侧：上下文剩余不足 20% 时显示 `Context left until auto-compact: N%`（关闭自动压缩时为 `Context low (N% remaining) · Run /compact to compact & continue`），`warning` 色。
-- 按 Ctrl+C、Ctrl+D 首次后左侧临时显示 `Press Ctrl-C again to exit` / `Press Ctrl-D again to exit`。
-- `?` 快捷键面板：三列列出 `! for bash mode`、`/ for commands`、`@ for file paths`、`esc to interrupt`、`double tap esc to clear input`、`shift + tab to cycle modes`、`ctrl + r to search history`、`ctrl + o for transcript`、`ctrl + t to show todos`、`\⏎ for newline`、`alt + p to switch model`、`ctrl + g to edit in $EDITOR`、`alt + v to paste images`、`ctrl + _ to undo`，`inactive` 色。
+- 临时替换左侧一行的提示：按 Ctrl+C、Ctrl+D 首次后 `ctrl+c again to exit` / `ctrl+d again to exit`；shell 模式 `! for shell mode`（`bashBorder` 色）；长粘贴折叠后 `paste again to expand`。
+- `?` 快捷键面板（`inactive` 色）三列：
+  - 第一列：`! for shell mode`、`/ for commands`、`@ for file paths`
+  - 第二列：`esc twice to clear input`、`shift+tab to cycle modes`、`ctrl+o to see full transcript`、`ctrl+t to toggle tasks`、`backslash (\) then enter to add a line`（列内折行）
+  - 第三列：`ctrl+shift+_ to undo`、`alt+v to paste images`、`alt+p to switch model`、`ctrl+s to stash prompt`、`ctrl+g to edit in $EDITOR`
 - 当前主 Agent、模型与 effort 不常驻显示，由 `/status` 与对应选择器查看。
 
 ### 4.4 消息
 
-- 用户消息：提交后在对话中回显为 `> ` 加原文，`inactive` 色；多行时续行缩进两格。
+- 用户消息：提交后在对话中回显为 `❯ ` 加原文，`inactive` 色；多行时续行缩进两格。
 - 助手正文：首行前缀 `● `（`text` 色），续行缩进两格。Markdown 按完整行流式显示：标题粗体、`**粗体**` 粗体、`*斜体*` 斜体、行内代码 `permission` 色、链接下划线、列表符号 `-`/数字按层级缩进两格、引用前缀 `▎ `（`inactive` 色）、表格用 `│` 与 `─` 绘制；代码块不画边框，按 §4.1 语法高亮，前后各空一行。
 - 思考内容：默认折叠为一行 `✻ Thinking…`（`inactive` 色，斜体）；Ctrl+O 展开时以 `inactive` 斜体显示全文。
 - 中断：本次运行被中断时输出 `  ⎿  Interrupted by user`（`error` 色）。
@@ -290,7 +292,7 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 - 图片粘贴（Alt+V；终端把 Ctrl+V 交给程序时同样生效。vim 模式下 Ctrl+V 只在 INSERT 且补全菜单未打开时粘贴，其他状态保留 vi 原生行为）：读取系统剪贴板图片，在光标处插入 `[Image #N]`，提交时图片随该消息发送；删除占位文本即移除该图片；每条消息最多 20 张。内置斜杠命令（`/steer` 除外）后面只跟图片占位时按不带参数执行；命令没有用到图片时，占位与图片放回输入框。剪贴板没有图片时显示 `No image found in clipboard`。用现有依赖 Pillow 读取（Linux 需系统有 `wl-paste` 或 `xclip`，缺少时提示）。
 - 通知：用户设置 `preferredNotifChannel`（默认 `auto`，可为 `terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled`），在 `Config` 标签的 `Local notifications` 项选择。回合结束或出现权限对话时，距最后一次按键超过 6 秒则通知一次。`auto` 在 iTerm2、Kitty、Ghostty 发该终端的桌面通知序列，Apple Terminal 发响铃，其他终端不通知。
 - 终端标题：标题为 `✳ <名称>`，名称取会话名称，未命名时取首条提示首行（最多 40 列），还没有提示时为 `Box Agent`；不为生成标题请求模型；退出时清空。
-- 首次信任对话：交互启动时工作区未被信任则先显示对话，依次为 `Accessing workspace:`、工作区路径、`Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.`、`Box Agent'll be able to read, edit, and execute files here.`，选项依次为 `No, exit`（初始选中，Esc 等同）、`Yes, I trust this folder`，按键提示 `enter to confirm · esc to cancel`。信任按 [data-model.md](data-model.md) §3.6 记录，子目录继承；在用户主目录启动时只对本次会话有效。对话只决定是否进入会话，不改变项目 Hook、权限规则与项目 MCP 的逐项批准。会话内经 `/workspace`、`/resume` 切换到未信任的工作区时，在读取目标目录的项目设置与项目代理之前显示同一对话，拒绝则保持原工作区。无头模式、管道输入与非交互终端不显示。
+- 首次信任对话：交互启动时工作区未被信任则先显示对话。版式为一条占满终端宽度的 `─` 横线，其下内容缩进一格、无外框、段落之间空一行，依次为 `Accessing workspace:`、工作区路径、`Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.`、`Box Agent'll be able to read, edit, and execute files here.`，选项依次为 `No, exit`（初始选中，Esc 等同）、`Yes, I trust this folder`（选项不编号，选中前缀 `❯ `），按键提示 `enter to confirm · esc to cancel`。信任按 [data-model.md](data-model.md) §3.6 记录，子目录继承；在用户主目录启动时只对本次会话有效。对话只决定是否进入会话，不改变项目 Hook、权限规则与项目 MCP 的逐项批准。会话内经 `/workspace`、`/resume` 切换到未信任的工作区时，在读取目标目录的项目设置与项目代理之前显示同一对话，拒绝则保持原工作区。无头模式、管道输入与非交互终端不显示。
 
 ## 6. 斜杠命令与管理子命令
 

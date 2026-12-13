@@ -81,6 +81,8 @@ X10 本轮核对：三个参考已按登记提交浅检出到被忽略的 `refer
 | U22 | 外部编辑器、vim 模式、图片粘贴与其余按键 | [ui.md](ui.md) §3.1、§5.7；新建 `cli_editor.py`、`cli_clipboard.py`，`/memory` 面板复用编辑器模块 | 编辑器非 0 退出、vim 切换与模式提示、占位与图片对应、删除占位移除图片、剪贴板无图、三平台读取分支 | ✔ 完成 |
 | U23 | 通知、终端标题与首次信任对话 | [ui.md](ui.md) §5.7、[data-model.md](data-model.md) §3.6；新建 `cli_notify.py`、`cli_trust.py` | 各通道序列、6 秒判定、标题与清空、信任记录读写与继承、拒绝即退出、无头不显示 | ✔ 完成 |
 | U25 | 按对照结果修正 M3 面板文案 | [ui.md](ui.md) §5.6；对照 Claude Code 2.1.346 的 `/hooks`、`/memory`、`/permissions` 首屏，只改文案与版式 | 与抓取原文逐行核对，非交互输出不变 | ✔ 完成 |
+| U26 | 输入区、底栏与信任对话对齐 | [ui.md](ui.md) §3.1、§4.2 输入框与上方区域、§4.3、§5.7 信任对话；`cli_input.py`、`cli_commands.py`、`cli_trust.py` | pipe-input 测试：横线版式、各模式与运行中底栏、临时提示、快捷键面板、暂存、再次粘贴展开、排队显示与立即注入、信任对话版式 | 未开始 |
+| U27 | 欢迎区、重试提示接线与正文颜色 | [ui.md](ui.md) §4.1 `text`、§4.2 欢迎区、§4.5 重试行；`cli.py`、`cli_theme.py` | 欢迎区各行与窄终端截断；重试与重发提示的接线 | 未开始 |
 | U24 | 模型列表取自网关目录 | [ui.md](ui.md) §5.3 `/model`：`terminal_models.py` 异步请求网关 `model_catalog` 并据此列表、切换与给出 effort 档位，`cli_commands.py` 接线 | 回环模拟服务单测：列表顺序与去重、当前模型不在目录、目录独有模型的切换与 effort、请求失败的提示、非网关服务商行为不变 | ✔ 完成 |
 
 - 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。U10 依赖 X14、X15。
