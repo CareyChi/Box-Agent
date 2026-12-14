@@ -435,6 +435,15 @@ def _plan_approval_payload(
     return payload
 
 
+def _published_plan(raw_output: dict[str, Any] | None) -> dict[str, Any] | None:
+    """只有实际发布的计划才满足计划要求，清空成功不代表已有计划。"""
+    if (not raw_output or raw_output.get("type") != "plan_snapshot"
+            or raw_output.get("action", "set") != "set"):
+        return None
+    plan = raw_output.get("plan")
+    return plan if isinstance(plan, dict) and plan else None
+
+
 def _attach_plan_approval_payload(
     raw_output: dict[str, Any] | None,
     *,
@@ -442,34 +451,17 @@ def _attach_plan_approval_payload(
     state: str = "pending",
 ) -> dict[str, Any]:
     output = dict(raw_output or {})
-    if output.get("type") != "plan_snapshot":
-        output = {
-            "type": "plan_snapshot",
-            "version": 1,
-            "action": "set",
-            "plan": None,
-            "summary": {
-                "steps": 0,
-                "verification": 0,
-                "risks": 0,
-                "assumptions": 0,
-            },
-        }
-
-    plan = output.get("plan")
-    plan_id: str | None = None
-    if isinstance(plan, dict):
-        plan = dict(plan)
-        plan["status"] = "draft" if state == "pending" else str(plan.get("status") or "active")
-        output["plan"] = plan
-        raw_plan_id = plan.get("id")
-        if raw_plan_id is not None:
-            plan_id = str(raw_plan_id)
-
+    published = _published_plan(output)
+    if published is None:
+        return output
+    plan = dict(published)
+    plan["status"] = "draft" if state == "pending" else str(plan.get("status") or "active")
+    output["plan"] = plan
+    raw_plan_id = plan.get("id")
     output["approval"] = _plan_approval_payload(
         request_id=request_id,
         state=state,
-        plan_id=plan_id,
+        plan_id=str(raw_plan_id) if raw_plan_id is not None else None,
     )
     return output
 
@@ -1068,7 +1060,7 @@ async def _run_agent_loop_impl(
     stream_recovery = StreamInterruptionRecovery()
     repetitive_recovery = RepetitiveStreamRecovery()
 
-    plan_write_succeeded = False
+    plan_published = False
     organic_plan_approval_gate_enabled = False
     latest_user_is_short_non_task = False
     # Suspected-truncation continuation (opt-in via
@@ -1189,17 +1181,16 @@ async def _run_agent_loop_impl(
             skill_subjects=tuple(s for s in subjects if s.kind == "skill"), workspace=workspace_dir or "",
         )
 
+    def plan_gate_enabled() -> bool:
+        return organic_plan_approval_gate_enabled or (
+            requires_plan_approval() and not latest_user_is_short_non_task
+        )
+
     def tool_policy_error(name: str, arguments: dict[str, Any]) -> str | None:
-        nonlocal plan_write_requires_approval
         error = browser_intent_policy.tool_call_error(name, arguments)
         if error or step_budget_exhausted:
             return error
-        gated = organic_plan_approval_gate_enabled or (
-            requires_plan_approval() and not latest_user_is_short_non_task
-        )
-        if name == "plan_write":
-            plan_write_requires_approval = gated
-        elif gated:
+        if name not in {"plan_write", "plan_read"} and plan_gate_enabled():
             return _PLAN_APPROVAL_SKIP_MESSAGE
         return None
 
@@ -1212,6 +1203,7 @@ async def _run_agent_loop_impl(
         commit_result=tool_messages.commit_result,
         validate_followup=validate_followup,
         policy_error=tool_policy_error,
+        should_transform_result=lambda name: name == "plan_write" and not step_budget_exhausted and plan_gate_enabled(),
         managed_browser_click_requested=browser_intent_policy.managed_browser_click_requested,
         session_log=session_log,
         completion_gates=completion_checks.gates,
@@ -3072,7 +3064,7 @@ async def _run_agent_loop_impl(
             if (
                 force_plan_for_turn
                 and not step_budget_exhausted
-                and not plan_write_succeeded
+                and not plan_published
                 and not forced_plan_retry_injected
             ):
                 forced_plan_retry_injected = True
@@ -3372,16 +3364,21 @@ async def _run_agent_loop_impl(
             pause_after_plan_write and not plan_approval_approved
             and has_plan_tool and step_contains_plan_write
         )
-        plan_write_requires_approval = False
 
         def decorate_control_result(name: str, result: ToolResult) -> ToolResult:
             nonlocal plan_approval_gate_completed
-            if plan_write_requires_approval and name == "plan_write" and result.success:
-                plan_approval_gate_completed = True
-                return result.model_copy(update={"raw_output": _attach_plan_approval_payload(
-                    result.raw_output, request_id=plan_approval_request_id,
-                )})
-            return result
+            if name != "plan_write" or not result.success or _published_plan(result.raw_output) is None:
+                return result
+            plan_approval_gate_completed = True
+            # 大计划可能只向宿主投递预览，两种载荷必须指向同一待批请求。
+            update = {"raw_output": _attach_plan_approval_payload(
+                result.raw_output, request_id=plan_approval_request_id,
+            )}
+            if result.raw_output_preview is not None:
+                update["raw_output_preview"] = _attach_plan_approval_payload(
+                    result.raw_output_preview, request_id=plan_approval_request_id,
+                )
+            return result.model_copy(update=update)
 
         control = ToolStepControl(
             step=step + 1,
@@ -3397,6 +3394,9 @@ async def _run_agent_loop_impl(
                 if isinstance(record, ToolStepSummary):
                     tool_summary = record
                 else:
+                    if (isinstance(record, ToolCallResult) and record.tool_name == "plan_write"
+                            and record.success and _published_plan(record.raw_output) is not None):
+                        plan_published = True
                     if isinstance(record, ArtifactEvent) and not receipt_tool_exposed:
                         # A delivered file is when the prompt asks for a receipt;
                         # make the deferred tool direct instead of a search away.
@@ -3416,7 +3416,6 @@ async def _run_agent_loop_impl(
         step_made_progress = tool_summary.made_progress
         visible_tool_call_total += tool_summary.visible_calls
         completed_turn_ending_tool = tool_summary.completed_turn_ending_tool
-        plan_write_succeeded = plan_write_succeeded or "plan_write" in tool_summary.successful_tools
         pending_transient_followup_blocks.extend(tool_summary.transient_blocks)
         pending_transient_followup_tokens += tool_summary.transient_tokens
         if tool_summary.repair_guidance:

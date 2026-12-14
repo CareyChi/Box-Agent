@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from ..schema import ToolCall
     from ..tools.engine.call_contracts import ToolExecutionOptions, ToolRunContext, ToolStepControl, ToolStepSummary
     from ..tools.engine.contracts import PreparedTools
+    from ..tools.permissions import PermissionDecision
 
 from .context_types import CompactionInput, CompactionOutcome
 
@@ -68,7 +69,7 @@ class LLMPort(Protocol):
 class PermissionGatewayPort(Protocol):
     """Host permission decision used by permission retry handling."""
 
-    async def negotiate(self, permission_request: dict[str, Any]) -> bool: ...
+    async def negotiate(self, permission_request: dict[str, Any]) -> bool | PermissionDecision: ...
 
 
 @runtime_checkable

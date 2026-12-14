@@ -31,7 +31,7 @@ from pydantic import Field, model_validator
 from ..config import ToolsConfig
 from ..payload_privacy import redact_diagnostic_text
 from .chat_references import bash_chat_mutation_error
-from .base import Tool, ToolResult, current_tool_run_control, tool_cancellation_requested
+from .base import Tool, ToolResult, current_tool_cancel_checker, current_tool_run_control, tool_cancellation_requested
 from .process_cleanup import await_cleanup, start_cleanup
 from .bash_windows_job import create_owned_windows_subprocess
 from .argument_limits import MAX_BASH_COMMAND_CHARS
@@ -266,7 +266,7 @@ def _is_shell_output_redirect_path(command: str, path: str) -> bool:
     )
 
 
-def _path_requires_write_permission(command: str, path: str) -> bool:
+def _path_requires_write_permission(command: str, path: str, *, posix: bool = True) -> bool:
     """Classify one extracted path instead of upgrading the whole command.
 
     File-descriptor redirects such as ``2>&1`` have no filesystem target and
@@ -274,11 +274,11 @@ def _path_requires_write_permission(command: str, path: str) -> bool:
     remain conservative because their source/destination grammar varies by
     platform and flags.
     """
-    from .permissions import _MUTATING_SHELL_COMMAND_RE
+    from .permissions import prepare_shell_path_command, shell_mutates
 
-    return bool(_MUTATING_SHELL_COMMAND_RE.search(command)) or _is_shell_output_redirect_path(
-        command, path
-    )
+    command, posix = prepare_shell_path_command(command, posix=posix)
+    inspection = inspect_shell_command(command, posix=posix)
+    return any(map(shell_mutates, inspection.invocations)) or _is_shell_output_redirect_path(command, path)
 
 
 def _resolve_login_shell() -> str:
@@ -601,12 +601,14 @@ class _BackgroundOutputBuffer:
         """Expose the final unterminated line once reading has stopped."""
         self._readable = self.size
 
-    def take_lines(self) -> list[str]:
+    def take_lines(self, *, consume: bool = True) -> list[str]:
         if not self._readable:
             return []
         stream = self._stream
         stream.seek(0)
         data = stream.read(self._readable)
+        if not consume:
+            return data.decode("utf-8", errors="replace").removesuffix("\n").split("\n")
         remaining = self.size - self._readable
         replacement = None
         try:
@@ -660,6 +662,8 @@ class BackgroundShell:
         self.completed_at: float | None = None
         self.status = "running"
         self.exit_code: int | None = None
+        self._termination_task: asyncio.Task | None = None
+        self._discard_on_termination = False
 
     def add_output(self, line: str):
         """Add new output line."""
@@ -758,7 +762,7 @@ class BackgroundShellManager:
         """Keep a bounded history without discarding unread output or services."""
         completed = sorted(
             (shell for shell in cls._shells.values()
-             if shell.status in {"completed", "failed"}
+             if shell.status in {"completed", "failed", "terminated"}
              and not shell._output.size
              and shell.process.returncode is not None
              and shell.bash_id not in cls._monitor_tasks),
@@ -826,6 +830,13 @@ class BackgroundShellManager:
     @classmethod
     async def start_monitor(cls, bash_id: str) -> None:
         """Start monitoring a background shell's output."""
+        cls._start_monitor(bash_id)
+
+    @classmethod
+    def _start_monitor(
+        cls, bash_id: str, *, adopted_reader: asyncio.Task | None = None,
+        on_finish: Callable[[int | None], None] | None = None,
+    ) -> None:
         shell = cls.get(bash_id)
         if not shell:
             return
@@ -835,7 +846,9 @@ class BackgroundShellManager:
                 process = shell.process
                 # Chunk reads handle arbitrarily long lines and drain buffered
                 # bytes even if the process exited before this task ran.
-                if process.stdout:
+                if adopted_reader is not None:
+                    await adopted_reader
+                elif process.stdout:
                     while chunk := await process.stdout.read(_BACKGROUND_READ_CHUNK_BYTES):
                         shell._output.append(chunk)
                 shell._output.finish()
@@ -850,8 +863,12 @@ class BackgroundShellManager:
                 log.warning("bash/background_read_failed bash_id=%s error=%s", bash_id, e)
             finally:
                 shell._output.finish()
-                cls._monitor_tasks.pop(bash_id, None)
-                cls._prune_completed()
+                try:
+                    if on_finish is not None:
+                        on_finish(shell.exit_code)
+                finally:
+                    cls._monitor_tasks.pop(bash_id, None)
+                    cls._prune_completed()
 
         task = asyncio.create_task(monitor())
         cls._monitor_tasks[bash_id] = task
@@ -891,29 +908,26 @@ class BackgroundShellManager:
         if not shell:
             raise ValueError(f"Shell not found: {bash_id}")
 
-        task = getattr(shell, "_termination_task", None)
+        task = shell._termination_task
+        if not preserve_output:
+            # 生命周期清理可能加入尚未完成的手动停止，即使等待方取消也要释放记录。
+            shell._discard_on_termination = True
         if not hasattr(shell, "_cleanup_control"):
             shell._cleanup_control = current_tool_run_control()
         if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
             task = shell._termination_task = start_cleanup(
-                cls._terminate_shell(shell, preserve_output=preserve_output),
+                cls._terminate_shell(shell),
                 name="bash-background-cleanup", owner=("bash", id(shell)),
                 control=shell._cleanup_control,
             )
-        try:
-            await await_cleanup(task, timeout=_PROCESS_CLEANUP_TIMEOUT)
-        except BaseException:
-            if preserve_output:
-                # An interrupted bash_kill will never consume its final output.
-                def release_output(done: asyncio.Task) -> None:
-                    if not done.cancelled() and done.exception() is None:
-                        shell._output.close()
-                task.add_done_callback(release_output)
-            raise
+        elif task.done() and not preserve_output:
+            # 手动停止已经结束，只释放保留的记录和未读输出，不重复终止进程。
+            cls._remove(bash_id)
+        await await_cleanup(task, timeout=_PROCESS_CLEANUP_TIMEOUT)
         return shell
 
     @classmethod
-    async def _terminate_shell(cls, shell: BackgroundShell, *, preserve_output: bool) -> None:
+    async def _terminate_shell(cls, shell: BackgroundShell) -> None:
         bash_id = shell.bash_id
 
         # A stopped reader cannot drain a paused pipe. Close that pipe before
@@ -928,8 +942,7 @@ class BackgroundShellManager:
         # Terminate the process
         await shell.terminate()
 
-        # Settle the reader before closing its output file. bash_kill consumes
-        # the final bytes; lifecycle cleanup closes them without materializing.
+        # 手动停止保留尾部输出；生命周期清理直接释放，不把未读内容载入内存。
         try:
             try:
                 await cls._settle_monitor(shell)
@@ -945,7 +958,18 @@ class BackgroundShellManager:
         except BaseException:
             cls._remove(bash_id)
             raise
-        cls._remove(bash_id, preserve_output=preserve_output)
+        if shell._discard_on_termination:
+            cls._remove(bash_id)
+
+    @classmethod
+    async def _cleanup_shell(cls, bash_id: str, owner_id: str | None = None) -> bool:
+        """清理记录，但只回报本次实际发起并完成的终止。"""
+        shell = cls.get(bash_id, owner_id)
+        if shell is None:
+            return False  # 并发清理已移除记录。
+        previous = shell._termination_task
+        await cls.terminate(bash_id, owner_id)
+        return shell._termination_task is not previous
 
     @classmethod
     async def terminate_owner(
@@ -960,7 +984,7 @@ class BackgroundShellManager:
             return []
 
         results = await asyncio.gather(
-            *(cls.terminate(bash_id, owner_id) for bash_id in bash_ids),
+            *(cls._cleanup_shell(bash_id, owner_id) for bash_id in bash_ids),
             return_exceptions=True,
         )
         terminated: list[str] = []
@@ -973,7 +997,8 @@ class BackgroundShellManager:
                     result,
                 )
                 continue
-            terminated.append(bash_id)
+            if result:
+                terminated.append(bash_id)
         return terminated
 
     @classmethod
@@ -984,7 +1009,7 @@ class BackgroundShellManager:
             return []
 
         results = await asyncio.gather(
-            *(cls.terminate(bash_id) for bash_id in bash_ids),
+            *(cls._cleanup_shell(bash_id) for bash_id in bash_ids),
             return_exceptions=True,
         )
         terminated: list[str] = []
@@ -996,7 +1021,8 @@ class BackgroundShellManager:
                     result,
                 )
                 continue
-            terminated.append(bash_id)
+            if result:
+                terminated.append(bash_id)
         return terminated
 
 
@@ -1773,6 +1799,13 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
             bypass_dangerous_command_approval=bypass_dangerous_command_approval,
         )
 
+    @staticmethod
+    def _background_started(shell: BackgroundShell) -> BashOutputResult:
+        return BashOutputResult(
+            success=True, stdout=f"Background command started with ID: {shell.bash_id}",
+            stderr="", exit_code=0, bash_id=shell.bash_id, lifetime=shell.lifetime,
+        )
+
     async def _execute_command(
         self,
         command: str,
@@ -1798,6 +1831,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
         """
 
         reservations = {}
+        checking_permissions = False
         try:
             if temporary_files and (run_in_background or len(temporary_files) > 64):
                 raise ValueError("temporary_files supports at most 64 foreground output files")
@@ -1848,9 +1882,13 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     exit_code=1,
                 )
             # --- Safety checks ---
+            checking_permissions = True
             posix = self.command_is_posix
+            # 只实现 check 的宿主适配器不一定暴露策略对象，仍由本次调用捕获的引擎判权。
+            policy = getattr(permission_engine, "policy", None)
+            skills_root = self._builtin_skills_dir or getattr(policy, "builtin_skills_dir", None)
             if source_error := builtin_skill_command_write_error(
-                command, self.workspace_dir, self._builtin_skills_dir,
+                command, self.workspace_dir, skills_root,
                 environment=self._subprocess_env,
                 posix=posix,
             ):
@@ -2020,6 +2058,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 permission_command = expand_inline_shell_path_variables(
                     command,
                     environment=permission_env,
+                    posix=posix,
                 )
                 escape_reason = detect_scope_escape(
                     permission_command,
@@ -2038,10 +2077,12 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 # without preserving the shell's expansion context.
                 relative_paths = extract_relative_shell_paths(
                     command, self.workspace_dir, environment=permission_env, posix=posix,
+                    skills_root=skills_root,
                 )
                 log.debug(
                     "bash/perm/extracted paths=%s reason=%s cmd=%r",
                     abs_paths, escape_reason, redact_diagnostic_text(command)[:200],
+                    extra={"permission_diagnostic": True},
                 )
 
                 # CONSERVATIVE: if an escape pattern has no extractable path,
@@ -2070,7 +2111,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                         FILESYSTEM_WRITE
                         if (
                             relative_paths[p] if p in relative_paths
-                            else _path_requires_write_permission(permission_command, p)
+                            else _path_requires_write_permission(permission_command, p, posix=posix)
                         )
                         else FILESYSTEM_READ
                     )
@@ -2087,6 +2128,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                         log.warning(
                             "bash/perm/denied path=%s cap=%s extracted=%s cmd=%r",
                             p, cap, abs_paths, redact_diagnostic_text(command)[:200],
+                            extra={"permission_diagnostic": True},
                         )
                         extracted_summary = (
                             f" Extracted paths from command: {abs_paths}."
@@ -2135,6 +2177,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     return result
 
             # --- End safety checks ---
+            checking_permissions = False
             if temporary_files or owned_cleanup_targets:
                 if permission_engine:
                     from .permissions import FILESYSTEM_WRITE
@@ -2203,29 +2246,84 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                 await BackgroundShellManager.start_monitor(bash_id)
                 self._started_background_shell = True
 
-                # Return immediately with bash_id
-                message = f"Command started in background. Use bash_output to monitor (bash_id='{bash_id}')."
-                formatted_content = f"{message}\n\nCommand: {command}\nBash ID: {bash_id}"
-
-                return BashOutputResult(
-                    success=True,
-                    content=formatted_content,
-                    stdout=f"Background command started with ID: {bash_id}",
-                    stderr="",
-                    exit_code=0,
-                    bash_id=bash_id,
-                    lifetime=lifetime,
-                )
+                return self._background_started(bg_shell)
 
             else:
                 # Foreground execution: Create isolated process
                 process = await self._create_subprocess(command, merge_stderr=False)
 
-                communicate_task = asyncio.create_task(process.communicate())
+                control = current_tool_run_control()
+                turn_context = current_tool_turn_context()
+                if turn_context is not None and turn_context.is_subagent:
+                    control = None
+                background_requested = asyncio.Event()
+                output: list[tuple[int, bytes]] = []
+                adopted = None
+                wait_background = None
+                foreground_scope = None
+
+                async def capture(stream, channel: int) -> None:
+                    while chunk := await stream.read(_BACKGROUND_READ_CHUNK_BYTES):
+                        if adopted is None:
+                            output.append((channel, chunk))
+                        else:
+                            adopted._output.append(chunk)
+
+                async def read_both() -> tuple[bytes, bytes]:
+                    readers = [asyncio.create_task(capture(stream, channel))
+                               for channel, stream in ((1, process.stdout), (2, process.stderr))]
+                    try:
+                        await asyncio.gather(*readers)
+                    finally:
+                        for reader in readers:
+                            if not reader.done():
+                                reader.cancel()
+                        await asyncio.gather(*readers, return_exceptions=True)
+                    await process.wait()
+                    return tuple(b"".join(chunk for kind, chunk in output if kind == channel)
+                                 for channel in (1, 2))
+
+                communicate_task = asyncio.create_task(read_both() if control is not None else process.communicate())
+                deadline = time.monotonic() + timeout
+                # move 在宿主任务中执行，必须查询这次工具调用自己的取消状态。
+                is_cancelled = current_tool_cancel_checker()
+
+                def move() -> bool:
+                    nonlocal adopted, reservations
+                    if (adopted is not None or communicate_task.done() or (is_cancelled is not None and is_cancelled())
+                            or process.returncode is not None or time.monotonic() >= deadline):
+                        return False
+                    shell = BackgroundShell(
+                        bash_id=str(uuid.uuid4())[:8], command=command, process=process,
+                        start_time=time.time(), owner_id=self.process_owner_id, lifetime=BASH_LIFETIME_RUNTIME,
+                    )
+                    for _, chunk in output:
+                        shell._output.append(chunk)
+                    output.clear()
+                    background_reservations = reservations
+
+                    def finish_background(exit_code):
+                        if exit_code == 0:
+                            self.owned_file_cleanup.finish(background_reservations)
+                        self.owned_file_cleanup.discard_empty(background_reservations)
+
+                    BackgroundShellManager.add(shell)
+                    adopted = shell
+                    reservations = {}
+                    BackgroundShellManager._start_monitor(
+                        shell.bash_id, adopted_reader=communicate_task, on_finish=finish_background,
+                    )
+                    self._started_background_shell = True
+                    background_requested.set()
+                    return True
+
                 try:
-                    deadline = time.monotonic() + timeout
+                    if control is not None:
+                        foreground_scope = control.own_foreground_command(move)
+                        foreground_scope.__enter__()
+                        wait_background = asyncio.create_task(background_requested.wait())
                     resource_error: str | None = None
-                    while not communicate_task.done():
+                    while not communicate_task.done() and adopted is None:
                         if tool_cancellation_requested():
                             # The finally block reaps the foreground tree before the
                             # tool returns. Earlier external effects may still exist.
@@ -2236,12 +2334,14 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             break
-                        try:
-                            await asyncio.wait_for(
-                                asyncio.shield(communicate_task),
-                                timeout=min(_FOREGROUND_RESOURCE_POLL_SECONDS, remaining),
-                            )
-                        except asyncio.TimeoutError:
+                        waits = (communicate_task, wait_background) if (
+                            wait_background is not None and not background_requested.is_set()
+                        ) else (communicate_task,)
+                        finished, _ = await asyncio.wait(
+                            waits, timeout=min(_FOREGROUND_RESOURCE_POLL_SECONDS, remaining),
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if not finished:
                             rss_bytes = self._process_tree_rss_bytes(process)
                             if (
                                 rss_bytes is not None
@@ -2254,13 +2354,10 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                                     "fix or skip this step, and continue with a warning."
                                 )
                                 break
+                    if adopted is not None:
+                        return self._background_started(adopted)
                     if resource_error is not None or not communicate_task.done():
-                        # Kill the whole process group and reap, so the shell and any
-                        # children it spawned are torn down (no orphans, no zombie).
-                        await self._kill_process_tree(process)
-                        if not communicate_task.done():
-                            communicate_task.cancel()
-                        await asyncio.gather(communicate_task, return_exceptions=True)
+                        # 统一在 finally 先注销转后台入口，再回收进程树和读取任务。
                         error_msg = resource_error or (
                             f"Command timed out after {timeout} seconds and its process "
                             "tree was stopped. Preserve existing artifacts, skip or fix "
@@ -2336,13 +2433,21 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     )
 
                 finally:
-                    if (process.returncode is None or not communicate_task.done()
-                            or getattr(process, "_box_agent_windows_job", None)):
-                        await self._cleanup_foreground_process(process, communicate_task)
-                    if guard_task := getattr(process, "_box_agent_guard_task", None):
-                        await asyncio.shield(guard_task)
+                    if foreground_scope is not None:
+                        foreground_scope.__exit__(None, None, None)
+                    if wait_background is not None:
+                        wait_background.cancel()
+                    if adopted is None:
+                        if (process.returncode is None or not communicate_task.done()
+                                or getattr(process, "_box_agent_windows_job", None)):
+                            await self._cleanup_foreground_process(process, communicate_task)
 
         except Exception as e:
+            if checking_permissions and isinstance(e, (OSError, RuntimeError, ValueError)):
+                error = "Access denied: cannot verify shell path permissions"
+                result = BashOutputResult(success=False, error=error, stdout="", stderr=error, exit_code=-1)
+                result._invocation_rejected = True
+                return result
             return BashOutputResult(
                 success=False,
                 error=str(e),
@@ -2423,8 +2528,6 @@ async def run_foreground_command(
     finally:
         if not terminated and getattr(process, "_box_agent_windows_job", None):
             await runner._kill_process_tree(process)
-        if guard_task := getattr(process, "_box_agent_guard_task", None):
-            await asyncio.shield(guard_task)
 
     return (None if timed_out else process.returncode, b"".join(chunks).decode("utf-8", errors="replace"), timed_out)
 
@@ -2615,10 +2718,7 @@ class BashKillTool(Tool):
             bg_shell = await BackgroundShellManager.terminate(
                 bash_id, self.process_owner_id, preserve_output=True,
             )
-            try:
-                return _background_output_result(bg_shell, "\n".join(bg_shell.get_new_output()))
-            finally:
-                bg_shell._output.close()
+            return _background_output_result(bg_shell, "\n".join(bg_shell._output.take_lines(consume=False)))
 
         except ValueError as e:
             # Shell not found

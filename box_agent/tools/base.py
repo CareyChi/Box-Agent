@@ -35,6 +35,8 @@ class ToolResult(BaseModel):
     _user_browser_tab: str | None = PrivateAttr(default=None)
     _written_file_sha256: str | None = PrivateAttr(default=None)
     _artifact_evidence_files: tuple[Path, ...] = PrivateAttr(default=())
+    # 独立调用的权限说明只在组装模型消息时附入，不混入工具原文与宿主回执。
+    _permission_feedback: tuple[str, ...] = PrivateAttr(default=())
 
     success: bool
     content: str = ""

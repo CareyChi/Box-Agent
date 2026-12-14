@@ -10,20 +10,25 @@ from pathlib import Path
 from typing import Any
 
 from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.document import Document
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import Layout, Window
-from prompt_toolkit.layout.controls import FormattedTextControl
 
 from . import cli_theme, cli_transcript
 from .cli_renderer import TerminalRenderer, tool_display_name
-from .tools.permissions import GrantStore
+from .cli_screen import ClickControl, prepare_dialog
+from .directory_permissions import permission_directory, save_directory_permission
+from .tools.engine.execution import permission_tool_identity
+from .tools.permissions import GrantStore, PermissionDecision
 from .utils import calculate_display_width, truncate_with_ellipsis
 
 PERMISSION_QUESTION = "Do you want to proceed?"
 DIALOG_DIFF_MAX_LINES = 16
 DIALOG_COMMAND_MAX_LINES = 6
-DIALOG_REASON_MAX_LINES = 4
 DEFAULT_DIALOG_ROWS = 24
 
 _ESC_SEQUENCE_RE = re.compile(
@@ -75,26 +80,37 @@ def permission_dialog_title(request: Mapping[str, Any]) -> str:
         op = str(request.get("operation") or "edit").strip().lower()
         return "Create file" if op == "create" else "Edit file"
 
-    tool_name = str(request.get("tool_name") or "").strip()
-    server_name = request.get("server_name")
-    tool_id = request.get("tool_id")
+    # 路径访问的 requested_scope 是授权范围（如 user_home），不是发起调用的工具。
+    name, server, identifier = permission_tool_identity(request) or ("", None, None)
+    tool_name = str(name or request.get("tool_name") or "").strip()
+    server_name = server or request.get("server_name")
+    tool_id = identifier or request.get("tool_id")
     scope = str(request.get("scope") or "").strip()
     requested_scope = str(request.get("requested_scope") or "").strip()
 
-    if request.get("command") or requested_scope == "dangerous_command" or tool_name == "bash":
+    if tool_name == "bash":
         return "Bash command"
-    if tool_name in {"web_fetch", "web_extract"} or scope == "network":
-        return "Fetch"
-    if tool_name or server_name:
+    if tool_name:
+        if not isinstance(server_name, str) or not server_name.strip():
+            match = re.fullmatch(r"mcp__(.+?)__.+", tool_name)
+            server_name = match[1] if match else None
         return tool_display_name(
-            tool_name or str(server_name),
-            server_name=server_name if isinstance(server_name, str) else None,
+            tool_name, server_name=server_name,
             tool_id=tool_id if isinstance(tool_id, str) else None,
         )
-    if scope == "filesystem" and requested_scope in {"write", "edit", "create"}:
+    if isinstance(tool_id, str) and re.fullmatch(r"mcp:[^/\s]+/\S.*", tool_id):
+        return tool_display_name("", tool_id=tool_id)
+    if request.get("command") or requested_scope == "dangerous_command":
+        return "Bash command"
+    if scope == "network":
+        return "Fetch"
+    if scope == "filesystem":
         op = str(request.get("operation") or requested_scope).strip().lower()
-        return "Create file" if op == "create" else "Edit file"
-    return requested_scope or scope or "Permission"
+        if op == "read":
+            return "Read"
+        if op in {"write", "edit", "update", "append", "create"}:
+            return "Create file" if op == "create" else "Edit file"
+    return "Permission"
 
 
 def permission_dialog_options(
@@ -104,6 +120,17 @@ def permission_dialog_options(
 ) -> list[tuple[str, str]]:
     """按 ui.md §4.8 与当前权限模式生成权限对话选项。"""
 
+    options, _ = prepare_permission_dialog(request, current_permission_mode=current_permission_mode)
+    return options
+
+
+def prepare_permission_dialog(
+    request: Mapping[str, Any],
+    *,
+    current_permission_mode: str = "default",
+) -> tuple[list[tuple[str, str]], Path | None]:
+    """仅在显示项目目录授权选项时，随选项保留用户看到的目录。"""
+
     if is_workspace_edit_request(request):
         options: list[tuple[str, str]] = [("prompt", "Yes")]
         if current_permission_mode != "acceptEdits":
@@ -112,20 +139,23 @@ def permission_dialog_options(
             )
         if request.get("persist_rule_supported") and request.get("suggested_rule"):
             options.append(("approve_rule", "Yes, save this exact rule in local project settings"))
-        options.append(
-            ("reject", "No, and tell Box Agent what to do differently (esc)")
-        )
-        return options
+        options.append(("reject", "No"))
+        return options, None
 
     options = []
+    directory = None
     if request.get("temporary_supported", True) is not False:
         options.append(("prompt", "Yes"))
     if request.get("persistent_supported", True) is not False:
-        options.append(("session", "Yes, and don't ask again this session"))
+        label = "Yes, and don't ask again this session"
+        directory = permission_directory(request)
+        if directory is not None:
+            label = f"Yes, and always allow access to {directory} from this project"
+        options.append(("session", label))
     if request.get("persist_rule_supported") and request.get("suggested_rule"):
         options.append(("approve_rule", "Yes, save this exact rule in local project settings"))
-    options.append(("reject", "No, and tell Box Agent what to do differently (esc)"))
-    return options
+    options.append(("reject", "No"))
+    return options, directory
 
 
 def _truncate_styled_fragments(
@@ -279,10 +309,10 @@ def _apply_section_budget(
     if len(items) <= min(default_cap, budget):
         return items
     if budget == 1:
-        return [[("class:inactive", f"  … +{len(items)} more lines")]]
+        return [[("class:inactive", f" … +{len(items)} more lines")]]
     visible_count = min(default_cap, budget - 1)
     hidden = len(items) - visible_count
-    return [*items[:visible_count], [("class:inactive", f"  … +{hidden} more lines")]]
+    return [*items[:visible_count], [("class:inactive", f" … +{hidden} more lines")]]
 
 
 def render_bordered_box(
@@ -317,6 +347,18 @@ def _ansi_line_to_fragments(line: str) -> list[tuple[str, str]]:
     return [(item[0], item[1]) for item in to_formatted_text(ANSI(line))]
 
 
+def _feedback_line(document: Document, width: int) -> list[tuple[str, str]]:
+    """在选项文字下方横向滚动，始终给编辑光标留一列。"""
+
+    indent = " " * 6
+    room = max(1, width - len(indent) - 1)
+    left = document.text_before_cursor
+    if calculate_display_width(left) > room:
+        left = truncate_with_ellipsis(left[::-1], room)[::-1]
+    right = truncate_with_ellipsis(document.text_after_cursor, room - calculate_display_width(left))
+    return [("", indent), ("class:text", left), ("[SetCursorPosition]", ""), ("class:text", right)]
+
+
 def format_permission_dialog_fragments(
     request: Mapping[str, Any],
     options: list[tuple[str, str]],
@@ -325,123 +367,105 @@ def format_permission_dialog_fragments(
     width: int = 80,
     rows: int = DEFAULT_DIALOG_ROWS,
     theme: cli_theme.Theme | None = None,
+    feedback: Document | None = None,
+    option_rows: dict[int, int] | None = None,
 ) -> list[tuple[str, str]]:
-    """按 ui.md §4.8 构造权限对话的圆角边框片段。"""
+    """按 ui.md §4.8 绘制无侧框的权限对话，记录折行后的可点击选项。"""
 
-    box_width = max(10, width)
-    inner_width = max(4, box_width - 4)
-    body_width = max(4, inner_width - 2)
+    width = max(10, width)
+    body_width = width - 1
     effective_rows = rows if isinstance(rows, int) and rows > 0 else DEFAULT_DIALOG_ROWS
-    max_total_lines = max(1, effective_rows - 2)
-    max_inner_lines = max(0, max_total_lines - 2)
-    resolved_theme = theme or cli_theme.resolve_theme("auto")
-
-    title = _sanitize_dialog_text(permission_dialog_title(request)).replace("\n", " ")
-    top_lines: list[list[tuple[str, str]]] = [[("class:permission bold", title)]]
-    body_sections: list[tuple[list[list[tuple[str, str]]], int, bool]] = []
-
-    if is_workspace_edit_request(request):
-        op_label = workspace_edit_operation_label(request)
-        path = _sanitize_dialog_text(str(request.get("path") or "")).replace("\n", " ")
-        header = f"  {op_label}: {path}" if path else f"  {op_label}"
-        top_lines.append([("class:text bold", header)])
-        diff_text = request.get("diff")
-        if isinstance(diff_text, str) and diff_text.strip():
-            clean_diff = _sanitize_dialog_text(diff_text)
-            if clean_diff.strip():
-                renderer = TerminalRenderer(theme=resolved_theme, width=body_width)
-                diff_lines, _, _ = renderer.format_diff_lines(
-                    "", "", unified_diff_text=clean_diff
-                )
-                if diff_lines:
-                    body_sections.append((
-                        [[("", "  "), *_ansi_line_to_fragments(diff_line)] for diff_line in diff_lines],
-                        DIALOG_DIFF_MAX_LINES,
-                        True,
-                    ))
-    else:
-        command = _sanitize_dialog_text(str(request.get("command") or "")).strip()
-        if command:
-            cmd_lines = _wrap_plain_text(command, body_width)
-            body_sections.append((
-                [[("class:text", "  " + seg)] for seg in cmd_lines],
-                DIALOG_COMMAND_MAX_LINES,
-                True,
-            ))
-
-        path = _sanitize_dialog_text(str(request.get("path") or "")).strip()
-        if path:
-            path_lines = _wrap_plain_text(path, body_width)[:2]
-            body_sections.append((
-                [[("class:text", "  " + seg)] for seg in path_lines],
-                2,
-                False,
-            ))
-
-        url = _sanitize_dialog_text(str(request.get("url") or "")).strip()
-        if url:
-            url_lines = _wrap_plain_text(url, body_width)[:2]
-            body_sections.append((
-                [[("class:text", "  " + seg)] for seg in url_lines],
-                2,
-                False,
-            ))
-
-    reason = _sanitize_dialog_text(str(request.get("reason") or "")).strip()
+    title = _sanitize_dialog_text(permission_dialog_title(request)).replace("\n", " ").strip() or "Permission"
+    reason = _sanitize_dialog_text(str(request.get("reason") or "")).strip().replace("\n", " ")
+    lines: list[list[tuple[str, str]]] = [
+        [("class:permission", "─" * width)],
+        [("class:permission bold", f" {title}")],
+    ]
     if reason:
-        reason_lines = _wrap_plain_text(reason, body_width)
-        body_sections.append((
-            [[("class:inactive", "  " + seg)] for seg in reason_lines],
-            DIALOG_REASON_MAX_LINES,
-            True,
-        ))
+        lines.append([("class:inactive", f" {reason}")])
+    lines.append([])
+    sections: list[tuple[list[list[tuple[str, str]]], int, bool]] = []
+    for field, cap in (("command", DIALOG_COMMAND_MAX_LINES), ("path", 2), ("url", 2)):
+        content = _sanitize_dialog_text(str(request.get(field) or "")).strip().expandtabs(4)
+        if content:
+            parts = _wrap_plain_text(content, body_width)
+            sections.append(([[("class:text", " " + part)] for part in parts], cap, True))
 
-    footer_lines: list[list[tuple[str, str]]] = [
-        [],
-        [("class:text", PERMISSION_QUESTION)],
-    ]
+    diff = request.get("diff")
+    if is_workspace_edit_request(request) and isinstance(diff, str) and diff.strip():
+        renderer = TerminalRenderer(theme=theme or cli_theme.resolve_theme("auto"), width=width)
+        diff_lines, _, _ = renderer.format_diff_lines(
+            "", "", unified_diff_text=_sanitize_dialog_text(diff), max_width=body_width)
+        sections.append(([[("", " "), *_ansi_line_to_fragments(line)] for line in diff_lines],
+                         DIALOG_DIFF_MAX_LINES, True))
 
-    clamped = min(max(0, selected_index), max(0, len(options) - 1))
-    for idx, (_, label) in enumerate(options):
-        num = idx + 1
-        prefix = f"❯ {num}. " if idx == clamped else f"  {num}. "
-        prefix_width = calculate_display_width(prefix)
-        indent = " " * prefix_width
-        label_width = max(1, inner_width - prefix_width)
-        wrapped_label = _wrap_option_label(label, label_width)
-        style = "class:suggestion" if idx == clamped else "class:text"
-        for seg_idx, seg in enumerate(wrapped_label):
-            if seg_idx == 0:
-                if idx == clamped:
-                    footer_lines.append([
-                        ("[SetCursorPosition]", ""),
-                        (style, f"{prefix}{seg}"),
-                    ])
-                else:
-                    footer_lines.append([(style, f"{prefix}{seg}")])
+    footer: list[list[tuple[str, str]]] = [[], [("class:text", f" {PERMISSION_QUESTION}")]]
+    selected = min(max(0, selected_index), max(0, len(options) - 1))
+    hits: dict[int, int] = {}
+    for index, (key, label) in enumerate(options):
+        current = index == selected
+        editing = current and feedback is not None
+        if editing:
+            label = ("No, and tell Box what to do differently" if key == "reject"
+                     else "Yes, and tell Box what to do next")
+        style = "class:suggestion" if current else "class:text"
+        prefix = " ❯ " if current else "   "
+        number = f"{index + 1}. "
+        indent = " " * (len(prefix) + len(number))
+        clean = _sanitize_dialog_text(label).replace("\n", " ")
+        for row, part in enumerate(_wrap_option_label(clean, width - len(indent))):
+            hits[len(footer)] = index
+            if row:
+                footer.append([("", indent), (style, part)])
             else:
-                footer_lines.append([(style, f"{indent}{seg}")])
+                line = [(style, prefix), ("class:inactive", number), (style, part)]
+                if current and not editing:
+                    line.insert(0, ("[SetCursorPosition]", ""))
+                footer.append(line)
+        if current and feedback is not None:
+            hits[len(footer)] = index
+            footer.append(_feedback_line(feedback, width))
+    footer.append([])
+    hint = "esc to cancel" if feedback is not None else "tab to amend · esc to cancel"
+    footer.extend([("class:inactive", " " + part)] for part in _wrap_option_label(hint, body_width))
 
-    natural_counts = [
-        (len(items) if (not show_ellipsis or len(items) <= cap) else cap + 1)
-        for items, cap, show_ellipsis in body_sections
-    ]
-    body_budget = max(0, max_inner_lines - len(top_lines) - len(footer_lines))
-    budgets = _fit_section_budgets(natural_counts, body_budget)
+    if sections:
+        divider = [("class:subtle", "╌" * width)]
+        counts = [min(len(items), cap + 1) for items, cap, _ in sections]
+        # 矮终端先让出装饰与留白，绝不能只显示同意选项却看不见要执行的内容。
+        minimum = min(2, sum(counts))
+        room = effective_rows - 2 - len(lines) - len(footer)
+        dividers = room >= minimum + 2
+        if room < minimum:
+            lines.pop()
+            footer.pop(0)
+            hits = {row - 1: index for row, index in hits.items()}
+            room += 2
+        if dividers:
+            lines.append(divider)
+            room -= 2
+        if room < sum(min(2, count) for count in counts):
+            lines.append(sections[0][0][0])
+            hidden = sum(len(items) for items, _, _ in sections) - 1
+            if hidden:
+                lines.append([("class:inactive", f" … +{hidden} more lines")])
+        else:
+            budgets = _fit_section_budgets(counts, room)
+            for (items, cap, ellipsis), budget in zip(sections, budgets):
+                lines.extend(_apply_section_budget(items, budget, default_cap=cap, show_ellipsis=ellipsis))
+        if dividers:
+            lines.append(divider)
+    if option_rows is not None:
+        option_rows.clear()
+        option_rows.update({len(lines) + row: index for row, index in hits.items()})
+    lines.extend(footer)
 
-    lines: list[list[tuple[str, str]]] = list(top_lines)
-    for (items, cap, show_ellipsis), budget in zip(body_sections, budgets):
-        lines.extend(
-            _apply_section_budget(
-                items,
-                budget,
-                default_cap=cap,
-                show_ellipsis=show_ellipsis,
-            )
-        )
-    lines.extend(footer_lines)
-
-    return render_bordered_box(lines, width=box_width, border_style="class:permission")
+    result: list[tuple[str, str]] = []
+    for index, line in enumerate(lines):
+        if index:
+            result.append(("", "\n"))
+        result.extend(_truncate_styled_fragments(line, width))
+    return result
 
 
 async def run_permission_dialog(
@@ -452,8 +476,8 @@ async def run_permission_dialog(
     input=None,
     output=None,
     on_keypress: Callable[[Any], None] | None = None,
-) -> str:
-    """在输入框位置运行统一权限对话，返回选中项 ID（Esc 等同拒绝）。"""
+) -> str | PermissionDecision:
+    """普通选择返回选项 ID；提交非空补充说明时返回单次决定。"""
 
     if not options:
         return "reject"
@@ -464,6 +488,10 @@ async def run_permission_dialog(
     resolved_theme = theme or cli_theme.resolve_theme("auto", stream=output)
     selection = 0
     bindings = KeyBindings()
+    amendment = Buffer(multiline=False)
+    amending = False
+    editing = Condition(lambda: amending)
+    option_rows: dict[int, int] = {}
 
     def current_size() -> tuple[int, int]:
         size_output = output if output is not None else app.output
@@ -490,20 +518,25 @@ async def run_permission_dialog(
             width=cols,
             rows=rows,
             theme=resolved_theme,
+            feedback=amendment.document if amending else None,
+            option_rows=option_rows,
         )
 
-    control = FormattedTextControl(get_fragments, focusable=True)
+    def click(row: int, column: int) -> None:
+        if not amending and row in option_rows:
+            app.exit(result=options[option_rows[row]][0])
 
-    @bindings.add("up")
-    @bindings.add("c-p")
+    control = ClickControl(get_fragments, click, focusable=True)
+
+    @bindings.add("up", filter=~editing)
+    @bindings.add("c-p", filter=~editing)
     def previous(event) -> None:
         nonlocal selection
         selection = (selection - 1) % len(options)
         event.app.invalidate()
 
-    @bindings.add("down")
-    @bindings.add("c-n")
-    @bindings.add("tab")
+    @bindings.add("down", filter=~editing)
+    @bindings.add("c-n", filter=~editing)
     def next_option(event) -> None:
         nonlocal selection
         selection = (selection + 1) % len(options)
@@ -511,20 +544,64 @@ async def run_permission_dialog(
 
     for digit in range(1, min(len(options), 9) + 1):
         def _bind_digit(target_index: int) -> None:
-            @bindings.add(str(target_index + 1))
+            @bindings.add(str(target_index + 1), filter=~editing)
             def direct_select(event) -> None:
                 event.app.exit(result=options[target_index][0])
 
         _bind_digit(digit - 1)
 
     if any(option_id == "accept_edits" for option_id, _ in options):
-        @bindings.add("s-tab")
+        @bindings.add("s-tab", filter=~editing)
         def select_accept_edits(event) -> None:
             event.app.exit(result="accept_edits")
 
+    @bindings.add("tab")
+    def amend(event) -> None:
+        nonlocal amending
+        if options[selection][0] in {"prompt", "reject"}:
+            amending = True
+
+    @bindings.add(Keys.Any, filter=editing)
+    def insert(event) -> None:
+        if event.data.isprintable():
+            amendment.insert_text(event.data)
+
+    @bindings.add(Keys.BracketedPaste, filter=editing)
+    def paste(event) -> None:
+        text = _sanitize_dialog_text(event.data).replace("\n", " ").replace("\t", " ")
+        amendment.insert_text(text)
+
+    @bindings.add("left", filter=editing)
+    def left(event) -> None:
+        amendment.cursor_left()
+
+    @bindings.add("right", filter=editing)
+    def right(event) -> None:
+        amendment.cursor_right()
+
+    @bindings.add("backspace", filter=editing)
+    def backspace(event) -> None:
+        amendment.delete_before_cursor()
+
+    @bindings.add("delete", filter=editing)
+    def delete(event) -> None:
+        amendment.delete()
+
+    @bindings.add("home", filter=editing)
+    def home(event) -> None:
+        amendment.cursor_position = 0
+
+    @bindings.add("end", filter=editing)
+    def end(event) -> None:
+        amendment.cursor_position = len(amendment.text)
+
     @bindings.add("enter")
     def confirm(event) -> None:
-        event.app.exit(result=options[selection][0])
+        option = options[selection][0]
+        if amending and amendment.text.strip():
+            event.app.exit(result=PermissionDecision(allowed=option == "prompt", feedback=amendment.text))
+        else:
+            event.app.exit(result=option)
 
     @bindings.add("escape")
     @bindings.add("c-c")
@@ -543,8 +620,9 @@ async def run_permission_dialog(
     if on_keypress is not None:
         # 对话内的每次按键同样记为用户活动（ui.md §5.7）
         app.key_processor.before_key_press += on_keypress
+    prepare_dialog(app)
     result = await app.run_async()
-    return result if isinstance(result, str) else "reject"
+    return result if isinstance(result, (str, PermissionDecision)) else "reject"
 
 
 def has_existing_permission_grant(
@@ -585,12 +663,19 @@ def has_existing_permission_grant(
 async def apply_permission_decision(
     store: GrantStore,
     request: Mapping[str, Any],
-    choice: str,
+    choice: str | PermissionDecision,
     *,
     set_permission_mode: Callable[[str], Any] | None = None,
-) -> tuple[bool, bool]:
-    """根据用户选择写入授权或切换权限模式，返回 (是否放行, 是否开启会话全部编辑)。"""
+    project_directory: Path | None = None,
+) -> tuple[bool | PermissionDecision, bool]:
+    """说明仅用于单次应答；只有终端展示的项目目录选项才持久化目录。"""
 
+    if isinstance(choice, PermissionDecision):
+        # Tab 只修改单次允许与拒绝，不扩大授权范围。
+        allowed = choice.allowed and (
+            request.get("scope") == "tool_rule" or store.apply_permission_grant(request, "prompt")
+        )
+        return PermissionDecision(allowed=allowed, feedback=choice.feedback), False
     if choice == "reject":
         return False, False
     if request.get("scope") == "tool_rule":
@@ -606,6 +691,12 @@ async def apply_permission_decision(
                 await result
         store.add_grant("workspace_edit", "workspace_edit", "session")
         return True, True
+
+    if choice == "session" and project_directory is not None:
+        if request.get("persistent_supported") is False or permission_directory(request) != project_directory:
+            return False, False
+        if await save_directory_permission(store, project_directory):
+            return True, False
 
     return store.apply_permission_grant(request, choice), False
 
@@ -640,7 +731,7 @@ class CLIPermissionNegotiator:
             return "acceptEdits" if self._accept_all_edits else "default"
         return str(self._permission_mode() or "default")
 
-    async def negotiate(self, permission_request: dict) -> bool:
+    async def negotiate(self, permission_request: dict) -> bool | PermissionDecision:
         mode = self._current_mode()
         if has_existing_permission_grant(
             self._store,
@@ -654,7 +745,7 @@ class CLIPermissionNegotiator:
         if self._input is None and not sys.stdin.isatty():
             return False
 
-        options = permission_dialog_options(
+        options, project_directory = prepare_permission_dialog(
             permission_request,
             current_permission_mode=mode,
         )
@@ -670,23 +761,8 @@ class CLIPermissionNegotiator:
             permission_request,
             choice,
             set_permission_mode=self._set_permission_mode,
+            project_directory=project_directory,
         )
         if accepted_all:
             self._accept_all_edits = True
         return granted
-
-
-def _derive_grant_dir(path: str) -> Path | None:
-    """Return the directory that should be opened by a filesystem grant.
-
-    For an existing directory, that directory itself; otherwise the
-    parent of the resolved target. ``None`` if the path cannot be
-    resolved (rare — bad characters or filesystem error).
-    """
-    try:
-        resolved = Path(path).expanduser().resolve()
-    except (OSError, RuntimeError):
-        return None
-    if resolved.is_dir():
-        return resolved
-    return resolved.parent

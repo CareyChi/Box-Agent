@@ -22,6 +22,7 @@ from .tools.permissions import PermissionEngine
 
 LLMClientFactory = Callable[..., LLMClient]
 RetryCallback = Callable[[Exception, int], Any]
+RetryScheduledCallback = Callable[[Exception, int, int, float], Any]
 AgentFactory = Callable[..., Agent]
 PermissionEngineFactory = Callable[..., PermissionEngine]
 MemoryManagerFactory = Callable[..., MemoryManager]
@@ -45,6 +46,7 @@ def build_llm_client(
     context_window: int | None = None,
     client_factory: LLMClientFactory = LLMClient,
     retry_callback: RetryCallback | None = None,
+    retry_scheduled_callback: RetryScheduledCallback | None = None,
 ) -> LLMClient:
     """Construct an LLM client without changing host-specific retry policy.
 
@@ -77,6 +79,8 @@ def build_llm_client(
     )
     if retry_callback is not None:
         client.retry_callback = retry_callback
+    if retry_scheduled_callback is not None:
+        client.retry_scheduled_callback = retry_scheduled_callback
     return client
 
 
@@ -240,6 +244,7 @@ __all__ = [
     "MemoryManagerFactory",
     "PermissionEngineFactory",
     "RetryCallback",
+    "RetryScheduledCallback",
     "build_agent",
     "build_llm_client",
     "build_memory_manager",

@@ -168,7 +168,9 @@ async def _edit_source(controller, source: Mapping[str, Any]) -> None:
     suffix = Path(str(current.get("path") or "")).suffix or ".md"
     try:
         async with controller.terminal.pause():
-            edited = await edit_text(content, suffix=suffix)
+            from box_agent.cli_screen import suspend_screen
+            with suspend_screen():
+                edited = await edit_text(content, suffix=suffix)
         if _is_unchanged(content, edited):
             return
         await manage_project_instructions(controller.session, "write", source_id=source_id,

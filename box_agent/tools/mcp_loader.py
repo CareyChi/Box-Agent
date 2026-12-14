@@ -5,6 +5,7 @@ import base64
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
 import socket
@@ -173,10 +174,19 @@ def filter_mcp_diagnostics(callback):
 
 @contextmanager
 def quiet_mcp_output() -> Iterator[None]:
+    # MCP 1.19 在关闭会话时会把空消息的超时异常格式化成只有前缀的警告。
+    # 仅在当前静默上下文滤掉该空行，HTTP 状态码和其他实质性告警仍需可见。
+    def informative(record: logging.LogRecord) -> bool:
+        return not (_quiet_mcp.get() and record.levelno == logging.WARNING
+                    and record.getMessage().rstrip() == "Session termination failed:")
+
+    transport = logging.getLogger("mcp.client.streamable_http")
     token = _quiet_mcp.set(True)
+    transport.addFilter(informative)
     try:
         yield
     finally:
+        transport.removeFilter(informative)
         _quiet_mcp.reset(token)
 
 

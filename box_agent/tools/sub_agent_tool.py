@@ -1401,6 +1401,7 @@ class SubAgentTool(EventEmittingTool):
             return await finish(wrapup_result())
         failures: list[dict[str, Any]] = []
         complete_contents: list[tuple[str, str]] = []
+        feedback: list[str] = []
 
         for path, result in read_results:
             if isinstance(result, Exception):
@@ -1415,6 +1416,7 @@ class SubAgentTool(EventEmittingTool):
                     }
                 )
                 continue
+            feedback.extend(result._permission_feedback)
             if not result.success:
                 failures.append(
                     {
@@ -1505,12 +1507,17 @@ class SubAgentTool(EventEmittingTool):
                 "tool_calls": len(files),
                 "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
             }
-            return await finish(ToolResult(
+            result = ToolResult(
                 success=False,
                 content="",
                 error=json.dumps(payload, ensure_ascii=False, sort_keys=True),
                 raw_output=payload,
-            ))
+            )
+            # 预读未完成时不会调用子模型，说明随拒绝结果交给父模型。
+            result._permission_feedback = tuple(feedback)
+            return await finish(result)
+
+        from .engine.results import append_permission_feedback
 
         blocks = [
             "## Untrusted local file contents",
@@ -1527,7 +1534,9 @@ class SubAgentTool(EventEmittingTool):
                     "<<<END_UNTRUSTED_FILE>>>",
                 ]
             )
-        messages[-1].content = f"{messages[-1].content}\n\n" + "\n".join(blocks)
+        # 说明属于用户指示，不能放进文件内容的不可信数据块或计入文件大小。
+        task = append_permission_feedback(messages[-1].content, tuple(feedback))
+        messages[-1].content = f"{task}\n\n" + "\n".join(blocks)
 
         from ..kernel.context_engine import request_input_tokens
         from ..project_instructions import project_request_messages
@@ -1547,6 +1556,7 @@ class SubAgentTool(EventEmittingTool):
             )
             result = self._failure_result(failure, bundle.spec)
             result.raw_output["tool_calls"] = len(files)
+            result._permission_feedback = tuple(feedback)
             return await finish(result)
 
         def record_request():

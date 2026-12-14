@@ -17,7 +17,7 @@ from .composition import with_tool_run_context_sink
 from .core import run_agent_loop as _run_agent_loop
 from .events import AgentEvent
 from .session_log import SessionLogDurabilityError
-from .tools.base import Tool, ToolInvocationContext, ToolResult
+from .tools.base import Tool, ToolInvocationContext, ToolResult, tool_cancellation_requested
 from .tools.engine.execution import (
     PermissionChainCompleted,
     stream_tool_invocation,
@@ -46,6 +46,7 @@ def run_agent_loop(**kwargs: Any) -> AsyncIterator[AgentEvent]:
             "session_id", parent_context.session_id if parent_context is not None else "",
         ),
         turn_id=turn_id,
+        is_subagent=kwargs.get("call_kind") == "subagent_step" or bool(parent_context and parent_context.is_subagent),
     )
 
 
@@ -128,7 +129,12 @@ async def invoke_tool_with_permissions(
             if isinstance(record, ToolEngineProgress):
                 await forward_progress(record)
             elif isinstance(record, PermissionChainCompleted):
-                return record.result, record.policy_decision
+                result = record.result
+                if record.feedback and not tool_cancellation_requested() and not (is_cancelled and is_cancelled()):
+                    # 工具可复用同一结果对象；本次说明不能泄漏到下一次调用。
+                    result = result.model_copy()
+                    result._permission_feedback = record.feedback + result._permission_feedback
+                return result, record.policy_decision
     raise RuntimeError("Tool invocation ended without a final result")
 
 

@@ -1,6 +1,6 @@
-"""回退菜单（U20，ui.md §5.7）。
+"""回退菜单（U20、U34，ui.md §5.7）。
 
-两屏：提示列表 → 恢复动作。提示取自会话持久记录里的用户回合，
+两屏：提示列表 → 恢复或部分摘要。提示取自会话持久记录里的用户回合，
 回退计数与 SessionService.rewind(turns)、checkpoints(..., turns=N) 完全一致；
 含代码恢复的动作只在所选提示之后确有可恢复的检查点时出现。
 """
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Sequence
 
 from .cli_input import PanelTab
+from .context_control import can_summarize_prompt
 from .session_history import effective_events
 from .utils import truncate_with_ellipsis
 
@@ -22,6 +23,8 @@ __all__ = [
     "ACTION_CANCEL",
     "ACTION_CODE",
     "ACTION_CONVERSATION",
+    "ACTION_SUMMARIZE_FROM",
+    "ACTION_SUMMARIZE_UP_TO",
     "CODE_WARNING",
     "CONVERSATION_NOTE",
     "CURRENT_ITEM",
@@ -57,6 +60,8 @@ RESTORE_HINT = "enter to confirm · esc to go back"
 ACTION_BOTH = "Restore code and conversation"
 ACTION_CONVERSATION = "Restore conversation"
 ACTION_CODE = "Restore code"
+ACTION_SUMMARIZE_FROM = "Summarize from here"
+ACTION_SUMMARIZE_UP_TO = "Summarize up to here"
 ACTION_CANCEL = "Never mind"
 
 # 选择器的边框与行首序号占用 8 列，正文按剩余宽度截断。
@@ -159,8 +164,8 @@ def prompt_rows(prompts: Sequence[RewindPrompt], *, width: int = 80) -> list[tup
     return rows
 
 
-def action_rows(*, has_code: bool) -> list[tuple[str, str]]:
-    """动作列表；含代码恢复的两项只在文件改动可恢复时出现。"""
+def action_rows(*, has_code: bool, can_summarize: bool = True) -> list[tuple[str, str]]:
+    """仅显示可用的代码恢复和摘要动作；会话回退不依赖当前上下文。"""
 
     rows: list[tuple[str, str]] = []
     if has_code:
@@ -168,6 +173,9 @@ def action_rows(*, has_code: bool) -> list[tuple[str, str]]:
     rows.append(("conversation", ACTION_CONVERSATION))
     if has_code:
         rows.append(("code", ACTION_CODE))
+    if can_summarize:
+        rows.append(("from", ACTION_SUMMARIZE_FROM))
+        rows.append(("up_to", ACTION_SUMMARIZE_UP_TO))
     rows.append(("cancel", ACTION_CANCEL))
     return rows
 
@@ -261,7 +269,7 @@ def _prompt_by_id(prompts: Sequence[RewindPrompt], selected: str) -> RewindPromp
     return next((item for item in prompts if item.identifier == index), None)
 
 
-async def _choose_action(terminal: Any, prompt: RewindPrompt, *, width: int) -> str | None:
+async def _choose_action(controller: Any, prompt: RewindPrompt, *, width: int) -> str | None:
     """第二屏：所选提示的恢复动作；Esc 回到第一屏。"""
 
     lines = prompt.text.splitlines()
@@ -270,8 +278,11 @@ async def _choose_action(terminal: Any, prompt: RewindPrompt, *, width: int) -> 
     if prompt.has_code:
         description.append(code_note(prompt.changed_files))
         description.append(CODE_WARNING)
-    return await terminal.choose(REWIND_TITLE, action_rows(has_code=prompt.has_code),
-                                  description=description, hint=RESTORE_HINT)
+    can_summarize = await can_summarize_prompt(controller.session, prompt.turns)
+    return await controller.terminal.choose(
+        REWIND_TITLE, action_rows(has_code=prompt.has_code, can_summarize=can_summarize),
+        description=description, hint=RESTORE_HINT)
+
 
 
 async def _apply(controller: Any, prompt: RewindPrompt, action: str) -> "tuple[CommandOutcome, str | None]":
@@ -280,6 +291,9 @@ async def _apply(controller: Any, prompt: RewindPrompt, action: str) -> "tuple[C
     from .cli_commands import CommandOutcome
 
     terminal = controller.terminal
+    if action in {"from", "up_to"}:
+        compacted = await controller.run_manual_compaction(turns=prompt.turns, direction=action)
+        return CommandOutcome(), prompt.text if compacted and action == "from" else None
     if action == "conversation":
         try:
             await controller.sessions.rewind(controller.session, turns=prompt.turns)
@@ -304,7 +318,7 @@ async def _apply(controller: Any, prompt: RewindPrompt, action: str) -> "tuple[C
 async def rewind_menu(controller: Any) -> "tuple[CommandOutcome, str | None]":
     """打开回退菜单：提示列表 → 恢复动作。
 
-    返回菜单结果与要放回输入框的原提示；没有恢复会话时后者为 None。
+    恢复会话或从所选提示起摘要后返回原提示；其余动作不回填输入框。
     """
 
     from .cli_commands import CommandOutcome
@@ -328,7 +342,7 @@ async def rewind_menu(controller: Any) -> "tuple[CommandOutcome, str | None]":
         prompt = _prompt_by_id(prompts, selected)
         if prompt is None:
             continue
-        action = await _choose_action(terminal, prompt, width=width)
+        action = await _choose_action(controller, prompt, width=width)
         if action is None:
             continue
         if action == "cancel":

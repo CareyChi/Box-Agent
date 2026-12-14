@@ -1,45 +1,52 @@
-"""/permissions 与 /hooks 管理面板（U18b，ui.md §5.6）。
+"""/permissions 与 /hooks 管理面板（ui.md §5.6）。
 
-面板只做展示与动作编排：规则数据与写入都经 session_control 的宿主服务，
-权限模式切换走控制器现有的 permission_mode 设置路径（与 /permissions 同一路径）。
+面板只做展示与动作编排：规则与目录授权都经各自的宿主服务，
+权限模式由 Shift+Tab 或 /permissions <模式> 切换，不在面板内切换。
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping, Sequence
+from collections import deque
+import re
+from typing import Any, Mapping, Sequence
 
 from box_agent.cli_input import PanelTab
-from box_agent.cli_settings import PERMISSION_MODES
+from box_agent.directory_permissions import (
+    DirectoryEntry, directory_diagnostics, directory_entries, manage_directory_permission,
+)
+from box_agent.payload_privacy import redact_diagnostic_text
 from box_agent.utils import truncate_with_ellipsis
 
 
 __all__ = [
     "ALLOW_DESCRIPTION",
+    "DenialRecorder",
     "HOOKS_KEY_HINT",
     "HOOKS_TITLE",
     "NO_HOOKS",
-    "NO_RULES",
     "PENDING_MARK",
     "PERMISSIONS_KEY_HINT",
     "PERMISSIONS_TITLE",
     "hooks_panel",
     "permissions_panel",
+    "record_tool_result",
 ]
 
 
 PERMISSIONS_TITLE = "Permissions"
 HOOKS_TITLE = "Hooks"
 
-# ui.md §5.6 的原文：Allow 页首行说明与各面板的按键提示
 ALLOW_DESCRIPTION = "Box Agent won't ask before using allowed tools."
-PERMISSIONS_KEY_HINT = "↓ to navigate · ←/→ to switch · esc to close"
+ASK_DESCRIPTION = "Box Agent will ask before using these tools."
+DENY_DESCRIPTION = "Box Agent will always reject requests to use these tools."
+PERMISSIONS_KEY_HINT = "↑/↓ to navigate · enter to select · / to search · ←/→ to switch · esc to cancel"
 HOOKS_KEY_HINT = "enter to view · esc to close"
 
-# 权限规则的三个分组标签，与 Mode 一起构成 /permissions 的标签面板。
-RULE_TABS = (("Allow", "allow"), ("Ask", "ask"), ("Deny", "deny"))
+RULE_TABS = (("Allow", "allow", ALLOW_DESCRIPTION), ("Ask", "ask", ASK_DESCRIPTION),
+             ("Deny", "deny", DENY_DESCRIPTION))
+RULE_SCOPES = [("local", "Local project"), ("project", "Project"), ("user", "User")]
 
 PENDING_MARK = "pending approval"
-NO_RULES = "No rules"
 NO_HOOKS = "no hooks yet"
 
 # 命令 Hook 的命令过长时截断，完整命令在详情页列出。
@@ -49,10 +56,49 @@ APPROVE = "approve"
 REVOKE = "revoke"
 
 
-def _permission_mode_values(current: str) -> list[tuple[str, str]]:
-    """Mode 标签：四种权限模式，当前项标 `✔`。"""
+# 只留本进程最近的拒绝摘要，不保留工具请求、反馈和输出。
+_RECENT_DENIALS: deque[str] = deque(maxlen=100)
+_PRIVATE_PATH = re.compile(r"(?i)(?:^|[\\/\s])(?:\.env(?:\.[\w.-]+)?|\.ssh|\.aws|\.gnupg|"
+                           r"auth\.json|credentials(?:\.\w+)?|id_rsa|id_ed25519)(?=$|[\\/\s'\";])")
 
-    return [(mode, f"{mode} ✔" if mode == current else mode) for mode in PERMISSION_MODES]
+
+class DenialRecorder:
+    """Track live calls within one turn, independent of rendering and replay."""
+
+    def __init__(self) -> None:
+        self._pending: dict[tuple[str, ...], Any] = {}
+
+    def observe(self, event: Any) -> None:
+        from .events import SubAgentEvent, ToolCallResult, ToolCallStart
+
+        # Each child can reuse call IDs from its parent or siblings.
+        branch = ()
+        while isinstance(event, SubAgentEvent):
+            branch += (event.parent_tool_call_id, event.sub_agent_id)
+            event = event.event
+        if isinstance(event, ToolCallStart):
+            self._pending[(*branch, event.tool_call_id)] = event
+        elif isinstance(event, ToolCallResult):
+            start = self._pending.pop((*branch, event.tool_call_id), None)
+            if not event.success:
+                record_tool_result(start, event)
+
+
+def record_tool_result(start, event) -> None:
+    """记录被权限对话或规则明确拒绝的调用，普通工具失败不计。"""
+
+    from .cli_permissions import _sanitize_dialog_text
+    from .cli_renderer import _extract_tool_main_arg, tool_display_name
+
+    policy = event.policy_decision or {}
+    if event.success or not (policy.get("decision") in {"denied", "deny", "rejected", "reject"}
+                             or (event.error or "").startswith("Tool call denied by --disallowedTools:")):
+        return
+    name = tool_display_name(event.tool_name, server_name=event.server_name, tool_id=event.tool_id)
+    main = _extract_tool_main_arg(event.tool_name, start.arguments if start else policy)
+    main = _sanitize_dialog_text(main)
+    safe = "<redacted>" if _PRIVATE_PATH.search(main) else redact_diagnostic_text(main)
+    _RECENT_DENIALS.appendleft(f"{_sanitize_dialog_text(name)}({truncate_with_ellipsis(safe, 500)})")
 
 
 def _permission_pending(entry: Mapping[str, Any]) -> bool:
@@ -114,40 +160,25 @@ def _hook_diagnostics(snapshot: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def _rule_tab(title: str, entries: Sequence[Mapping[str, Any]], diagnostics: Sequence[str],
-              label: Callable[[Mapping[str, Any]], str],
-              description: str | None = None) -> PanelTab:
-    """规则页：页首行是页说明，诊断逐行列在说明之后，条目是 `<规则> · <范围>`；没有条目时显示 `No rules`。
+def _permission_tabs(snapshot: Mapping[str, Any], workspace: str, directories: Sequence[str],
+                     local: Mapping[str, DirectoryEntry], diagnostics: Sequence[str]) -> list[PanelTab]:
+    """规则页的说明与配置诊断不占用选项编号。"""
 
-    页说明用分组名渲染：列表页里它是页首的一行说明文字，不可选中、不参与编号。
-    """
-
-    head = [description] if description else []
-    if not entries:
-        return PanelTab(title, lines=[*head, *diagnostics, NO_RULES])
-    values: list[tuple[str, str]] = []
-    for index, text in enumerate(diagnostics):
-        values.append((f"diagnostic:{index}", text))
-    for entry in entries:
-        values.append((str(entry.get("id")), label(entry)))
-    groups = {row_id: description for row_id, _ in values} if description else None
-    return PanelTab(title, values=values, groups=groups)
-
-
-def _permission_tabs(snapshot: Mapping[str, Any], current_mode: str) -> list[PanelTab]:
-    """/permissions 的标签页：Mode、Allow、Ask、Deny。"""
-
-    entries = list(snapshot.get("entries", []))
-    diagnostics = _permission_diagnostics(snapshot)
-    tabs = [PanelTab("Mode", values=_permission_mode_values(current_mode))]
-    for index, (title, decision) in enumerate(RULE_TABS):
-        selected = [entry for entry in entries if entry.get("decision") == decision]
-        # 配置诊断是整个规则配置的诊断，只在规则列表的第一页页首列一次。
-        page_diagnostics = diagnostics if index == 0 else []
-        # Allow 页有页首行说明，Ask 与 Deny 页没有。
-        description = ALLOW_DESCRIPTION if index == 0 else None
-        tabs.append(_rule_tab(title, selected, page_diagnostics, _permission_rule_label,
-                              description))
+    tabs = [PanelTab("Recently blocked", lines=list(_RECENT_DENIALS) or ["No recent denials"])]
+    rule_diagnostics = _permission_diagnostics(snapshot)
+    for title, decision, description in RULE_TABS:
+        values = [("add", "Add a new rule…")]
+        values.extend((entry["id"], _permission_rule_label(entry))
+                      for entry in snapshot["entries"] if entry["decision"] == decision)
+        tabs.append(PanelTab(title, values=values, description=[description, *rule_diagnostics]))
+    paths = [("add-directory", "Add directory…"), ("workspace", workspace)]
+    paths.extend((f"directory:{index}", path) for index, path in enumerate(directories))
+    for item_id, entry in local.items():
+        label = f"{entry.directory} · local settings"
+        if not entry.approved:
+            label += f" · {PENDING_MARK}"
+        paths.append((item_id, label))
+    tabs.append(PanelTab("Workspace", values=paths, description=diagnostics))
     return tabs
 
 
@@ -205,15 +236,15 @@ def _hook_detail_lines(entry: Mapping[str, Any]) -> list[str]:
 
 
 def _rule_actions(entry: Mapping[str, Any], namespace: str) -> list[tuple[str, str]]:
-    """项目与本机来源的条目提供 Approve 或 Revoke；其他来源没有动作。"""
+    """只有本机/项目的 allow 规则需要批准；命令行临时规则不可删除。"""
 
-    if entry.get("scope") not in {"project", "local"}:
-        return []
-    if namespace == "permissions" and entry.get("decision") != "allow":
-        return []
-    if entry.get("approved"):
-        return [(REVOKE, "Revoke")]
-    return [(APPROVE, "Approve")]
+    scope = entry["scope"]
+    actions = []
+    if scope in {"project", "local"} and (namespace == "hooks" or entry["decision"] == "allow"):
+        actions.append((REVOKE, "Revoke") if entry["approved"] else (APPROVE, "Approve"))
+    if scope in {"project", "local", "user"} or (namespace == "hooks" and scope == "legacy_user"):
+        actions.append(("delete", "Delete"))
+    return actions
 
 
 def _detail_title(entry: Mapping[str, Any], namespace: str) -> str:
@@ -222,32 +253,21 @@ def _detail_title(entry: Mapping[str, Any], namespace: str) -> str:
     return f"{entry.get('event') or ''} · {entry.get('matcher') or '*'}"
 
 
-async def _switch_permission_mode(controller, mode: str) -> None:
-    """Enter 切换权限模式：走控制器现有的 permission_mode 设置路径。"""
-
-    if mode == controller.settings.permission_mode:
-        return
-    try:
-        await controller.apply_setting("permission_mode", mode)
-    except Exception as error:
-        print(f"Error: {error}")
-
-
-async def _apply_rule_action(controller, namespace: str, entry_id: str, action: str) -> None:
-    """Approve 与 Revoke 走宿主服务的同一条路径：按当前指纹批准或撤销。"""
+async def _add_rule(controller, decision: str) -> None:
+    """从保存范围按 Esc 返回规则输入，并保留原文。"""
 
     from box_agent.session_control import manage_session_rules
 
-    try:
-        current = await manage_session_rules(controller.session, namespace)
-        entry = next((item for item in current.get("entries", [])
-                      if str(item.get("id")) == entry_id), None)
-        if entry is None:
-            raise ValueError("Unknown entry ID; list the current configuration first")
-        await manage_session_rules(controller.session, namespace, action, entry_id=entry_id,
-                                   expected_fingerprint=entry.get("fingerprint"))
-    except Exception as error:
-        print(f"Error: {error}")
+    text = ""
+    while True:
+        text = await controller.terminal.prompt_panel_text("Add a new rule", initial=text)
+        if text is None:
+            return
+        scope = await controller.terminal.choose("Save rule", RULE_SCOPES)
+        if scope is not None:
+            await manage_session_rules(controller.session, "permissions", "add", rule_action=decision,
+                                       rule_text=text, scope=scope)
+            return
 
 
 async def _rule_detail(controller, namespace: str, entry: Mapping[str, Any]) -> None:
@@ -265,37 +285,67 @@ async def _rule_detail(controller, namespace: str, entry: Mapping[str, Any]) -> 
     action = selected[1]
     if action not in {value for value, _ in actions}:
         return
-    await _apply_rule_action(controller, namespace, str(entry.get("id")), action)
+    from box_agent.session_control import manage_session_rules
+
+    try:
+        # 只按面板展示时的指纹执行，不能先刷新为用户尚未查看的新指纹。
+        await manage_session_rules(controller.session, namespace, action, entry_id=entry["id"],
+                                   expected_fingerprint=entry["fingerprint"])
+    except (ValueError, RuntimeError, OSError) as error:
+        print(f"Error: {redact_diagnostic_text(str(error))}")
+
+
+async def _directory_detail(controller, entry: DirectoryEntry) -> None:
+    """对用户查看的目录及其原指纹执行动作，不把会话附加目录写入本机设置。"""
+
+    lines = [
+        f"Directory: {entry.directory}",
+        f"Source: {entry.source_path}",
+        f"Approval: {'approved' if entry.approved else PENDING_MARK}",
+    ]
+    actions = [] if entry.approved else [(APPROVE, "Approve")]
+    actions.append(("delete", "Delete"))
+    tabs = [PanelTab("Detail", lines=lines, fit_text=True), PanelTab("Actions", values=actions)]
+    selected = await controller.terminal.show_panel(str(entry.directory), tabs)
+    if selected is not None and selected[1] in dict(actions):
+        await manage_directory_permission(controller.session, selected[1], entry)
 
 
 async def permissions_panel(controller) -> None:
-    """打开 /permissions 面板（ui.md §5.6）：Mode、Allow、Ask、Deny 四个标签。"""
+    """打开 /permissions 面板（ui.md §5.6），默认停在 Allow。"""
 
     from box_agent.session_control import manage_session_rules
+    from box_agent.terminal_directories import add_session_directories, session_directories
 
-    initial = 0
+    initial = 1
     while True:
         try:
             snapshot = await manage_session_rules(controller.session, "permissions")
-        except Exception as error:
-            print(f"Error: {error}")
+            local = {f"local-directory:{item.id}": item for item in directory_entries(controller.session)}
+            tabs = _permission_tabs(snapshot, str(controller.workspace), session_directories(controller.session),
+                                    local, directory_diagnostics(controller.session))
+        except (ValueError, RuntimeError, OSError) as error:
+            print(f"Error: {redact_diagnostic_text(str(error))}")
             return
-        tabs = _permission_tabs(snapshot, controller.settings.permission_mode)
         selected = await controller.terminal.show_panel(PERMISSIONS_TITLE, tabs, initial=initial,
-                                                      hint=PERMISSIONS_KEY_HINT)
+                                                       hint=PERMISSIONS_KEY_HINT)
         if selected is None:
             return
         initial, value_id = selected
-        if value_id.startswith("diagnostic:"):
-            continue
-        if initial == 0:
-            await _switch_permission_mode(controller, value_id)
-            continue
-        entry = next((item for item in snapshot.get("entries", [])
-                      if str(item.get("id")) == value_id), None)
-        if entry is None:
-            continue
-        await _rule_detail(controller, "permissions", entry)
+        try:
+            if value_id == "add-directory":
+                path = await controller.terminal.prompt_panel_text("Add directory")
+                if path is not None:
+                    await add_session_directories(controller.session, [path])
+            elif value_id == "add":
+                await _add_rule(controller, RULE_TABS[initial - 1][1])
+            elif value_id in local:
+                await _directory_detail(controller, local[value_id])
+            elif 1 <= initial <= len(RULE_TABS):
+                entry = next(item for item in snapshot["entries"] if item["id"] == value_id)
+                await _rule_detail(controller, "permissions", entry)
+        except (ValueError, RuntimeError, OSError) as error:
+            print(f"Error: {redact_diagnostic_text(str(error))}")
 
 
 async def hooks_panel(controller) -> None:

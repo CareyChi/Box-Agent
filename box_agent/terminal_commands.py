@@ -52,6 +52,7 @@ COMMAND_SPECS = (
     CommandSpec("/files", "List pending file/image attachments"),
     CommandSpec("/detach", "Clear pending attachments"),
     CommandSpec("/theme", "Set auto, dark, light or plain theme", ("/color",)),
+    CommandSpec("/tui", "Show or switch the terminal renderer: fullscreen or default"),
     CommandSpec("/tool-details", "Toggle full tool output"),
     CommandSpec("/keybindings", "Keyboard shortcuts"),
     CommandSpec("/diff", "Show the workspace git diff"),

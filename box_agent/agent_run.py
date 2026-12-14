@@ -342,6 +342,11 @@ class AgentRunHandle:
             f"control command {command.kind.value!r} is not supported yet"
         )
 
+    def request_background(self) -> bool:
+        """只将切换请求发给当前仍在执行的运行，不排队。"""
+
+        return self.is_active and self._control is not None and self._control.request_background()
+
     def request_cancel(self) -> None:
         """Wake delivery and control waits from a synchronous session cancel."""
         self._channel.interrupt()

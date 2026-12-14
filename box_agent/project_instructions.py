@@ -48,6 +48,21 @@ def _within(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _ancestor_import_spelling(path: Path) -> Path:
+    # 大小写规则由卷决定。只合并指向同一固定文件的拼写，不跟随符号链接。
+    for name in INSTRUCTION_FILENAMES:
+        if path.name == name or path.name.casefold() != name.casefold():
+            continue
+        fixed = path.with_name(name)
+        try:
+            if os.path.samestat(path.lstat(), fixed.lstat()):
+                return fixed
+        except FileNotFoundError:
+            # 不存在的拼写不享有固定文件豁免，仍按原目标检查边界。
+            return path
+    return path
+
+
 def _file_content_version(status: os.stat_result) -> tuple[int, ...]:
     return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
 
@@ -239,7 +254,13 @@ class _InstructionLoader:
             return ""
         allowed = (_within(canonical, self.user_root) if scope == "user" else
                    any(_within(canonical, root) for root in self.roots))
-        if scope == "ancestor" and parent is None and canonical == path:
+        # 同一祖先目录的两份固定指令本来就会被发现；互引不额外授权其目录。
+        if scope == "ancestor" and canonical == path and (
+            parent is None or (
+                path.parent == parent.path.parent and path.parent in self.workspace.parents
+                and path.name in INSTRUCTION_FILENAMES
+            )
+        ):
             allowed = True
         if not allowed:
             self.sources[source.id] = replace(source, editable=False)
@@ -324,6 +345,10 @@ class _InstructionLoader:
                 target = Path(target_text).expanduser()
                 if not target.is_absolute():
                     target = canonical.parent / target
+                if scope == "ancestor" and canonical.parent in self.workspace.parents:
+                    target = Path(os.path.abspath(target))
+                    if target.parent == canonical.parent:
+                        target = _ancestor_import_spelling(target)
             except (OSError, RuntimeError, ValueError) as error:
                 self._error(source, "PROJECT_INSTRUCTION_PATH_ERROR",
                             f"Cannot expand instruction import: {error}", line=number, target=target_text)

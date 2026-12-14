@@ -19,6 +19,16 @@ from pathlib import Path
 
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 UNRESOLVED_DIRECTORY = "\ue000unresolved-cwd\ue001"
+_WINDOWS_ENV_RE = re.compile(
+    r"%(?P<cmd>[^%\r\n]+)%|\$env:(?P<ps>\w+)|\$\{env:(?P<braced>[^}\r\n]+)\}", re.I,
+)
+_WINDOWS_ALIASES = {
+    "copy": "copy-item", "cpi": "copy-item", "move": "move-item", "mi": "move-item",
+    "ren": "rename-item", "rni": "rename-item", "rename": "rename-item",
+    "del": "remove-item", "erase": "remove-item", "rd": "remove-item", "ri": "remove-item",
+    "ni": "new-item", "ac": "add-content", "clc": "clear-content", "sc": "set-content",
+    "md": "mkdir",
+}
 _PARAMETER_EXPANSION_RE = re.compile(
     r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}\n]+\}|[@*#?$!0-9_-])"
 )
@@ -154,6 +164,13 @@ class ShellInvocation:
     source_words: tuple[str | None, ...] = field(default=(), compare=False, repr=False)
     resolved_variables: tuple[tuple[str, str], ...] | None = field(default=None, compare=False, repr=False)
     unresolved_markers: frozenset[str] = field(default=frozenset(), compare=False, repr=False)
+    windows: bool = field(default=False, compare=False, repr=False)
+
+    @property
+    def command_name(self) -> str:
+        """只归一化实际命令名，不扫描参数中的同名文本。"""
+        name = _command_name(self.expand_word(self.executable_index, self.executable))
+        return _WINDOWS_ALIASES.get(name, name) if self.windows else name
 
     @property
     def executable(self) -> str:
@@ -177,6 +194,8 @@ class ShellInvocation:
 
     def expand_word(self, index: int, value: str, *, glob_pattern: bool = False) -> str:
         """Expand an argument or wrapper-prefix word from its original quoting."""
+        if self.windows:
+            return expand_windows_operand(value, dict(self.known_variables))
         raw = self.raw_words[index] if 0 <= index < len(self.raw_words) else None
         if raw is None:
             return self.expand_known_parameters(value)
@@ -200,6 +219,10 @@ class ShellInvocation:
         sources = self.source_words or self.raw_words
         raw = sources[index] if 0 <= index < len(sources) else None
         if raw is None:
+            if self.windows:
+                value = expand_windows_operand(value, dict(self.known_variables))
+                if _WINDOWS_ENV_RE.search(value) or value.startswith("~"):
+                    raise ValueError("Cannot resolve Windows path")
             # Some wrappers and non-POSIX parsers lose the original quoting.
             # Plain words are still concrete; expansion syntax is unverifiable.
             if any(char in value for char in "$`*?[") or any(
@@ -233,9 +256,12 @@ class ShellRedirection:
     literal_target: bool = field(default=False, compare=False, repr=False)
     glob_target: bool = field(default=False, compare=False, repr=False)
     raw_target: str | None = field(default=None, compare=False, repr=False)
+    windows: bool = field(default=False, compare=False, repr=False)
 
     def expand_target(self) -> str:
         """Expand bindings from when this redirection is performed."""
+        if self.windows:
+            return expand_windows_operand(self.target, dict(self.known_variables))
         if self.raw_target is not None:
             return _expand_script_word(self.raw_target, dict(self.known_variables))
         if self.literal_target:
@@ -243,7 +269,7 @@ class ShellRedirection:
         return _expand_known_parameters(self.target, dict(self.known_variables))
 
     def target_glob_pattern(self) -> str:
-        if self.raw_target is None:
+        if self.windows or self.raw_target is None:
             return self.expand_target()
         return _expand_script_word(self.raw_target, dict(self.known_variables), glob_pattern=True)
 
@@ -892,6 +918,34 @@ def _command_name(value: str) -> str:
     return name
 
 
+def shell_home(environment: Mapping[str, str] | None, *, posix: bool) -> str:
+    source = environment if environment is not None else os.environ
+    if not posix:
+        profile = source.get("USERPROFILE") or next(
+            (v for k, v in source.items() if k.upper() == "USERPROFILE"), None,
+        )
+        if profile:
+            return profile
+    return source.get("HOME") or str(Path.home())
+
+
+def expand_windows_operand(value: str, variables: Mapping[str, str]) -> str:
+    """分词后只代入一次，保留空格与反斜线，不将环境值当作新命令解析。"""
+    if value == "~" or value.startswith(("~/", "~\\")):
+        return shell_home(variables, posix=False) + value[1:]
+    if home := re.match(r"^\$(?:HOME\b|\{HOME\})", value, re.I):
+        return shell_home(variables, posix=False) + value[home.end():]
+    if not _WINDOWS_ENV_RE.search(value):
+        return _expand_known_parameters(value, variables)
+    env = {key.upper(): val for key, val in variables.items()}
+
+    def substitute(match: re.Match[str]) -> str:
+        name = match["cmd"] or match["ps"] or match["braced"]
+        return env.get(name.upper(), match[0])
+
+    return _WINDOWS_ENV_RE.sub(substitute, value)
+
+
 def _leading_assignments(words: list[str]) -> dict[str, str]:
     assignments: dict[str, str] = {}
     index = 0
@@ -908,7 +962,7 @@ def _leading_assignments(words: list[str]) -> dict[str, str]:
     return assignments
 
 
-def _expand_known_parameters(value: str, variables: dict[str, str]) -> str:
+def _expand_known_parameters(value: str, variables: Mapping[str, str]) -> str:
     def replace_parameter(match: re.Match[str]) -> str:
         expression = match.group(0)
         if expression.startswith("${"):
@@ -1393,6 +1447,7 @@ def inspect_shell_command(
                 sequence_index=next_sequence(),
                 directory_changes=scope.directory_changes,
                 known_variables=tuple(redirect_variables.items()),
+                windows=not posix,
             )
             for redirection in segment_redirections
         )
@@ -1420,6 +1475,7 @@ def inspect_shell_command(
             source_words=tuple(source_words),
             resolved_variables=tuple(scope.resolved_variables.items()),
             unresolved_markers=unresolved_markers,
+            windows=not posix,
             dynamic_executable_sources=dynamic_executable_sources,
             dynamic_executable_evidence=(
                 _dynamic_executable_evidence(words[executable_index], substitutions, scope.variables)
@@ -1452,10 +1508,17 @@ def inspect_shell_command(
                 scope.resolved_variables.pop(argument, None)
         if name in {"cd", "set-location", "pushd", "popd"}:
             arguments = invocation.arguments
-            operands = [i for i, value in enumerate(arguments) if value not in {"--", "-L", "-P"}]
+            operands = [
+                i for i, value in enumerate(arguments)
+                if value not in {"--", "-L", "-P"}
+                and (posix or value.lower() not in {"/d", "-path", "-literalpath"})
+            ]
             target = UNRESOLVED_DIRECTORY
             if not operands and name == "cd":
-                target = context.resolved_variables.get("HOME", UNRESOLVED_DIRECTORY)
+                target = (
+                    context.resolved_variables.get("HOME", UNRESOLVED_DIRECTORY)
+                    if posix else shell_home(context.resolved_variables, posix=False)
+                )
             elif len(operands) == 1 and name != "popd":
                 try:
                     target = invocation.resolve_argument(operands[0], arguments[operands[0]])

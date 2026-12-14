@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
+import asyncio
 import json
-from typing import Any
+from typing import Any, Literal
 
 from .agent import AgentRunOptions
 from .cli_settings import CLISettings
 from .context_input import DefaultContextEngine
 from .compact_policy import ControlledCompactEngine, ThresholdState as _ThresholdState
-from .kernel.context_engine import _local_message_tokens, context_text_counter, request_input_tokens
+from .kernel.context_engine import (
+    _is_real_user_message, _local_message_tokens, _summary_observer, context_text_counter, partial_compaction_boundary,
+    request_input_tokens,
+)
 from .kernel.context_types import CompactionInput, CompactionOutcome, project_ordered_history
 from .llm.capabilities import bound_context_token_limit, model_context_window
 from .schema import Message
+from .session_history import effective_events
 from .session_log import SessionLogReplayError, run_session_write
 from .tools.engine.preparation import prepare_tools
 
@@ -48,6 +55,17 @@ def configure_context(
         session._context_threshold_state = _ThresholdState()
     session.context_policy = policy
     refresh_context_limit(session, session._context_native_limit)
+
+
+@contextmanager
+def observe_summary_requests(session_id: str, turn_id: str, notify: Callable[[bool], None]) -> Iterator[None]:
+    """运行任务继承当前回合的观察者，调用方退出作用域即还原。"""
+
+    token = _summary_observer.set((session_id, turn_id, notify))
+    try:
+        yield
+    finally:
+        _summary_observer.reset(token)
 
 
 def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptions:
@@ -145,27 +163,93 @@ def context_breakdown(session: Any) -> dict[str, int]:
     }
 
 
-async def compact_session(session: Any, *, instructions: str = "") -> dict[str, Any]:
+class _UnavailablePrompt(ValueError):
+    """回合仍能回退，但提示已不在可摘要的上下文中。"""
+
+
+def _partial_surface_turns(agent: Any, turns: int) -> int:
+    """把回退菜单的回合倒序号换成内核使用的当前可见用户消息倒序号。"""
+    if type(turns) is not int or turns < 1:
+        raise ValueError("Compaction turns must be positive")
+    log = agent.session_log
+    events = list(log.events) if log is not None else []
+    if not any(event["type"] == "turn/start" for event in events):
+        return turns
+
+    # 与回退菜单一致：一次 turn/start 只对应之前最后一条提示，! 命令本身不启动回合。
+    prompts: list[int | None] = []
+    pending = None
+    for event in effective_events(events):
+        if event["type"] == "user/message":
+            data = event["data"]
+            if data.get("source") == "runtime" or data.get("compaction_node") is not None:
+                continue
+            content = data.get("content")
+            if isinstance(content, list):
+                content = "".join(block.get("text", "") for block in content if isinstance(block, dict))
+            if content:
+                pending = event["seq"]
+        elif event["type"] == "turn/start":
+            prompts.append(pending)
+            pending = None
+    if turns > len(prompts):
+        raise ValueError(f"Only {len(prompts)} turns are available to compact")
+
+    # 摘要可能已替换旧节点。只认同一日志位置，不能按文本或剩余消息的序号猜测。
+    target = prompts[-turns]
+    sequences = log.surface_sequences(agent.messages[1:])
+    if target is None or target not in sequences:
+        raise _UnavailablePrompt("The selected prompt is no longer available in the current context")
+    index = sequences.index(target) + 1
+    if not _is_real_user_message(agent.messages[index]):
+        raise _UnavailablePrompt("The selected turn has no user request to summarize")
+    return sum(_is_real_user_message(message) for message in agent.messages[index:])
+
+
+async def can_summarize_prompt(session: Any, turns: int) -> bool:
+    """菜单与执行共用提示定位规则；具体方向的边界仍由内核校验。"""
+    agent = session.agent
+    try:
+        await run_session_write(agent.session_log, _partial_surface_turns, agent, turns)
+    except _UnavailablePrompt:
+        return False
+    return True
+
+
+async def compact_session(
+    session: Any, *, instructions: str = "", turns: int | None = None,
+    direction: Literal["up_to", "from"] = "up_to",
+) -> dict[str, Any]:
     if session.turn_active or session.run_handle.is_active:
         raise RuntimeError("Finish the active turn before compacting")
     if not isinstance(instructions, str):
         raise ValueError("Compaction instructions must be text")
     session.turn_active = True
     try:
+        if turns is not None:
+            turns = await run_session_write(
+                session.agent.session_log, _partial_surface_turns, session.agent, turns,
+            )
         from .project_instructions import bind_project_instructions
 
         runtime = getattr(session, "project_instructions", None)
         if runtime is None:
-            return await _compact_session(session, instructions=instructions)
+            return await _compact_session(session, instructions=instructions, turns=turns, direction=direction)
         await runtime.snapshot_for_request()
         with bind_project_instructions(runtime):
-            return await _compact_session(session, instructions=instructions)
+            return await _compact_session(session, instructions=instructions, turns=turns, direction=direction)
     finally:
         session.turn_active = False
 
 
-async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]:
+async def _compact_session(
+    session: Any, *, instructions: str, turns: int | None, direction: Literal["up_to", "from"],
+) -> dict[str, Any]:
     agent, log = session.agent, session.agent.session_log
+    if turns is not None:
+        # 日志表面不包含系统消息，区间右端不含在摘要中。
+        boundary = partial_compaction_boundary(agent.messages, turns, direction) - 1
+        start, stop = (0, boundary) if direction == "up_to" else (boundary, len(agent.messages) - 1)
     started = False
     turn = log.next_turn_number() if log is not None else 1
     original_system = agent.messages[0]
@@ -198,6 +282,7 @@ async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]
         await run_session_write(log, checkpoint)
         context, llm = _context(session)
         effective = project_ordered_history(agent.messages, context.project_history)
+        source_seqs = tuple(message._surface_seq for message in agent.messages[1:])
 
         def summary_projector(history: list[Message], summary_llm: Any) -> list[Message]:
             projected = context.prepare_summary(history, summary_llm)
@@ -223,7 +308,31 @@ async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]
         async def before_compact_async(payload):
             return await command_hooks.before_compact({**payload, "reason": "manual"})
 
-        result = await ControlledCompactEngine(policy_messages=current_policy_messages(session)).compact_if_needed(CompactionInput(
+        delegate = None
+        if turns is not None:
+            from .kernel.context_engine import _maybe_summarize
+
+            class PartialCompactEngine:
+                async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
+                    return await _maybe_summarize(
+                        inputs.llm, list(inputs.history), inputs.token_limit, inputs.api_total_tokens,
+                        inputs.skip_check, inputs.session_id, tools=inputs.tools, summary_llm=inputs.summary_llm,
+                        before_summary=inputs.before_summary, session_log=inputs.session_log, force=inputs.force,
+                        estimate_tools=inputs.estimate_tools, summary_input_token_limit=inputs.summary_input_token_limit,
+                        summary_projector=inputs.summary_projector,
+                        compacted_history_projector=inputs.compacted_history_projector,
+                        compaction_source_projector=inputs.compaction_source_projector,
+                        calibration=inputs.calibration, summary_tools=inputs.summary_tools,
+                        durable_history=inputs.durable_history,
+                        required_history_projector=inputs.required_history_projector,
+                        before_compact_async=inputs.before_compact_async, require_summary=True,
+                        partial_turns=turns, partial_direction=direction,
+                    )
+
+            delegate = PartialCompactEngine()
+        result = await ControlledCompactEngine(
+            policy_messages=current_policy_messages(session), delegate=delegate,
+        ).compact_if_needed(CompactionInput(
             history=tuple(effective), durable_history=tuple(agent.messages), token_limit=agent.token_limit,
             llm=llm, summary_llm=session.summary_llm, tools=agent.tools, force=True,
             session_id=log.header["id"] if log is not None else "",
@@ -243,16 +352,25 @@ async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]
             await run_session_write(log, finish_failed, result.error or "No valid compaction cut")
             raise RuntimeError(result.error or "The current conversation cannot be compacted within this budget")
 
+        committed = False
+
         def commit() -> None:
-            nonlocal started
+            nonlocal started, committed
             result.messages[0] = original_system
             if log is not None:
-                if result.plan is None or tuple(message._surface_seq for message in agent.messages[1:]) != result.plan.source_seqs:
+                if tuple(message._surface_seq for message in agent.messages[1:]) != source_seqs:
                     raise SessionLogReplayError("Compaction plan does not match live history")
-                log.commit_compaction(result.plan, turn=turn, step=0)
+                if turns is None:
+                    if result.plan is None or source_seqs != result.plan.source_seqs:
+                        raise SessionLogReplayError("Compaction plan does not match live history")
+                    log.commit_compaction(result.plan, turn=turn, step=0)
+                else:
+                    log._commit_partial_compaction(
+                        result.messages[1:], source_seqs=source_seqs, start=start, stop=stop, turn=turn, step=0,
+                    )
                 log.append("compaction/end", {
                     "format": 2, "turn": turn, "step": 0, "mode": result.mode,
-                    "cutSeq": result.plan.cut_seq, "summaryInput": result.summary_input,
+                    "cutSeq": result.plan.cut_seq if result.plan is not None else None, "summaryInput": result.summary_input,
                     "summaryOmitted": result.summary_omitted,
                     "estimatedBefore": result.estimated_before, "estimatedAfter": result.estimated_after,
                     "summaryRetries": result.summary_retries, "summaryPath": result.summary_path,
@@ -269,8 +387,14 @@ async def _compact_session(session: Any, *, instructions: str) -> dict[str, Any]
             agent._context_compaction_state.record()
             if agent.context_resource_ledger is not None:
                 agent.context_resource_ledger.rotate_epoch()
+            committed = True
 
-        await run_session_write(log, commit)
+        try:
+            await run_session_write(log, commit)
+        except asyncio.CancelledError:
+            # 写锁等待仍可取消；落盘线程结束后补发的取消不能撤销已生效的摘要。
+            if not committed:
+                raise
         return {
             "before_tokens": result.estimated_before, "after_tokens": result.estimated_after,
             "mode": result.mode, "summary_calls": result.summary_calls,

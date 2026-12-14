@@ -1451,6 +1451,36 @@ class SessionLog:
         for message in plan.appends:
             self._append_surface_message(message, turn=turn, step=step, surface_op="append")
 
+    def _commit_partial_compaction(
+        self, messages: list[Message], *, source_seqs: tuple[int | None, ...],
+        start: int, stop: int, turn: int, step: int,
+    ) -> None:
+        """仅替换所选区间，保留另一侧的原事件序号供后续回合定位。"""
+        seqs = tuple(seq for seq, _ in self._surface_nodes())
+        if seqs != source_seqs or not 0 <= start < stop <= len(seqs):
+            raise SessionLogReplayError("Compaction plan does not match session history")
+        selected = seqs[start:stop]
+        tail_end = len(seqs) - len(selected) + 1
+        retained = messages[:start] + messages[start + 1:tail_end]
+        if tuple(message._surface_seq for message in retained) != seqs[:start] + seqs[stop:]:
+            raise SessionLogReplayError("Partial compaction changed retained message positions")
+        head = messages[start]
+        if head.role != "user" or head.compaction_node != "summary_head":
+            raise SessionLogReplayError("Partial compaction requires a summary head")
+        appends = messages[tail_end:]
+        if any(message.role not in ("user", "assistant", "tool") for message in appends):
+            raise SessionLogReplayError("Invalid partial compaction append")
+
+        self._append_surface_message(
+            head, turn=turn, step=step,
+            surface_op={"op": "replace", "start": selected[0], "end": selected[-1]},
+            source_event_seqs=list(selected),
+        )
+        for message in appends:
+            if message.compaction_node != "appended":
+                message = message.model_copy(update={"compaction_node": "appended"})
+            self._append_surface_message(message, turn=turn, step=step, surface_op="append")
+
     def replace_surface(
         self,
         messages: list[Message],

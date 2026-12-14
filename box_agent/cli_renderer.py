@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import difflib
+import io
 import json
+import random
 import re
 import shutil
 import sys
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Protocol, TextIO
 
+from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+
 from box_agent import cli_theme, cli_transcript
+from box_agent.cli_screen import ScreenTranscript
 from box_agent.cli_theme import Colors
 from box_agent.events import (
     AgentEvent,
@@ -36,6 +42,10 @@ from box_agent.events import (
     ToolCallResult,
     ToolCallStart,
 )
+from box_agent.llm.error_messages import TRANSPORT_ERROR_MESSAGES
+from box_agent.llm.token_estimator import estimate_text_tokens
+from box_agent.payload_privacy import redact_diagnostic_text
+from box_agent.terminal_utilities import strip_terminal_controls
 from box_agent.utils.terminal_utils import (
     ANSI_ESCAPE_RE,
     calculate_display_width,
@@ -299,12 +309,18 @@ SPINNER_FRAMES: tuple[str, ...] = ("·", "✢", "✳", "✶", "✻", "✽", "✻
 SPINNER_STATIC = "✻"
 SPINNER_INTERVAL_SECONDS = 0.12
 
-_ACTIVITY_VERBS: dict[str, str] = {
-    "thinking": "Thinking",
-    "responding": "Responding",
-    "running": "Running",
-    "compacting": "Compacting conversation",
-}
+_TURN_VERBS = (
+    ("Thinking", "Thought"),
+    ("Working", "Worked"),
+    ("Pondering", "Pondered"),
+    ("Crafting", "Crafted"),
+    ("Computing", "Computed"),
+    ("Brewing", "Brewed"),
+    ("Cultivating", "Cultivated"),
+    ("Deliberating", "Deliberated"),
+    ("Mulling", "Mulled"),
+    ("Tinkering", "Tinkered"),
+)
 _IDLE_ACTIVITIES: frozenset[str] = frozenset({"ready", "approval required", "plan pending"})
 
 _INLINE_MD_RE = re.compile(
@@ -434,7 +450,7 @@ def _wrap_ansi_text(text: str, max_width: int) -> list[str]:
 
 
 def _is_context_limit_error(event: ErrorEvent) -> bool:
-    if event.error_category in {"context_length_exceeded", "context_limit"}:
+    if event.error_category in {"context_length", "context_length_exceeded", "context_limit"}:
         return True
     lowered = event.message.lower()
     return "context" in lowered and any(
@@ -473,6 +489,12 @@ _WRITE_TOOLS = frozenset({"write_file", "write"})
 _EDIT_TOOLS = frozenset({"edit_file", "edit", "append_file", "staged_file_write"})
 _SEARCH_TOOLS = frozenset({"search_files", "grep", "glob"})
 _COMMAND_TOOLS = frozenset({"bash", "execute_code"})
+_EXPLORATION_LABELS = {
+    "read": ("file", "files"),
+    "searched for": ("pattern", "patterns"),
+    "listed": ("directory", "directories"),
+    "ran": ("shell command", "shell commands"),
+}
 _TODO_WRITE_TOOLS = frozenset({"todo_write"})
 _DIFF_WORD_RE = re.compile(r"\w+|\s+|[^\w\s]")
 _UNIFIED_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -483,6 +505,23 @@ PLAN_APPROVAL_OPTIONS: tuple[tuple[str, str], ...] = (
     ("approve_manual", "Yes, manually approve edits"),
     ("reject", "No, keep planning"),
 )
+
+
+def _exploration_action(name: str, arguments: dict[str, Any]) -> str | None:
+    """只影响终端摘要，不改调用、权限或工具结果。"""
+
+    if name in _READ_TOOLS:
+        return "read"
+    if name in _SEARCH_TOOLS:
+        return "searched for"
+    if name == "list_directory":
+        return "listed"
+    if name == "bash":
+        command = str(arguments.get("command") or arguments.get("cmd") or "").strip()
+        if re.fullmatch(r"(?:ls|dir|get-childitem|gci)(?:\s+[^;&|\n]*)?", command, re.IGNORECASE):
+            return "listed"
+        return "ran"
+    return None
 
 
 def _parse_mcp_identity(
@@ -707,6 +746,7 @@ class TerminalRenderer:
         self,
         *,
         verbose: bool = False,
+        modern_interactive: bool = True,
         color: bool | None = None,
         theme: str | cli_theme.Theme = "auto",
         width: int | None = None,
@@ -718,6 +758,7 @@ class TerminalRenderer:
         compaction_summary: Callable[[SummarizationEvent], str | None] | None = None,
     ) -> None:
         self.verbose = verbose
+        self.modern_interactive = modern_interactive
         self._width = width
         self._output = output
         self.transcript = transcript
@@ -733,6 +774,12 @@ class TerminalRenderer:
         self.streaming_active = False
         self._activity = "ready"
         self._run_started_at: float | None = None
+        self._summary_active = False
+        self._verb, self._past_verb = _TURN_VERBS[0]
+        self._estimated_tokens = 0
+        self._estimate_tail = ""
+        self._last_error: str | None = None
+        self._context_error = False
         self._input_tokens = 0
         self._output_tokens = 0
         self._total_tokens = 0
@@ -759,6 +806,12 @@ class TerminalRenderer:
         self._thinking_shown_collapsed = False
         self._thinking_streaming_verbose = False
         self._thinking_finished = True
+        self._thought_started: float | None = None
+        self._thought_duration = 0.0
+        self._actions: Counter[str] = Counter()
+        self._group_block: tuple[ScreenTranscript, int] | None = None
+        self._group_details: list[str] = []
+        self._last_exploration = ""
         self.pending_plan: dict[str, Any] | None = None
 
     def set_theme(self, theme: str | cli_theme.Theme, *, color: bool | None = None) -> None:
@@ -776,17 +829,46 @@ class TerminalRenderer:
 
     @activity.setter
     def activity(self, value: str) -> None:
-        previous = self._activity
         self._activity = value
         if value == "ready":
             self._run_started_at = None
             self._input_tokens = 0
-            self._output_tokens = 0
-            self._total_tokens = 0
-        elif value not in _IDLE_ACTIVITIES and (
-            previous in _IDLE_ACTIVITIES or self._run_started_at is None
-        ):
+            self._reset_output_tokens()
+            self._last_error = None
+            self._context_error = False
+        elif value not in _IDLE_ACTIVITIES and self._run_started_at is None:
             self._run_started_at = self._clock()
+            if self.modern_interactive:
+                self._verb, self._past_verb = random.choice(_TURN_VERBS)
+
+    def set_summary_active(self, active: bool) -> None:
+        """自动摘要只覆盖动词，保留主回合的实际状态与计时。"""
+
+        self._summary_active = active
+
+    def _reset_output_tokens(self) -> None:
+        self._estimated_tokens = 0
+        self._estimate_tail = ""
+        self._output_tokens = 0
+        self._total_tokens = 0
+
+    def _estimate_stream(self, text: str) -> None:
+        # 保留短尾，避免逐块取整或每次重新计算完整回复。估算不计入实际用量。
+        self._estimate_tail += text
+        end = len(self._estimate_tail) // 256 * 256
+        if end:
+            self._estimated_tokens += estimate_text_tokens(self._estimate_tail[:end])
+            self._estimate_tail = self._estimate_tail[end:]
+
+    def _turn_end_line(self) -> str:
+        seconds = int(max(0, self._clock() - self._run_started_at))
+        minutes, remainder = divmod(seconds, 60)
+        duration = f"{minutes}m {remainder}s" if minutes else f"{seconds}s"
+        return f"✻ {self._past_verb} for {duration} · done {time.strftime('%H:%M')}"
+
+    def _screen(self) -> ScreenTranscript | None:
+        stream = sys.stdout if self._output is None else self._output
+        return stream if isinstance(stream, ScreenTranscript) else None
 
     def _terminal_width(self) -> int:
         if self._width is not None:
@@ -834,19 +916,35 @@ class TerminalRenderer:
             self.transcript.record(kind, payload, model=self._model_name(), summary=summary, replayed=replayed)
 
     def render_user_echo(self, text: str, *, replayed: bool = False) -> None:
-        """按 ui.md §4.4 回显用户消息：`> ` 前缀、续行缩进两格、`inactive` 色。"""
+        """用户原文使用默认前景，只有提示符使用次要色。"""
 
         self._record(cli_transcript.ENTRY_USER, text, replayed=replayed)
+        self._flush_exploration()
+        self._flush_mcp_group()
+        screen = self._screen()
         normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-        raw_lines = normalized.split("\n") if normalized else [""]
-        content_width = max(10, self._terminal_width() - 2)
-        first = True
-        for raw_line in raw_lines:
-            wrapped = _wrap_ansi_text(raw_line, content_width)
-            for segment in wrapped:
-                prefix = "> " if first else "  "
-                first = False
-                self._print(self._style(f"{prefix}{segment}", "inactive"))
+
+        def message(columns: int) -> str:
+            lines: list[str] = []
+            width = max(1, columns - 2)
+            for raw_line in normalized.split("\n"):
+                for segment in _wrap_ansi_text(raw_line, width):
+                    if not self.modern_interactive:
+                        lines.append(self._style(("  " if lines else "> ") + segment, "inactive"))
+                        continue
+                    prefix = "  " if lines else "❯ "
+                    if self.color:
+                        background = self.theme.code("userMessageBackground", background=True)
+                        prefix = background + self._style(prefix, "inactive")
+                        segment = self._style(pad_to_width(segment, width), "userMessageBackground", background=True)
+                    lines.append(prefix + segment)
+            return "\n".join(lines)
+
+        if screen is not None:
+            screen.begin_message()
+            screen.add_user_message(message, source_chars=len(normalized))
+        else:
+            self._print(message(self._terminal_width()))
 
     def render_shell_command(self, command: str) -> None:
         """按 ui.md §3.1 回显 shell 模式命令：`! <命令>`（`bashBorder` 色）。"""
@@ -909,7 +1007,8 @@ class TerminalRenderer:
             return
 
         if not has_output:
-            self._emit_result_lines(["(No content)"], token="inactive", expanded=True)
+            self._emit_result_lines(["Done" if self.modern_interactive else "(No content)"],
+                                    token="inactive", expanded=True)
             return
         self._emit_result_lines(
             normalized.splitlines(),
@@ -931,10 +1030,14 @@ class TerminalRenderer:
         self._record(cli_transcript.ENTRY_SHELL_RESULT, result)
         self._last_shell_result = result
         self._last_detail_kind = "shell"
-        self._render_shell_result_body(
-            result,
-            expanded=self.verbose if expanded is None else expanded,
-        )
+        show_all = self.verbose if expanded is None else expanded
+        screen = self._screen()
+        if screen is not None and not show_all:
+            collapsed = self._capture(lambda: self._render_shell_result_body(result))
+            full = self._capture(lambda: self._render_shell_result_body(result, expanded=True))
+            screen.add_block(collapsed, full if full != collapsed else None)
+        else:
+            self._render_shell_result_body(result, expanded=show_all)
 
     def render_shell_interrupted(self) -> None:
         """按 ui.md §4.4 输出 shell 命令被用户中断的提示。"""
@@ -942,33 +1045,16 @@ class TerminalRenderer:
         self._record(cli_transcript.ENTRY_SHELL_INTERRUPTED, None)
         self._print(self._style(f"{_RESULT_PREFIX}Interrupted by user", "error"))
 
-    def _indicator_verb(self) -> str:
-        if self._activity in _ACTIVITY_VERBS:
-            return _ACTIVITY_VERBS[self._activity]
-        lowered = self._activity.lower()
-        if lowered.startswith("thinking"):
-            return "Thinking"
-        if lowered.startswith("responding"):
-            return "Responding"
-        if lowered.startswith("compacting"):
-            return "Compacting conversation"
-        return "Running"
-
     def _indicator_token_segment(self) -> str:
-        if self._activity in {"thinking", "compacting"} or self._activity.lower().startswith("thinking"):
-            if self._input_tokens > 0:
-                return f"↑ {_format_token_count(self._input_tokens)} tokens"
-            if self._output_tokens > 0:
-                return f"↓ {_format_token_count(self._output_tokens)} tokens"
-            if self._total_tokens > 0:
-                return f"↓ {_format_token_count(self._total_tokens)} tokens"
-            return ""
-        if self._output_tokens > 0:
-            return f"↓ {_format_token_count(self._output_tokens)} tokens"
-        if self._total_tokens > 0:
-            return f"↓ {_format_token_count(self._total_tokens)} tokens"
+        received = self._output_tokens
+        if not received and (self._estimated_tokens or self._estimate_tail):
+            received = max(1, self._estimated_tokens + estimate_text_tokens(self._estimate_tail))
+        if received:
+            return f"↓ {_format_token_count(received)} tokens"
         if self._input_tokens > 0:
             return f"↑ {_format_token_count(self._input_tokens)} tokens"
+        if self._total_tokens > 0:
+            return f"↓ {_format_token_count(self._total_tokens)} tokens"
         return ""
 
     def _indicator_parts(self, *, now: float | None = None) -> tuple[str, str] | None:
@@ -981,12 +1067,12 @@ class TerminalRenderer:
         else:
             frame_index = int((elapsed + 1e-9) / SPINNER_INTERVAL_SECONDS) % len(SPINNER_FRAMES)
             symbol = SPINNER_FRAMES[frame_index]
-        verb = self._indicator_verb()
+        compacting = self._summary_active or self._activity == "compacting"
+        verb = "Compacting conversation" if compacting else self._verb
         meta_parts = [f"{int(elapsed)}s"]
-        token_segment = self._indicator_token_segment()
+        token_segment = "" if compacting else self._indicator_token_segment()
         if token_segment:
             meta_parts.append(token_segment)
-        meta_parts.append("esc to interrupt")
         return f"{symbol} {verb}…", f"({' · '.join(meta_parts)})"
 
     def format_indicator(self, *, now: float | None = None) -> str:
@@ -1007,8 +1093,25 @@ class TerminalRenderer:
         lead, meta = parts
         return [("class:claude", lead), ("", " "), ("class:inactive", meta)]
 
+    def live_fragments(self) -> list[tuple[str, str]]:
+        """临时调用行随执行状态消失，不写入经典终端回滚区。"""
+
+        indicator = self.indicator_fragments()
+        if not indicator:
+            return []
+        lines = self.running_tool_lines()
+        if self._thought_started is not None and self._screen() is None:
+            lines.insert(0, self._style("✻ Thinking…", "inactive", italic=True))
+        if not lines:
+            return indicator
+        tool_lines = [(style, char) for style, char, *_ in to_formatted_text(ANSI("\n".join(lines) + "\n"))]
+        return tool_lines + indicator
+
     def _emit_assistant_line(self, line: str) -> None:
         if not self._assistant_started:
+            screen = self._screen()
+            if screen is not None:
+                screen.begin_message()
             prefix = self._style("● ", "text")
             self._assistant_started = True
         else:
@@ -1028,11 +1131,7 @@ class TerminalRenderer:
                 return self._style(code, "permission")
             link_label = match.group("link_label")
             if link_label is not None:
-                link_url = match.group("link_url") or ""
-                rendered_label = self._style(link_label, "text", underline=True)
-                if link_url and link_url != link_label:
-                    return rendered_label + self._style(f" ({link_url})", "inactive")
-                return rendered_label
+                return self._style(link_label, "text", underline=True)
             bold = match.group("bold_star") or match.group("bold_under")
             if bold is not None:
                 return self._style(bold, "text", bold=True)
@@ -1169,6 +1268,8 @@ class TerminalRenderer:
             self._emit_assistant_line(segment)
 
     def _markdown(self, line: str) -> None:
+        # 按完整行清洗，防止同一转义序列被切到不同的流式片段中。
+        line = strip_terminal_controls(line)
         if line.lstrip().startswith("```"):
             self._flush_table()
             if self._code is None:
@@ -1241,7 +1342,7 @@ class TerminalRenderer:
             self._total_tokens = total_tokens
 
     def _render_error_lines(self, message: str) -> None:
-        lines = (message.strip() or "Unknown error").splitlines()
+        lines = redact_diagnostic_text(message.strip() or "Unknown error").splitlines()
         avail = max(10, self._terminal_width() - 2)
         first = True
         for raw_line in lines:
@@ -1679,7 +1780,8 @@ class TerminalRenderer:
 
         text = result.content or ""
         if not text.strip():
-            self._emit_result_lines(["(No content)"], token="inactive", expanded=True)
+            empty = "Done" if self.modern_interactive and tool_name in _COMMAND_TOOLS else "(No content)"
+            self._emit_result_lines([empty], token="inactive", expanded=True)
             return
         lines = text.splitlines()
         self._emit_result_lines(
@@ -1711,6 +1813,84 @@ class TerminalRenderer:
         )
         self._render_tool_result_body(start, result, expanded=expanded)
 
+    def _capture(self, render: Callable[[], None]) -> str:
+        """复用逐条渲染逻辑，为屏幕块生成展开文本。"""
+
+        original = self._output
+        buffer = io.StringIO()
+        try:
+            self._output = buffer
+            render()
+        finally:
+            self._output = original
+        return buffer.getvalue().removesuffix("\n")
+
+    def _show_tool(self, start: ToolCallStart | None, result: ToolCallResult) -> None:
+        screen = self._screen()
+        if screen is None or self.verbose:
+            self._render_completed_tool(start, result, expanded=self.verbose)
+            return
+        collapsed = self._capture(lambda: self._render_completed_tool(start, result))
+        expanded = self._capture(lambda: self._render_completed_tool(start, result, expanded=True))
+        screen.add_block(collapsed, expanded if expanded != collapsed else None)
+
+    def _exploration_line(self) -> str:
+        parts: list[str] = []
+        if self._actions["thought"]:
+            parts.append(f"Thought for {int(self._thought_duration)}s")
+        for action, (singular, plural) in _EXPLORATION_LABELS.items():
+            count = self._actions[action]
+            if count:
+                parts.append(f"{action} {count} {singular if count == 1 else plural}")
+        text = ", ".join(parts)
+        if len(self._actions) == 1 and self._actions["thought"]:
+            text += " (ctrl+o to expand)"
+        text = f"  {text[0].upper()}{text[1:]}"
+        return "".join(self._style(part, "inactive", bold=part.isdigit())
+                       for part in re.split(r"(\d+)", text) if part)
+
+    def _update_exploration(self, *, thinking: bool = False) -> None:
+        # 完整记录视图暂存主屏输出时，已开始的同一组仍更新原来的块。
+        screen = self._group_block[0] if self._group_block is not None else self._screen()
+        if screen is None:
+            return
+        if thinking and not self._actions:
+            collapsed = self._style("✻ Thinking…", "inactive", italic=True)
+        else:
+            collapsed = self._exploration_line()
+        expanded = "\n".join(self._group_details) or None
+        if self._group_block is None:
+            self._group_block = screen, screen.add_block(collapsed, expanded)
+        else:
+            screen.update_block(self._group_block[1], collapsed, expanded)
+
+    def _finish_thinking(self) -> None:
+        if self._thought_started is None:
+            return
+        self._thought_duration += max(0, self._clock() - self._thought_started)
+        self._thought_started = None
+        self._actions["thought"] += 1
+        self._thinking_finished = True
+        self._group_details.append("\n".join(
+            self._style(line, "inactive", italic=True)
+            for line in "".join(self._thinking_buffer).splitlines()
+        ))
+        self._thinking_buffer.clear()
+        self._update_exploration()
+
+    def _flush_exploration(self, *, emit: bool = True) -> None:
+        self._finish_thinking()
+        if not self._actions:
+            return
+        if emit and self._group_block is None:
+            self._print(self._exploration_line())
+        self._last_exploration = "\n".join(self._group_details)
+        self._last_detail_kind = "exploration"
+        self._group_details.clear()
+        self._actions.clear()
+        self._thought_duration = 0
+        self._group_block = None
+
     def _flush_mcp_group(self) -> None:
         if not self._mcp_group:
             self._mcp_group_server = None
@@ -1721,7 +1901,7 @@ class TerminalRenderer:
         self._mcp_group_server = None
         if len(group) == 1:
             start, result = group[0]
-            self._render_completed_tool(start, result, expanded=self.verbose)
+            self._show_tool(start, result)
             self._last_detail_kind = "tool"
             return
         self._last_mcp_group = (server, group)
@@ -1729,11 +1909,22 @@ class TerminalRenderer:
         all_ok = all(result.success for _, result in group)
         dot = self._style("●", "success" if all_ok else "error")
         label = self._style(f"Called {server} {len(group)} times", "text", bold=True)
-        self._print(f"{dot} {label}")
+        screen = self._screen()
+        if screen is None:
+            self._print(f"{dot} {label}")
+        else:
+            def expand() -> None:
+                for start, result in group:
+                    self._render_completed_tool(start, result, expanded=True)
+            screen.add_block(f"{dot} {label}", self._capture(expand))
 
     def toggle_details(self) -> None:
         self.verbose = not self.verbose
         if not self.verbose:
+            return
+        self._flush_exploration(emit=False)
+        if self._last_detail_kind == "exploration":
+            self._print(self._last_exploration)
             return
         if self._thinking_buffer:
             full_thinking = "".join(self._thinking_buffer)
@@ -1783,8 +1974,13 @@ class TerminalRenderer:
                     summary_error = exc
             self._record(cli_transcript.ENTRY_EVENT, cli_transcript.recorded_event(event),
                          summary=summary, replayed=replayed)
-        if not isinstance(event, ContentEvent):
+        if not isinstance(event, (ContentEvent, LLMActivityEvent)):
             self._flush()
+        if not isinstance(event, (ThinkingEvent, LLMActivityEvent)):
+            self._finish_thinking()
+        if not isinstance(event, (StepStart, StepEnd, ThinkingEvent, ToolCallStart, ToolCallResult,
+                                  LLMActivityEvent, LLMOutputEvent, TokenUsageEvent, LogFileEvent)):
+            self._flush_exploration()
         if not isinstance(
             event,
             (StepStart, StepEnd, ToolCallStart, ToolCallResult, LLMOutputEvent, TokenUsageEvent, LLMActivityEvent),
@@ -1793,6 +1989,7 @@ class TerminalRenderer:
         match event:
             case StepStart():
                 self.activity = "thinking"
+                self._reset_output_tokens()
                 self._thinking = False
                 self._thinking_shown_collapsed = False
                 self._thinking_streaming_verbose = False
@@ -1801,17 +1998,16 @@ class TerminalRenderer:
                 self._last_line_blank = False
             case ThinkingEvent(content=text):
                 self.activity = "thinking"
+                text = strip_terminal_controls(text) if text else text
                 if self._thinking_finished:
                     self._thinking_buffer = []
                     self._thinking_shown_collapsed = False
                     self._thinking_finished = False
-                if event._header and not text:
-                    if not self.verbose and not self._thinking_shown_collapsed:
-                        self._print(self._style("✻ Thinking…", "inactive", italic=True))
-                        self._thinking_shown_collapsed = True
-                elif text:
+                if text:
+                    self._estimate_stream(text)
                     self._thinking_buffer.append(text)
-                    if self.verbose:
+                if self.verbose:
+                    if text:
                         self._print(
                             self._style(text, "inactive", italic=True),
                             end="" if event._streaming else "\n",
@@ -1819,12 +2015,18 @@ class TerminalRenderer:
                         )
                         self._thinking = True
                         self._thinking_streaming_verbose = bool(event._streaming)
-                    elif not self._thinking_shown_collapsed:
-                        self._print(self._style("✻ Thinking…", "inactive", italic=True))
-                        self._thinking_shown_collapsed = True
+                elif self.modern_interactive:
+                    if self._thought_started is None:
+                        self._thought_started = self._clock()
+                        self._update_exploration(thinking=True)
+                elif not self._thinking_shown_collapsed:
+                    self._print(self._style("✻ Thinking…", "inactive", italic=True))
+                    self._thinking_shown_collapsed = True
             case ContentEvent(content=text):
                 self._flush_mcp_group()
                 self.activity = "responding"
+                if text and not event._header:
+                    self._estimate_stream(text)
                 self._thinking_finished = True
                 if self._thinking_streaming_verbose:
                     self._print()
@@ -1848,6 +2050,8 @@ class TerminalRenderer:
                     self._mcp_group_server is not None and mcp_identity[0] != self._mcp_group_server
                 ):
                     self._flush_mcp_group()
+                if mcp_identity is not None or _exploration_action(event.tool_name, event.arguments) is None:
+                    self._flush_exploration()
                 self._pending_tools[event.tool_call_id] = event
                 self.activity = "running"
                 self._thinking_finished = True
@@ -1855,6 +2059,8 @@ class TerminalRenderer:
                 self._last_line_blank = False
             case ToolCallResult(user_visible=True):
                 start = self._pending_tools.pop(event.tool_call_id, None)
+                if self.activity == "approval required":
+                    self.activity = "running"
                 self.last_tool = event
                 self._last_tool_start = start
                 raw = event.raw_output if isinstance(event.raw_output, dict) else None
@@ -1864,8 +2070,9 @@ class TerminalRenderer:
                     and isinstance(raw.get("approval"), dict)
                     and raw["approval"].get("state") == "pending"
                 ):
+                    self._flush_exploration()
                     self._flush_mcp_group()
-                    self._render_completed_tool(start, event, expanded=self.verbose)
+                    self._show_tool(start, event)
                     self._last_detail_kind = "tool"
                     self.activity = "plan pending"
                     self.pending_plan = raw
@@ -1881,7 +2088,17 @@ class TerminalRenderer:
                     server_name=server_name,
                     tool_id=tool_id,
                 )
-                if mcp_identity is not None and not self.verbose:
+                action = _exploration_action(event.tool_name, start.arguments if start else {})
+                if self.modern_interactive and not self.verbose and event.success and action and not mcp_identity:
+                    self._flush_mcp_group()
+                    self._actions[action] += 1
+                    self._group_details.append(self._capture(
+                        lambda: self._render_completed_tool(start, event, expanded=True)
+                    ))
+                    self._update_exploration()
+                    return
+                self._flush_exploration()
+                if mcp_identity is not None and not self.verbose and (event.success or not self.modern_interactive):
                     mcp_server = mcp_identity[0]
                     if self._mcp_group_server is not None and self._mcp_group_server != mcp_server:
                         self._flush_mcp_group()
@@ -1890,7 +2107,7 @@ class TerminalRenderer:
                     self._last_detail_kind = "mcp_group"
                 else:
                     self._flush_mcp_group()
-                    self._render_completed_tool(start, event, expanded=self.verbose)
+                    self._show_tool(start, event)
                     self._last_detail_kind = "tool"
             case LLMOutputEvent(usage=usage):
                 if usage:
@@ -1907,16 +2124,20 @@ class TerminalRenderer:
                 if isinstance(payload, dict):
                     self._update_tokens_from_usage(payload)
             case SummarizationEvent(estimated_tokens=before, api_tokens=api_tokens, estimated_after=after, mode=mode, error=err):
-                self.activity = "compacting"
                 self._last_compaction = event
                 self._last_detail_kind = "compaction"
-                if err or mode in {"blocked", "error", "failed"}:
+                if (err and mode != "fallback") or mode in {"blocked", "error", "failed"}:
                     message = err or "Context limit reached · /compact or /clear to continue"
                     self._render_error_lines(message)
+                elif self.modern_interactive and mode != "resource_shedding":
+                    self._print(self._style(f"{_RESULT_PREFIX}Compacted (ctrl+o to see full summary)", "inactive"))
                 else:
                     before_tokens = before if before > 0 else api_tokens
                     shedding = mode == "resource_shedding"
-                    self._print(self._style("● Unloaded resource text" if shedding else "● Compacted conversation", "text"))
+                    label = "● Unloaded resource text" if shedding else "● Compacted conversation"
+                    if self.modern_interactive and shedding and event.resource_shedding is not None:
+                        label += f" ({event.resource_shedding['transformed']} bodies)"
+                    self._print(self._style(label, "text"))
                     self._print(
                         self._style(
                             f"{_RESULT_PREFIX}{_format_token_count(before_tokens)} → "
@@ -1963,11 +2184,22 @@ class TerminalRenderer:
                 self._print(self._style(f"↪ Steering accepted: {text[:120]}", "inactive"))
             case ErrorEvent():
                 self._thinking_finished = True
-                if _is_context_limit_error(event):
+                self._last_error = event.message.strip()
+                self._context_error = _is_context_limit_error(event)
+                if self._context_error:
                     self._render_error_lines("Context limit reached · /compact or /clear to continue")
+                elif (self.modern_interactive and (event.error_details or {}).get("source") == "llm_provider"
+                      and event.error_category in TRANSPORT_ERROR_MESSAGES):
+                    self._render_error_lines(TRANSPORT_ERROR_MESSAGES[event.error_category])
                 else:
                     self._render_error_lines(event.message)
             case DoneEvent(stop_reason=reason, final_content=content):
+                completed = (self.modern_interactive and reason == StopReason.END_TURN
+                             and not replayed and self._run_started_at is not None)
+                end_line = self._turn_end_line() if completed else None
+                repeated_error = (reason in {StopReason.ERROR, StopReason.MAX_TOKENS, StopReason.MAX_STEPS}
+                                  and self._last_error == content.strip())
+                context_error = self._context_error
                 self.activity = "ready"
                 self._thinking_finished = True
                 if reason in {StopReason.CANCELLED, StopReason.INTERRUPTED} and self._pending_tools:
@@ -1982,17 +2214,22 @@ class TerminalRenderer:
                             )
                         )
                 self._pending_tools.clear()
-                if not self._rendered and content:
-                    self._content(content)
-                    self._flush()
+                if not self._rendered and content and not repeated_error:
+                    if reason == StopReason.ERROR:
+                        self._render_error_lines(content)
+                    else:
+                        self._content(content)
+                        self._flush()
                 self._assistant_started = False
                 self._last_line_blank = False
                 if reason in {StopReason.CANCELLED, StopReason.INTERRUPTED}:
                     self._print(self._style("  ⎿  Interrupted by user", "error"))
-                elif reason == StopReason.MAX_TOKENS:
+                elif reason == StopReason.MAX_TOKENS and not context_error:
                     self._render_error_lines("Context limit reached · /compact or /clear to continue")
                 elif reason == StopReason.MAX_STEPS:
                     self._render_error_lines("Step limit reached · send a follow-up message to continue")
+                elif end_line is not None:
+                    self._print(self._style(end_line, "inactive"))
             case _:
                 pass
         if summary_error is not None:

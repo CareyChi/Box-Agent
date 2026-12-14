@@ -17,6 +17,7 @@ from .cli_settings import AGENT_ALIASES, CLISettings, write_json
 from .agent_types import AgentTypeDefinition
 from .execution_profile import EXECUTION_INSTRUCTIONS as _EXECUTION_INSTRUCTIONS, restore_policy_context
 from .schema import Message
+from .settings_store import read_settings_layers
 from .user_paths import box_agent_home
 
 if TYPE_CHECKING:
@@ -135,10 +136,9 @@ class AgentRegistry:
         value.setdefault("name", path.stem)
         return value
 
-    def _definitions(self, *, sources: dict[str, tuple[str, str, str]] | None = None) -> dict[str, dict[str, Any]]:
+    def _definitions(self, *, paths: dict[str, Path] | None = None,
+                     user_definitions: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
         definitions = {name: profile.to_dict() for name, profile in BUILTIN_PROFILES.items()}
-        if sources is not None:
-            sources.update({name: (name, "builtin", "") for name in BUILTIN_PROFILES})
         for scope in ("user", "project"):
             directory = self._directory(scope)
             names = set()
@@ -155,8 +155,11 @@ class AgentRegistry:
                     raise ValueError(f"Multiple {scope} definitions for Agent {name!r}")
                 names.add(name)
                 definitions[name] = {**value, "source": scope}
-                if sources is not None:
-                    sources[name] = (name, scope, str(path.resolve()))
+                if scope == "user" and user_definitions is not None:
+                    user_definitions[name] = definitions[name]
+                if paths is not None:
+                    # 删除操作必须使用目录项本身；仅在生成来源快照时解析链接。
+                    paths[name] = path
         return definitions
 
     def _resolve(self, name: str, definitions: dict, visiting: tuple[str, ...] = ()) -> AgentProfile:
@@ -177,8 +180,8 @@ class AgentRegistry:
         return self._resolve(name, self._definitions())
 
     def resolve_type(self, name: str) -> AgentTypeDefinition:
-        sources: dict[str, tuple[str, str, str]] = {}
-        definitions = self._definitions(sources=sources)
+        paths: dict[str, Path] = {}
+        definitions = self._definitions(paths=paths)
         profile = self._resolve(name, definitions)
         chain = []
         declared: set[str] = set()
@@ -200,8 +203,9 @@ class AgentRegistry:
         values.pop("extends")
         if "execution_profile" not in declared:
             values["execution_profile"] = None
-        values.update(declared_fields=tuple(sorted(declared)), extends_chain=tuple(chain),
-                      sources=tuple(sources[item] for item in chain))
+        sources = tuple((item, definitions[item]["source"], str(paths[item].resolve()) if item in paths else "")
+                        for item in chain)
+        values.update(declared_fields=tuple(sorted(declared)), extends_chain=tuple(chain), sources=sources)
         revision = hashlib.sha256(json.dumps(values, ensure_ascii=False, sort_keys=True,
                                              separators=(",", ":")).encode("utf-8")).hexdigest()
         return AgentTypeDefinition(**values, revision=revision)
@@ -239,6 +243,53 @@ class AgentRegistry:
         destination = Path(path)
         write_json(destination, values)
         return destination
+
+    @staticmethod
+    def _dependents(name: str, *layers: dict[str, dict[str, Any]]) -> set[str]:
+        # 用户定义即使暂被项目遮蔽，也可能再次生效。跨层保留每一条继承边。
+        children: dict[str, set[str]] = {}
+        for layer in layers:
+            for child, definition in layer.items():
+                parent = definition.get("extends")
+                if isinstance(parent, str):
+                    children.setdefault(parent, set()).add(child)
+        dependents: set[str] = set()
+        pending = [name]
+        while pending:
+            for child in children.get(pending.pop(), ()):
+                if child != name and child not in dependents:
+                    dependents.add(child)
+                    pending.append(child)
+        return dependents
+
+    def delete(self, name: str, *, active_name: str | None = None) -> None:
+        name = AGENT_ALIASES.get(name, name)
+        if name in BUILTIN_PROFILES:
+            raise ValueError("Built-in Agents cannot be deleted")
+        if active_name is not None and name == AGENT_ALIASES.get(active_name, active_name):
+            raise ValueError("The current Agent cannot be deleted")
+        paths: dict[str, Path] = {}
+        user_definitions: dict[str, dict[str, Any]] = {}
+        definitions = self._definitions(paths=paths, user_definitions=user_definitions)
+        if name not in definitions:
+            raise ValueError(f"Unknown Agent: {name}")
+        for layer in read_settings_layers(self.workspace, home=self.home):
+            if layer.values.get("agent") == name:
+                raise ValueError(f"Cannot delete {name}; it is the saved default in {layer.scope} settings. "
+                                 "Choose another default first.")
+
+        # 在内存中删除当前层。引用者一律保留并报出；没有引用时，只有同名回退定义需要重新解析。
+        removed = definitions.pop(name)
+        if removed["source"] == "user":
+            del user_definitions[name]
+        elif name in user_definitions:
+            definitions[name] = user_definitions[name]
+        dependents = self._dependents(name, definitions, user_definitions)
+        if dependents:
+            raise ValueError(f"Cannot delete {name}; extended by: {', '.join(sorted(dependents))}")
+        if name in definitions:
+            self._resolve(name, definitions)
+        paths[name].unlink()
 
     def import_file(self, path: str | Path, scope: str = "user") -> AgentProfile:
         values = self._read(Path(path))

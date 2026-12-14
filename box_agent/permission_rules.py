@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -43,8 +43,9 @@ class PermissionRulesSnapshot:
 
 def _namespace(raw: dict) -> dict[str, tuple[ToolRule, ...]]:
     value = raw.get("permissions", {})
-    if not isinstance(value, dict) or value.keys() - {"allow", "ask", "deny"}:
-        raise ValueError("permissions must contain only allow, ask and deny arrays")
+    # 附加目录只由终端绑定的本机目录服务解析，不参与工具规则合并。
+    if not isinstance(value, dict) or value.keys() - {"allow", "ask", "deny", "additionalDirectories"}:
+        raise ValueError("permissions must contain only allow, ask, deny and additionalDirectories arrays")
     result = {}
     for decision in ("allow", "ask", "deny"):
         values = value.get(decision, [])
@@ -52,6 +53,23 @@ def _namespace(raw: dict) -> dict[str, tuple[ToolRule, ...]]:
             raise ValueError(f"permissions.{decision} must be a string array")
         result[decision] = parse_tool_rules(values)
     return result
+
+
+async def _rollback_rule_writes(failure: BaseException, change, written) -> None:
+    # 离开原 except 后分别回滚批准和设置，后一次冲突不能覆盖前一次或发布错误。
+    previous_links = (failure.__cause__, failure.__context__)
+    if change is not None:
+        try:
+            await change.rollback()
+        except BaseException as cleanup_error:
+            _link_cleanup_diagnostics(failure, cleanup_error, previous_links)
+            failure.__cause__ = cleanup_error
+    if written is not None:
+        try:
+            await run_session_io(written.rollback)
+        except BaseException as cleanup_error:
+            _link_cleanup_diagnostics(failure, cleanup_error, previous_links)
+            failure.__cause__ = cleanup_error
 
 
 class PermissionRulesRuntime:
@@ -133,14 +151,18 @@ class PermissionRulesRuntime:
         return entry
 
     async def manage(self, action="list", *, entry_id=None, expected_fingerprint=None,
+                     rule_action=None, rule_text=None, scope=None,
                      is_idle: Callable[[], bool]) -> dict[str, Any]:
         if action == "list":
             return self.list()
-        if action not in {"reload", "approve", "revoke"}:
-            raise ValueError("permissions rules: list | reload | approve ID | revoke ID")
+        if action not in {"reload", "approve", "revoke", "add", "delete"}:
+            raise ValueError("permissions rules: list | reload | approve ID | revoke ID | add | delete")
         async with self._lock:
             if not is_idle():
                 raise RuntimeError("Change permission rules after the active turn has finished")
+            if action in {"add", "delete"}:
+                return await self._edit(action, entry_id, expected_fingerprint,
+                                        rule_action, rule_text, scope, is_idle)
             if action == "reload":
                 async with self.approvals.refreshed() as approvals:
                     candidate = await run_session_io(
@@ -179,6 +201,78 @@ class PermissionRulesRuntime:
                     raise cancellation from cleanup_error
             raise cancellation
 
+    async def _edit(self, action, entry_id, expected_fingerprint, decision, text, scope, is_idle):
+        entry = None
+        if action == "add":
+            if decision not in {"allow", "ask", "deny"}:
+                raise ValueError("Permission action must be allow, ask or deny")
+            if scope not in {"local", "project", "user"}:
+                raise ValueError("Permission scope must be local, project or user")
+            if not isinstance(text, str):
+                raise ValueError("Permission rule must be text")
+            parsed = parse_tool_rules((text,))
+            if len(parsed) != 1:
+                raise ValueError("Enter exactly one permission rule")
+            text = parsed[0].text
+        else:
+            entry = next((item for item in self.snapshot.entries if item.id == entry_id), None)
+            if entry is None or entry.fingerprint != expected_fingerprint:
+                raise SettingsConflictError("Permission entry changed; reload the rules before deleting it")
+            if entry.scope not in {"local", "project", "user"}:
+                raise ValueError("Only saved permission rules can be deleted")
+            decision, text, scope = entry.decision, entry.rule.text, entry.scope
+
+        written = change = None
+
+        def persist():
+            nonlocal written
+            def update(raw):
+                rules = _namespace(raw)[decision]
+                matches = [rule for rule in rules if rule.text == text]
+                if action == "add" and matches:
+                    raise ValueError("Permission rule already exists in this scope")
+                if action == "delete" and not matches:
+                    raise SettingsConflictError("Permission entry changed; reload the rules before deleting it")
+                permissions = dict(raw.get("permissions", {}))
+                values = list(permissions.get(decision, []))
+                if action == "add":
+                    values.append(text)
+                else:
+                    values = [value if all(rule.text != text for rule in parse_tool_rules((value,))) else
+                              " ".join(rule.text for rule in parse_tool_rules((value,)) if rule.text != text)
+                              for value in values]
+                    values = [value for value in values if value]
+                permissions[decision] = values
+                return {**raw, "permissions": permissions}
+            written = update_settings(update, workspace=self.workspace, scope=scope, home=self.home)
+
+        try:
+            await run_session_io(persist)
+            candidate = await run_session_io(self._candidate, self.snapshot.generation + 1)
+            if action == "add":
+                added = next((item for item in candidate.entries
+                              if item.scope == scope and item.decision == decision and item.rule.text == text), None)
+                if added is None:
+                    raise SettingsConflictError("Permission entry changed before publication")
+                # 同样的规则删掉重建，不沿用旧的允许审批。
+                if scope in {"project", "local"} and decision == "allow" and added.approved:
+                    change = await self.approvals.set_approved(added.target(), False)
+                    added = replace(added, approved=False, active=False)
+                entries = (*tuple(item for item in self.snapshot.entries if item.id != added.id), added)
+            else:
+                if entry.decision == "allow" and entry.scope in {"local", "project"} and entry.approved:
+                    change = await self.approvals.set_approved(entry.target(), False)
+                entries = tuple(item for item in self.snapshot.entries if item.id != entry.id)
+            if not is_idle():
+                raise RuntimeError("Session became active before rule publication")
+            self.snapshot = PermissionRulesSnapshot(candidate.generation, entries, self.snapshot.diagnostics)
+        except BaseException as error:
+            failure = error
+        else:
+            return self.list()
+        await _rollback_rule_writes(failure, change, written)
+        raise failure
+
     async def save_rule(self, rule: str, expected_generation: int) -> bool:
         parsed = parse_tool_rules((rule,))
         if len(parsed) != 1 or parsed[0].specifier is None:
@@ -215,31 +309,10 @@ class PermissionRulesRuntime:
                 self.snapshot = PermissionRulesSnapshot(candidate.generation, (*previous, added),
                                                         self.snapshot.diagnostics)
                 return True
-            except asyncio.CancelledError as error:
-                cancellation = error
-                previous_links = (error.__cause__, error.__context__)
-            except BaseException:
-                try:
-                    if change is not None:
-                        await change.rollback()
-                finally:
-                    if written is not None:
-                        await run_session_io(written.rollback)
-                raise
-
-            if change is not None:
-                try:
-                    await change.rollback()
-                except BaseException as cleanup_error:
-                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
-                    cancellation.__cause__ = cleanup_error
-            if written is not None:
-                try:
-                    await run_session_io(written.rollback)
-                except BaseException as cleanup_error:
-                    _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
-                    cancellation.__cause__ = cleanup_error
-            raise cancellation
+            except BaseException as error:
+                failure = error
+            await _rollback_rule_writes(failure, change, written)
+            raise failure
 
 
 class PermissionRuleEvents:

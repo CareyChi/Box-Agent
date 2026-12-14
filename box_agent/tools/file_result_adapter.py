@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
 from ..artifacts import artifact_scan_root as _artifact_scan_root
-from ..context_resources import ContextResourceLedger, ResourceDescriptor, build_resource_receipt
+from ..context_resources import ContextResourceLedger, ResourceClass, ResourceDescriptor, build_resource_receipt
 from ..model_history import is_model_history_placeholder
 from ..schema import Message
 from .base import ToolResult
@@ -310,6 +310,7 @@ def _record_context_resource_history(
     decision: _ContextResourceHistoryDecision,
     result: ToolResult,
     visible_content: str,
+    model_body: str,
     model_content: str,
     ledger: ContextResourceLedger | None,
 ) -> None:
@@ -339,8 +340,11 @@ def _record_context_resource_history(
             tool_name="read_file", arguments={}, result=result,
             visible_content=visible_content, visible_error=None,
         )
-    if model_content != expected_content or visible_content != result.content:
+    if model_body != expected_content or visible_content != result.content:
         return
+    if model_content != model_body:
+        # 覆盖范围按正文核验，存活校验按整条消息计算。用户说明不能靠重读文件还原。
+        descriptor = replace(descriptor, resource_class=ResourceClass.INSTRUCTION_PINNED)
     ledger.register_full_source(tool_call_id, descriptor, model_content)
     if ledger.source(tool_call_id) is not None:
         _log.info(

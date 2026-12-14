@@ -5,19 +5,21 @@ from __future__ import annotations
 import asyncio
 import inspect
 import mimetypes
+import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from prompt_toolkit import PromptSession
-from prompt_toolkit.application import Application
+from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.application.run_in_terminal import in_terminal
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.enums import EditingMode
@@ -30,10 +32,11 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import BufferControl, HSplit, Layout, VSplit, Window
+from prompt_toolkit.layout import BufferControl, HSplit, Layout, Window
 from prompt_toolkit.layout.containers import ConditionalContainer
 from prompt_toolkit.layout.controls import FormattedTextControl, SearchBufferControl
 from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.layout.processors import Processor, Transformation, TransformationInput
 
 from box_agent import cli_clipboard, cli_editor, cli_theme
 from box_agent.api.input import UserInput
@@ -41,13 +44,14 @@ from box_agent.cli_history_search import HistorySearch
 from box_agent.cli_permissions import (
     apply_permission_decision,
     has_existing_permission_grant,
-    permission_dialog_options,
     permission_dialog_title,
-    render_bordered_box,
+    prepare_permission_dialog,
     run_permission_dialog,
 )
 from box_agent.cli_renderer import PLAN_APPROVAL_OPTIONS, PLAN_APPROVAL_QUESTION
+from box_agent.cli_screen import ClickControl, TerminalDisplay, prepare_dialog, suspend_screen
 from box_agent.terminal_commands import canonical_command, command_entries
+from box_agent.tools.permissions import PermissionDecision
 from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 
 
@@ -65,9 +69,12 @@ KEYBINDINGS = {
     "Ctrl+L": "Redraw screen",
     "Ctrl+O": "Show detailed transcript",
     "Ctrl+T": "Show or hide task list",
+    "Ctrl+B": "Run the current foreground Bash command in the background",
     "Shift+Tab": "Cycle permission mode",
     "Alt+P": "Open model selector",
     "Ctrl+G": "Edit the current input in $EDITOR",
+    "Ctrl+S": "Stash the current input, or restore the stashed draft when empty",
+    "Ctrl+X Ctrl+S": "Send queued messages to the active run now",
     "Alt+V": "Paste images from clipboard",
     "Ctrl+_": "Undo the last edit",
     "?": "Show or hide shortcuts panel when input is empty",
@@ -79,33 +86,51 @@ CTRL_C_EXIT_WINDOW = 1.5
 CTRL_D_EXIT_WINDOW = 0.8
 DOUBLE_ESC_WINDOW = 0.6
 TASK_LIST_MAX_ITEMS = 5
+# ui.md §3.1：输入区最多显示的行数取终端行数的一半与本上限中的小者，超出后在输入区内滚动
+INPUT_AREA_MAX_ROWS = 15
 
-SHORTCUT_PANEL_ITEMS = (
-    "! for bash mode",
-    "/ for commands",
-    "@ for file paths",
-    "esc to interrupt",
-    "double tap esc to clear input",
-    "shift + tab to cycle modes",
-    "ctrl + r to search history",
-    "ctrl + o for transcript",
-    "ctrl + t to show todos",
-    "\\⏎ for newline",
-    "alt + p to switch model",
-    "ctrl + g to edit in $EDITOR",
-    "alt + v to paste images",
-    "ctrl + _ to undo",
+# ui.md §4.3：`?` 快捷键面板的三列原文（第二列最后一项在列内折行）
+SHORTCUT_PANEL_COLUMNS = (
+    ("! for shell mode", "/ for commands", "@ for file paths"),
+    ("esc twice to clear input", "shift+tab to cycle modes", "ctrl+o to see full transcript",
+     "ctrl+t to toggle tasks", "backslash (\\) then enter to add a line"),
+    ("ctrl+shift+_ to undo", "alt+v to paste images", "alt+p to switch model",
+     "ctrl+s to stash prompt", "ctrl+g to edit in $EDITOR"),
 )
+SHORTCUT_PANEL_ITEMS = tuple(item for column in SHORTCUT_PANEL_COLUMNS for item in column)
 
 # ui.md §5.7：vim 模式 INSERT 时底部提示行左侧的模式字样与剪贴板无图的提示原文
 VIM_INSERT_LABEL = "-- INSERT --"
 NO_IMAGE_MESSAGE = "No image found in clipboard"
+
+# ui.md §4.2：输入框提示符、仅有的两种占位文字与排队消息末行提示
+PROMPT_SYMBOL = "❯ "
+SHELL_PROMPT_SYMBOL = "! "
+QUEUED_PLACEHOLDER = "Press up to edit queued messages"
+RESEND_PLACEHOLDER = "Resend your message to try again"
+QUEUED_HINT = "  ⎿  Queued · ctrl+x ctrl+s to send now"
+
+# ui.md §3.1：Ctrl+S 暂存提示、输入区滚动时的编辑器提示与上边框的隐藏行数
+DRAFT_STASHED_HINT = "draft stashed"
+EDITOR_HINT = "ctrl+g to edit in {editor}"
+HIDDEN_ROWS_LABEL = "↑ {count} more"
+
+# ui.md §4.3：临时替换底部提示行左侧的提示原文
+CTRL_C_EXIT_HINT = "ctrl+c again to exit"
+CTRL_D_EXIT_HINT = "ctrl+d again to exit"
+SHELL_MODE_HINT = "! for shell mode"
+PASTE_EXPAND_HINT = "paste again to expand"
+
+# ui.md §3.1：Ctrl+X Ctrl+S 的内部标记。输入层不持有排队消息，只把标记交回宿主，
+# 由 CommandController.during_run 取出排队消息注入当前运行并在会话区回显。
+SEND_QUEUED_NOW = "\x00box-agent:send-queued-now"
 
 _MODE_LABELS: dict[str, tuple[str, str]] = {
     "acceptEdits": ("class:autoaccept", "⏵⏵ accept edits on"),
     "plan": ("class:planmode", "⏸ plan mode on"),
     "full": ("class:error", "⏵⏵ bypass permissions on"),
 }
+DEFAULT_MODE_LABEL = "⏸ manual mode on"
 
 _FILE_REF = re.compile(r'''(?<![\w\\])@(?:"([^"]+)"|'([^']+)'|([^\s]+))''')
 
@@ -113,7 +138,7 @@ _IMAGE_PLACEHOLDER = re.compile(r"\[Image #\d+\]")
 
 _PASTED_TEXT_PLACEHOLDER = re.compile(r"\[Pasted text #\d+ \+\d+ lines\]")
 
-SLASH_MENU_MAX_ROWS = 10
+SLASH_MENU_MAX_ROWS = 5
 
 FILE_MENU_MAX_ROWS = 10
 
@@ -150,7 +175,8 @@ def file_reference(path: str | Path, workspace: Path, *, extra_allowed_directori
 
 
 def prepare_input(text: str, workspace: Path, attachments: Iterable[str | Path] = (),
-                  *, extra_allowed_directories=(), images: Iterable[dict[str, Any]] = ()) -> str | UserInput:
+                  *, extra_allowed_directories=(), images: Iterable[dict[str, Any]] = (),
+                  allow_missing_inline_files: bool = False) -> str | UserInput:
     """Use the native resource-link path; the session validates permissions and versions."""
     from .mcp_input_resources import resource_references
     images = tuple(images)
@@ -158,13 +184,21 @@ def prepare_input(text: str, workspace: Path, attachments: Iterable[str | Path] 
     paths = [next(value for value in match.groups() if value is not None)
              for match in _FILE_REF.finditer(text)
              if not any(start <= match.start() < end for start, end in mcp_ranges)]
-    paths.extend(attachments)
-    if not paths and not images:
-        return text
     links = {}
     for path in paths:
+        try:
+            link = file_reference(path, workspace, extra_allowed_directories=extra_allowed_directories)
+        except (FileNotFoundError, NotADirectoryError):
+            # 无头输入可能包含代码装饰器。交互输入和显式附件仍须严格校验。
+            if not allow_missing_inline_files:
+                raise
+            continue
+        links[link["uri"]] = link
+    for path in attachments:
         link = file_reference(path, workspace, extra_allowed_directories=extra_allowed_directories)
         links[link["uri"]] = link
+    if not links and not images:
+        return text
     return UserInput(blocks=({"type": "text", "text": text}, *links.values(), *images))
 
 
@@ -507,7 +541,7 @@ class SlashMenu:
         self.query = ""
 
     def rows(self) -> list[tuple[SlashMenuItem, bool]]:
-        """可见的行与是否选中；最多十行，随选中项滚动。"""
+        """可见的行与是否选中；最多五行（ui.md §3.2），随选中项滚动。"""
 
         if not self.open or not self.matches:
             return []
@@ -525,7 +559,10 @@ class SlashMenu:
         return max(len(item.name) for item in self.matches) + 2
 
     def fragments(self, width: int) -> list[tuple[str, str]]:
-        """两列渲染：命令名与说明；超出终端宽度以 `…` 截断。"""
+        """两列渲染：命令名与说明；超出终端宽度以 `…` 截断。
+
+        选中行两列都用 `suggestion` 色，其他行两列都用 `inactive` 色（ui.md §3.2）。
+        """
 
         rows = self.rows()
         if not rows:
@@ -534,15 +571,14 @@ class SlashMenu:
         available = width - name_width
         result: list[tuple[str, str]] = []
         for position, (item, selected) in enumerate(rows):
-            name_style = "class:suggestion" if selected else "class:text"
-            description_style = "class:suggestion" if selected else "class:inactive"
+            style = "class:suggestion" if selected else "class:inactive"
             description = item.description
             if available <= 0:
                 description = ""
             elif len(description) > available:
                 description = description[:available - 1] + "…"
-            result.append((name_style, item.name.ljust(name_width)))
-            result.append((description_style, description))
+            result.append((style, item.name.ljust(name_width)))
+            result.append((style, description))
             if position < len(rows) - 1:
                 result.append(("", "\n"))
         return result
@@ -664,14 +700,17 @@ class FileMenu:
                 for position, item in enumerate(visible)]
 
     def fragments(self, width: int) -> list[tuple[str, str]]:
-        """每行一个相对路径；超出终端宽度以省略号截断。"""
+        """每行一个相对路径；超出终端宽度以省略号截断。
+
+        选中行用 `suggestion` 色，其他行用 `inactive` 色（ui.md §3.3）。
+        """
 
         rows = self.rows()
         if not rows:
             return []
         result: list[tuple[str, str]] = []
         for position, (item, selected) in enumerate(rows):
-            style = "class:suggestion" if selected else "class:text"
+            style = "class:suggestion" if selected else "class:inactive"
             result.append((style, truncate_with_ellipsis(item.path, width)))
             if position < len(rows) - 1:
                 result.append(("", "\n"))
@@ -756,7 +795,7 @@ def _merge_chars(chars: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 def _wrap_fragments(
-    fragments: list[tuple[str, str]], max_width: int
+    fragments: list[tuple[str, str]], max_width: int, *, word_wrap: bool = True
 ) -> list[list[tuple[str, str]]]:
     """按显示宽度折行带样式的片段，优先在空格处折行（CJK 按显示宽度计算）。"""
 
@@ -767,7 +806,7 @@ def _wrap_fragments(
         char_width = calculate_display_width(char)
         while current and used + char_width > max_width:
             cut = len(current)
-            while cut > 0 and current[cut - 1][1] != " ":
+            while word_wrap and cut > 0 and current[cut - 1][1] != " ":
                 cut -= 1
             if 0 < cut < len(current):
                 lines.append(current[:cut - 1])
@@ -804,6 +843,24 @@ def _context_remaining(info: Mapping[str, Any] | None) -> tuple[int | None, bool
     return None, auto_compact
 
 
+def _mode_label_fragments(
+    permission_mode: str, *, busy: bool, status_line_configured: bool
+) -> list[tuple[str, str]]:
+    """底部提示行左侧常驻的权限模式标签（ui.md §4.3）。"""
+
+    if permission_mode not in _MODE_LABELS:
+        if busy:
+            suffix = " · esc to interrupt"
+        else:
+            suffix = "" if status_line_configured else " · ? for shortcuts"
+        return [("class:inactive", DEFAULT_MODE_LABEL + suffix)]
+    style, label = _MODE_LABELS[permission_mode]
+    fragments = [(style, label), ("class:inactive", " (shift+tab to cycle)")]
+    if busy:
+        fragments.append(("class:inactive", " · esc to interrupt"))
+    return fragments
+
+
 def format_footer_line(
     permission_mode: str = "default",
     *,
@@ -813,21 +870,29 @@ def format_footer_line(
     width: int = 80,
     status_line_configured: bool = False,
     insert_mode: bool = False,
+    busy: bool = False,
+    shell_mode: bool = False,
+    paste_collapsed: bool = False,
 ) -> list[tuple[str, str]]:
-    """按 ui.md §4.3 构造输入框下方状态行：左侧提示/模式标签与右侧上下文提示。"""
+    """按 ui.md §4.3 构造输入框下方状态行：左侧提示/模式标签与右侧上下文提示。
 
+    左侧一行缩进两格：常驻权限模式标签，临时提示（退出确认、shell 模式、
+    折叠粘贴）整体替换这一行；运行中在标签后追加 ` · esc to interrupt`。
+    """
+
+    left: list[tuple[str, str]] = [("", "  ")]
     if exit_prompt:
-        left: list[tuple[str, str]] = [("class:subtle", exit_prompt)]
+        left.append(("class:inactive", exit_prompt))
+    elif paste_collapsed:
+        left.append(("class:inactive", PASTE_EXPAND_HINT))
+    elif shell_mode:
+        left.append(("class:bashborder", SHELL_MODE_HINT))
     else:
-        # vim 模式的 INSERT 字样固定在左侧最前（ui.md §5.7）
-        left = [("class:subtle", VIM_INSERT_LABEL)] if insert_mode else []
-        if permission_mode in _MODE_LABELS:
-            style, label = _MODE_LABELS[permission_mode]
-            if left:
-                left.append(("", "  "))
-            left.extend([(style, label), ("class:subtle", " (shift+tab to cycle)")])
-        elif not status_line_configured and not left:
-            left.append(("class:subtle", "? for shortcuts"))
+        if insert_mode:
+            # vim 模式的 INSERT 字样固定在左侧最前（ui.md §5.7）
+            left.extend([("class:subtle", VIM_INSERT_LABEL), ("", "  ")])
+        left.extend(_mode_label_fragments(
+            permission_mode, busy=busy, status_line_configured=status_line_configured))
 
     right: list[tuple[str, str]] = []
     if context_remaining_percent is not None and context_remaining_percent < 20:
@@ -869,63 +934,94 @@ def format_status_line(
 
 
 def format_shortcuts_panel(width: int) -> list[tuple[str, str]]:
-    """按 ui.md §4.3 构造 `?` 快捷键面板（宽终端三列，窄终端自动降列）。"""
+    """按 ui.md §4.3 构造 `?` 快捷键面板：三列（`inactive` 色），条目超出列宽时在列内折行。"""
 
-    items = SHORTCUT_PANEL_ITEMS
     gap = 2
-    chosen_cols = 1
-    chosen_widths: list[int] = []
-    for cols in (3, 2):
-        rows = (len(items) + cols - 1) // cols
-        col_widths = []
-        for col in range(cols):
-            slice_items = items[col * rows:(col + 1) * rows]
-            col_widths.append(max((calculate_display_width(item) for item in slice_items), default=0))
-        if sum(col_widths) + gap * (cols - 1) <= width:
-            chosen_cols = cols
-            chosen_widths = col_widths
-            break
+    count = len(SHORTCUT_PANEL_COLUMNS)
+    # 以非折行项决定自然列宽；单独较长的反斜杠提示在第二列内折行。
+    widths = [max(map(calculate_display_width, column[:-1] if index == 1 else column))
+              for index, column in enumerate(SHORTCUT_PANEL_COLUMNS)]
+    available = max(count, width - gap * (count - 1))
+    while sum(widths) > available:
+        widest = widths.index(max(widths))
+        widths[widest] -= 1
+    cells: list[tuple[int, list[list[list[tuple[str, str]]]]]] = []
+    for column_width, column in zip(widths, SHORTCUT_PANEL_COLUMNS):
+        wrapped = [_wrap_fragments([("class:inactive", item)], column_width) for item in column]
+        cells.append((column_width, wrapped))
 
     result: list[tuple[str, str]] = []
-    if chosen_cols == 1:
-        for index, item in enumerate(items):
-            result.append(("class:inactive", truncate_with_ellipsis(item, width)))
-            if index < len(items) - 1:
+    for row in range(max(len(wrapped) for _, wrapped in cells)):
+        # 同一行各列的折行行数取最大，缺项补空
+        height = max((len(wrapped[row]) if row < len(wrapped) else 0) for _, wrapped in cells)
+        for offset in range(height):
+            if result:
                 result.append(("", "\n"))
-        return result
-
-    rows = (len(items) + chosen_cols - 1) // chosen_cols
-    for row in range(rows):
-        line_parts: list[str] = []
-        for col in range(chosen_cols):
-            idx = col * rows + row
-            if idx >= len(items):
-                continue
-            item = items[idx]
-            if col < chosen_cols - 1 and (col + 1) * rows + row < len(items):
-                pad = max(0, chosen_widths[col] - calculate_display_width(item))
-                line_parts.append(item + " " * (pad + gap))
-            else:
-                line_parts.append(item)
-        result.append(("class:inactive", "".join(line_parts)))
-        if row < rows - 1:
-            result.append(("", "\n"))
+            for index, (column_width, wrapped) in enumerate(cells):
+                cell = wrapped[row][offset] if row < len(wrapped) and offset < len(wrapped[row]) else []
+                text = "".join(part for _, part in cell)
+                if index:
+                    result.append(("", " " * gap))
+                result.append(("class:inactive", text))
+                padding = column_width - calculate_display_width(text)
+                if padding > 0 and index < count - 1:
+                    result.append(("", " " * padding))
     return result
 
 
 def format_queued_messages(messages: Iterable[str], width: int) -> list[tuple[str, str]]:
-    """按 ui.md §4.2 构造输入框上方的排队消息列表（每条一行，`inactive` 色）。"""
+    """按 ui.md §4.2 构造输入框上方的排队消息：每条 `❯ <首行>`，末行给出立即发送的按键提示。
 
-    items = [str(msg).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
-             for msg in messages]
+    全部为 `inactive` 色。
+    """
+
+    items = [re.split(r"[\r\n]", str(msg), maxsplit=1)[0] for msg in messages]
     if not items:
         return []
     result: list[tuple[str, str]] = []
-    for index, text in enumerate(items):
-        result.append(("class:inactive", truncate_with_ellipsis(text, width)))
-        if index < len(items) - 1:
-            result.append(("", "\n"))
+    for text in items:
+        result.append(("class:inactive", truncate_with_ellipsis(f"{PROMPT_SYMBOL}{text}", width)))
+        result.append(("", "\n"))
+    result.append(("class:inactive", truncate_with_ellipsis(QUEUED_HINT, width)))
     return result
+
+
+def input_area_max_rows(rows: int) -> int:
+    """输入区最多显示的行数（ui.md §3.1：展开后超过输入区高度时在输入区内滚动）。"""
+
+    return max(1, min(INPUT_AREA_MAX_ROWS, rows // 2))
+
+
+def _right_aligned(text: str, width: int) -> list[tuple[str, str]]:
+    """输入框上方右对齐的提示行（`inactive` 色）。"""
+
+    text = truncate_with_ellipsis(text, width)
+    return [("", " " * max(0, width - calculate_display_width(text))), ("class:inactive", text)]
+
+
+def _editor_name() -> str:
+    """外部编辑器的显示名（ui.md §3.1 的 `ctrl+g to edit in <编辑器名>`）。"""
+
+    try:
+        name = Path(cli_editor.editor_command()[0]).name
+    except ValueError:
+        # 命令行无法拆分时按环境变量原文显示；Ctrl+G 会给出具体错误
+        name = (os.environ.get("VISUAL") or os.environ.get("EDITOR") or "").strip()
+    if name.lower().endswith(".exe"):
+        name = name[:-4]
+    return "Notepad" if name.lower() == "notepad" else name
+
+
+class _PlaceholderProcessor(Processor):
+    """输入为空时在提示符之后显示占位文字（ui.md §4.2）。"""
+
+    def __init__(self, get_fragments: Callable[[], list[tuple[str, str]]]) -> None:
+        self._get_fragments = get_fragments
+
+    def apply_transformation(self, ti: TransformationInput) -> Transformation:
+        if ti.lineno != 0 or ti.document.text:
+            return Transformation(fragments=ti.fragments)
+        return Transformation(fragments=[*ti.fragments, *self._get_fragments()])
 
 
 def format_task_list(tasks: Iterable[Mapping[str, Any]], width: int) -> list[tuple[str, str]]:
@@ -971,6 +1067,19 @@ class PanelTab:
     values: Sequence[tuple[str, str]] = ()
     lines: Sequence[str] = ()
     groups: Mapping[str, str] | None = None
+    description: Sequence[str] = ()
+    fit_text: bool = False
+    load_lines: Callable[[], Awaitable[Sequence[str]]] | None = None
+
+
+def render_selector_lines(lines: list[list[tuple[str, str]]], *, width: int) -> list[tuple[str, str]]:
+    """选择器与标签面板共用一条顶线，不加侧框或底线（ui.md §3.1）。"""
+
+    result = [("class:suggestion", "▔" * width)]
+    for line in lines:
+        result.append(("", "\n"))
+        result.extend(_truncate_fragments(line, width))
+    return result
 
 
 def format_selector_fragments(
@@ -991,15 +1100,15 @@ def format_selector_fragments(
     text_lines: Sequence[str] | None = None,
     scroll: int = 0,
     description: Sequence[str] = (),
+    option_rows: dict[int, int] | None = None,
+    searching: bool = False,
 ) -> list[tuple[str, str]]:
-    """按 ui.md §3.1 构造输入框位置的圆角边框选择器与标签面板片段。"""
+    """按 ui.md §3.1 构造输入框位置的选择器与标签面板片段。"""
 
-    box_width = max(10, width)
-    inner_width = max(4, box_width - 4)
+    inner_width = max(1, width)
+    if option_rows is not None:
+        option_rows.clear()
     lines: list[list[tuple[str, str]]] = [[("class:text bold", title)]]
-    # 标题下方的说明行：不可选、次要文字样式、按宽度折行
-    for line in description:
-        lines.extend(_wrap_fragments([("class:inactive", line)], inner_width))
     if tabs:
         tab_fragments: list[tuple[str, str]] = []
         for index, (name, current) in enumerate(tabs):
@@ -1008,7 +1117,9 @@ def format_selector_fragments(
             style = "class:selector-tab.current" if current else "class:inactive"
             tab_fragments.append((style, name))
         lines.extend(_wrap_fragments(tab_fragments, inner_width))
-    if query:
+    for line in description:
+        lines.extend(_wrap_fragments([("class:inactive", line)], inner_width))
+    if query or searching:
         lines.append([("class:inactive", f"Filter: {query}")])
     if effort_options:
         clamped_effort = effort_options[min(max(0, effort_index), len(effort_options) - 1)]
@@ -1037,18 +1148,22 @@ def format_selector_fragments(
                 if group and group != previous:
                     lines.append([("class:inactive", group)])
             num_prefix = f"{item_index + 1}. " if numbered else ""
-            if item_index == clamped:
-                lines.append([
-                    ("[SetCursorPosition]", ""),
-                    ("class:suggestion", f"❯ {num_prefix}{label}"),
-                ])
-            else:
-                lines.append([("class:text", f"  {num_prefix}{label}")])
+            current = item_index == clamped
+            prefix = ("❯ " if current else "  ") + num_prefix
+            style = "class:suggestion" if current else "class:text"
+            for row, part in enumerate(_wrap_fragments([(style, label)], max(1, width - len(prefix)))):
+                if option_rows is not None:
+                    # 顶线占一行；每条选项折出的各行均指向同一项。
+                    option_rows[len(lines) + 1] = item_index
+                line = [(style, (prefix if not row else " " * len(prefix)) + "".join(t for _, t in part))]
+                if not row and current:
+                    line.insert(0, ("[SetCursorPosition]", ""))
+                lines.append(line)
 
     if footer:
         lines.extend(_wrap_fragments([("class:inactive", footer)], inner_width))
 
-    return render_bordered_box(lines, width=box_width, border_style=border_style)
+    return render_selector_lines(lines, width=inner_width)
 
 
 # 选择器当前项的标记：只用于显示，不计入筛选匹配文本
@@ -1078,8 +1193,7 @@ def format_effort_fragments(
 ) -> list[tuple[str, str]]:
     """按 ui.md §5.5 构造 `/effort` 的一行水平档位：选中项带 `❯ `，当前值标 `✔`。"""
 
-    box_width = max(10, width)
-    inner_width = max(4, box_width - 4)
+    inner_width = max(1, width)
     row: list[tuple[str, str]] = []
     for index, (value, label) in enumerate(values):
         if index:
@@ -1094,7 +1208,7 @@ def format_effort_fragments(
         *_wrap_fragments(row, inner_width),
         *_wrap_fragments([("class:inactive", EFFORT_KEY_HINT)], inner_width),
     ]
-    return render_bordered_box(lines, width=box_width, border_style=border_style)
+    return render_selector_lines(lines, width=inner_width)
 
 
 async def apply_plan_approval_choice(choice: str | None, controller: Any) -> Any:
@@ -1168,6 +1282,7 @@ class TerminalInput:
     def __init__(self, *, workspace: Path, history_path: Path,
                  commands: dict[str, str], choices=None, status=None,
                  toggle_details=None, theme: str = "auto", input=None, output=None,
+                 display: TerminalDisplay | None = None,
                  permission_mode: Callable[[], str] | None = None,
                  set_permission_mode: Callable[[str], Any] | None = None,
                  cycle_permission_mode: Callable[[], Any] | None = None,
@@ -1178,6 +1293,7 @@ class TerminalInput:
                  todo_panel_formatter: Callable[[list[Mapping[str, Any]]], list[str]],
                  indicator: Callable[[], list[tuple[str, str]]] | None = None,
                  on_shell_command: Callable[[str], Any] | None = None,
+                 request_background: Callable[[], bool] | None = None,
                  status_line: Callable[[], list[str] | None] | None = None,
                  status_line_padding: int = 0) -> None:
         history_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1199,6 +1315,18 @@ class TerminalInput:
         self._show_tasks = False
         self._paste_counter = 0
         self._pasted_chunks: dict[str, str] = {}
+        # 最近一次折叠粘贴的占位：紧接着再次粘贴同一内容时展开为全文（ui.md §3.1）
+        self._last_paste_key: str | None = None
+        # Ctrl+S 暂存的草稿，以及提交后待放回输入框的标记（ui.md §3.1）
+        self._stash: cli_clipboard.PastedText | None = None
+        self._stash_submitted = False
+        # 上一回合因请求错误结束时的重发占位（ui.md §4.2）
+        self._resend_hint = False
+        self.display = display or TerminalDisplay("default")
+        self._copied: str | None = None
+        self._copy_timer: asyncio.TimerHandle | None = None
+        # 上边框最近一次渲染的隐藏行数，用于滚动状态变化时补排一帧
+        self._border_hidden = 0
         self.pasted_images = cli_clipboard.PastedImages()
         self.on_activity: Callable[[], None] | None = None
         self.on_permission_dialog: Callable[[], None] | None = None
@@ -1217,6 +1345,7 @@ class TerminalInput:
         self._todo_panel_formatter = todo_panel_formatter
         self._indicator = indicator
         self._on_shell_command = on_shell_command
+        self._request_background = request_background
         self._status_line = status_line
         self._status_line_padding = status_line_padding
         self._theme = (
@@ -1250,6 +1379,7 @@ class TerminalInput:
         self._history_search.bind(self._bindings, submit=self._submit, refresh=self._refresh_menus)
         self._install_menus()
         self._track_activity(self.session.app)
+        self.display.bind(self.session.app, self._copy_selection)
 
     def configure_host(
         self,
@@ -1264,6 +1394,7 @@ class TerminalInput:
         todo_panel_formatter: Callable[[list[Mapping[str, Any]]], list[str]] | None = None,
         indicator: Callable[[], list[tuple[str, str]]] | None = None,
         on_shell_command: Callable[[str], Any] | None = None,
+        request_background: Callable[[], bool] | None = None,
         status_line: Callable[[], list[str] | None] | None = None,
         status_line_padding: int = 0,
     ) -> None:
@@ -1289,6 +1420,8 @@ class TerminalInput:
             self._indicator = indicator
         if on_shell_command is not None:
             self._on_shell_command = on_shell_command
+        if request_background is not None:
+            self._request_background = request_background
         if status_line is not None:
             self._status_line = status_line
             self._status_line_padding = status_line_padding
@@ -1340,7 +1473,31 @@ class TerminalInput:
         """让应用的每次按键都记为用户活动。"""
 
         app.key_processor.before_key_press += self._note_activity
+        prepare_dialog(app)
         return app
+
+    def _copy_selection(self, text: str) -> None:
+        """拖选松开后异步写入剪贴板，只在成功时显示字符数。"""
+        from box_agent.terminal_utilities import copy_text
+
+        def clear() -> None:
+            self._copied = None
+            self._copy_timer = None
+            self.session.app.invalidate()
+
+        async def copy() -> None:
+            try:
+                result = await copy_text(text)
+            except RuntimeError as exc:
+                self._set_notice(str(exc))
+            else:
+                self._copied = f"Copied {result['characters']} characters"
+                if self._copy_timer is not None:
+                    self._copy_timer.cancel()
+                self._copy_timer = asyncio.get_running_loop().call_later(2, clear)
+            self.session.app.invalidate()
+
+        get_app().create_background_task(copy())
 
     def _vim_insert(self) -> bool:
         """vim 模式下是否处于 INSERT。"""
@@ -1358,7 +1515,8 @@ class TerminalInput:
 
         try:
             async with in_terminal():
-                edited = await cli_editor.edit_text(buffer.text)
+                with suspend_screen():
+                    edited = await cli_editor.edit_text(buffer.text)
         except cli_editor.EditorError as error:
             self._set_notice(str(error))
         else:
@@ -1405,25 +1563,84 @@ class TerminalInput:
 
     def _prompt_fragments(self) -> list[tuple[str, str]]:
         if self._shell_mode:
-            return [("class:bashborder", "! ")]
-        return [("class:text", "> ")]
+            return [("class:bashborder", SHELL_PROMPT_SYMBOL)]
+        return [("class:text", PROMPT_SYMBOL)]
+
+    def _input_height(self) -> Dimension:
+        """输入区高度：按内容行数伸展，上限为终端行数的一半与 INPUT_AREA_MAX_ROWS 中的小者。"""
+
+        return Dimension(min=1, max=input_area_max_rows(self.session.output.get_size().rows))
+
+    def _hidden_rows(self) -> int:
+        """输入区上方被滚动隐藏的行数（ui.md §3.1 的 `↑ N more`）。"""
+
+        window = self._buffer_window
+        info = window.render_info
+        if info is None:
+            return 0
+        hidden = window.vertical_scroll_2
+        for lineno in range(info.vertical_scroll):
+            hidden += info.get_height_for_line(lineno)
+        return hidden
 
     def _top_border_fragments(self) -> list[tuple[str, str]]:
         width = self.columns()
-        if width < 2:
+        if width < 1:
             return []
-        return [(self._border_style(), "╭" + "─" * (width - 2) + "╮")]
+        style = self._border_style()
+        hidden = self._hidden_rows()
+        if hidden != self._border_hidden:
+            # 上边框先于输入区渲染，滚动状态变化后再排一帧，让 `↑ N more` 与可见行一致
+            self._border_hidden = hidden
+            self.session.app.invalidate()
+        if hidden <= 0:
+            return [(style, "─" * width)]
+        label = HIDDEN_ROWS_LABEL.format(count=hidden)
+        prefix = "─── "
+        if calculate_display_width(prefix) + calculate_display_width(label) + 1 > width:
+            return [(style, "─" * width)]
+        return [(style, prefix), ("class:text", label),
+                (style, " " + "─" * (width - calculate_display_width(prefix)
+                                     - calculate_display_width(label) - 1))]
 
     def _bottom_border_fragments(self) -> list[tuple[str, str]]:
         width = self.columns()
-        if width < 2:
+        if width < 1:
             return []
-        return [(self._border_style(), "╰" + "─" * (width - 2) + "╯")]
+        return [(self._border_style(), "─" * width)]
 
-    def _queued_fragments(self) -> list[tuple[str, str]]:
+    def _placeholder_fragments(self) -> list[tuple[str, str]]:
+        """输入为空时的占位文字（ui.md §4.2 仅有的两种）。"""
+
+        if self.session.default_buffer.text:
+            return []
+        if self._queued_items():
+            return [("class:text", QUEUED_PLACEHOLDER)]
+        if self._resend_hint:
+            return [("class:inactive", RESEND_PLACEHOLDER)]
+        return []
+
+    def _editor_hint_fragments(self) -> list[tuple[str, str]]:
+        """输入区滚动时输入框上方右对齐的编辑器提示（ui.md §3.1）。"""
+
+        if self._hidden_rows() <= 0:
+            return []
+        return _right_aligned(EDITOR_HINT.format(editor=_editor_name()), self.columns())
+
+    def _stash_fragments(self) -> list[tuple[str, str]]:
+        """Ctrl+S 暂存后输入框上方右对齐的提示（ui.md §3.1）。"""
+
+        if self._stash is None:
+            return []
+        return _right_aligned(DRAFT_STASHED_HINT, self.columns())
+
+    def _queued_items(self) -> list[str]:
         if self._queued_messages is None:
             return []
-        return format_queued_messages(self._queued_messages(), self.columns())
+        return list(self._queued_messages())
+
+    def _queued_fragments(self) -> list[tuple[str, str]]:
+        return format_queued_messages(self._queued_items(), self.columns())
 
     def _tasks_fragments(self) -> list[tuple[str, str]]:
         if not self._show_tasks or self._tasks_provider is None:
@@ -1507,10 +1724,13 @@ class TerminalInput:
             width=width,
             status_line_configured=self._status_line is not None,
             insert_mode=self._vim_insert(),
+            busy=self._busy,
+            shell_mode=self._shell_mode,
+            paste_collapsed=self._has_collapsed_paste(),
         )
 
     def _install_menus(self) -> None:
-        """按 ui.md §4.2、§4.3 装配输入框上方区域、圆角边框与下方区域。"""
+        """按 ui.md §4.2、§4.3 装配输入框上方区域、上下横线与下方区域。"""
 
         self._reserved_menu_space = self.session.reserve_space_for_menu
         self.session.reserve_space_for_menu = 0
@@ -1526,6 +1746,19 @@ class TerminalInput:
         indicator_container = ConditionalContainer(
             Window(FormattedTextControl(self._indicator_fragments), dont_extend_height=True, wrap_lines=False),
             filter=Condition(lambda: bool(self._indicator_fragments())),
+        )
+        copied_container = ConditionalContainer(
+            Window(FormattedTextControl(lambda: _right_aligned(self._copied or "", self.columns())),
+                   height=1, wrap_lines=False),
+            filter=Condition(lambda: self._copied is not None),
+        )
+        editor_hint_container = ConditionalContainer(
+            Window(FormattedTextControl(self._editor_hint_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: bool(self._editor_hint_fragments())),
+        )
+        stash_container = ConditionalContainer(
+            Window(FormattedTextControl(self._stash_fragments), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: self._stash is not None),
         )
 
         children = self.session.layout.container.get_children()
@@ -1545,11 +1778,9 @@ class TerminalInput:
         main_input = children[0]
         top_border = Window(FormattedTextControl(self._top_border_fragments), height=1, dont_extend_height=True)
         bottom_border = Window(FormattedTextControl(self._bottom_border_fragments), height=1, dont_extend_height=True)
-        left_border = Window(width=1, char="│", style=self._border_style)
-        right_border = Window(width=1, char="│", style=self._border_style)
         framed_input = HSplit([
             top_border,
-            VSplit([left_border, main_input, right_border]),
+            main_input,
             bottom_border,
         ])
 
@@ -1558,7 +1789,7 @@ class TerminalInput:
             filter=Condition(lambda: bool(self._history_search_fragments())),
         )
         menu_window = Window(
-            FormattedTextControl(self._menu_fragments),
+            ClickControl(self._menu_fragments, self._click_menu),
             height=Dimension(min=0, max=max(SLASH_MENU_MAX_ROWS, FILE_MENU_MAX_ROWS)),
             dont_extend_height=True,
             wrap_lines=False,
@@ -1582,13 +1813,18 @@ class TerminalInput:
         )
         spacer = Window(FormattedTextControl(""), height=self._spacer_height)
 
+        fullscreen = Condition(lambda: self.display.mode == "fullscreen")
         children[0:1] = [
+            ConditionalContainer(indicator_container, filter=fullscreen),
             queued_container,
             tasks_container,
-            indicator_container,
+            ConditionalContainer(indicator_container, filter=~fullscreen),
+            menu_container,
+            editor_hint_container,
+            stash_container,
+            copied_container,
             framed_input,
             history_search_container,
-            menu_container,
             shortcuts_container,
             status_line_container,
             footer_container,
@@ -1598,19 +1834,35 @@ class TerminalInput:
             window for window in self.session.layout.find_all_windows()
             if isinstance(window.content, BufferControl)
             and window.content.buffer is self.session.default_buffer)
+        self._buffer_window = buffer_window
         buffer_window.dont_extend_height = to_filter(True)
+        buffer_window.height = self._input_height
         # 历史搜索的匹配由 cli_history_search 写入输入框，不使用 prompt_toolkit 的搜索预览
         buffer_window.content.preview_search = to_filter(False)
+        control = buffer_window.content
+        control.input_processors = [*(control.input_processors or []),
+                                    _PlaceholderProcessor(self._placeholder_fragments)]
 
     def _spacer_height(self) -> Dimension:
         """保留浮动的补全菜单所需空间；菜单的行数从保留空间中抵消。"""
 
+        if self.display.mode == "fullscreen":
+            return Dimension.exact(0)
         if not (self._menu.open or self._file_menu.open):
             reserved = self._reserved_menu_space
         else:
             rows = len(self._file_menu.rows()) if self._file_menu.open else len(self._menu.rows())
             reserved = max(0, self._reserved_menu_space - rows)
         return Dimension(min=reserved, max=reserved)
+
+    def _click_menu(self, row: int, column: int) -> None:
+        menu = self._file_menu if self._file_menu.open else self._menu
+        rows = menu.rows()
+        if row < len(rows):
+            menu.index = menu.matches.index(rows[row][0])
+            # 与 Tab 相同，补全但不直接执行命令。
+            from prompt_toolkit.key_binding.key_processor import KeyPress
+            get_app().key_processor.feed(KeyPress(Keys.ControlI), first=True)
 
     def _menu_fragments(self) -> list[tuple[str, str]]:
         width = self.session.output.get_size().columns
@@ -1654,6 +1906,51 @@ class TerminalInput:
     def _clear_pastes(self) -> None:
         self._paste_counter = 0
         self._pasted_chunks.clear()
+        self._last_paste_key = None
+
+    def _has_collapsed_paste(self) -> bool:
+        """输入框里是否还有折叠的粘贴占位（决定 `paste again to expand` 提示）。"""
+
+        text = self.session.default_buffer.text
+        return any(key in text for key in self._pasted_chunks)
+
+    def _submit_text(self, buffer: Buffer) -> None:
+        """提交当前输入；重发占位清除，暂存的草稿在下一次输入时放回（ui.md §3.1、§4.2）。"""
+
+        buffer.validate_and_handle()
+        self._resend_hint = False
+        self._stash_submitted = self._stash is not None
+
+    def _stash_input(self, event) -> None:
+        """Ctrl+S：暂存当前输入并清空输入框（ui.md §3.1）。"""
+
+        expanded = self._expand_pastes(event.current_buffer.text)
+        self._stash = cli_clipboard.PastedText(expanded, self.pasted_images.image_blocks(expanded))
+        self._reset_input(event)
+
+    def _restore_stash(self, event) -> None:
+        """Ctrl+S：输入为空时把暂存的草稿放回输入框（ui.md §3.1）。"""
+
+        stashed, self._stash = self._stash, None
+        buffer = event.current_buffer
+        buffer.text = str(stashed)
+        buffer.cursor_position = len(str(stashed))
+        self._restore_pasted_images(stashed)
+
+    def _reclaim_queued(self, draft: str) -> str:
+        """Esc 中断时把尚未发送的排队消息取回输入框（ui.md §3.1）。"""
+
+        if self._pop_queued_message is None:
+            return draft
+        items: list[str] = []
+        while (item := self._pop_queued_message()) is not None:
+            items.append(item)
+            self._restore_pasted_images(item)
+        if not items:
+            return draft
+        # pop_queued_message 取最后一条：还原成先入先出的顺序，再接上输入框里已有的草稿
+        parts = [*reversed(items), *([draft] if draft else [])]
+        return "\n".join(parts)
 
     def _expand_pastes(self, text: str) -> str:
         if not self._pasted_chunks:
@@ -1772,7 +2069,7 @@ class TerminalInput:
                 self._set_notice(error)
                 event.app.invalidate()
                 return
-            buffer.validate_and_handle()
+            self._submit_text(buffer)
 
     def _apply_file_selection(self, event) -> None:
         """把选中的文件或目录写回输入区；目录保留末尾斜杠并继续下钻。"""
@@ -1873,7 +2170,7 @@ class TerminalInput:
                 self._set_notice(error)
                 event.app.invalidate()
                 return
-            buffer.validate_and_handle()
+            self._submit_text(buffer)
 
         @bindings.add("c-j", filter=~is_searching)
         @bindings.add("escape", "enter", filter=~is_searching & alt_key)
@@ -1890,6 +2187,17 @@ class TerminalInput:
             raw = event.data.replace("\r\n", "\n").replace("\r", "\n")
             if not raw:
                 return
+            buffer = event.current_buffer
+            key = self._last_paste_key
+            if key is not None and self._pasted_chunks.get(key) == raw and key in buffer.text:
+                # 紧接着再次粘贴同一内容：占位就地展开为全文（ui.md §3.1）
+                start = buffer.text.index(key)
+                buffer.text = buffer.text[:start] + raw + buffer.text[start + len(key):]
+                buffer.cursor_position = start + len(raw)
+                self._pasted_chunks.pop(key)
+                self._last_paste_key = None
+                event.app.invalidate()
+                return
             newline_count = raw.count("\n")
             line_count = newline_count + 1
             if len(raw) > PASTE_CHAR_THRESHOLD or line_count > PASTE_LINE_THRESHOLD:
@@ -1897,9 +2205,29 @@ class TerminalInput:
                 extra_lines = max(1, newline_count)
                 placeholder = f"[Pasted text #{self._paste_counter} +{extra_lines} lines]"
                 self._pasted_chunks[placeholder] = raw
-                event.current_buffer.insert_text(placeholder)
+                self._last_paste_key = placeholder
+                buffer.insert_text(placeholder)
             else:
-                event.current_buffer.insert_text(raw)
+                buffer.insert_text(raw)
+
+        @bindings.add("c-s", filter=~is_searching)
+        def stash_or_restore(event):
+            self._clear_transient_state()
+            if event.current_buffer.text:
+                self._stash_input(event)
+            elif self._stash is not None:
+                self._restore_stash(event)
+            event.app.invalidate()
+
+        @bindings.add(
+            "c-x", "c-s",
+            filter=Condition(lambda: self._busy and bool(self._queued_items())) & ~is_searching,
+        )
+        def send_queued_now(event):
+            # 输入框清空，排队消息由宿主取出注入当前运行（ui.md §3.1）
+            self._clear_transient_state()
+            event.current_buffer.reset()
+            event.app.exit(result=SEND_QUEUED_NOW)
 
         @bindings.add(
             "!",
@@ -1954,7 +2282,8 @@ class TerminalInput:
         def escape(event):
             if self._busy:
                 self._clear_transient_state()
-                self._draft = event.current_buffer.text
+                # 尚未发送的排队消息回到输入框（ui.md §3.1）
+                self._draft = self._reclaim_queued(event.current_buffer.text)
                 event.app.exit(result="/stop")
             elif self._shell_mode and not event.current_buffer.text:
                 self._clear_transient_state()
@@ -2056,7 +2385,7 @@ class TerminalInput:
                 else:
                     self._clear_transient_state()
                     self._last_ctrl_c = now
-                    self._set_exit_prompt("Press Ctrl-C again to exit", CTRL_C_EXIT_WINDOW)
+                    self._set_exit_prompt(CTRL_C_EXIT_HINT, CTRL_C_EXIT_WINDOW)
                     event.app.invalidate()
 
         @bindings.add("c-d")
@@ -2078,7 +2407,7 @@ class TerminalInput:
             else:
                 self._clear_transient_state()
                 self._last_ctrl_d = now
-                self._set_exit_prompt("Press Ctrl-D again to exit", CTRL_D_EXIT_WINDOW)
+                self._set_exit_prompt(CTRL_D_EXIT_HINT, CTRL_D_EXIT_WINDOW)
                 event.app.invalidate()
 
         @bindings.add("c-u")
@@ -2108,6 +2437,11 @@ class TerminalInput:
         def details(event):
             self._toggle_details()
             event.app.invalidate()
+
+        @bindings.add("c-b", filter=~is_searching & Condition(
+            lambda: self._busy and self._request_background is not None))
+        def move_to_background(event):
+            self._request_background()
 
         @bindings.add("c-t")
         def toggle_tasks(event):
@@ -2153,7 +2487,17 @@ class TerminalInput:
         def suspend(event):
             # macOS、Linux 挂起进程；Windows 不做事（ui.md §3.1）
             if sys.platform != "win32":
-                event.app.suspend_to_background()
+                if self.display.mode != "fullscreen":
+                    event.app.suspend_to_background()
+                    return
+
+                async def suspend_group() -> None:
+                    import signal
+                    async with in_terminal():
+                        with suspend_screen():
+                            os.kill(0, signal.SIGTSTP)
+
+                event.app.create_background_task(suspend_group())
 
         self._submit = submit
         return bindings
@@ -2166,6 +2510,15 @@ class TerminalInput:
             self._set_shell_mode(False)
             if not was_busy:
                 self._last_interrupt = 0.0
+        self.session.app.invalidate()
+
+    def set_resend_hint(self, active: bool) -> None:
+        """上一回合因请求错误结束时显示重发占位；下一次提交自动清除（ui.md §4.2）。
+
+        只在输入为空且没有排队消息时显示，有排队消息时显示排队占位。
+        """
+
+        self._resend_hint = bool(active)
         self.session.app.invalidate()
 
     async def read(self, *, busy: bool | None = False) -> str | UserInput:
@@ -2191,6 +2544,12 @@ class TerminalInput:
                 if not self._draft:
                     self._clear_pastes()
                     self.pasted_images.clear()
+                if self._stash_submitted:
+                    # 下一次提交后自动放回暂存的草稿（ui.md §3.1）
+                    self._stash_submitted = False
+                    stashed, self._stash = self._stash, None
+                    self._draft = str(stashed)
+                    self._restore_pasted_images(stashed)
                 if was_shell:
                     if not expanded.strip():
                         continue
@@ -2210,6 +2569,7 @@ class TerminalInput:
                 self._close_menus()
                 self._clear_transient_state()
                 self._show_shortcuts = False
+                self._stash_submitted = False
                 if self._pause_depth == 0:
                     self._set_shell_mode(False)
                 if self._prompt_task is prompt:
@@ -2330,10 +2690,13 @@ class TerminalInput:
                 ]
                 selection = 0
 
+            option_rows: dict[int, int] = {}
+
             def fragments() -> list[tuple[str, str]]:
                 return format_selector_fragments(
                     title,
                     visible,
+                    option_rows=option_rows,
                     selection=selection,
                     query=query,
                     width=self.columns(),
@@ -2344,7 +2707,11 @@ class TerminalInput:
                     description=_description_lines(description),
                 )
 
-            control = FormattedTextControl(fragments, focusable=True)
+            def click(row, _column):
+                if row in option_rows:
+                    get_app().exit(result=visible[option_rows[row]][0])
+
+            control = ClickControl(fragments, click, focusable=True)
 
             @bindings.add("up")
             @bindings.add("c-p")
@@ -2417,6 +2784,37 @@ class TerminalInput:
             ))
             return await dialog.run_async()
 
+    async def prompt_panel_text(self, title: str, *, initial: str = "") -> str | None:
+        """面板内的单行编辑，提交原文，不写入会话输入历史。"""
+
+        async with self.pause():
+            buffer = Buffer(document=Document(initial, len(initial)), multiline=False)
+            bindings = KeyBindings()
+
+            @bindings.add("enter")
+            def submit(event) -> None:
+                event.app.exit(result=buffer.text)
+
+            @bindings.add("escape", eager=True)
+            @bindings.add("c-c")
+            def cancel(event) -> None:
+                event.app.exit(result=None)
+
+            @bindings.add(Keys.BracketedPaste)
+            def paste(event) -> None:
+                buffer.insert_text(event.data.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " "))
+
+            header = Window(FormattedTextControl(
+                lambda: render_selector_lines([[("class:text bold", title)]], width=self.columns())),
+                height=2, wrap_lines=False)
+            editor = Window(BufferControl(buffer=buffer), height=1, wrap_lines=False)
+            dialog = self._track_activity(Application(
+                layout=Layout(HSplit([header, editor]), focused_element=editor),
+                key_bindings=bindings, style=self.session.style, erase_when_done=True,
+                input=self.session.input, output=self.session.output,
+            ))
+            return await dialog.run_async()
+
     async def show_panel(
         self,
         title: str,
@@ -2438,10 +2836,13 @@ class TerminalInput:
             return None
         self.last_panel_key = None
         async with self.pause():
+            tabs = list(tabs)
             tab_index = initial
             selections = [0] * len(tabs)
             scrolls = [0] * len(tabs)
+            scroll_limits = [max(0, len(tab.lines) - SELECTOR_MAX_ROWS) for tab in tabs]
             query = ""
+            searching = False
             visible = list(tabs[tab_index].values)
             bindings = KeyBindings()
             single_tab = len(tabs) == 1
@@ -2458,11 +2859,31 @@ class TerminalInput:
                 ]
                 selections[tab_index] = 0
 
+            async def load_tab(index: int, tab: PanelTab) -> None:
+                assert tab.load_lines is not None
+                try:
+                    lines = await tab.load_lines()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    if not dialog.is_done:
+                        dialog.exit(exception=exc)
+                    return
+                tabs[index] = replace(tab, lines=lines, load_lines=None)
+                scroll_limits[index] = max(0, len(lines) - SELECTOR_MAX_ROWS)
+                dialog.invalidate()
+
             def switch_tab(delta: int) -> None:
-                nonlocal tab_index, query, visible
+                nonlocal tab_index, query, visible, searching
                 tab_index = (tab_index + delta) % len(tabs)
                 query = ""
-                visible = list(tabs[tab_index].values)
+                searching = False
+                tab = tabs[tab_index]
+                visible = list(tab.values)
+                if tab.load_lines is not None:
+                    # 尚未加载时仍视为文本页，快速来回切换不会重复扫描。
+                    tabs[tab_index] = replace(tab, lines=("",), load_lines=None)
+                    dialog.create_background_task(load_tab(tab_index, tab))
+
+            option_rows: dict[int, int] = {}
 
             def fragments() -> list[tuple[str, str]]:
                 tab = tabs[tab_index]
@@ -2473,21 +2894,48 @@ class TerminalInput:
                 else:
                     footer = PANEL_LIST_KEY_HINT if is_list_page() else PANEL_TEXT_KEY_HINT
                     tab_names = [(item.title, index == tab_index) for index, item in enumerate(tabs)]
+                footer = hint if hint is not None else footer
+                width = self.columns()
+                text_lines = tab.lines
+                max_rows = SELECTOR_MAX_ROWS
+                if tab.fit_text:
+                    # 路径按列硬折行，保留空格。滚动以折行后的显示行为单位。
+                    text_lines = [
+                        "".join(text for _, text in row)
+                        for line in tab.lines
+                        for row in _wrap_fragments([("", line)], width, word_wrap=False)
+                    ]
+                    # 顶线、标题、会话区及间隔各一行，标签、说明和按键提示可能折行。
+                    fixed = [*tab.description, footer]
+                    if tab_names:
+                        fixed.append("  ".join(name for name, _ in tab_names))
+                    reserved = 4 + sum(len(_wrap_fragments([("", line)], width)) for line in fixed)
+                    max_rows = max(1, self.session.output.get_size().rows - reserved)
+                    scroll_limits[tab_index] = max(0, len(text_lines) - max_rows)
+                    scrolls[tab_index] = min(scrolls[tab_index], scroll_limits[tab_index])
                 return format_selector_fragments(
                     title,
                     visible,
                     selection=selections[tab_index],
+                    option_rows=option_rows,
                     query=query,
-                    width=self.columns(),
+                    width=width,
+                    max_rows=max_rows,
                     numbered=True,
                     groups=tab.groups,
-                    footer=hint if hint is not None else footer,
+                    description=tab.description,
+                    searching=searching,
+                    footer=footer,
                     tabs=tab_names,
-                    text_lines=tab.lines or None,
+                    text_lines=text_lines or None,
                     scroll=scrolls[tab_index],
                 )
 
-            control = FormattedTextControl(fragments, focusable=True)
+            def click(row, _column):
+                if row in option_rows:
+                    get_app().exit(result=(tab_index, visible[option_rows[row]][0]))
+
+            control = ClickControl(fragments, click, focusable=True)
 
             @bindings.add("up")
             @bindings.add("c-p")
@@ -2506,8 +2954,7 @@ class TerminalInput:
                     if visible:
                         selections[tab_index] = (selections[tab_index] + 1) % len(visible)
                 else:
-                    limit = max(0, len(tabs[tab_index].lines) - SELECTOR_MAX_ROWS)
-                    scrolls[tab_index] = min(limit, scrolls[tab_index] + 1)
+                    scrolls[tab_index] = min(scroll_limits[tab_index], scrolls[tab_index] + 1)
                 event.app.invalidate()
 
             @bindings.add("left")
@@ -2529,7 +2976,7 @@ class TerminalInput:
                         nonlocal query
                         if not is_list_page():
                             return
-                        if not query and num <= len(visible):
+                        if not searching and not query and num <= len(visible):
                             event.app.exit(result=(tab_index, visible[num - 1][0]))
                             return
                         query += str(num)
@@ -2538,7 +2985,7 @@ class TerminalInput:
 
                 _bind_digit(digit)
             @bindings.add("enter")
-            @bindings.add("space")
+            @bindings.add("space", filter=Condition(lambda: not searching))
             def accept(event) -> None:
                 self.last_panel_key = None
                 if is_list_page() and visible:
@@ -2550,7 +2997,13 @@ class TerminalInput:
             @bindings.add("escape")
             @bindings.add("c-c")
             def cancel(event) -> None:
+                nonlocal query, searching
                 self.last_panel_key = None
+                if searching and event.key_sequence[0].key == Keys.Escape:
+                    searching = False
+                    query = ""
+                    refilter()
+                    return
                 event.app.exit(result=None)
 
             @bindings.add("backspace")
@@ -2563,15 +3016,18 @@ class TerminalInput:
 
             @bindings.add(Keys.Any)
             def search(event) -> None:
-                nonlocal query
+                nonlocal query, searching
                 if is_list_page() and event.data and event.data.isprintable():
-                    query += event.data
+                    if not searching and not query and event.data == "/" and hint and "/ to search" in hint:
+                        searching = True
+                    else:
+                        query += event.data
                     refilter()
                     event.app.invalidate()
 
             def _bind_extra_key(key: str) -> None:
                 # 最后登记：优先于标签切换与筛选；返回当前项并记下键名
-                @bindings.add(key)
+                @bindings.add(key, filter=Condition(lambda: not searching))
                 def extra_key(event) -> None:
                     self.last_panel_key = key
                     current = visible[selections[tab_index]][0] if is_list_page() and visible else ""
@@ -2589,6 +3045,8 @@ class TerminalInput:
                 input=self.session.input,
                 output=self.session.output,
             ))
+            if tabs[initial].load_lines is not None:
+                await load_tab(initial, tabs[initial])
             return await dialog.run_async()
 
     async def choose_model(
@@ -2631,10 +3089,13 @@ class TerminalInput:
                 ]
                 selection = 0
 
+            option_rows: dict[int, int] = {}
+
             def fragments() -> list[tuple[str, str]]:
                 return format_selector_fragments(
                     title,
                     visible,
+                    option_rows=option_rows,
                     selection=selection,
                     query=query,
                     width=self.columns(),
@@ -2645,7 +3106,12 @@ class TerminalInput:
                     footer=MODEL_KEY_HINT,
                 )
 
-            control = FormattedTextControl(fragments, focusable=True)
+            def click(row, _column):
+                if row in option_rows:
+                    get_app().exit(result=ModelSelection(
+                        value=visible[option_rows[row]][0], effort=current_effort_value(), save_default=True))
+
+            control = ClickControl(fragments, click, focusable=True)
 
             @bindings.add("up")
             @bindings.add("c-p")
@@ -2778,7 +3244,18 @@ class TerminalInput:
                     border_style="class:promptborder",
                 )
 
-            control = FormattedTextControl(fragments, focusable=True)
+            def click(row, column):
+                # 水平档位在窄终端可折为多行，按当前画面的实际文字定位。
+                lines = "".join(text for _, text in fragments()).splitlines()
+                if 2 <= row < len(lines):
+                    line = lines[row]
+                    for value, label in values:
+                        start = line.find(label)
+                        if start >= 0 and start <= column < start + len(label):
+                            get_app().exit(result=ModelSelection(value=value, save_default=True))
+                            return
+
+            control = ClickControl(fragments, click, focusable=True)
 
             @bindings.add("left")
             def previous(event) -> None:
@@ -2820,7 +3297,7 @@ class TerminalInput:
         self,
         request: Mapping[str, Any],
         options: list[tuple[str, str]],
-    ) -> str:
+    ) -> str | PermissionDecision:
         """暂停主输入并在输入框位置运行统一权限对话。"""
 
         async with self.pause():
@@ -2857,7 +3334,8 @@ class PausingNegotiator:
 
     async def negotiate(self, request):
         async with self.terminal.pause():
-            return await self.delegate.negotiate(request)
+            with suspend_screen(exclusive=True):
+                return await self.delegate.negotiate(request)
 
 
 class TerminalPermissionNegotiator:
@@ -2886,7 +3364,7 @@ class TerminalPermissionNegotiator:
     def _mode_setter(self) -> Callable[[str], Any] | None:
         return self._set_permission_mode or getattr(self.terminal, "_set_permission_mode", None)
 
-    async def negotiate(self, request: dict) -> bool:
+    async def negotiate(self, request: dict) -> bool | PermissionDecision:
         mode = self._current_mode()
         if has_existing_permission_grant(
             self.store,
@@ -2896,7 +3374,7 @@ class TerminalPermissionNegotiator:
         ):
             return True
 
-        options = permission_dialog_options(request, current_permission_mode=mode)
+        options, project_directory = prepare_permission_dialog(request, current_permission_mode=mode)
         if hasattr(self.terminal, "choose_permission"):
             choice = await self.terminal.choose_permission(request, options)
         else:
@@ -2919,6 +3397,7 @@ class TerminalPermissionNegotiator:
             request,
             choice,
             set_permission_mode=self._mode_setter(),
+            project_directory=project_directory,
         )
         if accepted_all:
             self._accept_all_edits = True

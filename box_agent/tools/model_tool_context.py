@@ -21,6 +21,7 @@ class ModelToolContext:
 class ToolTurnContext:
     session_id: str
     turn_id: str
+    is_subagent: bool = False
 
 
 _CURRENT_MODEL_TOOL_CONTEXT: ContextVar[ModelToolContext | None] = ContextVar(
@@ -92,6 +93,7 @@ class _ScopedModelToolIterator(AsyncIterator[_EventT]):
         session_id: str = "",
         turn_id: str = "",
         llm: object | None = None,
+        is_subagent: bool = False,
     ) -> None:
         self._events = events.__aiter__()
         self._model = model
@@ -99,6 +101,7 @@ class _ScopedModelToolIterator(AsyncIterator[_EventT]):
         self._session_id = session_id
         self._turn_id = turn_id
         self._llm = llm
+        self._is_subagent = is_subagent
 
     def __aiter__(self) -> "_ScopedModelToolIterator[_EventT]":
         return self
@@ -106,7 +109,7 @@ class _ScopedModelToolIterator(AsyncIterator[_EventT]):
     @contextmanager
     def _bind(self):
         identity_token = _CURRENT_TOOL_TURN_CONTEXT.set(
-            ToolTurnContext(self._session_id, self._turn_id),
+            ToolTurnContext(self._session_id, self._turn_id, self._is_subagent),
         )
         llm_token = _CURRENT_TOOL_LLM.set(self._llm)
         try:
@@ -143,6 +146,7 @@ def scoped_model_tool_context(
     session_id: str = "",
     turn_id: str = "",
     llm: object | None = None,
+    is_subagent: bool = False,
 ) -> AsyncIterator[_EventT]:
     return _ScopedModelToolIterator(
         events,
@@ -151,6 +155,7 @@ def scoped_model_tool_context(
         session_id=session_id,
         turn_id=turn_id,
         llm=llm,
+        is_subagent=is_subagent,
     )
 
 

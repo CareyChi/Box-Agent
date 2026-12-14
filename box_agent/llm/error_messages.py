@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import re
+import socket
+import ssl
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -57,6 +59,10 @@ _IMAGE_COUNT_LIMIT_MESSAGE = "本次请求的图片张数超过模型上限。�
 _REQUEST_BODY_LIMIT_MESSAGE = "本次请求超过接口大小限制。请减少每次查看的图片，或缩小单张图片的查看范围。"
 _RATE_LIMIT_MESSAGE = "请求过于频繁，已触发服务限流（429）。请稍候片刻再重试。"
 _GATEWAY_CHAT_PATHS = ("/api/web/llm/v2/chat/completions", "/api/desktop/llm/v1/chat/completions")
+TRANSPORT_ERROR_MESSAGES = {
+    "timeout": "请求模型服务超时。可能是网络或服务响应缓慢，请重试。",
+    "connection": "无法连接到模型服务。请检查网络或 api_base 地址是否可达。",
+}
 
 
 # Ordered list of (category, substring-tokens, friendly-message). First match wins,
@@ -133,13 +139,15 @@ _RULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
     (
         "timeout",
         ("timeout", "timed out", "deadline"),
-        "请求模型服务超时。可能是网络或服务响应缓慢，请重试。",
+        TRANSPORT_ERROR_MESSAGES["timeout"],
     ),
     (
         "connection",
         ("connection error", "connection refused", "connection reset",
-         "failed to establish", "name resolution", "网络"),
-        "无法连接到模型服务。请检查网络或 api_base 地址是否可达。",
+         "failed to establish", "name resolution", "getaddrinfo failed",
+         "certificate verify failed", "certificate_verify_failed", "sslerror",
+         "tls handshake", "dns lookup", "apiconnectionerror", "connecterror", "网络"),
+        TRANSPORT_ERROR_MESSAGES["connection"],
     ),
 )
 
@@ -231,6 +239,12 @@ def _image_count_rejection(exc: BaseException) -> tuple[int, int] | None:
     return None
 
 
+def _diagnostic_message(raw: str) -> str:
+    if len(raw) > _RAW_FALLBACK_LIMIT:
+        raw = raw[:_RAW_FALLBACK_LIMIT].rstrip() + "…"
+    return f"模型调用失败：{raw}"
+
+
 def classify_llm_error(exc: BaseException) -> FriendlyError:
     """Return a :class:`FriendlyError` for ``exc``.
 
@@ -287,10 +301,40 @@ def classify_llm_error(exc: BaseException) -> FriendlyError:
                 message=_MODEL_CONFIGURATION_MESSAGE,
                 category="model_configuration",
             )
+        status = _safe_http_status_code(root)
+        native_transport = status is None and isinstance(
+            root, (ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError)
+        )
+        transport = status is None and (
+            native_transport
+            or any(
+                _matches_error_token(haystack, token)
+                for category, tokens, _ in _RULES if category in {"connection", "timeout"}
+                for token in tokens
+            )
+        )
         for category, tokens, message in _RULES:
-            if any(_matches_error_token(haystack, tok) for tok in tokens) or (
+            if category == "server_error":
+                if (status is not None and 500 <= status <= 599) or any(
+                    token in haystack for token in ("overloaded", "overload_error")
+                ):
+                    return FriendlyError(message, category)
+                if transport:
+                    # 端口号不是 HTTP 状态码，继续按超时、连接的顺序分类。
+                    continue
+            native_match = native_transport and (
+                category == "connection" or (category == "timeout" and isinstance(root, TimeoutError))
+            )
+            if native_match or any(_matches_error_token(haystack, tok) for tok in tokens) or (
                 category == "context_length" and _context_length_counts(haystack) is not None
             ):
+                if native_transport and category in TRANSPORT_ERROR_MESSAGES:
+                    # 原生网络异常保留顶层诊断，不能把交互终端的提示写回共享事件。
+                    from ..payload_privacy import redact_diagnostic_text
+
+                    raw = redact_diagnostic_text(_safe_str(root).strip())
+                    if raw:
+                        message = _diagnostic_message(raw)
                 return FriendlyError(
                     message=message,
                     category=category,
@@ -304,9 +348,7 @@ def classify_llm_error(exc: BaseException) -> FriendlyError:
         raw = (_safe_str(root) or type(root).__name__).strip()
         if not raw:
             return FriendlyError(message=_GENERIC_FALLBACK, category="unknown")
-        if len(raw) > _RAW_FALLBACK_LIMIT:
-            raw = raw[:_RAW_FALLBACK_LIMIT].rstrip() + "…"
-        return FriendlyError(message=f"模型调用失败：{raw}", category="unknown")
+        return FriendlyError(message=_diagnostic_message(raw), category="unknown")
     except Exception:
         return FriendlyError(message=_GENERIC_FALLBACK, category="unknown")
 

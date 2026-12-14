@@ -49,6 +49,7 @@ class LLMClientBase(ABC):
     """
 
     provider: str
+    retry_scheduled_callback = None
 
     def __init__(
         self,

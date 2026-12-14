@@ -173,6 +173,7 @@ class ControlCommand:
         *,
         approved: bool | None = None,
         option_id: str | None = None,
+        feedback: str | None = None,
     ) -> "ControlCommand":
         _required_text(request_id, "request_id")
         if approved is None and option_id is None:
@@ -186,6 +187,11 @@ class ControlCommand:
             payload["approved"] = approved
         if option_id is not None:
             payload["option_id"] = option_id
+        if feedback is not None:
+            if not isinstance(feedback, str):
+                raise ValueError("permission feedback must be text")
+            if feedback.strip():
+                payload["feedback"] = feedback
         return cls(ControlCommandKind.PERMISSION_RESPONSE, request_id, payload)
 
     @classmethod

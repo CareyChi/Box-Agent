@@ -136,6 +136,8 @@ def async_retry(
     config: RetryConfig | None = None,
     on_retry: Callable[[Exception, int], None] | None = None,
     should_retry: Callable[[BaseException], bool] | None = None,
+    *,
+    on_retry_scheduled: Callable[[Exception, int, int, float], None] | None = None,
 ) -> Callable:
     """Async function retry decorator
 
@@ -200,6 +202,9 @@ def async_retry(
                     # Call callback function
                     if on_retry:
                         on_retry(e, attempt + 1)
+
+                    if on_retry_scheduled is not None:
+                        on_retry_scheduled(e, attempt + 1, config.max_retries + 1, delay)
 
                     # Wait before retry
                     await asyncio.sleep(delay)

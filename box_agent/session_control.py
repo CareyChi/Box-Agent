@@ -7,6 +7,7 @@ from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -51,15 +52,19 @@ async def session_configuration_change(session):
 
 
 async def manage_session_rules(session, namespace: str, action="list", *,
-                               entry_id=None, expected_fingerprint=None):
+                               entry_id=None, expected_fingerprint=None,
+                               rule_action=None, rule_text=None, scope=None):
     if namespace not in {"permissions", "hooks"}:
         raise ValueError("Unknown project configuration component")
     runtime = session.permission_rules if namespace == "permissions" else session.command_hooks
     if action == "list":
         return runtime.list()
     async with session_configuration_change(session):
-        result = await runtime.manage(action, entry_id=entry_id, expected_fingerprint=expected_fingerprint,
-                                      is_idle=lambda: session_configuration_idle(session))
+        arguments = {"entry_id": entry_id, "expected_fingerprint": expected_fingerprint,
+                     "is_idle": lambda: session_configuration_idle(session)}
+        if namespace == "permissions" and action in {"add", "delete"}:
+            arguments.update(rule_action=rule_action, rule_text=rule_text, scope=scope)
+        result = await runtime.manage(action, **arguments)
         if namespace == "hooks":
             session.agent._bind_project_hook_options()
         return result
@@ -69,10 +74,13 @@ def project_service_snapshot(session):
     approvals = session.project_approvals.rebind()
     hooks = session.command_hooks.rebind(session.agent.session_id)
     hooks.approvals = approvals
-    return {"workspace": str(session.agent.workspace_dir.resolve()), "approvals": approvals,
-            "permissions": session.permission_rules.rebind(approvals), "hooks": hooks,
-            "instructions": session.project_instructions.rebind(),
-            "mcp": session.project_mcp.rebind(session.agent.session_id, approvals) if session.project_mcp else None}
+    snapshot = {"workspace": str(session.agent.workspace_dir.resolve()), "approvals": approvals,
+                "permissions": session.permission_rules.rebind(approvals), "hooks": hooks,
+                "instructions": session.project_instructions.rebind(),
+                "mcp": session.project_mcp.rebind(session.agent.session_id, approvals) if session.project_mcp else None}
+    if directories := getattr(session, "directory_permissions", None):
+        snapshot["directories"] = directories.snapshot
+    return snapshot
 
 
 async def manage_project_instructions(session, action="list", *, source_id=None, content=None,
@@ -214,16 +222,27 @@ class SessionService:
         return root / sha256(session_id.encode("utf-8")).hexdigest() / "session.jsonl"
 
     @staticmethod
-    def _snapshot(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def _snapshot(path: Path, *, cwd: str | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         with path.open("rb") as handle:
-            header = json.loads(handle.readline())
-            if header.get("type") != "session" or not isinstance(header.get("id"), str):
-                raise ValueError(f"Invalid session header: {path}")
+            try:
+                header = json.loads(handle.readline())
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                raise SessionLogCorrupted(f"Invalid session header: {path.parent.name!r}") from error
+            if (not isinstance(header, dict) or header.get("type") != "session"
+                    or not isinstance(header.get("id"), str) or not isinstance(header.get("cwd"), str)):
+                raise SessionLogCorrupted(f"Invalid session header: {path.parent.name!r}")
+            if cwd is not None and header["cwd"] != cwd:
+                return header, []
             events = []
-            for line in handle:
+            for number, line in enumerate(handle, start=2):
                 if not line.endswith(b"\n"):
                     break
-                events.append(json.loads(line))
+                try:
+                    events.append(json.loads(line))
+                except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                    raise SessionLogCorrupted(
+                        f"Cannot read session {header['id']!r}: invalid JSON at line {number}"
+                    ) from error
         return header, events
 
     @staticmethod
@@ -286,8 +305,12 @@ class SessionService:
         needle = query.casefold()
         for path in root.glob("*/session.jsonl"):
             try:
-                header, events = self._snapshot(path)
+                header, events = self._snapshot(path, cwd=cwd)
             except FileNotFoundError:
+                continue
+            except SessionLogCorrupted as error:
+                # 仅在枚举时跳过整份坏日志；直接打开和生命周期操作仍须严格失败。
+                logging.getLogger(__name__).warning("%s", error)
                 continue
             if cwd is not None and header["cwd"] != cwd:
                 continue
@@ -673,11 +696,34 @@ class SessionService:
         with self._opened(value) as log:
             return await operate(log)
 
+    def export_text(self, session_id: str | SessionLog) -> str:
+        """文件与剪贴板使用相同的 Markdown 导出，不将剪贴板副本落盘。"""
+
+        with self._opened(session_id) as log:
+            metadata = self.metadata(log)
+            lines = [f"# {metadata.get('title') or log.header['id']}", "",
+                     f"Session: `{log.header['id']}`", f"Workspace: `{log.header['cwd']}`", ""]
+            for _, message, _ in log.history_messages():
+                label = f"{message.role}: {message.name}" if message.name else message.role
+                lines.extend((f"## {label}", "", _text(message.content), ""))
+                if message.tool_calls:
+                    calls = [call.model_dump(mode="json") for call in message.tool_calls]
+                    lines.extend(("```json", json.dumps(calls, ensure_ascii=False, indent=2), "```", ""))
+        return "\n".join(lines)
+
     def export(
         self, session_id: str | SessionLog, destination: str | Path, *, format: str = "markdown",
     ) -> Path:
         if format not in ("markdown", "json"):
             raise ValueError("Session export format must be markdown or json")
+        destination = Path(destination)
+        if format == "markdown":
+            markdown = self.export_text(session_id)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(markdown, encoding="utf-8")
+            return destination
+        from .cli_settings import write_json
+
         with self._opened(session_id) as log:
             metadata = self.metadata(log)
             messages = [message for _, message, _ in log.history_messages()]
@@ -686,22 +732,7 @@ class SessionService:
                 "metadata": metadata,
                 "messages": [message.model_dump(mode="json", exclude_none=True) for message in messages],
             }
-        destination = Path(destination)
-        if format == "json":
-            from .cli_settings import write_json
-
-            write_json(destination, document)
-        else:
-            lines = [f"# {metadata.get('title') or document['session_id']}", "",
-                     f"Session: `{document['session_id']}`", f"Workspace: `{document['cwd']}`", ""]
-            for message in messages:
-                label = f"{message.role}: {message.name}" if message.name else message.role
-                lines.extend((f"## {label}", "", _text(message.content), ""))
-                if message.tool_calls:
-                    calls = [call.model_dump(mode="json") for call in message.tool_calls]
-                    lines.extend(("```json", json.dumps(calls, ensure_ascii=False, indent=2), "```", ""))
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text("\n".join(lines), encoding="utf-8")
+        write_json(destination, document)
         return destination
 
 

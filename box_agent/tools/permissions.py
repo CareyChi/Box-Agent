@@ -28,7 +28,7 @@ import posixpath
 import re
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -36,20 +36,25 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from box_agent.user_paths import state_path
 from box_agent.resource_paths import bundled_resource_dir
 from .safety import _SED_SUBST_RE as _SAFETY_SED_SUBST_RE
 from .safety import builtin_skill_write_error, inspect_shell_path_arguments
 from .shell_inspection import (
+    ShellInvocation,
     UNRESOLVED_DIRECTORY,
+    _WINDOWS_ENV_RE,
     _shell_script_indices,
+    _split_shell_segments,
+    expand_windows_operand,
     inspect_shell_command,
     mask_data_heredoc_bodies,
     mask_openssl_subject_args,
     mask_readonly_awk_programs,
     mask_readonly_sed_programs,
+    shell_home,
 )
 from .python_shell_inspection import mask_python_non_path_literals, python_source_argument_index
 
@@ -267,7 +272,13 @@ class PermissionDecision(BaseModel):
 
     allowed: bool
     reason: str | None = None
+    feedback: str | None = None
     permission_request: dict | None = None  # None means "denied without escalation option"
+
+    @field_validator("feedback")
+    @classmethod
+    def normalize_feedback(cls, value: str | None) -> str | None:
+        return value if value and value.strip() else None
 
 
 class PermissionEngine:
@@ -458,7 +469,7 @@ class PermissionEngine:
         try:
             # Resolve through missing targets as well, including dangling links
             # and ".." after a directory the command has yet to create.
-            resolved = path.resolve(strict=False)
+            resolved = path.expanduser().resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
             return PermissionDecision(allowed=False, reason=f"Access denied: cannot resolve {path}")
 
@@ -516,6 +527,7 @@ class PermissionEngine:
             log.warning(
                 "permission/denied path=%s resolved=%s scope=%s op=%s reason=no-escalation",
                 path, resolved, scope, operation,
+                extra={"permission_diagnostic": True},
             )
             return PermissionDecision(
                 allowed=False,
@@ -528,6 +540,7 @@ class PermissionEngine:
         log.warning(
             "permission/denied path=%s resolved=%s scope=%s op=%s escalation=%s",
             path, resolved, scope, operation, escalation,
+            extra={"permission_diagnostic": True},
         )
         return PermissionDecision(
             allowed=False,
@@ -684,6 +697,9 @@ class GrantStore:
         self._session_grants: set[tuple[str, str]] = set()
         self._prompt_grants: set[tuple[str, str]] = set()
         self._session_dirs: set[Path] = set()
+        # 单独发布本机来源，删除或重载它不影响独立的会话授权。
+        self._project_dirs: frozenset[Path] = frozenset()
+        self.save_project_directory: Callable[[Path], Awaitable[None]] | None = None
         self._prompt_dirs: set[Path] = set()
         self._input_resource_roots: set[Path] = set()
         self._input_resources: dict[Path, str] = {}
@@ -722,7 +738,7 @@ class GrantStore:
 
     @property
     def has_session_grants(self) -> bool:
-        return bool(self._session_grants or self._session_dirs)
+        return bool(self._session_grants or self._session_dirs or self._project_dirs)
 
     def has_grant(self, scope: str, requested_scope: str) -> bool:
         key = (scope, requested_scope)
@@ -750,6 +766,10 @@ class GrantStore:
         else:
             self._prompt_dirs.add(resolved)
 
+    def publish_project_directories(self, directories: frozenset[Path]) -> None:
+        """仅接受宿主已验证并批准的规范目录快照。"""
+        self._project_dirs = directories
+
     def has_filesystem_dir_grant(self, target: Path) -> bool:
         """True if any granted dir equals or contains *target*.
 
@@ -758,7 +778,7 @@ class GrantStore:
         """
         # Checks may run in a disk worker while the session records a grant.
         # Iterate snapshots rather than live sets that another thread mutates.
-        for d in tuple(self._session_dirs):
+        for d in (*self._session_dirs, *self._project_dirs):
             if target == d:
                 return True
             try:
@@ -828,8 +848,13 @@ class GrantStore:
 # path. The negative lookbehind `(?<![\w}])` enforces that the quote is not
 # preceded by a word char or `}` (variable close).
 _ABS_PATH_RE = re.compile(r'(?:^|\s|(?<![\w}])["\'])(\/(?:[^\s"\'\\<>$(){};|&]|\\ )+)')
-_TILDE_PATH_RE = re.compile(r'(?:^|\s|["\';=])(~(?:/[^\s"\'\\;|&]*)?)')
+_TILDE_PATH_RE = re.compile(r'(?:^|\s|["\';=])(~(?!\\)(?:/[^\s"\'\\;|&]*)?)')
 _HOME_VAR_RE = re.compile(r'\$(?:HOME\b|\{HOME\})((?:/[^\s"\'\\;|&]*)?)')
+_WIN_TILDE_PATH_RE = re.compile(r'(?:^|\s|["\';=])(~(?:[\\/][^\s"\'<>;|&]*)?)')
+_WIN_HOME_VAR_RE = re.compile(r'\$(?:HOME\b|\{HOME\})((?:[\\/][^\s"\'<>;|&]*)?)')
+_WIN_ENV_PATH_RE = re.compile(
+    rf'(?:{_WINDOWS_ENV_RE.pattern})(?:[\\/][^\s"\'<>;|&]*)?', re.IGNORECASE,
+)
 _SHELL_PATH_ASSIGNMENT_RE = re.compile(
     r"(?m)(?:^|[;\n]\s*)(?:export\s+)?"
     r"([A-Za-z_][A-Za-z0-9_]*)="
@@ -882,6 +907,10 @@ _WINDOWS_CMD_SWITCH_RE = re.compile(
     r'(?<!\S)/(?:[a-z?](?::(?:on|off))?)(?=\s|["\');&|]|$)',
     re.IGNORECASE,
 )
+_WINDOWS_CMD_PAYLOAD_RE = re.compile(
+    r"""[ \t]*cmd(?:\.exe)?(?:[ \t]+/(?:[dqsau]|[efv]:(?:on|off)))*[ \t]+/[ck][ \t]+""",
+    re.IGNORECASE,
+)
 
 # ``exit /b`` is valid cmd syntax even when the command string is passed
 # directly instead of being wrapped in ``cmd.exe /c``. In that form the
@@ -900,19 +929,33 @@ def _mask_windows_cmd_switches(command: str) -> str:
     return masked
 
 
-def _resolve_home_dir(environment: Mapping[str, str] | None = None) -> str:
-    """Return HOME from the subprocess environment when set, else Path.home()."""
-    if environment is not None:
-        home = environment.get("HOME")
-        if isinstance(home, str) and home:
-            return home
-    return str(Path.home())
+def prepare_shell_path_command(command: str, *, posix: bool, dequote: bool = True) -> tuple[str, bool]:
+    # 只在实际分段的命令位置剥去 cmd 外壳。引号中的普通文本不影响方言。
+    if not _WINDOWS_CMD_PAYLOAD_RE.search(command):
+        return command, posix
+    parts: list[str] = []
+    cursor = 0
+    for segment, start, _ in _split_shell_segments(command)[0]:
+        if not (match := _WINDOWS_CMD_PAYLOAD_RE.match(segment)):
+            continue
+        body = segment[match.end():].strip()
+        if len(body) >= 2 and body[0] == body[-1] and body[0] in "'\"":
+            body = body[1:-1]
+            if dequote:
+                body = body.replace(r'\"', '"')
+        parts.extend((command[cursor:start], body))
+        cursor = start + len(segment)
+    if not parts:
+        return command, posix
+    parts.append(command[cursor:])
+    return _WINDOWS_CMD_SWITCH_RE.sub(" ", "".join(parts)), False
 
 
 def expand_inline_shell_path_variables(
     command: str,
     *,
     environment: Mapping[str, str] | None = None,
+    posix: bool = True,
 ) -> str:
     """Expand absolute path variables declared inside one shell command.
 
@@ -930,7 +973,7 @@ def expand_inline_shell_path_variables(
             os.path.isabs(scratch_dir) or posixpath.isabs(scratch_dir) or _WIN_DRIVE_RE.match(scratch_dir)
         ):
             path_vars["BOX_AGENT_SCRATCH_DIR"] = scratch_dir
-    home = _resolve_home_dir(environment)
+    home = shell_home(environment, posix=posix)
 
     def substitute_known(value: str) -> str:
         for name, resolved in path_vars.items():
@@ -948,9 +991,9 @@ def expand_inline_shell_path_variables(
             "",
         )
         expanded = substitute_known(raw_value)
-        if expanded == "~" or expanded.startswith("~/"):
+        if expanded == "~" or expanded.startswith("~/") or (not posix and expanded.startswith("~\\")):
             expanded = home + expanded[1:]
-        else:
+        elif not expanded.startswith("~\\"):
             expanded = os.path.expanduser(expanded)
         if expanded in ("$HOME", "${HOME}"):
             expanded = home
@@ -983,7 +1026,9 @@ _SYSTEM_ROOT_NOISE: frozenset[str] = frozenset({
 })
 
 
-def _classify_quoted_path(body: str, home: str) -> str | None:
+def _classify_quoted_path(
+    body: str, home: str, *, posix: bool, environment: Mapping[str, str] | None = None,
+) -> str | None:
     """Return the absolute path a quoted token resolves to, or None.
 
     Supports POSIX absolute (`/...`), Windows drive letter (`C:\\...`,
@@ -993,13 +1038,15 @@ def _classify_quoted_path(body: str, home: str) -> str | None:
     """
     if not body:
         return None
+    if not posix and _WINDOWS_ENV_RE.search(body):
+        body = expand_windows_operand(body, os.environ if environment is None else environment)
     if body.startswith("/"):
         return body
     if _WIN_DRIVE_RE.match(body):
         return body
     if body == "~":
         return home
-    if body.startswith("~/") or body.startswith("~\\"):
+    if body.startswith("~/") or (not posix and body.startswith("~\\")):
         return home + body[1:]
     if body in ("$HOME", "${HOME}"):
         return home
@@ -1010,10 +1057,32 @@ def _classify_quoted_path(body: str, home: str) -> str | None:
     return None
 
 
-_MUTATING_SHELL_COMMAND_RE = re.compile(
-    r"\b(cp|mv|rsync|tee|dd|install|scp|tar\s+.*-x|sed\s+-i|"
-    r"set-content|add-content|out-file|clear-content|new-item|set-item|"
-    r"copy-item|move-item|rename-item|remove-item)\b", re.IGNORECASE,
+_MUTATORS = frozenset({
+    "mkdir", "ln", "truncate", "chmod", "chown", "rmdir", "unlink", "export-csv",
+    "start-transcript", "cp", "mv", "rsync", "tee", "dd", "install", "scp", "rm",
+    "set-content", "add-content", "out-file", "clear-content", "new-item", "set-item",
+    "copy-item", "move-item", "rename-item", "remove-item",
+})
+
+
+def shell_mutates(invocation: ShellInvocation) -> bool:
+    name = invocation.command_name
+    if name == "tar":
+        return any(
+            arg in {"--create", "--extract"} or re.fullmatch(r"-[a-zA-Z]*[cx][a-zA-Z]*", arg)
+            for arg in invocation.arguments
+        )
+    if name == "sed":
+        return any(arg.startswith(("-i", "--in-place")) for arg in invocation.arguments)
+    return name in _MUTATORS or (invocation.windows and name in {"xcopy", "replace"})
+
+# PowerShell 的静态方法调用会在括号处分段。只识别写方法的首个字面路径参数。
+_POWERSHELL_FILE_WRITE_RE = re.compile(
+    r"""(?:^|[;\n])\s*(?:\$null\s*=\s*)?\[(?:System\.)?IO\.File\]::"""
+    r"""(?:WriteAll(?:Text|Lines|Bytes)|AppendAll(?:Text|Lines))\s*\(\s*"""
+    r"""(?:(?P<quote>['"])(?P<literal>[^'"$\x60\r\n]+)(?P=quote)|"""
+    r""""(?P<variable>\$(?:HOME|\{HOME\}|env:\w+|\{env:\w+\})(?:[\\/][^'"$\x60\r\n]*)?)")\s*,""",
+    re.IGNORECASE,
 )
 
 _SOFFICE_REFERENCES = frozenset({
@@ -1065,6 +1134,7 @@ def extract_relative_shell_paths(
     *,
     environment: Mapping[str, str] | None = None,
     posix: bool,
+    skills_root: Path | None = None,
 ) -> dict[str, bool]:
     """Resolve relative operands and record shell path read/write roles.
 
@@ -1075,6 +1145,10 @@ def extract_relative_shell_paths(
     """
     initial = Path(workspace_dir or Path.cwd()).resolve()
     environment = {**(os.environ if environment is None else environment), "PWD": str(initial)}
+    command, posix = prepare_shell_path_command(command, posix=posix)
+    home = shell_home(environment, posix=posix)
+    # 与绝对路径扫描使用相同的 HOME 默认值。
+    environment.setdefault("HOME", home)
     inspection = inspect_shell_path_arguments(
         _mask_windows_cmd_switches(command), environment=environment, posix=posix,
     )
@@ -1096,6 +1170,9 @@ def extract_relative_shell_paths(
             return directories[changes]
         current = (initial,)
         for change in changes:
+            if change == UNRESOLVED_DIRECTORY:
+                # 绝对操作数仍可判权；相对写入由 include 拒绝。
+                continue
             possible: dict[Path, None] = {}
             for cwd in current:
                 target = Path(change)
@@ -1126,8 +1203,12 @@ def extract_relative_shell_paths(
                 return
         if not value or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", value):
             return
+        if not path_operand and value.startswith("~"):
+            value = _classify_quoted_path(value, home, posix=posix) or value
+        if write and not posix and _WINDOWS_ENV_RE.search(value):
+            raise ValueError("Access denied: cannot resolve Windows path variable")
         path = Path(value)
-        if path.is_absolute() or value.startswith("/"):
+        if path.is_absolute() or value.startswith("/") or (not posix and _WIN_DRIVE_RE.match(value)):
             if absolute and (force or (
                 value not in _SYSTEM_ROOT_NOISE
                 and value not in {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
@@ -1135,8 +1216,12 @@ def extract_relative_shell_paths(
                 paths[value] = paths.get(value, False) or write
             return
         if value.startswith("~") and not path_operand:
+            if write and not (posix and value.startswith("~\\")):
+                include(str(path.expanduser()), changes, write=True, force=True, path_operand=True)
             return  # Existing absolute-path extraction expands these operands.
-        path_shaped = force or value in {".", ".."} or "/" in value or (
+        if write and UNRESOLVED_DIRECTORY in changes:
+            raise ValueError("Access denied: unresolved working directory for relative write")
+        path_shaped = force or (write and (not posix or bool(changes))) or value in {".", ".."} or "/" in value or (
             os.name == "nt" and "\\" in value
         )
         for cwd in working_directories(changes):
@@ -1145,6 +1230,12 @@ def extract_relative_shell_paths(
                 key = str(target)
                 paths[key] = paths.get(key, False) or write
 
+    if not posix:
+        for match in _POWERSHELL_FILE_WRITE_RE.finditer(inspection.shell_text):
+            target = expand_windows_operand(match["literal"] or match["variable"], environment)
+            include(target, (), write=True, force=True)
+
+    has_mutator = False
     for invocation in inspection.invocations:
         working_directories(invocation.directory_changes)
         executable = invocation.expand_word(invocation.executable_index, invocation.executable)
@@ -1158,7 +1249,7 @@ def extract_relative_shell_paths(
             executable, invocation.directory_changes,
             absolute=soffice_reference, force=soffice_reference,
         )
-        name = Path(invocation.executable).name.lower().removesuffix(".exe")
+        name = invocation.command_name
         soffice_name = Path(executable).name.lower().removesuffix(".exe")
         soffice = soffice_reference or soffice_name in {"soffice", "libreoffice"} or (
             environment is not None and executable == environment.get("BOX_AGENT_SOFFICE")
@@ -1168,13 +1259,8 @@ def extract_relative_shell_paths(
         if name in {"echo", "printf", "write-output", "write-host"}:
             continue  # Their arguments are text; redirections are checked below.
         changes_directory = name in {"cd", "set-location", "pushd"}
-        writes = not changes_directory and bool(
-            _MUTATING_SHELL_COMMAND_RE.search(invocation.raw_segment)
-            or (
-                executable != invocation.executable
-                and _MUTATING_SHELL_COMMAND_RE.search(" ".join((executable, *invocation.arguments)))
-            )
-        )
+        writes = shell_mutates(invocation)
+        has_mutator |= writes
         symbolic_target = None
         if name == "ln" and any(
             arg == "--symbolic" or (arg.startswith("-") and not arg.startswith("--") and "s" in arg)
@@ -1224,9 +1310,13 @@ def extract_relative_shell_paths(
                     continue
                 if expanded in {"--convert-to", "-convert-to", "--print-to-file", "-print-to-file"}:
                     soffice_output = True
+            touch_target = name == "touch" and not (
+                (index > 0 and invocation.arguments[index - 1] in {"-r", "--reference"})
+                or argument.startswith("--reference=")
+            )
             include(
                 expanded, invocation.directory_changes,
-                write=writes,
+                write=writes or touch_target,
                 force=changes_directory or soffice_argument or (soffice and Path(expanded).is_absolute()),
                 path_operand=soffice and not expanded.startswith("-"),
             )
@@ -1243,6 +1333,13 @@ def extract_relative_shell_paths(
                 redirect.target, target, redirect.raw_target, redirect.known_variables,
             )
         include(target, redirect.directory_changes, write=">" in redirect.operator, force=soffice_target)
+    # 受保护根按整条命令保守判定；普通路径继续按所在段判读写。
+    if has_mutator:
+        from .control_paths import control_write_error
+
+        for name, writing in paths.items():
+            if not writing and (control_write_error(name) or builtin_skill_write_error(Path(name), skills_root)):
+                paths[name] = True
     return paths
 
 
@@ -1266,13 +1363,14 @@ def extract_absolute_paths(
     """
     seen: set[str] = set()
     paths: list[str] = []
-    home = _resolve_home_dir(environment)
+    command, posix = prepare_shell_path_command(command, posix=posix, dequote=False)
+    home = shell_home(environment, posix=posix)
 
     # Strip sed/perl substitution expressions first so the regex bodies don't
     # get mis-parsed as absolute paths (e.g. the `/g` flag at the end of
     # `sed 's|a|b|g'` or the literal `/` delimiters in `s/foo/bar/`).
     command = mask_data_heredoc_bodies(command, posix=posix)
-    command = expand_inline_shell_path_variables(command, environment=environment)
+    command = expand_inline_shell_path_variables(command, environment=environment, posix=posix)
     # Normalize shell tokens such as `"/abs/root"/slide-*.png` into one
     # quoted path before the quote-aware extractor runs. Otherwise consuming
     # the quoted prefix leaves a phantom `/slide-*.png` absolute path behind.
@@ -1301,7 +1399,7 @@ def extract_absolute_paths(
     # and so the lookbehind `(?<![\w}])["\']` heuristics aren't confused.
     def _consume_quoted(m: re.Match) -> str:
         body = m.group(2)
-        expanded = _classify_quoted_path(body, home)
+        expanded = _classify_quoted_path(body, home, posix=posix, environment=environment)
         if expanded is not None and expanded not in _SYSTEM_ROOT_NOISE \
                 and expanded not in ("/dev/null", "/dev/stdin",
                                      "/dev/stdout", "/dev/stderr"):
@@ -1334,7 +1432,8 @@ def extract_absolute_paths(
             seen.add(p)
             paths.append(p)
 
-    for m in _TILDE_PATH_RE.finditer(sanitized):
+    tilde_paths = _TILDE_PATH_RE if posix else _WIN_TILDE_PATH_RE
+    for m in tilde_paths.finditer(sanitized):
         raw = m.group(1)  # e.g. "~" or "~/Downloads"
         suffix = raw[1:]  # strip leading ~
         expanded = home + suffix
@@ -1342,12 +1441,17 @@ def extract_absolute_paths(
             seen.add(expanded)
             paths.append(expanded)
 
-    for m in _HOME_VAR_RE.finditer(sanitized):
-        suffix = m.group(1)  # e.g. "" or "/file.txt"
-        expanded = home + suffix
+    for m in (_HOME_VAR_RE if posix else _WIN_HOME_VAR_RE).finditer(sanitized):
+        expanded = home + m.group(1)
         if expanded not in seen:
             seen.add(expanded)
             paths.append(expanded)
+    if not posix:
+        for m in _WIN_ENV_PATH_RE.finditer(sanitized):
+            expanded = expand_windows_operand(m[0], os.environ if environment is None else environment)
+            if expanded not in seen and (Path(expanded).is_absolute() or _WIN_DRIVE_RE.match(expanded)):
+                seen.add(expanded)
+                paths.append(expanded)
 
     # Unquoted Windows drive-letter paths (`C:\…`, `D:/…`). Quoted variants
     # are already consumed by the quote-aware pre-pass. Backslash-trailing

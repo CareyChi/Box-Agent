@@ -68,6 +68,11 @@ class ToolRunContext:
     completion_gates: dict[str, Any] = field(default_factory=dict)
     managed_browser_click_requested: bool = False
     run_control: RunControl | None = None
+    should_transform_result: Callable[[str], bool] | None = None
+
+    def check_call_policy(self, call: ToolCallRecord) -> str | None:
+        """按当前策略复核执行权限，不改写准入时确定的结果处理方式。"""
+        return self.policy_error(call.name, call.arguments)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +115,7 @@ class ToolCallRecord:
     hook_rejection: dict[str, Any] | None = None
     artifact_evidence_text: str | None = None
     artifact_evidence_files: tuple[Path, ...] = ()
+    apply_result_transform: bool = True
 
 
 @dataclass(slots=True)

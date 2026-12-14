@@ -9,7 +9,9 @@ import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path, PurePath
 from typing import Any, Callable, Final
 from uuid import uuid4
@@ -320,6 +322,27 @@ def _summary_output_tokens(llm: Any) -> int:
     return configured if type(configured) is int and configured > 0 else SMALL_TASK_MAX_OUTPUT_TOKENS
 
 
+_summary_observer: ContextVar[tuple[str, str, Callable[[bool], None]] | None] = ContextVar(
+    "summary_observer", default=None,
+)
+
+
+@asynccontextmanager
+async def _summary_request_phase(session_id: str, turn_id: str) -> AsyncIterator[None]:
+    """只报告当前回合真正发起的摘要请求，不包括预检与资源卸载。"""
+
+    observer = _summary_observer.get()
+    if observer is None or observer[:2] != (session_id, turn_id):
+        yield
+        return
+    notify = observer[2]
+    notify(True)
+    try:
+        yield
+    finally:
+        notify(False)
+
+
 async def _create_summary(
     llm,
     messages: list[Message],
@@ -412,7 +435,7 @@ async def _create_summary(
                                   if summary_messages[i] == instruction), None)
     if on_request is not None:
         on_request(summary_messages)
-    async with closing_llm_stream(summary_llm.generate_stream(
+    async with _summary_request_phase(session_id, turn_id), closing_llm_stream(summary_llm.generate_stream(
         messages=summary_messages,
         tools=list(tools) if tools else None,
         thinking_enabled=False,
@@ -1463,6 +1486,23 @@ def _retained_resource_shedding(
     return transform, tuple(retained)
 
 
+def partial_compaction_boundary(messages: list[Message], turns: int, direction: str) -> int:
+    if type(turns) is not int or turns < 1:
+        raise ValueError("Compaction turns must be positive")
+    if direction not in ("up_to", "from"):
+        raise ValueError("Invalid compaction direction")
+    starts = [index for index, message in enumerate(messages) if _is_real_user_message(message)]
+    if turns > len(starts):
+        raise ValueError(f"Only {len(starts)} turns are available to compact")
+    boundary = starts[-turns]
+    for group in tool_message_groups(messages, 1):
+        if group.start < boundary < group.stop:
+            boundary = group.start if direction == "up_to" else group.stop
+    if (direction == "up_to" and boundary <= 1) or (direction == "from" and boundary >= len(messages)):
+        raise ValueError("No messages on the selected side to summarize")
+    return boundary
+
+
 async def _maybe_summarize(
     llm,
     messages: list[Message],
@@ -1498,14 +1538,35 @@ async def _maybe_summarize(
     resource_ledger: ContextResourceLedger | None = None,
     resource_store: Any = None,
     require_summary: bool = False,
+    partial_turns: int | None = None,
+    partial_direction: str = "up_to",
 ) -> CompactionOutcome:
     """Compact once when the complete next request exceeds its safe limit."""
     if skip_check:
         return CompactionOutcome(None, 0, 0)
 
+    full_history = messages
+    partial_durable = durable_history
+    partial_prefix: list[Message] = []
+    partial_suffix: list[Message] = []
+    if partial_turns is not None:
+        try:
+            boundary = partial_compaction_boundary(messages, partial_turns, partial_direction)
+        except InvalidToolHistory as exc:
+            return CompactionOutcome(None, 0, 0, mode="blocked", error=str(exc))
+        selected = messages[1:boundary] if partial_direction == "up_to" else messages[boundary:]
+        partial_prefix = messages[1:boundary] if partial_direction == "from" else []
+        partial_suffix = messages[boundary:] if partial_direction == "up_to" else []
+        messages = [messages[0], *selected]
+        durable_history = None
+        summary_request_history = None
+        main_request_history = tuple(messages)
+        resource_ledger = None
+
     budget_tools = tools if estimate_tools is None else estimate_tools
+    # 部分压缩只裁剪摘要请求，前后用量和事件始终按整个请求上下文估算。
     estimated, trigger_source = _estimate_context_from_latest_response(
-        messages,
+        full_history,
         budget_tools,
         api_total_tokens=api_total_tokens,
         api_prompt_tokens=api_prompt_tokens,
@@ -1537,7 +1598,7 @@ async def _maybe_summarize(
             None, estimated, estimated, mode="blocked", error=str(exc), trigger_source=trigger_source,
         )
 
-    cut = min(retained_indices, default=len(messages))
+    cut = len(messages) if partial_turns is not None else min(retained_indices, default=len(messages))
     if cut == 1:
         first = next(tool_message_groups(messages, cut))
         if not messages[1].is_model_response or any(m.is_model_response for m in messages[first.stop:]):
@@ -1728,10 +1789,13 @@ async def _maybe_summarize(
                 *(message for message in attempt_source if message.role != "system"),
             ]
 
+    if partial_turns is not None and (error is not None or head_truncated):
+        return CompactionOutcome(None, estimated, estimated, mode="error",
+                                 error=error or "Summary input was truncated", summary_calls=summary_calls)
     if error is not None:
         mode = "fallback"
         summary_path = "deterministic"
-        _log.warning("summarization failed: %s — using local fallback", error)
+        _log.getChild("compaction").warning("summarization failed: %s — using local fallback", error)
     target = max(1, token_limit - max(0, request_headroom_tokens or 0))
     if mode == "fallback":
         new_messages, estimated_after, degradation, cut = await _fit_fallback(
@@ -1756,6 +1820,21 @@ async def _maybe_summarize(
                                  mode="blocked" if estimated >= token_limit else "none",
                                  summary_calls=summary_calls, summary_retries=summary_retries,
                                  summary_path=summary_path, error="No prefix before the protected assistant round")
+    if partial_turns is not None:
+        # 保留侧按实际请求投影计费，落盘时仍使用原消息。
+        projected = [new_messages[0], *partial_prefix, new_messages[1], *partial_suffix, *new_messages[2:]]
+        estimated_after = _calibrated_context_estimate(projected, budget_tools, llm=llm, calibration=calibration)
+        raw = list(partial_durable or full_history)
+        boundary = 1 + len(partial_prefix) if partial_direction == "from" else len(raw) - len(partial_suffix)
+        retained_prefix = raw[1:boundary] if partial_direction == "from" else []
+        retained_suffix = raw[boundary:] if partial_direction == "up_to" else []
+        new_messages = [raw[0], *retained_prefix, new_messages[1], *retained_suffix, *new_messages[2:]]
+        return CompactionOutcome(
+            new_messages if estimated_after <= token_limit else None, estimated, estimated_after,
+            mode="summary" if estimated_after <= token_limit else "blocked", summary_calls=summary_calls,
+            summary_retries=summary_retries, summary_path=summary_path, summary_input=summary_input,
+            error=None if estimated_after <= token_limit else "Partial compaction exceeds the context budget",
+        )
     plan, new_messages = _compaction_plan(original_effective, durable_history, cut, new_messages)
     if resource_edits:
         resource_transform, resource_edits = _retained_resource_shedding(

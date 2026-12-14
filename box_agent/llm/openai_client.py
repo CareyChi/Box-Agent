@@ -1260,6 +1260,7 @@ class OpenAIClient(LLMClientBase):
             retry_decorator = async_retry(
                 config=self.retry_config,
                 on_retry=self.retry_callback,
+                on_retry_scheduled=self.retry_scheduled_callback,
                 should_retry=is_retryable_llm_error,
             )
             api_call = retry_decorator(self._make_api_request)
@@ -1422,6 +1423,8 @@ class OpenAIClient(LLMClientBase):
                             self.retry_callback(exc, attempt + 1)
                         except Exception:  # pragma: no cover - callback safety
                             logger.exception("retry_callback raised")
+                    if self.retry_scheduled_callback is not None:
+                        self.retry_scheduled_callback(exc, attempt + 1, max_attempts, delay)
                     await _asyncio.sleep(delay)
                     continue
                 raise
@@ -1569,6 +1572,8 @@ class OpenAIClient(LLMClientBase):
                                 self.retry_callback(exc, attempt + 1)
                             except Exception:  # pragma: no cover - callback safety
                                 logger.exception("retry_callback raised")
+                        if self.retry_scheduled_callback is not None:
+                            self.retry_scheduled_callback(exc, attempt + 1, max_attempts, delay)
                         await _asyncio.sleep(delay)
                         continue
                 raise

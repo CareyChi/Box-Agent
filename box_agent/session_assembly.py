@@ -229,10 +229,14 @@ def _accepts_keyword(func: Any, name: str) -> bool:
 
 
 async def prepare_tools(resources: SessionResources) -> None:
+    from .tools.permissions import GrantStore
     from .tools.tool_rules import tool_is_hidden
 
     context = resources.context
     host, options, config = context.host, context.options, context.config
+    # 终端的目录授权归属会话；无头、full 和预装配路径也保留同一份授权。
+    if options.profile == "cli" and resources.state.get("grant_store") is None:
+        resources.state["grant_store"] = GrantStore()
     resources.skill_loader = host.skill_loader or resources.state.get("skill_loader")
     resources.mcp_task, resources.skill_task = host.mcp_task, host.skill_task
     if host.tools is not None:
@@ -264,7 +268,7 @@ async def prepare_tools(resources: SessionResources) -> None:
         await _bind_skill_runtime(resources)
         return
     from .tools.setup import add_workspace_tools, initialize_base_tools
-    from .tools.permissions import CapabilityPolicy, GrantStore
+    from .tools.permissions import CapabilityPolicy
     from .agent_runtime import build_permission_engine
 
     if host.base_tools is None:
@@ -529,9 +533,11 @@ async def prepare_project_services(session: Any, resources: SessionResources) ->
         *(options.effective_policy.allowed_directories if options.effective_policy is not None else ()))))
     inherited = options.state.get("project_service_snapshot")
     session.project_service_snapshot = None
+    directory_snapshot = None
     if inherited is not None and inherited["workspace"] == str(agent.workspace_dir.resolve()):
         session.project_approvals = inherited["approvals"].rebind()
         session.permission_rules = inherited["permissions"].rebind(session.project_approvals)
+        directory_snapshot = inherited.get("directories")
         session.command_hooks = inherited["hooks"].rebind(agent.session_id)
         session.command_hooks.approvals = session.project_approvals
         session.project_instructions = inherited["instructions"].rebind()
@@ -554,6 +560,10 @@ async def prepare_project_services(session: Any, resources: SessionResources) ->
         )
         await session.project_instructions.refresh()
         reason = "resume" if options.resume_session_log else "startup"
+    if options.profile == "cli":
+        from .directory_permissions import bind_directory_permissions
+
+        await bind_directory_permissions(session, snapshot=directory_snapshot)
     if session.project_mcp is None:
         sources = options.extra_mcp_sources
         if options.mcp_config is not None:

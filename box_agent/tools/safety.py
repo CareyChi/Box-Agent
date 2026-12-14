@@ -10,7 +10,6 @@ import re
 import shlex
 import shutil
 import stat
-import sys
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
@@ -21,12 +20,14 @@ from .shell_inspection import (
     ShellInvocation,
     ShellRedirection,
     _RAW_SHELL_WORD_RE,
+    _WINDOWS_ENV_RE,
     _shell_script_indices,
     inspect_shell_command,
     mask_data_heredoc_bodies,
     mask_openssl_subject_args,
     mask_readonly_awk_programs,
     mask_readonly_sed_programs,
+    shell_home,
 )
 from .python_shell_inspection import mask_python_non_path_literals
 
@@ -43,9 +44,12 @@ def builtin_skill_write_error(
     path: Path, skills_root: Path | None = None, *, include_ancestors: bool = False,
 ) -> str | None:
     """Packaged and host-managed Skills are runtime resources, never task output."""
-    resolved = path.resolve()
-    bundled_root = BUILTIN_SKILLS_ROOT.resolve()
-    managed_root = skills_root.resolve() if skills_root is not None else None
+    try:
+        resolved = path.expanduser().resolve()
+        bundled_root = BUILTIN_SKILLS_ROOT.resolve()
+        managed_root = skills_root.resolve() if skills_root is not None else None
+    except (OSError, RuntimeError, ValueError):
+        return "Access denied: cannot resolve Skill path"
     contains_managed_source = (
         include_ancestors and managed_root is not None
         and managed_root != bundled_root and managed_root.is_relative_to(resolved)
@@ -73,6 +77,21 @@ def builtin_skill_command_write_error(
     This is a command guard, not an OS sandbox for arbitrary external programs.
     File-tool writes are checked separately against their resolved target.
     """
+    try:
+        return _check_skill_command(command, workspace, skills_root, environment, posix, _path_guard)
+    except (OSError, RuntimeError, ValueError):
+        return "Access denied: cannot resolve shell path"
+
+
+def _check_skill_command(
+    command: str, workspace: Path | None, skills_root: Path | None,
+    environment: Mapping[str, str] | None, posix: bool, _path_guard,
+) -> str | None:
+    from .permissions import (
+        _POWERSHELL_FILE_WRITE_RE, extract_relative_shell_paths, prepare_shell_path_command, shell_mutates,
+    )
+
+    command, posix = prepare_shell_path_command(command, posix=posix)
     write_error = _path_guard or builtin_skill_write_error
     initial_cwd = workspace or Path.cwd()
     environment = {**(os.environ if environment is None else environment), "PWD": str(initial_cwd)}
@@ -118,7 +137,18 @@ def builtin_skill_command_write_error(
         return directories
 
     skills_root = (skills_root or BUILTIN_SKILLS_ROOT).resolve()
-    if any(
+    # 无权限引擎时仍要检查家目录别名、附加写命令和静态写方法。
+    check_aliases = _path_guard is None and (
+        re.search(r"~|\$(?:HOME\b|\{HOME\})", command, re.I)
+        or any(
+            shell_mutates(item) and (not posix or item.command_name in {
+                "mkdir", "ln", "truncate", "chmod", "chown", "rmdir", "unlink",
+                "export-csv", "start-transcript", "tar",
+            }) for item in inspection.invocations
+        )
+        or (not posix and (_WINDOWS_ENV_RE.search(command) or _POWERSHELL_FILE_WRITE_RE.search(command)))
+    )
+    if check_aliases or any(
         "BOX_AGENT_SOFFICE" in invocation.executable
         or Path(invocation.expand_word(invocation.executable_index, invocation.executable)).name.lower().removesuffix(".exe")
         in {"soffice", "libreoffice"}
@@ -126,10 +156,10 @@ def builtin_skill_command_write_error(
         for invocation in inspection.invocations
     ):
         # Reuse the same output roles even when full access has no permission engine.
-        from .permissions import extract_relative_shell_paths
-
         try:
-            paths = extract_relative_shell_paths(command, initial_cwd, environment=environment, posix=posix)
+            paths = extract_relative_shell_paths(
+                command, initial_cwd, environment=environment, posix=posix, skills_root=skills_root,
+            )
         except ValueError as exc:
             return str(exc)
         for path, write in paths.items():
@@ -160,7 +190,7 @@ def builtin_skill_command_write_error(
                         return error
             continue
         invocation = event
-        name = Path(invocation.executable).name.lower().removesuffix(".exe")
+        name = invocation.command_name
         args = invocation.arguments
         if name in {"cd", "set-location"} and args:
             continue
@@ -292,7 +322,7 @@ def builtin_skill_command_write_error(
                             break
             targets = tuple(operands[-1:])
             target_indices = tuple(operand_indices[-1:])
-        elif name in {"rm", "rmdir", "remove-item", "tee", "chmod", "chown", "touch"}:
+        elif name in {"rm", "rmdir", "remove-item", "rename-item", "tee", "chmod", "chown", "touch"}:
             targets = args
             target_indices = tuple(range(len(args)))
         elif name == "sed" and any(arg.startswith("-i") for arg in args):
@@ -363,7 +393,8 @@ def builtin_skill_command_write_error(
                         candidates += (str(destination / source_path.name),)
                         copy_contents = name in {"cp", "copy-item"} and (
                             source in {".", ".."} or source.rstrip("/\\").endswith(("/.", "\\."))
-                            or (sys.platform == "darwin" and protect_ancestors and source.endswith("/"))
+                            # 递归复制尾斜杠目录时，统一检查可能直接落到目标内的子项。
+                            or (protect_ancestors and source.endswith("/"))
                         )
                         if copy_contents:
                             if source_path.is_dir() and destination.is_dir():
@@ -1023,21 +1054,13 @@ def _dangerous_invocation_reason(invocation: ShellInvocation) -> str | None:
     return _DANGEROUS_EXECUTABLE_REASONS.get(executable)
 
 
-def _resolve_home_dir(environment: Mapping[str, str] | None = None) -> str:
-    """Return HOME from the subprocess environment when set, else Path.home()."""
-    if environment is not None:
-        home = environment.get("HOME")
-        if isinstance(home, str) and home:
-            return home
-    return str(Path.home())
-
-
 def _extract_path_token(
     command: str,
     match: re.Match,
     reason: str,
     *,
     environment: Mapping[str, str] | None = None,
+    posix: bool = True,
 ) -> str | None:
     """Extract the path token from a scope-escape match.
 
@@ -1074,7 +1097,7 @@ def _extract_path_token(
         or "${HOME}" in (path_token or "")
         or reason.endswith(("via ~", "via $HOME"))
     ):
-        home_str = _resolve_home_dir(environment)
+        home_str = shell_home(environment, posix=posix)
         tilde_match = re.search(r'(?<!\w)(~(?:/[^\s;|&"\']*)?)', matched_text)
         home_var_match = re.search(
             r'\$(?:HOME\b|\{HOME\})(?:["\'](?=/))?(/[^\s;|&"\']*)?',
@@ -1239,8 +1262,8 @@ def detect_scope_escape(
     def outside(value: str) -> bool:
         if value.startswith("-") and "=" in value:
             value = value.split("=", 1)[1]
-        if value == "~" or value.startswith("~/"):
-            value = _resolve_home_dir(environment) + value[1:]
+        if value == "~" or value.startswith("~/") or (not posix and value.startswith("~\\")):
+            value = shell_home(environment, posix=posix) + value[1:]
         absolute = (posix and value.startswith("/") and not value.startswith("//")) or re.match(
             r"^[A-Za-z]:[\\/]", value,
         )
@@ -1284,7 +1307,7 @@ def detect_scope_escape(
         match = pattern.search(sanitized)
         if match:
             path_token = _extract_path_token(
-                command, match, reason, environment=environment,
+                command, match, reason, environment=environment, posix=posix,
             )
 
             # If the primary matched path is safe (/dev/ or workspace),

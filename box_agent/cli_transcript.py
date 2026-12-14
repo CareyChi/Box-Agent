@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import re
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -15,12 +16,16 @@ from prompt_toolkit.application import (
     get_app_or_none,
     in_terminal,
 )
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding import ConditionalKeyBindings, KeyBindings, merge_key_bindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
-from box_agent import cli_theme
+from box_agent import cli_editor, cli_theme
+from box_agent.cli_screen import ScreenTranscript, suspend_screen
+from box_agent.utils.terminal_utils import ANSI_ESCAPE_RE
 from box_agent.events import AgentEvent, ContentEvent, ThinkingEvent, ToolCallResult
 
 if TYPE_CHECKING:
@@ -93,7 +98,7 @@ def _replay_entry(renderer: TerminalRenderer, entry: TranscriptEntry) -> None:
     """把一条记录交给展开模式的渲染器重放，复用现有渲染函数。"""
 
     if entry.kind == ENTRY_USER:
-        renderer.render_user_echo(entry.payload)
+        renderer.render_user_echo(entry.payload, replayed=True)
     elif entry.kind == ENTRY_SHELL_COMMAND:
         renderer.render_shell_command(entry.payload)
     elif entry.kind == ENTRY_SHELL_RESULT:
@@ -101,7 +106,7 @@ def _replay_entry(renderer: TerminalRenderer, entry: TranscriptEntry) -> None:
     elif entry.kind == ENTRY_SHELL_INTERRUPTED:
         renderer.render_shell_interrupted()
     else:
-        renderer.render(entry.payload)
+        renderer.render(entry.payload, replayed=True)
         if entry.summary:
             renderer._emit_result_lines(entry.summary.splitlines(), token="inactive", expanded=True)
 
@@ -137,6 +142,12 @@ class TranscriptView:
         self._lines: list[str] = []
         self._pending = ""
         self._consumed = 0
+        self._prompts: list[int] = []
+        self._target: int | None = None
+        self._query: str | None = None
+        self._search = ""
+        self._hit: tuple[int, int, int] | None = None
+        self._error: str | None = None
         self._in_assistant = False
         self._top = 0
         self._follow = True
@@ -185,6 +196,7 @@ class TranscriptView:
         @bindings.add("g")
         @bindings.add("home")
         def _to_top(event) -> None:
+            self._reset_target()
             self._top = 0
             self._follow = False
             event.app.invalidate()
@@ -192,6 +204,7 @@ class TranscriptView:
         @bindings.add("G")
         @bindings.add("end")
         def _to_bottom(event) -> None:
+            self._reset_target()
             self._follow = True
             self._top = self._max_top()
             event.app.invalidate()
@@ -203,15 +216,77 @@ class TranscriptView:
         def _close(event) -> None:
             event.app.exit()
 
+        @bindings.add("{")
+        @bindings.add("}")
+        def _prompt(event) -> None:
+            self._jump_prompt(forward=event.data == "}")
+
+        @bindings.add("/")
+        def _search(event) -> None:
+            self._error = None
+            self._query = ""
+
+        @bindings.add("n")
+        @bindings.add("N")
+        def _next(event) -> None:
+            self._find(forward=event.data == "n")
+
+        @bindings.add("[")
+        @bindings.add("v")
+        async def _export(event) -> None:
+            text = self._expanded_text()
+            self._error = None
+            try:
+                async with in_terminal():
+                    with suspend_screen():
+                        if event.data == "v":
+                            await cli_editor.edit_text(text)
+                        else:
+                            event.app.output.write(text)
+                            event.app.output.flush()
+            except (cli_editor.EditorError, OSError) as error:
+                self._error = str(error)
+
+        search = KeyBindings()
+
+        @search.add(Keys.Any)
+        def _type(event) -> None:
+            if event.data.isprintable():
+                self._query += event.data
+
+        @search.add("backspace")
+        def _backspace(event) -> None:
+            self._query = self._query[:-1]
+
+        @search.add("escape")
+        def _cancel(event) -> None:
+            self._query = None
+
+        @search.add("c-o")
+        @search.add("c-c")
+        def _leave(event) -> None:
+            self.close()
+
+        @search.add("enter")
+        def _submit(event) -> None:
+            self._search = self._query
+            self._query = None
+            self._hit = None
+            self._find(forward=True)
+
+        editing = Condition(lambda: self._query is not None)
         body = Window(FormattedTextControl(self._body_fragments, focusable=True), wrap_lines=False)
         footer = Window(
-            FormattedTextControl(lambda: [("class:inactive", FOOTER_TEXT)]),
+            FormattedTextControl(self._footer_fragments),
             height=1,
             wrap_lines=False,
         )
         self.app = Application(
             layout=Layout(HSplit([body, footer]), focused_element=body),
-            key_bindings=bindings,
+            key_bindings=merge_key_bindings([
+                ConditionalKeyBindings(bindings, ~editing),
+                ConditionalKeyBindings(search, editing),
+            ]),
             style=self.theme.style(),
             full_screen=True,
             refresh_interval=0.1,
@@ -235,11 +310,70 @@ class TranscriptView:
     def _max_top(self) -> int:
         return max(0, len(self._lines) - self._height())
 
+    def _reset_target(self) -> None:
+        self._target = None
+        self._hit = None
+        self._error = None
+
     def _scroll(self, delta: int) -> None:
+        self._reset_target()
         self._top = min(max(0, self._top + delta), self._max_top())
         self._follow = self._top >= self._max_top()
 
+    def _jump(self, line: int) -> None:
+        self._follow = False
+        self._target = line
+        self._top = min(line, self._max_top())
+
+    def _jump_prompt(self, *, forward: bool) -> None:
+        self._sync()
+        # 最后几条提示即便能同时装进一屏，也要逐条跳转。
+        anchor = self._target
+        if anchor is None:
+            anchor = len(self._lines) if self._follow else self._top
+        prompts = self._prompts if forward else reversed(self._prompts)
+        for line in prompts:
+            if (line > anchor if forward else line < anchor):
+                self._reset_target()
+                self._jump(line)
+                break
+
+    def _find(self, *, forward: bool) -> None:
+        if not self._search:
+            return
+        self._sync()
+        pattern = re.compile(re.escape(self._search), re.IGNORECASE)
+        start, column = self._hit[:2] if self._hit else (self._top, -1 if forward else sys.maxsize)
+        count = len(self._lines)
+        for distance in range(count + 1 if count else 0):
+            index = (start + (distance if forward else -distance)) % count
+            text = ANSI_ESCAPE_RE.sub("", self._lines[index])
+            hit = None
+            for match in pattern.finditer(text):
+                if distance == 0 and (match.start() <= column if forward else match.start() >= column):
+                    continue
+                hit = match
+                if forward:
+                    break
+            if hit is not None:
+                self._jump(index)
+                self._hit = (index, hit.start(), hit.end())
+                return
+
+    def _expanded_text(self) -> str:
+        self._sync()
+        return ANSI_ESCAPE_RE.sub("", "".join(line + "\n" for line in self._lines) + self._pending)
+
+    def _footer_fragments(self) -> list[tuple[str, str]]:
+        if self._query is not None:
+            return [("class:inactive", "/" + self._query)]
+        if self._error:
+            return [("class:error", self._error)]
+        return [("class:inactive", FOOTER_TEXT)]
+
     def _replay(self, entry: TranscriptEntry) -> None:
+        if entry.kind == ENTRY_USER:
+            self._prompts.append(len(self._lines))
         if _is_assistant_output(entry) and not self._in_assistant:
             self._buffer.write(self.theme.ansi(_header_line(entry), "inactive") + "\n")
         _replay_entry(self._renderer, entry)
@@ -262,6 +396,8 @@ class TranscriptView:
         if columns != self._width:
             self._width = columns
             self._lines = []
+            self._prompts.clear()
+            self._reset_target()
             self._pending = ""
             self._in_assistant = False
             self._consumed = 0
@@ -283,8 +419,12 @@ class TranscriptView:
 
     def _body_fragments(self) -> list[tuple[str, str]]:
         fragments: list[tuple[str, str]] = []
-        for line in self.visible_lines():
-            fragments.extend(to_formatted_text(ANSI(line)))
+        for offset, line in enumerate(self.visible_lines()):
+            chars = to_formatted_text(ANSI(line))
+            if self._hit and self._top + offset == self._hit[0]:
+                _, start, end = self._hit
+                chars[start:end] = [("class:suggestion", char) for _, char in chars[start:end]]
+            fragments.extend(chars)
             fragments.append(("", "\n"))
         return fragments
 
@@ -321,8 +461,10 @@ async def close_active_view() -> None:
 async def show_transcript(renderer: TerminalRenderer, *, input: Any, output: Any) -> None:
     """在 in_terminal 里打开完整记录视图；期间主屏输出进缓冲，关闭后按原顺序写回主屏。"""
 
-    held = io.StringIO()
-    renderer.set_output(held)
+    # 全屏主视图本身就是缓冲区；保留原地更新的工具块与折叠状态。
+    held = None if isinstance(sys.stdout, ScreenTranscript) else io.StringIO()
+    if held is not None:
+        renderer.set_output(held)
     host = get_app_or_none()
     try:
         async with in_terminal():
@@ -338,8 +480,9 @@ async def show_transcript(renderer: TerminalRenderer, *, input: Any, output: Any
                 )
                 await view.run()
     finally:
-        renderer.set_output(None)
-        pending = held.getvalue()
-        if pending:
-            sys.stdout.write(pending)
-            sys.stdout.flush()
+        if held is not None:
+            renderer.set_output(None)
+            pending = held.getvalue()
+            if pending:
+                sys.stdout.write(pending)
+                sys.stdout.flush()

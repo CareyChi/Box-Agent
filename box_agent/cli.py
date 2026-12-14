@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -24,12 +25,12 @@ import subprocess
 import sys
 import threading
 import warnings
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import ExitStack, asynccontextmanager, contextmanager, redirect_stdout, redirect_stderr
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext, redirect_stdout, redirect_stderr
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -119,7 +120,7 @@ from box_agent.project_context import (
     compose_prompt_segments,
 )
 from box_agent.workspace_registry import WorkspaceRegistry, WorkspaceRegistryError
-from box_agent.session_log import SessionLog, default_session_root
+from box_agent.session_log import SessionLog, default_session_root, run_session_io
 
 from box_agent.user_paths import box_agent_home, state_path
 
@@ -630,6 +631,26 @@ def _memory_file_logging() -> Iterator[None]:
 def _skill_scratch_file_logging() -> Iterator[None]:
     """临时目录不可用是非致命问题：CLI 只写诊断文件，不在终端提示。"""
     with _quiet_file_logging("box_agent.tools.skill_scratch", "skill_scratch"):
+        yield
+
+
+@contextmanager
+def _permission_file_logging() -> Iterator[None]:
+    """权限对话已呈现拒绝原因；只分流内部判定明细，保留工具的其他警告。"""
+    sink = logging.getLogger("box_agent.tools.permission_diagnostics")
+
+    def route(record: logging.LogRecord) -> bool:
+        if not getattr(record, "permission_diagnostic", False):
+            return True
+        sink.handle(record)
+        return False
+
+    with ExitStack() as stack:
+        stack.enter_context(_quiet_file_logging(sink.name, "permissions"))
+        for name in ("box_agent.tools.permissions", "box_agent.tools.bash_tool"):
+            source = logging.getLogger(name)
+            source.addFilter(route)
+            stack.callback(source.removeFilter, route)
         yield
 
 
@@ -2162,25 +2183,34 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
         if plan_response is not None and plan_response.get("decision") == "approved":
             overrides["force_plan_start"] = False
     options = session.build_run_options(session_id=session_id, turn_id=turn_id, **overrides)
-    if terminal_enabled:
-        from box_agent.context_control import context_run_options
-        options = context_run_options(session, options)
-    prepared = {"user_input": user_message} if isinstance(user_message, UserInput) else {"user_message": user_message}
-    handle = await AgentService().start(
-        RunRequest(run_id, session_id, **prepared,
-                   command_invocation=command_invocation,
-                   metadata={**({"synthetic_continuation": True} if synthetic_continuation else {}),
-                             **({"explicit_skill_invocation": True} if explicit_skill_invocation else {})}),
-        session=session,
-        options=options,
-    )
+    # 事件生产任务在 start 内创建，必须在此绑定而非在消费事件时绑定。
+    with ExitStack() as scope:
+        if terminal_enabled:
+            from box_agent.context_control import context_run_options, observe_summary_requests
+            options = context_run_options(session, options)
+            renderer = session.agent._cli_renderer
+            if renderer.modern_interactive:
+                scope.enter_context(observe_summary_requests(session_id, turn_id, renderer.set_summary_active))
+        prepared = {"user_input": user_message} if isinstance(user_message, UserInput) else {"user_message": user_message}
+        handle = await AgentService().start(
+            RunRequest(run_id, session_id, **prepared,
+                       command_invocation=command_invocation,
+                       metadata={**({"synthetic_continuation": True} if synthetic_continuation else {}),
+                                 **({"explicit_skill_invocation": True} if explicit_skill_invocation else {})}),
+            session=session,
+            options=options,
+        )
     async with handle:
         output = getattr(session, "_terminal_output", None)
 
         async def event_payloads():
+            from box_agent.cli_rules_panel import DenialRecorder
             from box_agent.events import PlanSnapshotEvent, ToolCallResult
+            denials = DenialRecorder() if terminal_enabled and output is None else None
             async for envelope in handle.events():
                 payload = envelope.payload
+                if denials is not None:
+                    denials.observe(payload)
                 if terminal_enabled:
                     snapshot = (payload.payload if isinstance(payload, PlanSnapshotEvent)
                                 else payload.raw_output if isinstance(payload, ToolCallResult) else None)
@@ -2225,6 +2255,18 @@ async def _complete_cli_mcp_loading(session, mcp_task: asyncio.Task | None) -> N
         from box_agent.tools.mcp_loader import get_all_mcp_tools
 
         sync_profile_mcp_tools(session, get_all_mcp_tools())
+
+
+async def _clear_cli_history(session: AgentSession) -> int:
+    from box_agent.agent_profiles import restore_current_policy
+
+    # 先载入候选，等历史重置成功再发布目录与批准视图。
+    directories = getattr(session, "directory_permissions", None)
+    async with (directories.prepare_reload() if directories is not None else nullcontext()):
+        count = session.agent.clear_history()
+    await restore_current_policy(session)
+    session.source_text = bind_user_source_text(session.agent.tools, "", "")
+    return count
 
 
 async def run_agent(
@@ -2341,7 +2383,7 @@ async def run_agent(
         from box_agent.cli_settings import load_settings
         if (cli_options is not None and not task and not stream_input
                 and _trust_dialog_available()
-                and not cli_trust.is_trusted(box_agent_home(), workspace_dir)):
+                and not await run_session_io(cli_trust.is_trusted, box_agent_home(), workspace_dir)):
             # 首次信任对话先于项目设置、项目代理与会话创建；拒绝即正常退出，不写任何文件。
             from box_agent.cli_commands import COMMANDS
             from box_agent.cli_input import TerminalInput
@@ -2402,11 +2444,27 @@ async def run_agent(
     )
 
     # Create retry callback function to display retry information in terminal
+    retry_indicator = _RetryIndicator()
+
     def on_retry(exception: Exception, attempt: int):
         """Retry callback function to display retry information"""
-        print(f"\n{Colors.BRIGHT_YELLOW}⚠️  LLM call failed (attempt {attempt}): {str(exception)}{Colors.RESET}")
+        if modern_interactive and retry_indicator.invalidate is not None:
+            # 现代交互终端在指示行显示重试，不在会话区另打印重试行（ui.md §4.5）。
+            return
+        from box_agent.payload_privacy import redact_diagnostic_text
+        from box_agent.terminal_utilities import strip_terminal_controls
+
+        stream = sys.stderr if task is not None or stream_input or output is not None else sys.stdout
+        reason = redact_diagnostic_text(strip_terminal_controls(str(exception))) or type(exception).__name__
+        print(f"\n{Colors.BRIGHT_YELLOW}⚠️  LLM call failed (attempt {attempt}): {reason}{Colors.RESET}", file=stream)
         next_delay = retry_config.calculate_delay(attempt - 1)
-        print(f"{Colors.DIM}   Retrying in {next_delay:.1f}s (attempt {attempt + 1})...{Colors.RESET}")
+        print(f"{Colors.DIM}   Retrying in {next_delay:.1f}s (attempt {attempt + 1})...{Colors.RESET}", file=stream)
+
+    def on_retry_scheduled(exception: Exception, attempt: int, maximum: int, delay: float):
+        """重试已排定：指示行换为重试行并按秒倒数（ui.md §4.5）。"""
+
+        if modern_interactive and retry_indicator.invalidate is not None:
+            retry_indicator.schedule(exception, attempt, maximum, delay)
 
     # Convert provider string to LLMProvider enum
     provider = LLMProvider.ANTHROPIC if config.llm.provider.lower() == "anthropic" else LLMProvider.OPENAI
@@ -2432,6 +2490,9 @@ async def run_agent(
             memory_log_scope.callback(root_logger.setLevel, previous_level)
             memory_log_scope.enter_context(quiet_mcp_output())
         memory_log_scope.enter_context(_skill_scratch_file_logging())
+        if task is None and not stream_input and output is None:
+            memory_log_scope.enter_context(_permission_file_logging())
+            memory_log_scope.enter_context(_quiet_file_logging("box_agent.core.compaction", "compaction"))
         if config.agent.enable_memory:
             memory_log_scope.enter_context(_memory_file_logging())
         llm_client = _new_client(
@@ -2452,6 +2513,7 @@ async def run_agent(
         # Set retry callback
         if config.llm.retry.enabled:
             llm_client.retry_callback = on_retry
+            llm_client.retry_scheduled_callback = on_retry_scheduled
             if not startup_quiet:
                 print(f"{Colors.GREEN}✅ LLM retry mechanism enabled (max {config.llm.retry.max_retries} retries){Colors.RESET}")
 
@@ -2520,6 +2582,7 @@ async def run_agent(
                             )
                             if config.llm.retry.enabled:
                                 llm_client.retry_callback = on_retry
+                                llm_client.retry_scheduled_callback = on_retry_scheduled
                             print(f"{Colors.DIM}Verifying API connection...{Colors.RESET}", end=" ", flush=True)
                             _verify_client2 = _new_client(
                                 client_factory=LLMClient,
@@ -2651,7 +2714,11 @@ async def run_agent(
                 agent_session.session_llm = llm_client
                 agent_session._terminal_base_client = llm_client._delegate
                 agent_session._terminal_settings = terminal_settings
-                agent_session._terminal_started_with_full_permissions = terminal_options.get("permission_mode") == "full"
+                agent_session._terminal_started_with_full_permissions = (
+                    terminal_settings.permission_mode == "full"
+                    and (terminal_options.get("permission_mode") == "full"
+                         or metadata.get("permission_mode") == "full")
+                )
                 agent_session._terminal_output = output
                 agent_session.pending_plan_approval = metadata.get("pending_plan_approval")
                 if terminal_options.get("approve_plan"):
@@ -2722,6 +2789,7 @@ async def run_agent(
                 agent_session._terminal_settings = terminal_settings
                 agent_session.agent._cli_renderer = TerminalRenderer(
                     verbose=terminal_settings.verbose,
+                    modern_interactive=modern_interactive,
                     theme=terminal_settings.theme,
                     transcript=transcript,
                     model_name=lambda: agent_session.config.llm.model,
@@ -2873,11 +2941,7 @@ async def run_agent(
 
             # 8. Display welcome information
             if not task and not stream_input and output is None:
-                if cli_options is not None:
-                    _print_terminal_header(agent_session, terminal_settings, workspace_dir, logical_session_id)
-                    if session_open.resumed and replay_history:
-                        _replay_resumed_session(agent, agent._cli_renderer)
-                else:
+                if cli_options is None:
                     print_banner()
                     print_session_info(agent, workspace_dir, agent_session.config.llm.model)
                 if restored_goal is not None and not startup_quiet:
@@ -2952,7 +3016,8 @@ async def run_agent(
                                 if terminal_settings is not None:
                                     from box_agent.cli_input import prepare_input
                                     task_input = prepare_input(task, workspace_dir, attachments,
-                                        extra_allowed_directories=agent_session.agent._input_allowed_directories)
+                                        extra_allowed_directories=agent_session.agent._input_allowed_directories,
+                                        allow_missing_inline_files=True)
                                 else:
                                     task_input = task
                                 final_content = await _run_session_turn(
@@ -3100,7 +3165,8 @@ async def run_agent(
                     save_goal=_save_cli_goal, mcp_task=mcp_task,
                     sandbox_mode=sandbox_mode, pending_input=pending_input,
                     settings_reopen=settings_reopen, attachments=attachments,
-                    usage_accumulators=usage_accumulators,
+                    usage_accumulators=usage_accumulators, retry_indicator=retry_indicator,
+                    show_welcome=True, replay_history=session_open.resumed and replay_history,
                 )
 
             # 9. Setup prompt_toolkit session
@@ -3230,10 +3296,7 @@ async def run_agent(
 
                         elif command == "/clear":
                             # Clear message history but keep system prompt
-                            from box_agent.agent_profiles import restore_current_policy
-                            cleared_count = agent.clear_history()
-                            await restore_current_policy(agent_session)
-                            agent_session.source_text = bind_user_source_text(agent.tools, "", "")
+                            cleared_count = await _clear_cli_history(agent_session)
                             print(f"{Colors.GREEN}✅ Cleared {cleared_count} messages, starting new session{Colors.RESET}\n")
                             if sandbox_mode:
                                 print(f"{Colors.YELLOW}⚠️  Note: /clear does not clear sandbox state.{Colors.RESET}")
@@ -3242,10 +3305,7 @@ async def run_agent(
 
                         elif command == "/clear_all":
                             # Clear both message history AND sandbox kernel
-                            from box_agent.agent_profiles import restore_current_policy
-                            cleared_count = agent.clear_history()
-                            await restore_current_policy(agent_session)
-                            agent_session.source_text = bind_user_source_text(agent.tools, "", "")
+                            cleared_count = await _clear_cli_history(agent_session)
                             if sandbox_mode:
                                 await JupyterSandboxTool.shutdown_all()
                                 print(f"{Colors.GREEN}✅ Cleared {cleared_count} messages and shut down sandbox kernel{Colors.RESET}\n")
@@ -3520,91 +3580,63 @@ async def run_agent(
                     memory_log_scope.close()
 
 
-def _wrap_welcome_words(text: str, max_width: int) -> list[str]:
-    if max_width <= 0:
-        return [""]
-    lines: list[str] = []
-    current = ""
-    for word in text.split():
-        if not current:
-            if calculate_display_width(word) <= max_width:
-                current = word
-            else:
-                lines.append(truncate_with_ellipsis(word, max_width))
-            continue
-        candidate = f"{current} {word}"
-        if calculate_display_width(candidate) <= max_width:
-            current = candidate
-        else:
-            lines.append(current)
-            if calculate_display_width(word) <= max_width:
-                current = word
-            else:
-                lines.append(truncate_with_ellipsis(word, max_width))
-                current = ""
-    if current:
-        lines.append(current)
-    return lines or [""]
+WELCOME_BADGE = ("▛▀▀▀▜", "▌ ▪ ▐", "▙▄▄▄▟")
 
 
-def format_welcome_box(workspace: str | Path, *, theme, width: int | None = None) -> str:
-    """按 ui.md §4.2 格式化圆角欢迎框（宽度为 min(终端宽度, 60)）。"""
+def _render_welcome_line(theme, columns: int, parts: tuple[tuple[str, str, dict[str, bool]], ...]) -> str:
+    """按终端宽度截断整行后给各段套色；截断只发生在行尾。"""
+
+    plain = "".join(text for text, _token, _style in parts)
+    shown = truncate_with_ellipsis(plain, columns)
+    rendered: list[str] = []
+    consumed = 0
+    for text, token, style in parts:
+        if consumed >= len(shown):
+            break
+        piece = shown[consumed:consumed + len(text)]
+        consumed += len(piece)
+        rendered.append(theme.ansi(piece, token, **style))
+    if consumed < len(shown):
+        _text, token, style = parts[-1]
+        rendered.append(theme.ansi(shown[consumed:], token, **style))
+    return "".join(rendered)
+
+
+def format_welcome_area(workspace: str | Path, *, model: str, provider: str,
+                        theme, width: int | None = None) -> str:
+    """按 ui.md §4.2 格式化无边框三行欢迎区；超出终端宽度的行按显示宽度以 `…` 截断。"""
 
     columns = width if width is not None else shutil.get_terminal_size(fallback=(80, 24)).columns
-    box_width = min(max(4, columns), 60)
-    inner_width = box_width - 2
-    border_v = theme.ansi("│", "claude")
-
-    def frame_line(rendered: str, plain_width: int) -> str:
-        pad = max(0, inner_width - plain_width)
-        return f"{border_v}{rendered}{' ' * pad}{border_v}"
-
-    if inner_width >= 24:
-        title_rendered = (
-            " " + theme.ansi("✻", "claude") + " "
-            + theme.ansi("Welcome to Box Agent!", "text", bold=True)
-        )
-        title_width = 24
-    elif inner_width >= 4:
-        short_title = truncate_with_ellipsis("Welcome to Box Agent!", inner_width - 3)
-        title_rendered = (
-            " " + theme.ansi("✻", "claude") + " "
-            + theme.ansi(short_title, "text", bold=True)
-        )
-        title_width = 3 + calculate_display_width(short_title)
-    else:
-        short_mark = truncate_with_ellipsis("✻", inner_width)
-        title_rendered = theme.ansi(short_mark, "claude")
-        title_width = calculate_display_width(short_mark)
-
-    indent = "   " if inner_width >= 8 else " "
-    indent_w = len(indent)
-    avail = max(1, inner_width - indent_w - 1)
-    hint_lines = _wrap_welcome_words("/help for help, /status for your current setup", avail)
-    cwd_text = truncate_with_ellipsis(f"cwd: {workspace}", avail)
-
-    lines = [
-        theme.ansi("╭" + "─" * inner_width + "╮", "claude"),
-        frame_line(title_rendered, title_width),
-        frame_line("", 0),
-        *(
-            frame_line(indent + theme.ansi(segment, "inactive"), indent_w + calculate_display_width(segment))
-            for segment in hint_lines
-        ),
-        frame_line("", 0),
-        frame_line(indent + theme.ansi(cwd_text, "inactive"), indent_w + calculate_display_width(cwd_text)),
-        theme.ansi("╰" + "─" * inner_width + "╯", "claude"),
-    ]
+    rows = (
+        (("Box Agent", "text", {"bold": True}), (f" v{__version__}", "inactive", {})),
+        ((f"{model} · {provider}", "inactive", {}),),
+        ((str(workspace), "inactive", {}),),
+    )
+    lines = []
+    for badge, segments in zip(WELCOME_BADGE, rows):
+        parts = ((f" {badge}   ", "claude", {}), *segments)
+        lines.append(_render_welcome_line(theme, columns, parts))
     return "\n".join(lines)
 
 
 def _print_terminal_header(session, settings, workspace: Path, session_id: str, *, width: int | None = None) -> None:
+    from box_agent.cli_screen import ScreenTranscript
+
     renderer = getattr(session.agent, "_cli_renderer", None)
     theme = getattr(renderer, "theme", None)
     if theme is None:
         from box_agent import cli_theme
         theme = cli_theme.resolve_theme(settings.theme, stream=sys.stdout)
-    print(format_welcome_box(workspace, theme=theme, width=width))
+    model, provider = session.config.llm.model, session.config.llm.provider
+
+    def render(columns: int | None) -> str:
+        return format_welcome_area(workspace, model=model, provider=provider, theme=theme, width=columns)
+
+    if isinstance(sys.stdout, ScreenTranscript):
+        # Windows 下视口可能比终端少一列；按当前视口截断，缩放后也不把省略号折到下一行。
+        sys.stdout.add_user_message(render)
+    else:
+        print(render(width))
 
 
 def _print_terminal_exit(renderer, session_id: str) -> None:
@@ -3832,13 +3864,11 @@ def _create_status_line(session, *, workspace_dir: Path, session_id: str,
 
 
 @asynccontextmanager
-async def _terminal_scope(renderer, status_line):
+async def _terminal_scope(renderer, status_line, display):
     """交互终端主循环的作用域：任何退出路径都回收状态行命令。"""
 
-    from prompt_toolkit.patch_stdout import patch_stdout
-
     try:
-        with patch_stdout(raw=True):
+        with display.running():
             yield
     finally:
         if status_line is not None:
@@ -3929,7 +3959,7 @@ async def _confirm_trust(terminal, workspace: Path) -> bool:
 
     if not await cli_trust.trust_dialog(terminal, workspace):
         return False
-    cli_trust.record_trust(box_agent_home(), workspace)
+    await run_session_io(cli_trust.record_trust, box_agent_home(), workspace)
     return True
 
 
@@ -3957,13 +3987,84 @@ async def _terminal_title(terminal):
         terminal.write_sequence(cli_notify.title_sequence(""))
 
 
+class _RetryIndicator:
+    """模型请求重试期间的指示行（ui.md §4.5）：排定后按秒倒数，到重试时刻自动失效。"""
+
+    def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
+        self._clock = clock
+        self._pending: tuple[str, int, int, float] | None = None
+        self._timer: asyncio.TimerHandle | None = None
+        self.invalidate: Callable[[], None] | None = None
+
+    def clear(self) -> None:
+        """取消等待后不把上一轮的倒计时留到下一轮。"""
+
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._pending = None
+
+    def schedule(self, exception: Exception, attempt: int, maximum: int, delay: float) -> None:
+        """记录一次已排定的重试，并每秒刷新一次指示行直到重试时刻。"""
+
+        from box_agent.payload_privacy import redact_diagnostic_text
+
+        self.clear()
+        deadline = self._clock() + delay
+        reason = redact_diagnostic_text(str(exception)) or type(exception).__name__
+        self._pending = (reason, attempt, maximum, deadline)
+        loop = asyncio.get_running_loop()
+
+        def tick() -> None:
+            remaining = deadline - self._clock()
+            if remaining > 0:
+                self._timer = loop.call_later(remaining - math.ceil(remaining) + 1, tick)
+            else:
+                self.clear()
+            self._refresh()
+
+        tick()
+
+    def fragments(self, width: int) -> list[tuple[str, str]]:
+        """重试等待期间返回重试行片段，其余时间返回空列表。"""
+
+        if self._pending is None:
+            return []
+        reason, attempt, maximum, deadline = self._pending
+        remaining = deadline - self._clock()
+        if remaining <= 0:
+            self.clear()
+            return []
+        tail = f"retrying in {math.ceil(remaining)}s · attempt {attempt}/{maximum}"
+        cause = truncate_with_ellipsis(" ".join(reason.split()), width - 5 - calculate_display_width(tail))
+        body = " · ".join(part for part in (cause, tail) if part)
+        return [("class:claude", "✻"), ("", " "), ("class:text", body)]
+
+    def _refresh(self) -> None:
+        if self.invalidate is not None:
+            self.invalidate()
+
+
+def _request_failed(result) -> bool:
+    """只提示重发已终止的模型请求；工具错误、可恢复警告和手动中断不置位。"""
+    error = result.error or {}
+    details = error.get("error_details") or {}
+    return result.stop_reason == "error" and (
+        details.get("source") == "llm_provider"
+        or error.get("error_code") == "LLM_PROVIDER_STALE_TIMEOUT"
+    )
+
+
 async def _run_interactive_terminal(
     session, *, workspace_dir: Path, config_path: Path, settings, session_id: str,
     trace_writer, session_start, select_skills, filter_skills, save_goal,
     mcp_task, sandbox_mode: bool, pending_input: "PendingTerminalState | None" = None,
     settings_reopen=None, attachments: tuple[str, ...] = (),
     usage_accumulators: dict[str, UsageAccumulator] | None = None,
+    retry_indicator: "_RetryIndicator | None" = None,
+    show_welcome: bool = False, replay_history: bool = False,
 ) -> int:
+    from box_agent.cli_screen import TerminalDisplay, suspend_screen
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
     from box_agent.terminal_commands import split_command
     from box_agent import cli_clipboard
@@ -3977,11 +4078,24 @@ async def _run_interactive_terminal(
 
     agent = session.agent
     renderer = agent._cli_renderer
+
+    def _indicator_fragments() -> list[tuple[str, str]]:
+        """重试等待期间显示重试行，其余时间显示运行中指示器（ui.md §4.5）。"""
+
+        if retry_indicator is not None:
+            fragments = retry_indicator.fragments(terminal.columns())
+            if fragments:
+                return fragments
+        return renderer.live_fragments()
+
+    display = TerminalDisplay(settings.tui)
     terminal = TerminalInput(workspace=workspace_dir, history_path=state_path(".history"),
-                             commands=COMMANDS, theme=settings.theme,
+                             commands=COMMANDS, theme=settings.theme, display=display,
                              toggle_details=lambda: _open_transcript_view(renderer, terminal),
                              todo_panel_formatter=renderer.format_todo_panel,
-                             indicator=renderer.indicator_fragments)
+                             indicator=_indicator_fragments)
+    if retry_indicator is not None:
+        retry_indicator.invalidate = lambda: terminal.session.app.invalidate()
 
     async def _confirm_workspace_trust(destination: Path) -> bool:
         """切换工作区前确认目标目录的信任；非交互环境不询问（ui.md §5.7）。
@@ -3991,7 +4105,7 @@ async def _run_interactive_terminal(
 
         if not _trust_dialog_available():
             return True
-        if cli_trust.is_trusted(box_agent_home(), destination):
+        if await run_session_io(cli_trust.is_trusted, box_agent_home(), destination):
             return True
         return await _confirm_trust(terminal, destination)
 
@@ -4064,6 +4178,7 @@ async def _run_interactive_terminal(
         pop_queued_message=controller.pop_queued_message,
         tasks_provider=controller.todo_snapshot,
         todo_panel_formatter=renderer.format_todo_panel,
+        request_background=lambda: session.run_handle.request_background(),
         on_shell_command=lambda command: _run_shell_mode_command(
             session, terminal, renderer, command
         ),
@@ -4084,7 +4199,11 @@ async def _run_interactive_terminal(
         agent.set_memory_proposal_negotiator(PausingNegotiator(terminal, agent._proposal_negotiator))
 
     idle_input_task = None
-    async with _terminal_scope(renderer, status_line), _terminal_title(terminal):
+    async with _terminal_scope(renderer, status_line, display), _terminal_title(terminal):
+        if show_welcome:
+            _print_terminal_header(session, settings, workspace_dir, session_id)
+            if replay_history:
+                _replay_resumed_session(agent, renderer)
         _write_title()
         for path in attachments:
             try:
@@ -4146,10 +4265,7 @@ async def _run_interactive_terminal(
                     elif outcome.handled:
                         continue
                     elif user_text in {"/clear", "/clear_all"}:
-                        from box_agent.agent_profiles import restore_current_policy
-                        count = agent.clear_history()
-                        await restore_current_policy(session)
-                        session.source_text = bind_user_source_text(agent.tools, "", "")
+                        count = await _clear_cli_history(session)
                         if user_text == "/clear_all" and sandbox_mode:
                             await JupyterSandboxTool.shutdown_all()
                         print(f"Cleared {count} conversation messages")
@@ -4197,7 +4313,8 @@ async def _run_interactive_terminal(
                                 entry_id=entry.id, content=entry.content, hits=entry.hits, confidence=entry.confidence,
                             ) for entry in entries))
                             async with terminal.pause():
-                                await CLIMemoryProposalNegotiator(manager).negotiate(event)
+                                with suspend_screen(exclusive=True):
+                                    await CLIMemoryProposalNegotiator(manager).negotiate(event)
                         else:
                             print("No memory candidates")
                         continue
@@ -4241,6 +4358,7 @@ async def _run_interactive_terminal(
                                 explicit_skill_invocation=explicit_skill_invocation,
                                 turn_id=traced_turn.turn_id, force_plan_start=session.force_plan_start,
                                 current_turn_text=user_text,
+                                on_result=lambda result: terminal.set_resend_hint(_request_failed(result)),
                             ))
                             session.force_plan_start = False
                             terminal.set_busy(True)
@@ -4255,8 +4373,7 @@ async def _run_interactive_terminal(
                                         if session.run_handle.is_active:
                                             await session.run_handle.cancel()
                                         await agent_task
-                                        _print_terminal_exit(renderer, session_id)
-                                        return 0
+                                        raise EOFError
                                     try:
                                         await _during_run(next_input)
                                     except (ValueError, OSError, RuntimeError) as exc:
@@ -4294,6 +4411,8 @@ async def _run_interactive_terminal(
                             await asyncio.gather(agent_task, return_exceptions=True)
                         # 回合成功、出错或取消都算回合结束，通知由 Notifier 按空闲判定发出。
                         notifier.turn_finished()
+                        if retry_indicator is not None:
+                            retry_indicator.clear()
                         session.cancelled = False
                         renderer.activity = "ready"
                         save_goal()

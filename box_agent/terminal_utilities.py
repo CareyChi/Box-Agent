@@ -6,10 +6,12 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import re
 import shutil
 import signal
 import sys
+import tempfile
 from typing import Any
 
 
@@ -24,6 +26,11 @@ _TERMINAL_SEQUENCE = re.compile(
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")
 
 
+def strip_terminal_controls(text: str) -> str:
+    """Remove terminal commands from untrusted text before adding our own styling."""
+    return _CONTROL_CHARACTER.sub("", _TERMINAL_SEQUENCE.sub("", text))
+
+
 def _plain_text(content: str | list[dict[str, Any]]) -> str:
     from .llm.think_tag_splitter import split_inline_think
 
@@ -32,7 +39,7 @@ def _plain_text(content: str | list[dict[str, Any]]) -> str:
         if block.get("type") == "text" and isinstance(block.get("text"), str)
     )
     text, _ = split_inline_think(text)
-    return _CONTROL_CHARACTER.sub("", _TERMINAL_SEQUENCE.sub("", text))
+    return strip_terminal_controls(text)
 
 
 async def _last_response(session: Any) -> str:
@@ -155,7 +162,43 @@ async def _start_clipboard_process(
 
 async def copy_last_response(session: Any) -> dict[str, Any]:
     """Copy the latest visible answer without placing its text in command arguments."""
+    return await copy_text(await _last_response(session))
+
+
+def _save_response(text: str) -> Path:
+    """在私有目录原子替换副本，既不跟随已有文件链接，也不转换原文换行。"""
+
+    from .log_files import make_private_log_dir
+
+    folder = Path(tempfile.gettempdir()) / "box-agent"
+    make_private_log_dir(folder)
+    path = folder / "response.md"
+    output = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            output.write(text.encode("utf-8"))
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+async def copy_response_for_terminal(session: Any) -> dict[str, Any]:
+    """交互终端复制成功后，用同一份可见正文写出 Markdown 副本。"""
+
     text = await _last_response(session)
+    result = await copy_text(text)
+    try:
+        path = str(await asyncio.to_thread(_save_response, text))
+    except (OSError, UnicodeError):
+        # 剪贴板已写入，副本失败不应把整个命令报告成失败。
+        path = None
+    return {**result, "lines": len(text.splitlines()), "path": path}
+
+
+async def copy_text(text: str) -> dict[str, Any]:
+    """复制给定的纯文本；剪贴板子进程只经标准输入接收正文。"""
     command = _clipboard_command(sys.platform, os.environ)
     payload = text.encode(command.encoding)
     if command.encoding == "utf-16-le":

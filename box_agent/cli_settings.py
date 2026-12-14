@@ -22,6 +22,7 @@ from .session_log import run_session_io
 AGENT_ALIASES = {"claudecode": "clawcode"}
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "full")
 EDITOR_MODES = ("normal", "vim")
+TUI_MODES = ("fullscreen", "default")
 NOTIFICATION_CHANNELS = ("auto", "terminal_bell", "iterm2", "kitty", "ghostty", "notifications_disabled")
 
 # data-model.md §3.1：这两个键在设置文件与 settings 命令里用声明的键名，CLISettings 上是属性名。
@@ -44,6 +45,7 @@ class CLISettings:
     model_profile_revision: str | None = None
     editor_mode: str = "normal"
     notification_channel: str = "auto"
+    tui: str = "fullscreen"
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent, str) or not self.agent.strip():
@@ -65,6 +67,8 @@ class CLISettings:
             raise ValueError("execution_profile must be fast, standard or deep")
         if self.theme not in ("auto", "dark", "light", "plain"):
             raise ValueError("theme must be auto, dark, light or plain")
+        if self.tui not in TUI_MODES:
+            raise ValueError("tui must be fullscreen or default")
         if self.editor_mode not in EDITOR_MODES:
             raise ValueError("editorMode must be normal or vim")
         if self.notification_channel not in NOTIFICATION_CHANNELS:

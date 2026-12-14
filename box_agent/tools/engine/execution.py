@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -21,7 +21,9 @@ from ..bash_tool import BashTool
 from ..delegated_budget import current_budgets
 from ..schema_validation import validate_tool_arguments, ToolSchemaValidationError
 from ..chat_references import bind_chat_references
-from ..permissions import InvocationPermissionGrant, bind_invocation_permission_grants, permission_request_grant
+from ..permissions import (
+    InvocationPermissionGrant, PermissionDecision, bind_invocation_permission_grants, permission_request_grant,
+)
 from ..tool_rules import ToolRule, matching_denied_tool_rule, matching_tool_rule, parse_tool_rules
 
 if TYPE_CHECKING:
@@ -55,6 +57,21 @@ rule_bash_approval: ContextVar[tuple[Tool, dict[str, Any]] | None] = ContextVar(
     "rule_bash_approval", default=None,
 )
 _rule_ask_approval: ContextVar[tuple[Any, str, str] | None] = ContextVar("rule_ask_approval", default=None)
+_permission_origin: ContextVar[tuple[dict[str, Any], str, Tool | None] | None] = ContextVar(
+    "permission_origin", default=None,
+)
+
+
+def permission_tool_identity(request: Mapping[str, Any]) -> tuple[str, str | None, str | None] | None:
+    """只在协商本次请求时提供工具身份，不向权限载荷添加展示字段。"""
+    origin = _permission_origin.get()
+    if origin is None or origin[0] is not request:
+        return None
+    _, name, tool = origin
+    server = getattr(tool, "server_name", None)
+    remote = getattr(tool, "remote_name", None)
+    tool_id = f"mcp:{server}/{remote}" if server and remote else getattr(tool, "mcp_tool_id", None)
+    return getattr(tool, "name", name), server, tool_id
 
 
 def _call_key(tool, arguments, call_id=""):
@@ -142,6 +159,7 @@ class PermissionChainCompleted:
 
     result: ToolResult
     policy_decision: dict[str, Any] | None
+    feedback: tuple[str, ...] = ()
 
 
 async def invoke_tool_once(
@@ -536,6 +554,7 @@ async def stream_tool_permission_chain(
     policy_decision: dict[str, Any] | None = None
     retry_count = 0
     seen_requests: set[str] = set()
+    feedback: list[str] = []
     ask_approval = None
     bash_approval = None
     grants: tuple[InvocationPermissionGrant, ...] = ()
@@ -596,7 +615,15 @@ async def stream_tool_permission_chain(
             )
             if notifier is not None:
                 await notifier(permission_request)
-            granted = await permission_negotiator.negotiate(permission_request)
+            token = _permission_origin.set((permission_request, tool_name, tool))
+            try:
+                granted = await permission_negotiator.negotiate(permission_request)
+            finally:
+                _permission_origin.reset(token)
+            if isinstance(granted, PermissionDecision):
+                if granted.feedback and granted.feedback.strip():
+                    feedback.append(granted.feedback)
+                granted = granted.allowed
         except SessionLogDurabilityError:
             raise
         except Exception as exc:
@@ -668,7 +695,7 @@ async def stream_tool_permission_chain(
         if on_retry is not None:
             on_retry(result)
 
-    yield PermissionChainCompleted(result=result, policy_decision=policy_decision)
+    yield PermissionChainCompleted(result=result, policy_decision=policy_decision, feedback=tuple(feedback))
 
 
 async def _negotiate_tool_permission_chain(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterator, Mapping
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 from .api import ControlCommand
 from .events import PermissionRequestEvent
-from .tools.permissions import GrantStore
+from .tools.permissions import GrantStore, PermissionDecision
 
 _T = TypeVar("_T")
 _log = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ class RunControl:
         self._cancelled = False
         self._cancel_gate = asyncio.Event()
         self._active_invocations: set[Callable[[], None]] = set()
+        self._foreground_commands: dict[Callable[[], bool], asyncio.Task | None] = {}
         self._kernel_reader: asyncio.Task | None = None
         self._stop_before_next_read = False
         self._cleanup_tasks: dict[asyncio.Task[Any], Hashable | None] = {}
@@ -63,6 +65,26 @@ class RunControl:
         if not self._cancelled:
             self._state = "resuming"
             self._resume_gate.set()
+
+    @contextmanager
+    def own_foreground_command(self, move: Callable[[], bool]) -> Iterator[None]:
+        self._foreground_commands[move] = asyncio.current_task()
+        try:
+            yield
+        finally:
+            self._foreground_commands.pop(move, None)
+
+    def request_background(self) -> bool:
+        """将当前前台命令交给后台管理；无可转换命令时不记排队请求。"""
+        if self._cancelled:
+            return False
+        for move, owner in reversed(self._foreground_commands.items()):
+            # 批次超时发出取消后，所属任务可能尚未恢复并退出前台作用域。
+            if owner in self._cancelled_tasks or (sys.version_info >= (3, 11) and owner and owner.cancelling()):
+                continue
+            if move():
+                return True
+        return False
 
     def request_cancel(self) -> None:
         if self._cancelled:
@@ -217,7 +239,7 @@ class CancellablePermissionNegotiator:
         self._delegate = delegate
         self._control = control
 
-    async def negotiate(self, request: Mapping[str, object]) -> bool:
+    async def negotiate(self, request: Mapping[str, object]) -> bool | PermissionDecision:
         return await self._control.run_until_cancelled(
             lambda: self._delegate.negotiate(request), cancelled_result=False,
         )
@@ -236,7 +258,7 @@ class PermissionBroker:
         self._run_id = run_id
         self._on_request = on_request
         self._event_sink: Callable[[PermissionRequestEvent], Awaitable[None] | None] | None = None
-        self._pending: dict[str, tuple[dict[str, object], asyncio.Future[str | None]]] = {}
+        self._pending: dict[str, tuple[dict[str, object], asyncio.Future[tuple[str | None, str | None] | None]]] = {}
         self._cancelled = False
         self._grant_store = grant_store
         self._result_only = False
@@ -319,7 +341,7 @@ class PermissionBroker:
     ) -> None:
         self._event_sink = sink
 
-    async def negotiate(self, permission_request: Mapping[str, object]) -> bool:
+    async def negotiate(self, permission_request: Mapping[str, object]) -> bool | PermissionDecision:
         if self._cancelled:
             return False
         request_id = str(permission_request.get("request_id") or uuid4().hex)
@@ -356,16 +378,21 @@ class PermissionBroker:
             if notification is not None:
                 if not await self._await_notification(notification):
                     return False
-            grant_scope = await future
-            if grant_scope is None or self._cancelled:
+            response = await future
+            if response is None or self._cancelled:
                 return False
-            if grant_scope == "rule":
+            grant_scope, feedback = response
+            if grant_scope is None:
+                allowed = False
+            elif grant_scope == "rule":
                 from .tools.engine.execution import approve_permission_rule
-                return await approve_permission_rule(request)
-            if self._grant_store is not None:
-                return self._grant_store.apply_permission_grant(request, grant_scope)
-            # Safety retries need a one-shot decision, not a durable grant.
-            return request.get("scope") in {"safety", "tool_rule"}
+                allowed = await approve_permission_rule(request)
+            elif self._grant_store is not None:
+                allowed = self._grant_store.apply_permission_grant(request, grant_scope)
+            else:
+                # Safety retries need a one-shot decision, not a durable grant.
+                allowed = request.get("scope") in {"safety", "tool_rule"}
+            return PermissionDecision(allowed=allowed, feedback=feedback) if feedback else allowed
         except asyncio.CancelledError:
             raise
         finally:
@@ -409,7 +436,10 @@ class PermissionBroker:
                            "rule": "persist_rule_supported"}[grant_scope]
             if request.get(support_key, grant_scope != "rule") is False:
                 raise ValueError("permission response option is not supported by this request")
-        future.set_result(grant_scope)
+        feedback = command.payload.get("feedback")
+        if feedback is not None and not isinstance(feedback, str):
+            raise ValueError("permission feedback must be text")
+        future.set_result((grant_scope, feedback if feedback and feedback.strip() else None))
         return True
 
     def cancel(self) -> None:

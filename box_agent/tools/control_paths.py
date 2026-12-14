@@ -25,6 +25,13 @@ def host_control_paths() -> tuple[Path, ...]:
 
 
 def control_write_error(path: str | Path, *, ancestors: bool = False) -> str | None:
+    try:
+        return _control_write_error(path, ancestors=ancestors)
+    except (OSError, RuntimeError, ValueError):
+        return "Access denied: cannot resolve host control path"
+
+
+def _control_write_error(path: str | Path, *, ancestors: bool) -> str | None:
     from ..mcp_input_resources import input_resource_access
     if input_resource_access(path, "write") is False:
         return "MCP_RESOURCE_READ_ONLY: attached resources are immutable; write a copy in the workspace"
@@ -46,15 +53,18 @@ def command_control_write_error(command: str, workspace: Path, *, environment=No
     def check(path, _root=None, *, include_ancestors=False):
         return control_write_error(path, ancestors=include_ancestors)
 
-    if error := builtin_skill_command_write_error(command, workspace, environment=environment, posix=posix,
-                                                  _path_guard=check):
-        return error
-
-    for change in mutations("bash", {"command": command}, workspace, posix=posix):
-        if error := control_write_error(change.path, ancestors=True):
+    try:
+        if error := builtin_skill_command_write_error(
+            command, workspace, environment=environment, posix=posix, _path_guard=check,
+        ):
             return error
-    paths = extract_relative_shell_paths(command, workspace, environment=environment or os.environ, posix=posix)
-    for path, writing in paths.items():
-        if writing and (error := control_write_error(path)):
-            return error
+        for change in mutations("bash", {"command": command}, workspace, posix=posix, environment=environment):
+            if error := control_write_error(change.path, ancestors=True):
+                return error
+        paths = extract_relative_shell_paths(command, workspace, environment=environment, posix=posix)
+        for path, writing in paths.items():
+            if writing and (error := control_write_error(path)):
+                return error
+    except (OSError, RuntimeError, ValueError):
+        return "Access denied: cannot resolve shell path"
     return None

@@ -340,6 +340,14 @@ class LLMClient:
         """Set retry callback."""
         self._client.retry_callback = value
 
+    @property
+    def retry_scheduled_callback(self):
+        return self._client.retry_scheduled_callback
+
+    @retry_scheduled_callback.setter
+    def retry_scheduled_callback(self, value):
+        self._client.retry_scheduled_callback = value
+
     def preflight_image_request(
         self, messages: list[Message], tools: list | None = None, *,
         thinking_enabled: bool = False, stream: bool = True,

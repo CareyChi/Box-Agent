@@ -36,7 +36,7 @@ from ..artifact_publication import (
 )
 from ..session_log import SessionLogDurabilityError, run_session_write
 from .base import ToolResult
-from .shell_inspection import inspect_shell_command
+from .shell_inspection import UNRESOLVED_DIRECTORY, _WINDOWS_ENV_RE, inspect_shell_command, shell_home
 from .skill_scratch import SKILL_SCRATCH_DIR_NAME, protect_scratch_reference, release_scratch_reference
 
 
@@ -116,7 +116,9 @@ def _text_reference_paths(content: str, root: Path, *, require_file: bool = True
     links = _MARKDOWN_LINK.findall(content)
     links += re.findall(r'''(?:local-file|file)://[^\s<>"'`\)\]]+''', content)
     separator = r"[/\\]" if os.name == "nt" else "/"
-    links += re.findall(re.escape(str(root)) + separator + r'''[^\n<>"'`]{1,512}?\.[a-zA-Z0-9]{1,10}(?=[\s\]\)},;]|$)''', content)
+    # Windows 的展示路径可能混用两种分隔符，根目录的每一层也要同时识别。
+    prefix = separator.join(map(re.escape, str(root).rstrip(os.sep).split(os.sep)))
+    links += re.findall(prefix + separator + r'''[^\n<>"'`]{1,512}?\.[a-zA-Z0-9]{1,10}(?=[\s\]\)},;]|$)''', content)
     paths: set[Path] = set()
     for link in links:
         try:
@@ -375,28 +377,35 @@ def _javascript_mutations(code: str, root: Path) -> list[Mutation]:
 
 
 def mutations(
-    tool_name: str, arguments: dict, root: Path, *, posix: bool, python_runtime=False,
+    tool_name: str, arguments: dict, root: Path, *, posix: bool, python_runtime=False, environment=None,
 ) -> list[Mutation]:
     if tool_name == "execute_code":
         return _python_mutations(arguments.get("code", ""), root)
     if tool_name != "bash":
         return []
-    from .permissions import expand_inline_shell_path_variables
+    from .permissions import expand_inline_shell_path_variables, prepare_shell_path_command
     import glob
 
-    command = expand_inline_shell_path_variables(arguments.get("command", ""))
-    inspection = inspect_shell_command(command, posix=posix)
-    cwd = root
+    command, posix = prepare_shell_path_command(arguments.get("command", ""), posix=posix)
+    environment = {**(os.environ if environment is None else environment), "PWD": str(root)}
+    command = expand_inline_shell_path_variables(command, environment=environment, posix=posix)
+    inspection = inspect_shell_command(command, posix=posix, environment=environment)
     directories = {root}
     result = []
     for invocation in inspection.invocations:
-        name = Path(invocation.executable.replace("\\", "/")).name.lower()
+        name = invocation.command_name
         args = list(invocation.arguments)
-        if name in {"cd", "set-location"} and args:
-            cwd = (cwd / args[-1]).resolve()
+        cwd = root
+        for change in invocation.directory_changes:
+            if change == UNRESOLVED_DIRECTORY:
+                break
+            cwd = (cwd / change).resolve()
             directories.add(cwd)
+        if name in {"cd", "set-location", "pushd", "popd"}:
             continue
         targets: list[tuple[str, str]] = []
+        if name in {"rm", "rmdir", "remove-item", "del", "erase", "unlink", "mv", "move", "move-item", "rename", "rename-item"}:
+            args = [invocation.expand_argument(i, value) for i, value in enumerate(args)]
         separator = args.index("--") if "--" in args else len(args)
         positional = [arg for i, arg in enumerate(args) if i > separator or not arg.startswith("-")]
         if name in {"rm", "rmdir", "remove-item", "del", "erase", "unlink"}:
@@ -423,7 +432,11 @@ def mutations(
                 for directory in directories:
                     result.extend(_python_mutations(args[index + 1], directory))
         for target, operation in targets:
-            if any(char in target for char in "$`{}"):
+            if target == "~" or target.startswith("~/"):
+                target = shell_home(environment, posix=posix) + target[1:]
+            if (any(char in target for char in "$`{}")
+                    or (not posix and _WINDOWS_ENV_RE.search(target))
+                    or (not Path(target).is_absolute() and UNRESOLVED_DIRECTORY in invocation.directory_changes)):
                 result.append(Mutation(root, "unresolved"))
                 continue
             for directory in directories:

@@ -1,4 +1,4 @@
-"""首次信任对话与目录信任记录（U23a，ui.md §5.7、data-model.md §3.6）。
+"""首次信任对话与目录信任记录（U23a、U26，ui.md §5.7、data-model.md §3.6）。
 
 信任的键是工作区所在 Git 仓库根，不在仓库中时为工作区目录；子目录继承。
 记录写在 `<home>/trusted-folders.json`，用户主目录不写入。
@@ -9,7 +9,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .settings_store import read_settings_file, write_json
+from prompt_toolkit.application import Application, get_app
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import Layout, Window
+
+from box_agent.cli_input import _wrap_fragments
+from box_agent.cli_screen import ClickControl, prepare_dialog
+
+from .settings_store import _settings_lock, read_settings_file, write_json
 from .user_paths import state_path
 
 __all__ = [
@@ -26,6 +33,7 @@ __all__ = [
     "is_trusted",
     "record_trust",
     "trust_dialog",
+    "trust_dialog_fragments",
     "trust_key",
     "trusted_folders_path",
 ]
@@ -78,7 +86,11 @@ def is_trusted(home: Path | None, workspace: str | Path) -> bool:
     if key in _SESSION_TRUSTED or any(parent in _SESSION_TRUSTED for parent in key.parents):
         return True
     path = trusted_folders_path(home)
-    folders = _load_folders(path)
+    # 初次询问前不产生锁文件；若首个写入者已持锁，则等待发布后再判断。
+    if not path.exists() and not path.with_name(path.name + ".lock").exists():
+        return False
+    with _settings_lock(path):
+        folders = _load_folders(path)
     if not folders:
         return False
     trusted = {_resolved(folder) for folder in folders}
@@ -102,30 +114,103 @@ def record_trust(home: Path | None, workspace: str | Path) -> None:
         _SESSION_TRUSTED.add(key)
         return
     path = trusted_folders_path(home)
-    folders = _load_folders(path)
-    entry = str(key)
-    if any(_resolved(folder) == key for folder in folders):
-        return
-    folders.append(entry)
-    write_json(path, {"version": TRUST_VERSION, "folders": folders})
+    with _settings_lock(path):
+        folders = _load_folders(path)
+        if any(_resolved(folder) == key for folder in folders):
+            return
+        folders.append(str(key))
+        write_json(path, {"version": TRUST_VERSION, "folders": folders})
+
+
+def trust_dialog_fragments(
+    workspace: str, selection: int, width: int
+) -> list[tuple[str, str]]:
+    """按 ui.md §5.7 构造信任对话：一条占满宽度的横线，其下内容缩进一格、无外框、段落之间空一行。
+
+    选项不编号，选中项以 `❯ ` 为前缀；末行为按键提示。
+    """
+
+    result: list[tuple[str, str]] = [("class:promptborder", "─" * max(0, width)), ("", "\n")]
+    body_width = max(1, width - 1)
+    for index, paragraph in enumerate((TRUST_TITLE, workspace, TRUST_SAFETY_CHECK, TRUST_EXPLANATION)):
+        if index:
+            result.append(("", "\n\n"))
+        for line_index, line in enumerate(_wrap_fragments([("class:text", paragraph)], body_width)):
+            if line_index:
+                result.append(("", "\n"))
+            result.append(("", " "))
+            result.extend(line)
+    result.append(("", "\n\n"))
+    for index, (_, label) in enumerate(TRUST_OPTIONS):
+        if index:
+            result.append(("", "\n"))
+        result.append(("", " "))
+        result.append(("class:suggestion" if index == selection else "class:text",
+                       f"❯ {label}" if index == selection else f"  {label}"))
+    result.append(("", "\n\n"))
+    result.append(("", " "))
+    result.append(("class:inactive", TRUST_KEY_HINT))
+    return result
 
 
 async def trust_dialog(terminal: Any, workspace: str | Path) -> bool:
     """显示首次信任对话；选择 `No, exit` 与 Esc 一致，都视为否。
 
-    对话标题为 `Accessing workspace:`，正文按 ui.md §5.7 的顺序给出：工作区路径、安全检查问题与能力说明。
+    版式按 ui.md §5.7 自行渲染，不走通用选择器的边框；对话期间由 `terminal.pause()`
+    让出 stdin，与主输入提示共用同一份输入源。
     """
 
-    description = [
-        str(Path(workspace)),
-        TRUST_SAFETY_CHECK,
-        TRUST_EXPLANATION,
-    ]
-    selection = await terminal.choose(
-        TRUST_TITLE, list(TRUST_OPTIONS), current=TRUST_NO, description=description,
-        hint=TRUST_KEY_HINT, escape_result=TRUST_NO,
-    )
-    return selection == TRUST_YES
+    path = str(Path(workspace))
+    selection = 0
+    async with terminal.pause():
+        def fragments():
+            return trust_dialog_fragments(path, selection, terminal.session.output.get_size().columns)
+
+        def click(row, _column):
+            # 按键提示前一行留空，其上是两行选项。
+            row_count = sum(text.count("\n") for _, text in fragments()) + 1
+            index = row - (row_count - len(TRUST_OPTIONS) - 2)
+            if 0 <= index < len(TRUST_OPTIONS):
+                get_app().exit(result=TRUST_OPTIONS[index][0])
+
+        control = ClickControl(fragments, click, focusable=True)
+        bindings = KeyBindings()
+
+        @bindings.add("up")
+        @bindings.add("c-p")
+        def previous(event) -> None:
+            nonlocal selection
+            selection = (selection - 1) % len(TRUST_OPTIONS)
+            event.app.invalidate()
+
+        @bindings.add("down")
+        @bindings.add("c-n")
+        @bindings.add("tab")
+        def next_choice(event) -> None:
+            nonlocal selection
+            selection = (selection + 1) % len(TRUST_OPTIONS)
+            event.app.invalidate()
+
+        @bindings.add("enter")
+        def accept(event) -> None:
+            event.app.exit(result=TRUST_OPTIONS[selection][0])
+
+        @bindings.add("escape")
+        @bindings.add("c-c")
+        def cancel(event) -> None:
+            event.app.exit(result=TRUST_NO)
+
+        window = Window(control, dont_extend_height=True, wrap_lines=False)
+        dialog = Application(
+            layout=Layout(window, focused_element=control),
+            key_bindings=bindings,
+            style=terminal.session.style,
+            erase_when_done=True,
+            input=terminal.session.input,
+            output=terminal.session.output,
+        )
+        prepare_dialog(dialog)
+        return await dialog.run_async() == TRUST_YES
 
 
 def _user_home() -> Path:

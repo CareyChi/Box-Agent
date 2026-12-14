@@ -312,7 +312,7 @@ class DefaultToolEngine:
     ) -> AsyncIterator[AgentEvent]:
         context = self._context
         path_error = self._prepare_paths(call)
-        intent_error = context.policy_error(call.name, call.arguments)
+        intent_error = context.check_call_policy(call)
         offer_error = call.resolution_error or (prepared.validate_routed_call(call.name) if call.routed else prepared.admission_error(call.name))
         if offer_error and intent_error:
             offer_error = f"{intent_error}\n{offer_error}"
@@ -367,11 +367,14 @@ class DefaultToolEngine:
             if call.allowed:
                 final_path_error = self._prepare_paths(call)
                 final_error = ((prepared.validate_routed_call(call.name) if call.routed else prepared.admission_error(call.name))
-                               or context.policy_error(call.name, call.arguments)
+                               or context.check_call_policy(call)
                                or self._argument_error(call, summary) or final_path_error)
                 if final_error:
                     call.allowed, call.rejection = False, final_error
         if call.allowed and call.target is not None:
+            # 最终参数通过准入后只记录一次；调度和权限重试仍实时复核能否执行。
+            if context.should_transform_result is not None:
+                call.apply_result_transform = context.should_transform_result(call.name)
             # Hooks can add interactive capabilities to an otherwise parallel call.
             # Reclassify before dispatch using the final, validated arguments.
             if (call.parallel and not allow_hosted_image_approval
@@ -415,7 +418,7 @@ class DefaultToolEngine:
             call.call_id, call.name, call.arguments, immediate_result=result,
             on_invoke=lambda: setattr(call, "invoked", True),
             invocation_context=self._invocation_context(call),
-            admission_check=(lambda: (prepared.validate_routed_call(call.name) if call.routed else prepared.validate_call(call.name)) or self._context.policy_error(call.name, call.arguments)) if call.routed or getattr(self._tool_exposure, "stable_prefix", False) else None,
+            admission_check=(lambda: (prepared.validate_routed_call(call.name) if call.routed else prepared.validate_call(call.name)) or self._context.check_call_policy(call)) if call.routed or getattr(self._tool_exposure, "stable_prefix", False) else None,
         )
 
     def _invocation_context(self, call: ToolCallRecord) -> ToolInvocationContext:
@@ -474,19 +477,20 @@ class DefaultToolEngine:
     ) -> AsyncIterator[AgentEvent]:
         context = self._context
         self._log_result(call, result)
+        permission_feedback = ()
         if not result.success and result.permission_request:
             if context.permission_negotiator:
                 async with aclosing(stream_tool_permission_chain(
                     result=result, permission_negotiator=context.permission_negotiator,
                     tool_name=call.name, tool=call.target, arguments=call.arguments,
-                    retry_offer_error=lambda: (prepared.validate_routed_call(call.name) if call.routed else prepared.validate_call(call.name)) or context.policy_error(call.name, call.arguments),
+                    retry_offer_error=lambda: (prepared.validate_routed_call(call.name) if call.routed else prepared.validate_call(call.name)) or context.check_call_policy(call),
                     retry_records=lambda approval: self._scheduler.invoke_serial(
                         ToolInvocationRequest(
                             call.call_id, call.name, call.arguments,
                             approved_permission_request=approval,
                             invocation_context=self._invocation_context(call),
                             on_invoke=lambda: setattr(call, "invoked", True),
-                            admission_check=(lambda: (prepared.validate_routed_call(call.name) if call.routed else prepared.validate_call(call.name)) or context.policy_error(call.name, call.arguments)) if call.routed or getattr(self._tool_exposure, "stable_prefix", False) else None,
+                            admission_check=(lambda: (prepared.validate_routed_call(call.name) if call.routed else prepared.validate_call(call.name)) or context.check_call_policy(call)) if call.routed or getattr(self._tool_exposure, "stable_prefix", False) else None,
                         )
                     ),
                     on_retry=lambda retry: self._log_result(call, retry),
@@ -498,6 +502,7 @@ class DefaultToolEngine:
                     async for record in records:
                         if isinstance(record, PermissionChainCompleted):
                             result, call.policy_decision = record.result, record.policy_decision
+                            permission_feedback = record.feedback
                             if self._references is not None and call.policy_decision and call.policy_decision.get("decision") == "denied":
                                 await run_session_write(
                                     context.session_log, self._references.denied, result.permission_request or {},
@@ -518,7 +523,7 @@ class DefaultToolEngine:
                 if isinstance(bash, BashTool):
                     bash.owned_file_cleanup.record(raw["path"], sha256=raw["sha256"])
         call.executed = bool(call.invoked and tool_result_was_executed(result))
-        if control.result_transform is not None:
+        if call.apply_result_transform and control.result_transform is not None:
             result = control.result_transform(call.name, result)
         with bind_tool_cancellation(context.is_cancelled):
             result = await persist_file_change(context.workspace_dir, call.snapshot_target,
@@ -615,6 +620,8 @@ class DefaultToolEngine:
             turn_id=context.turn_id, step=control.step, started_at=call.started_at,
             parallel=call.parallel, commit_result=context.commit_result,
             hook_text_modified=hook_text_modified,
+            permission_feedback=(permission_feedback + result._permission_feedback
+                                 if not context.is_cancelled() else ()),
             correction_observer=context.correction_observer, executed=call.executed,
         ))
         if outcome.correction_notice is not None:

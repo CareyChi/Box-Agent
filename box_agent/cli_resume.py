@@ -12,14 +12,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from prompt_toolkit.application import Application
+from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import Layout, Window
-from prompt_toolkit.layout.controls import FormattedTextControl
 
-from .cli_input import SELECTOR_MAX_ROWS, _wrap_fragments
-from .cli_permissions import render_bordered_box
+from .cli_input import SELECTOR_MAX_ROWS, _wrap_fragments, render_selector_lines
+from .cli_screen import ClickControl, prepare_dialog
 from .session_control import SessionEntry, normalized_cwd
 
 __all__ = ["RESUME_KEY_HINT", "RESUME_TITLE", "choose_session", "format_resume_fragments", "relative_time"]
@@ -44,7 +43,7 @@ def relative_time(timestamp_ms: int, *, now: float | None = None) -> str:
 
 
 def _inner_width(width: int) -> int:
-    return max(4, max(10, width) - 4)
+    return max(1, width)
 
 
 def format_resume_fragments(
@@ -53,12 +52,12 @@ def format_resume_fragments(
     width: int,
     footer: str | None = None,
 ) -> list[tuple[str, str]]:
-    """按 ui.md §5.5 构造输入框位置的圆角边框：标题、条目与底部按键提示。"""
+    """按 ui.md §3.1、§5.5 构造选择器：顶线、标题、条目与底部按键提示。"""
 
     lines = [[("class:text bold", RESUME_TITLE)], *[list(line) for line in body]]
     if footer:
         lines.extend(_wrap_fragments([("class:inactive", footer)], _inner_width(width)))
-    return render_bordered_box(lines, width=width, border_style="class:promptborder")
+    return render_selector_lines(lines, width=width)
 
 
 def _entry_lines(entries: Sequence[SessionEntry], selection: int) -> list[list[tuple[str, str]]]:
@@ -141,7 +140,7 @@ class _Selector:
         self._entries = [renamed(entry) for entry in self._entries]
 
     def _preview_lines(self, inner_width: int) -> list[list[tuple[str, str]]]:
-        """预览按行渲染：正文含换行时逐行折行，每一行都在框内。"""
+        """预览按行渲染：正文含换行时按面板可用宽度逐行折行。"""
 
         lines: list[list[tuple[str, str]]] = []
         for role, text in self._selected().preview:
@@ -166,6 +165,15 @@ class _Selector:
         else:
             body.extend(_entry_lines(self._entries, self._selection))
         return format_resume_fragments(body, width=width, footer=RESUME_KEY_HINT)
+
+    def click(self, row: int, _column: int) -> None:
+        if self._mode != "list":
+            return
+        relative = row - 2 - bool(self._query)
+        offset = max(0, self._selection - VISIBLE_ENTRIES + 1)
+        index = offset + relative // 2
+        if 0 <= relative < 2 * VISIBLE_ENTRIES and index < len(self._entries):
+            get_app().exit(result=self._entries[index].info.session_id)
 
     def bind(self, bindings: KeyBindings) -> None:
         """登记选择器按键；列表、预览与重命名共用一张按键表。"""
@@ -270,7 +278,7 @@ async def choose_session(
         selector = _Selector(sessions, workspace=workspace, current=current, rename=rename)
         bindings = KeyBindings()
         selector.bind(bindings)
-        control = FormattedTextControl(lambda: selector.fragments(terminal.columns()), focusable=True)
+        control = ClickControl(lambda: selector.fragments(terminal.columns()), selector.click, focusable=True)
         window = Window(control, dont_extend_height=True, wrap_lines=False)
         dialog = Application(
             layout=Layout(window, focused_element=control),
@@ -280,4 +288,5 @@ async def choose_session(
             input=terminal.session.input,
             output=terminal.session.output,
         )
+        prepare_dialog(dialog)
         return await dialog.run_async()

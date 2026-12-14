@@ -72,6 +72,7 @@ class ToolResultPipelineInput:
     commit_result: Callable[[Message, ToolCallResult, int], None] | None = None
     hook_text_modified: bool = False
     executed: bool = False
+    permission_feedback: tuple[str, ...] = ()
     correction_observer: Callable[[str, ToolResult, str | None, str, dict, bool], CorrectionNotice | None] | None = None
 
 
@@ -115,6 +116,14 @@ def _web_search_payload_for_delivery(content: str) -> dict[str, Any] | None:
         ],
     }
     return compact if _json_fits(compact, MAX_TOOL_RESULT_BYTES) else None
+
+
+def append_permission_feedback(content: str, feedback: tuple[str, ...]) -> str:
+    """在工具内容完成适配后附入本次用户说明。"""
+    if not feedback:
+        return content
+    notes = "\n\n".join(f"User's additional permission instructions:\n{note}" for note in feedback)
+    return f"{content}\n\n{notes}" if content else notes
 
 
 def process_tool_result(
@@ -287,7 +296,8 @@ def process_tool_result(
             success=result.success, user_visible=pipeline_input.user_visible,
             policy_decision=None, tool_id=None, server_name=None,
         )
-    visible_content, visible_error, model_content = delivery.content, delivery.error, delivery.model_content
+    visible_content, visible_error = delivery.content, delivery.error
+    model_content = append_permission_feedback(delivery.model_content, pipeline_input.permission_feedback)
     if model_content != tool_message.content:
         # Final delivery may have added a file reference or a failure notice.
         # Preserve that bounded reply in the projected message, including on resume.
@@ -320,6 +330,7 @@ def process_tool_result(
         decision=resource_decision,
         result=result,
         visible_content=visible_content,
+        model_body=delivery.model_content,
         model_content=model_content,
         ledger=pipeline_input.resource_ledger,
     )

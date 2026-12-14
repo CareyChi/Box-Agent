@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Sequence
 
@@ -104,10 +105,13 @@ def detail_lines(entry: AgentEntry, *, notice: str | None = None, width: int = 7
     return [notice, *wrapped] if notice else wrapped
 
 
-def action_rows() -> list[tuple[str, str]]:
-    """动作：Use in this session 与 Set as default。"""
+def action_rows(entry: AgentEntry) -> list[tuple[str, str]]:
+    """只有项目与用户定义的 Agent 可删除。"""
 
-    return [("use", "Use in this session"), ("set_default", "Set as default")]
+    rows = [("use", "Use in this session"), ("set_default", "Set as default")]
+    if entry.source in {"project", "user"}:
+        rows.append(("delete", "Delete"))
+    return rows
 
 
 def _panel_width(terminal: Any) -> int:
@@ -154,7 +158,7 @@ async def _open_agent(controller: Any, entry: AgentEntry, width: int) -> "Comman
     while True:
         tabs = [
             PanelTab("Details", lines=detail_lines(entry, notice=notice, width=width)),
-            PanelTab("Actions", values=action_rows()),
+            PanelTab("Actions", values=action_rows(entry)),
         ]
         result = await terminal.show_panel(entry.name, tabs)
         if result is None:
@@ -169,5 +173,14 @@ async def _open_agent(controller: Any, entry: AgentEntry, width: int) -> "Comman
 
                 path = await asave_settings({"agent": entry.name}, workspace=controller.workspace)
                 notice = f"Saved {path}"
+            if action == "delete":
+                confirm = await terminal.choose(
+                    f"Delete {entry.name}?", [("cancel", "Cancel"), ("delete", "Delete")],
+                    current="cancel", filterable=False,
+                )
+                if confirm == "delete":
+                    await asyncio.to_thread(controller.registry.delete, entry.name,
+                                            active_name=controller.settings.agent)
+                    return None
         except (ValueError, OSError, RuntimeError) as error:
             notice = f"Error: {error}"

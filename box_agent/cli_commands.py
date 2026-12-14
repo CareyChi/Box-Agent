@@ -21,13 +21,23 @@ from urllib.parse import urlsplit
 import yaml
 
 from box_agent.api import ControlCommand
-from box_agent.cli_input import KEYBINDINGS, _context_remaining, file_reference, format_footer_line, prepare_input
+from box_agent.cli_input import (
+    KEYBINDINGS,
+    SEND_QUEUED_NOW,
+    _context_remaining,
+    file_reference,
+    format_footer_line,
+    prepare_input,
+)
 from box_agent.cli_panels import (
+    EXPORT_CHOICES,
     THEMES,
     UsageAccumulator,
     config_rows,
     context_view,
+    copy_receipt,
     interactive_panels,
+    stats_lines,
     status_lines,
     theme_choices,
     usage_lines,
@@ -36,6 +46,7 @@ from box_agent.cli_settings import (
     EDITOR_MODES,
     NOTIFICATION_CHANNELS,
     PERMISSION_MODES,
+    TUI_MODES,
     SettingsActivation,
     cyclable_permission_modes as _cyclable_permission_modes,
     declared_values,
@@ -43,6 +54,7 @@ from box_agent.cli_settings import (
     switch_permission_mode,
     validate_settings,
 )
+from box_agent.cli_screen import suspend_screen
 from box_agent.runtime import invoke_tool_with_permissions
 from box_agent.terminal_commands import COMMANDS, canonical_command, command_entries, split_command
 
@@ -525,6 +537,7 @@ class CommandController:
             "/skills": ["list", "show ", "reload", "install ", "uninstall ", "use "],
             "/hooks": ["list", "add ", "remove ", "reload"],
             "/plugins": ["list", "show ", "configure ", "install ", "enable ", "disable ", "update ", "uninstall "],
+            "/tui": list(TUI_MODES),
             "/plan": ["on", "off"], "/theme": ["auto", "dark", "light", "plain"],
             "/auth": ["status", "refresh"], "/queue": ["clear", "remove "],
         }.get(command, ())
@@ -645,6 +658,7 @@ class CommandController:
         return status_lines(
             version=__version__, session_id=self.session_id, workspace=str(self.workspace),
             agent=self.settings.agent, model=self.session.config.llm.model,
+            provider=self.session.config.llm.provider,
             effort=self.settings.effort or "default", permission_mode=self.settings.permission_mode,
             tool_count=len(self.session.agent.tools), mcp_servers=servers,
             settings_files=files,
@@ -710,21 +724,72 @@ class CommandController:
             await self.apply_setting(key, selected, activation=activation)
 
     async def _settings_panel(self, initial: int) -> None:
-        """打开设置面板（ui.md §5.5）：Status、Config、Usage 三个标签；Config 修改后重新打开并停在 Config。"""
+        """只有首次打开 Stats 时才读取会话；修改 Config 后保留该次快照。"""
 
         from box_agent.cli_input import PanelTab
+        from box_agent.session_stats import collect_session_stats
 
+        stats = None
+
+        async def load_stats() -> list[str]:
+            nonlocal stats
+            if stats is None:
+                stats = stats_lines(await asyncio.to_thread(collect_session_stats, self.workspace))
+            return stats
+
+        if initial == 3:
+            await load_stats()
         while True:
             tabs = [
-                PanelTab("Status", lines=self._status_lines()),
+                PanelTab("Status", lines=self._status_lines(), fit_text=True),
                 PanelTab("Config", values=config_rows(self.settings)),
                 PanelTab("Usage", lines=usage_lines(self.usage)),
+                PanelTab("Stats", lines=stats or (), load_lines=load_stats if stats is None else None),
             ]
             selected = await self.terminal.show_panel("Settings", tabs, initial=initial)
             if selected is None:
                 return
             initial = selected[0]
             await self._change_config(selected[1])
+
+    async def run_manual_compaction(self, **options) -> bool:
+        """手动压缩与回退菜单的部分摘要共用指示器、取消与结果渲染。"""
+
+        from box_agent.context_control import compact_session
+        from box_agent.events import DoneEvent, ErrorEvent, StopReason, SummarizationEvent
+        from box_agent.payload_privacy import redact_diagnostic_text
+
+        self.renderer.activity = "compacting"
+        try:
+            operation = asyncio.create_task(compact_session(self.session, **options))
+            interrupt = asyncio.create_task(self.terminal.wait_for_interrupt())
+            try:
+                done, _ = await asyncio.wait({operation, interrupt}, return_when=asyncio.FIRST_COMPLETED)
+                interrupted = operation not in done and interrupt.result()
+                if not interrupted and not operation.done():
+                    await operation
+            finally:
+                # 等待宿主完成取消收尾和指示器退出，再把输入与屏幕交还给主循环。
+                for task in (operation, interrupt):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(operation, interrupt, return_exceptions=True)
+            if interrupted and operation.cancelled():
+                self.renderer.render(DoneEvent(stop_reason=StopReason.INTERRUPTED, final_content=""))
+                return False
+            result = operation.result()
+            self.renderer.render(SummarizationEvent(
+                estimated_tokens=result["before_tokens"], api_tokens=0,
+                token_limit=self.session.agent.token_limit,
+                estimated_after=result["after_tokens"], mode=result["mode"],
+                summary_calls=result["summary_calls"],
+            ))
+            return True
+        except (OSError, RuntimeError, ValueError) as error:
+            self.renderer.render(ErrorEvent(message=redact_diagnostic_text(str(error))))
+            return False
+        finally:
+            self.renderer.activity = "ready"
 
     async def _help_panel(self) -> None:
         """打开 /help 面板（ui.md §5.5）：general、commands 与可用 Skill 时的 custom-commands。"""
@@ -882,6 +947,18 @@ class CommandController:
             configure_context(self.session, **context)
         elif key == "execution_profile":
             set_execution_profile(self.session, value)
+        elif key == "tui":
+            validate_settings({key: value}, current=self.settings)
+            if self.terminal.input_mode == "modern":
+                display = self.terminal.display
+                previous = display.mode
+                display.switch(value)
+                try:
+                    self.remember(tui=value)
+                except BaseException:
+                    display.switch(previous)
+                    raise
+                return
         elif key == "theme":
             self.renderer.set_theme(value)
             self.terminal.set_theme(value)
@@ -939,7 +1016,8 @@ class CommandController:
         if command == "/setup":
             from box_agent.cli import run_setup_wizard
             async with self.terminal.pause():
-                selected_config = await asyncio.to_thread(run_setup_wizard, self.config_path)
+                with suspend_screen(exclusive=True):
+                    selected_config = await asyncio.to_thread(run_setup_wizard, self.config_path)
             if selected_config is not None:
                 self.remember(model=None, model_profile_revision=None, effort=None)
                 return CommandOutcome(resume=self.session_id, config_file=selected_config)
@@ -963,6 +1041,9 @@ class CommandController:
 
             await memory_panel(self)
             return CommandOutcome()
+        if command == "/stats" and not tail and self._panels_available():
+            await self._settings_panel(3)
+            return CommandOutcome()
         if command in {"/clear", "/clear_all", "/history", "/stats", "/log", "/goal", "/memory", "/exit"}:
             return CommandOutcome(handled=False)
         args = [] if command == "/mcp" else split_command_arguments(tail)
@@ -970,10 +1051,17 @@ class CommandController:
             from box_agent.terminal_directories import add_session_directories
             print_value(await add_session_directories(self.session, args))
         elif command == "/copy":
-            from box_agent.terminal_utilities import copy_last_response
+            from box_agent.terminal_utilities import copy_last_response, copy_response_for_terminal
             if args:
                 raise ValueError("/copy takes no arguments")
-            print_value(await copy_last_response(self.session))
+            if self._panels_available():
+                try:
+                    print(copy_receipt(await copy_response_for_terminal(self.session)))
+                except asyncio.CancelledError:
+                    print("Copy cancelled")
+                    raise
+            else:
+                print_value(await copy_last_response(self.session))
         elif command == "/terminal-setup":
             from box_agent.terminal_utilities import terminal_setup_report
             if args:
@@ -1030,21 +1118,12 @@ class CommandController:
                           "cost": None, "cost_note": "The configured provider has not supplied a price catalog."}
             print_value(status)
         elif command == "/compact":
-            from box_agent.context_control import compact_session
-            result = await compact_session(self.session, instructions=tail)
             if self._panels_available():
-                # 手动压缩与自动压缩走同一个渲染分支，ctrl+o 记录也一致（ui.md §4.9）。
-                from box_agent.events import SummarizationEvent
-                self.renderer.render(SummarizationEvent(
-                    estimated_tokens=result["before_tokens"], api_tokens=0,
-                    token_limit=self.session.agent.token_limit,
-                    estimated_after=result["after_tokens"], mode=result["mode"],
-                    summary_calls=result["summary_calls"],
-                ))
-                # 手动压缩不在回合内：渲染完回到空闲，指示器不残留“压缩中”（ui.md §4.5）。
-                self.renderer.activity = "ready"
+                await self.run_manual_compaction(instructions=tail)
             else:
-                print_value(result)
+                from box_agent.context_control import compact_session
+
+                print_value(await compact_session(self.session, instructions=tail))
         elif command == "/budget":
             if len(args) != 1:
                 raise ValueError("Usage: /budget TOKENS")
@@ -1281,7 +1360,8 @@ class CommandController:
             print("Plan rejected. Provide revised instructions or use /plan to start a new plan.")
         elif command in {"/login", "/logout", "/auth"}:
             async with self.terminal.pause():
-                result = await auth_command(self.config_path, command[1:], args)
+                with suspend_screen(exclusive=True):
+                    result = await auth_command(self.config_path, command[1:], args)
                 print_value(result)
             if command == "/login" and args != ["discover"]:
                 self.remember(model=None, model_profile_revision=None, effort=None)
@@ -1308,6 +1388,12 @@ class CommandController:
         elif command == "/detach":
             self.attachments.clear()
             print("Attachments cleared")
+        elif command == "/tui":
+            if args:
+                if len(args) != 1 or args[0] not in TUI_MODES:
+                    raise ValueError("Usage: /tui [fullscreen|default]")
+                await self.apply_setting("tui", args[0])
+            print(self.terminal.display.mode if self.terminal.input_mode == "modern" else "default")
         elif command == "/theme":
             if args:
                 if len(args) != 1 or args[0] not in THEMES:
@@ -1376,6 +1462,9 @@ class CommandController:
         return CommandOutcome()
 
     async def during_run(self, text: str) -> None:
+        if text == SEND_QUEUED_NOW:
+            await self._send_queued_now()
+            return
         command, tail = split_command(text)
         if command == "/add-dir":
             if tail:
@@ -1392,8 +1481,19 @@ class CommandController:
         elif text.startswith("!"):
             print("Wait for the current run to finish before running shell commands.")
         elif text.strip():
+            # 排队消息显示在输入框上方，不另打印提示行（ui.md §4.2）
             self.queued.append(text)
-            print(f"Queued message {len(self.queued)} · /steer TEXT to update the active run")
+
+    async def _send_queued_now(self) -> None:
+        """Ctrl+X Ctrl+S：把排队消息立即注入当前运行，等同 `/steer`（ui.md §3.1）。"""
+
+        messages = list(self.queued)
+        self.queued.clear()
+        for message in messages:
+            self.renderer.render_user_echo(message)
+            value = prepare_input(message, self.workspace,
+                extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
+            await self.session.run_handle.send(ControlCommand.inject_message(value))
 
     async def _agents(self, command, args):
         from box_agent.agent_profiles import AgentProfile
@@ -1493,6 +1593,17 @@ class CommandController:
             await self.sessions.rewind(self.session, turns=int(args[0]) if args else 1)
             print("Conversation rewound; workspace files are unchanged")
             return CommandOutcome(resume=self.session_id)
+        elif command == "/export" and not args and self._panels_available():
+            from box_agent.terminal_utilities import copy_text
+
+            selected = await self.terminal.choose("Export conversation", EXPORT_CHOICES)
+            if selected == "copy":
+                transcript = await asyncio.to_thread(self.sessions.export_text, self.log)
+                await copy_text(transcript)
+                print("  ⎿  Conversation copied to clipboard")
+            elif selected == "save":
+                path = self.workspace / f"box-agent-{uuid4().hex[:12]}.md"
+                print(await asyncio.to_thread(self.sessions.export, self.log, path))
         elif action == "export" and args:
             path = self.workspace / args[0]
             format = args[1] if len(args) > 1 else ("json" if path.suffix == ".json" else "markdown")

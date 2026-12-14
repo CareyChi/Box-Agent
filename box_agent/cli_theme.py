@@ -14,6 +14,7 @@ from prompt_toolkit.styles import Style
 __all__ = [
     "Colors",
     "DARK_TOKENS",
+    "DEFAULT_FOREGROUND_TOKENS",
     "LIGHT_TOKENS",
     "RESET_CODE",
     "TOKEN_NAMES",
@@ -30,6 +31,7 @@ TOKEN_NAMES = (
     "claude",
     "text",
     "inactive",
+    "userMessageBackground",
     "subtle",
     "suggestion",
     "permission",
@@ -46,10 +48,13 @@ TOKEN_NAMES = (
     "diffRemovedWord",
 )
 
+# `text` 是终端默认前景色（docs/ui.md §4.1）：没有 RGB 取值，dark 与 light 一致。
+DEFAULT_FOREGROUND_TOKENS = frozenset({"text"})
+
 DARK_TOKENS: dict[str, tuple[int, int, int]] = {
     "claude": (215, 119, 87),
-    "text": (255, 255, 255),
     "inactive": (153, 153, 153),
+    "userMessageBackground": (55, 55, 55),
     "subtle": (80, 80, 80),
     "suggestion": (177, 185, 249),
     "permission": (177, 185, 249),
@@ -68,8 +73,8 @@ DARK_TOKENS: dict[str, tuple[int, int, int]] = {
 
 LIGHT_TOKENS: dict[str, tuple[int, int, int]] = {
     "claude": (215, 119, 87),
-    "text": (0, 0, 0),
     "inactive": (102, 102, 102),
+    "userMessageBackground": (240, 240, 240),
     "subtle": (175, 175, 175),
     "suggestion": (87, 105, 247),
     "permission": (87, 105, 247),
@@ -205,9 +210,8 @@ class Theme:
     def code(self, name: str, *, background: bool = False,
              bold: bool = False, italic: bool = False, underline: bool = False,
              strikethrough: bool = False, blink: bool = False) -> str:
-        """生成颜色的 ANSI 前缀序列，不受颜色开关影响。"""
+        """生成颜色的 ANSI 前缀序列，不受颜色开关影响；默认前景色令牌只输出文字样式。"""
 
-        rgb = self.tokens[name]
         truecolor = supports_truecolor(self.env)
         parts: list[str] = []
         if bold:
@@ -220,7 +224,8 @@ class Theme:
             parts.append(BLINK_CODE)
         if strikethrough:
             parts.append(STRIKETHROUGH_CODE)
-        parts.append(color_code(rgb, background=background, truecolor=truecolor))
+        if name not in DEFAULT_FOREGROUND_TOKENS or background:
+            parts.append(color_code(self.tokens[name], background=background, truecolor=truecolor))
         return "".join(parts)
 
     def ansi(self, text: str, name: str, *, background: bool = False,
@@ -232,6 +237,8 @@ class Theme:
             return text
         prefix = self.code(name, background=background, bold=bold, italic=italic,
                            underline=underline, strikethrough=strikethrough, blink=blink)
+        if not prefix:
+            return text
         return prefix + text + RESET_CODE
 
     def style_rules(self) -> dict[str, str]:
@@ -239,14 +246,18 @@ class Theme:
 
         if not self.enabled:
             return {}
-        rules = {name.lower(): self.hex(name) for name in TOKEN_NAMES}
+        rules = {
+            name.lower(): "" if name in DEFAULT_FOREGROUND_TOKENS else self.hex(name)
+            for name in TOKEN_NAMES
+        }
         rules.update({
             "prompt": f"{self.hex('claude')} bold",
             "bottom-toolbar": "noreverse",
             "bottom-toolbar.text": self.hex("subtle"),
-            "selector-tab.current": f"{self.hex('suggestion')} reverse",
-            "completion-menu": f"{self.hex('text')} bg:default",
-            "completion-menu.completion": f"{self.hex('text')} bg:default",
+            "usermessagebackground": f"bg:{self.hex('userMessageBackground')}",
+            "selector-tab.current": f"#000000 bg:{self.hex('suggestion')}",
+            "completion-menu": "bg:default",
+            "completion-menu.completion": "bg:default",
             "completion-menu.completion.current": (
                 f"{self.hex('suggestion')} bg:default noreverse"),
             "completion-menu.meta.completion": f"{self.hex('inactive')} bg:default",
@@ -296,4 +307,3 @@ class Colors:
     BG_RED = _DEFAULT_THEME.code("error", background=True)
     BG_GREEN = _DEFAULT_THEME.code("success", background=True)
     BG_YELLOW = _DEFAULT_THEME.code("warning", background=True)
-    BG_BLUE = _DEFAULT_THEME.code("text", background=True)

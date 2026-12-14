@@ -75,7 +75,8 @@ class ProjectApprovalStore:
         for row in value["entries"]:
             if (not isinstance(row, dict) or row.keys() != fields
                     or any(not isinstance(v, str) or not v for v in row.values())
-                    or row["kind"] not in {"permission", "hook", "mcp"}
+                    or row["kind"] not in {"permission", "hook", "mcp", "directory"}
+                    or (row["kind"] == "directory" and row["scope"] != "local")
                     or len(row["fingerprint"]) != 64
                     or any(c not in "0123456789abcdef" for c in row["fingerprint"])):
                 raise ValueError("Invalid project approval entry")
@@ -112,9 +113,25 @@ class ProjectApprovalStore:
         return ProjectApprovalStore(self.workspace, self.path, self._records)
 
     async def set_approved(self, target: ApprovalTarget, approved: bool) -> ApprovalChange:
-        if target.kind not in {"permission", "hook", "mcp"} or target.scope not in {"project", "local"}:
+        if target.kind == "directory":
+            if target.scope != "local":
+                raise ValueError("Only local directories can be approved")
+        elif target.kind not in {"permission", "hook", "mcp"} or target.scope not in {"project", "local"}:
             raise ValueError("Only project/local permission, hook and MCP entries require approval")
-        record = target.record(self.workspace)
+        return await self._update((target,), approved)
+
+    async def revoke_hooks(self, targets: tuple[ApprovalTarget, ...]) -> ApprovalChange:
+        """一次撤销删除和下标移动涉及的旧批准；共用一张可回滚的写入回执。"""
+        if not targets or any(t.kind != "hook" or t.scope not in {"project", "local"} for t in targets):
+            raise ValueError("Only project and local command Hooks require approval")
+        return await self._update(targets, False)
+
+    async def _update(self, targets: tuple[ApprovalTarget, ...], approved: bool) -> ApprovalChange:
+        def entry_key(row):
+            return tuple(row[key] for key in ("workspace", "kind", "scope", "source_path", "entry_id"))
+
+        changes = [target.record(self.workspace) for target in targets]
+        replaced = {entry_key(row) for row in changes}
         written = None
         records = ()
 
@@ -124,11 +141,9 @@ class ProjectApprovalStore:
             with _settings_lock(path):
                 previous, _ = _snapshot(path)
                 current = self._records_from(_decode(path, previous)) if previous is not None else ()
-                identity_keys = ("workspace", "kind", "scope", "source_path", "entry_id")
-                retained = [row for row in current
-                            if any(row[key] != record[key] for key in identity_keys)]
+                retained = [row for row in current if entry_key(row) not in replaced]
                 if approved:
-                    retained.append(record)
+                    retained.extend(changes)
                 records = tuple(retained)
                 content = (json.dumps({"version": 1, "entries": retained}, ensure_ascii=False,
                                      sort_keys=True, indent=2) + "\n").encode("utf-8")

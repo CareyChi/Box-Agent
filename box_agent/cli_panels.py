@@ -10,21 +10,27 @@ import os
 import sys
 from dataclasses import dataclass
 from itertools import groupby
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from . import cli_theme
 from .schema import TokenUsage
 
+if TYPE_CHECKING:
+    from .session_stats import SessionStats
+
 __all__ = [
     "CONFIG_KEYS",
     "CONFIG_LABELS",
+    "EXPORT_CHOICES",
     "THEMES",
     "UsageAccumulator",
     "UsageTotals",
     "config_rows",
     "context_cells",
     "context_view",
+    "copy_receipt",
     "interactive_panels",
+    "stats_lines",
     "status_lines",
     "theme_choices",
     "usage_lines",
@@ -32,6 +38,10 @@ __all__ = [
 
 
 THEMES = ("auto", "dark", "light", "plain")
+EXPORT_CHOICES = [
+    ("copy", "Copy to clipboard  Copy the conversation to your system clipboard"),
+    ("save", "Save to file  Save the conversation to a file in the current directory"),
+]
 
 # Config 标签里可修改的设置项：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器。
 CONFIG_KEYS = (
@@ -69,7 +79,7 @@ def interactive_panels(stream=None, env: Mapping[str, str] | None = None) -> boo
     return output.isatty() and environment.get("TERM") != "dumb"
 
 
-def status_lines(*, version: str, session_id: str, workspace: str, agent: str, model: str, effort: str,
+def status_lines(*, version: str, session_id: str, workspace: str, agent: str, model: str, provider: str, effort: str,
                  permission_mode: str, tool_count: int, mcp_servers: Sequence[Mapping[str, Any]],
                  settings_files: Sequence[Any]) -> list[str]:
     """Status 标签（只读）：会话、模型、权限、工具、MCP 与生效的设置文件。"""
@@ -80,6 +90,7 @@ def status_lines(*, version: str, session_id: str, workspace: str, agent: str, m
         f"Workspace: {workspace}",
         f"Agent: {agent}",
         f"Model: {model}",
+        f"Provider: {provider}",
         f"Effort: {effort}",
         f"Permission mode: {permission_mode}",
         f"Tools: {tool_count}",
@@ -96,6 +107,27 @@ def status_lines(*, version: str, session_id: str, workspace: str, agent: str, m
     else:
         lines.append("Settings files: none")
     return lines
+
+
+def stats_lines(stats: SessionStats) -> list[str]:
+    """当前工作区的历史用量；按天的汇总包含无调用的日期。"""
+
+    if not stats.sessions:
+        return ["No stats yet"]
+    lines = [f"Sessions: {stats.sessions}", f"Messages: {stats.messages}", f"Active days: {stats.active_days}"]
+    lines.extend(f"{name}: input {usage.input_tokens} · output {usage.output_tokens}"
+                 for name, usage in sorted(stats.tokens_by_model.items()))
+    lines.extend(f"{day.isoformat()}: {count} tokens" for day, count in sorted(stats.daily_tokens.items()))
+    return lines
+
+
+def copy_receipt(result: Mapping[str, Any]) -> str:
+    """交互终端回执不显示复制的原文。"""
+
+    note = (f"Also written to {result['path']}" if result["path"]
+            else "Could not write the temporary file.")
+    return (f"  ⎿  Copied to clipboard ({result['characters']} characters, {result['lines']} lines)\n"
+            f"     {note}")
 
 
 def setting_value(value: Any) -> str:

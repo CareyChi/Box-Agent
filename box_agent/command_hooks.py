@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable, Mapping
 from collections import deque
+from copy import deepcopy
 from dataclasses import dataclass, replace
 import logging
 import math
@@ -21,7 +22,10 @@ from .kernel.hook_types import (
 from .plugins.hooks import HookSpec
 from .project_approvals import ApprovalTarget, ProjectApprovalStore, config_fingerprint
 from .session_log import run_session_io
-from .settings_store import SettingsConflictError, SettingsLayer, _link_cleanup_diagnostics, read_settings_layers
+from .settings_store import (
+    SettingsConflictError, SettingsLayer, _link_cleanup_diagnostics, read_settings_file,
+    read_settings_layers, update_settings,
+)
 from .tools.tool_rules import ToolRule, matching_denied_tool_rule, parse_tool_rules
 from .user_paths import box_agent_home
 
@@ -161,13 +165,13 @@ class CommandHookRuntime:
                      is_idle: Callable[[], bool] | None = None) -> dict[str, Any]:
         if action == "list":
             return self.list()
-        if action not in {"reload", "approve", "revoke"}:
-            raise ValueError("Hook action must be list, reload, approve or revoke")
+        if action not in {"reload", "approve", "revoke", "delete"}:
+            raise ValueError("Hook action must be list, reload, approve, revoke or delete")
         if action != "reload" and (not isinstance(entry_id, str) or not entry_id
                                    or not isinstance(expected_fingerprint, str)
                                    or len(expected_fingerprint) != 64
                                    or any(char not in "0123456789abcdef" for char in expected_fingerprint)):
-            raise ValueError("Hook approval requires an entry ID and valid fingerprint")
+            raise ValueError("Hook change requires an entry ID and valid fingerprint")
 
         def check_idle() -> None:
             if self._closed or is_idle is None or not is_idle():
@@ -181,6 +185,11 @@ class CommandHookRuntime:
                     check_idle()
                     self.snapshot = CommandHookSnapshot(self.snapshot.generation + 1, entries)
                 return self.list()
+            if action == "delete":
+                target = next((e for e in self.snapshot.entries if e.id == entry_id), None)
+                if target is None or target.fingerprint != expected_fingerprint:
+                    raise SettingsConflictError("Hook configuration changed; reload before deleting")
+                return await self._delete(target, check_idle)
             entries = await run_session_io(_entries, self.workspace, self.home, self.approvals)
             check_idle()
             change = None
@@ -219,6 +228,98 @@ class CommandHookRuntime:
                     _link_cleanup_diagnostics(cancellation, cleanup_error, previous_links)
                     raise cancellation from cleanup_error
             raise cancellation
+
+    def _prepare_delete(self, target: CommandHookEntry):
+        """只投影本次删除与移位，磁盘上其他命令的改动仍等显式 reload。"""
+        layers = read_settings_layers(self.workspace, home=self.home)
+        source = next(layer for layer in layers if layer.scope == target.scope)
+        scope = "user" if target.scope == "legacy_user" else target.scope
+        destination = next(layer.path for layer in layers if layer.scope == scope)
+        before = [item for item in parse_command_hook_entries(layers) if item.scope == target.scope]
+        same_event = [item for item in before if item.event == target.event]
+        index = next((i for i, item in enumerate(same_event)
+                      if item.id == target.id and item.fingerprint == target.fingerprint), None)
+        if index is None:
+            raise SettingsConflictError("Hook configuration changed; reload before deleting")
+
+        hooks = deepcopy(source.values["hooks"])
+        groups = hooks[target.event]
+        for group in groups:
+            commands = group["hooks"]
+            if index < len(commands):
+                del commands[index]
+                break
+            index -= len(commands)
+        # 组下标是条目 ID 的一部分。保留中间空组，避免其他组的批准失效。
+        if not any(group["hooks"] for group in groups):
+            del hooks[target.event]
+        path = destination.parent.resolve() / destination.name
+        after = parse_command_hook_entries((SettingsLayer(scope, path, {"hooks": hooks}),))
+        remaining = (item for item in before if item.id != target.id)
+        moved = {old.id: new for old, new in zip(remaining, after, strict=True) if old.id != new.id}
+        # 新位置的项目/本机命令一律待批；相同命令也不能借用旧位置的批准。
+        revoked = tuple(item.target for item in before if item.id == target.id or item.id in moved)
+        entries = []
+        for item in self.snapshot.entries:
+            if item.id == target.id:
+                continue
+            new = moved.get(item.id, item)
+            if new.fingerprint != item.fingerprint:
+                raise SettingsConflictError("Hook configuration changed; reload before deleting")
+            entries.append(new)
+
+        def update(raw):
+            # update_settings 在目标文件锁内调用。旧用户层只读，删除写到新用户层。
+            if target.scope == "legacy_user":
+                if destination.exists() and "hooks" in raw:
+                    raise SettingsConflictError("User Hook source changed; reload before deleting")
+                current = read_settings_file(source.path)
+            else:
+                if not destination.exists():
+                    raise SettingsConflictError("Hook source disappeared; reload before deleting")
+                current = raw
+            if (str(source.path.resolve()) != target.source_path or
+                    config_fingerprint(current.get("hooks")) != config_fingerprint(source.values["hooks"])):
+                raise SettingsConflictError("Hook configuration changed; reload before deleting")
+            return {**raw, "hooks": hooks}
+
+        return scope, revoked, tuple(entries), update, hooks
+
+    async def _delete(self, target: CommandHookEntry, check_idle: Callable[[], None]) -> dict[str, Any]:
+        if target.scope not in {"project", "local", "user", "legacy_user"}:
+            raise ValueError("Only saved command Hooks can be deleted")
+        scope, revoked, entries, update, hooks = await run_session_io(self._prepare_delete, target)
+        check_idle()
+        written = change = None
+
+        def persist():
+            nonlocal written
+            written = update_settings(update, workspace=self.workspace, scope=scope, home=self.home)
+            if config_fingerprint(read_settings_file(written.path).get("hooks")) != config_fingerprint(hooks):
+                raise SettingsConflictError("Hook configuration changed during deletion; reload before retrying")
+
+        try:
+            if scope in {"project", "local"}:
+                change = await self.approvals.revoke_hooks(revoked)
+            await run_session_io(persist)
+            check_idle()
+            self.snapshot = CommandHookSnapshot(self.snapshot.generation + 1, entries)
+        except BaseException as error:
+            failure = error
+            previous_links = (error.__cause__, error.__context__)
+        else:
+            return self.list()
+
+        try:
+            # 先还原命令，只有原文件仍归本次操作所有时才恢复其批准。
+            if written is not None:
+                await run_session_io(written.rollback)
+            if change is not None:
+                await change.rollback()
+        except BaseException as cleanup_error:
+            _link_cleanup_diagnostics(failure, cleanup_error, previous_links)
+            raise failure from cleanup_error
+        raise failure
 
     def provider(self, *, parent_tool_call_id: str | None = None, sub_agent_id: str | None = None,
                  tool_resolver: Callable[[str], Any] | None = None) -> CommandHookProvider:
