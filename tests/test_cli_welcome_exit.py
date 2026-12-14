@@ -78,7 +78,7 @@ def test_welcome_area_lines_narrow_terminal_and_no_color():
     assert "\x1b" not in area
     assert lines == [
         f" ▛▀▀▀▜   Box Agent v{__version__}",
-        " ▌ ▪ ▐   fixture-model default · openai",
+        " ▌:/ ▐   fixture-model default · openai",
         f" ▙▄▄▄▟   {workspace}",
     ]
     assert cli.format_welcome_area(workspace, model="fixture-model", provider="openai",
@@ -89,13 +89,13 @@ def test_welcome_area_lines_narrow_terminal_and_no_color():
     narrow_lines = narrow.splitlines()
     assert narrow_lines == [
         " ▛▀▀▀▜   Box Agen…",
-        " ▌ ▪ ▐   a-very-l…",
+        " ▌:/ ▐   a-very-l…",
         f" ▙▄▄▄▟   {str(workspace)[:8]}…",
     ]
     assert all(calculate_display_width(line) == 18 for line in narrow_lines)
 
     tiny = cli.format_welcome_area(workspace, model="m", provider="openai", theme=plain_theme, width=6)
-    assert tiny.splitlines() == [" ▛▀▀▀…", " ▌ ▪ …", " ▙▄▄▄…"]
+    assert tiny.splitlines() == [" ▛▀▀▀…", " ▌:/ …", " ▙▄▄▄…"]
     assert all(calculate_display_width(line) == 6 for line in tiny.splitlines())
 
     for theme_name in ("dark", "light"):
@@ -137,7 +137,7 @@ def test_fullscreen_welcome_truncates_to_viewport_without_wrapping_on_resize(mon
         visible = [row for row in rows if row.strip()]
         assert visible == [
             f" ▛▀▀▀▜   Box Agent v{__version__}",
-            " ▌ ▪ ▐   model default · openai",
+            " ▌:/ ▐   model default · openai",
             f" ▙▄▄▄▟   {expected_path}",
         ]
         assert all(get_cwidth(row) <= columns for row in visible)
@@ -435,7 +435,7 @@ def test_nested_config_changes_and_theme_refresh_the_same_welcome_line(cli_fixtu
     assert len(header._entries) == 1
     for row, name, effort in zip(seen[1:4], ("status", "cost", "usage"), ("low", "medium", "high")):
         assert f"from-{name}" in row and effort in row and "\x1b[" in row
-    assert seen[-1] == " ▌ ▪ ▐   from-usage high · openai"
+    assert seen[-1] == " ▌:/ ▐   from-usage high · openai"
 
 
 def test_question_mark_does_not_map_to_help_and_user_echoes(cli_fixture, monkeypatch, capsys):

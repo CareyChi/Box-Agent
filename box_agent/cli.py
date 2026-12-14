@@ -3598,7 +3598,7 @@ async def run_agent(
                     memory_log_scope.close()
 
 
-WELCOME_BADGE = ("▛▀▀▀▜", "▌ ▪ ▐", "▙▄▄▄▟")
+WELCOME_BADGE = ("▛▀▀▀▜", "▌:/ ▐", "▙▄▄▄▟")
 
 
 def _render_welcome_line(theme, columns: int, parts: tuple[tuple[str, str, dict[str, bool]], ...]) -> str:
