@@ -11,7 +11,7 @@ from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 
 
 _PALETTE = tuple(f"class:effort-{name}" for name in ("low", "medium", "high", "xhigh", "max"))
-_FRAME_SECONDS = 0.1
+_FRAME_SECONDS = {"xhigh": 0.1, "max": 0.2}
 
 
 def effort_label_fragments(label: str, *, frame: int | None = None) -> list[tuple[str, str]]:
@@ -45,13 +45,14 @@ class EffortAnimation:
         key = label.casefold()
         if key != self._label:
             self.close()
-        if not self._enabled or key not in {"xhigh", "max"}:
+        interval = _FRAME_SECONDS.get(key)
+        if not self._enabled or interval is None:
             return None
         loop = asyncio.get_running_loop()
         if not self._label:
             self._label = key
             self._start = loop.time()
-        frame = int((loop.time() - self._start + 1e-9) / _FRAME_SECONDS)
+        frame = int((loop.time() - self._start + 1e-9) / interval)
         if self._timer is None:
             invalidate = get_app().invalidate
 
@@ -60,7 +61,7 @@ class EffortAnimation:
                 invalidate()
 
             advance = 10 - frame % 10 if key == "xhigh" and frame % 10 >= 5 else 1
-            self._timer = loop.call_at(self._start + (frame + advance) * _FRAME_SECONDS, redraw)
+            self._timer = loop.call_at(self._start + (frame + advance) * interval, redraw)
         return frame
 
 

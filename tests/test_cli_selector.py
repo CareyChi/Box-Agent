@@ -373,6 +373,28 @@ def test_effort_track_narrow_labels_and_click_targets():
             assert targets[1, text.index("xhigh")] == 2
 
 
+def test_max_rotates_every_200ms_without_slowing_xhigh(monkeypatch):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        animation = cli_effort.EffortAnimation(True)
+        with monkeypatch.context() as patch:
+            now = 0.0
+            patch.setattr(loop, "time", lambda: now)
+            assert animation.frame("max") == 0
+            assert animation._timer.when() == 0.2
+            now = 0.199
+            assert animation.frame("max") == 0
+            now = 0.2
+            assert animation.frame("max") == 1
+            assert animation.frame("xhigh") == 0
+            assert animation._timer.when() == now + 0.1
+            now = 0.3
+            assert animation.frame("xhigh") == 1
+            animation.close()
+
+    asyncio.run(exercise())
+
+
 def test_effort_animation_disarms_on_static_selection_and_close(tmp_path, monkeypatch):
     for_model = record_frames(monkeypatch)
     for_effort = record_effort_frames(monkeypatch)
