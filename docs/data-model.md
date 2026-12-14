@@ -73,12 +73,15 @@
 | `auto_compact`、`verbose` | 布尔值 |
 | `compact_threshold` | 大于0且不大于1的数字或 null；布尔值不作为数字 |
 | `token_budget` | 正整数或 null；布尔值不作为整数 |
+| `autocompactWindows` | 终端 `/autocompact` 写入的用户级映射，键为 `[provider, 去末尾斜杠的 api_base, 模型 ID]` 紧凑 UTF-8 JSON 的 SHA-256，值为正整数 token 数。网关空 ID 用目录声明的默认模型 ID。没有 `settings set` 写法，不从项目或会话继承，切换档位不修改其他模型。 |
 | `execution_profile` | `fast`、`standard`、`deep` |
 | `theme` | `auto`、`dark`、`light`、`plain` |
 | `tui` | `fullscreen`（缺省）、`default`；终端渲染器（[ui.md](ui.md) §4.11） |
 | `statusLine` | 对象 `{type:"command", command:非空字符串, padding?:非负整数}`；只从 `<home>/settings.json` 读取并执行，项目与本机层的同名键保留但不执行；没有 `settings set` 写法，手工编辑文件 |
 | `editorMode` | `normal`、`vim` |
 | `preferredNotifChannel` | `auto`、`terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled` |
+
+终端（含无头）使用小浣熊 `model_catalog` 的 chat 模型 `params.context_window` 作为总窗口上限。未声明时使用对应档案或配置的能力；切换到未声明能力的其他模型不继承上一模型的窗口设置。自动值为模型上限和 400,000 的较小者；手动值从 100,000 起，每档增加 100,000，末档始终为模型上限（含不足一档的窗口）。上限改变时将旧设置向下约束至有效档位，不重写用户偏好。选择 auto 仅清除当前模型的设置。保持原生安全输入预算、`token_budget` 和 `compact_threshold` 的约束；界面区分所选总窗口、可用输入与压缩缓冲。终端设置不改变 ACP 和 SDK 的模型声明。
 
 写入范围为 `user`、`project`、`local`。用户范围只写新文件；首次写入合并旧用户字段和新用户字段，后者优先，原旧文件不修改或删除。所有更新保留目标文件未改动字段；同一路径的读取、合并和原子替换串行，避免并发写入丢字段。保存后才激活当前会话，事务以实际激活提交为边界：未提交的激活失败只恢复本次文件与metadata版本，后续写入已接管时保留较新内容并明确报告冲突。未激活的取消先等待本次IO完成并CAS回滚，原取消保持取消身份，冲突附为可检查原因或诊断；激活已提交后取消先完成实际状态、metadata和控制器视图的发布，不回滚已生效设置，最终取消归还原拥有者（D54）。
 

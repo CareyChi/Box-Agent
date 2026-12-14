@@ -22,8 +22,8 @@ from .llm.capabilities import bound_context_token_limit, model_context_window
 from .schema import Message
 from .session_history import effective_events
 from .session_log import SessionLogReplayError, run_session_write
+from .terminal_context_window import TerminalWindow, bind_terminal_window, persist_window
 from .tools.engine.preparation import prepare_tools
-
 
 
 def refresh_context_limit(session: Any, native_limit: int | None = None) -> int:
@@ -37,6 +37,41 @@ def refresh_context_limit(session: Any, native_limit: int | None = None) -> int:
         session._context_threshold_state = _ThresholdState()
     session.agent.token_limit = limit
     return session.agent.token_limit
+
+
+def activate_terminal_window(session: Any, window: TerminalWindow) -> None:
+    """下一轮使用新档位推导的安全预算，不修改会话历史或 /context 的额外限制。"""
+    native_limit = window.input_limit
+    bind_terminal_window(session, window)
+    refresh_context_limit(session, native_limit)
+
+
+def autocompact_options(session: Any) -> dict[str, Any]:
+    """返回当前路由的模型上限、有效窗口、自动值与手动候选，不在渲染路径做 I/O。"""
+    from .terminal_models import current_window
+
+    window = getattr(session, "_terminal_window", None) or current_window(session)
+    return window.options()
+
+
+async def set_autocompact_window(session: Any, window: int | None) -> dict[str, Any]:
+    """None 清除本模型的手动值；提交前校验后端能力和会话状态。"""
+    from .session_control import session_configuration_change
+    from .terminal_models import current_window
+
+    async with session_configuration_change(session):
+        current = current_window(session)
+        if window is not None and (type(window) is not int or window not in current.options()["choices"]):
+            raise ValueError("Select an available auto-compact window for the current model")
+        selected = replace(current, selection=window)
+
+        def activate() -> None:
+            if current != current_window(session):
+                raise RuntimeError("Model or context window changed; reopen /autocompact")
+            activate_terminal_window(session, selected)
+
+        await persist_window(session, current, window, activate)
+        return selected.options()
 
 
 def configure_context(
@@ -118,9 +153,12 @@ def context_status(session: Any) -> dict[str, Any]:
     )
     policy = getattr(session, "context_policy", {})
     latest_usage = next((message.usage for message in reversed(agent.messages) if message.usage is not None), None)
+    window = getattr(session, "_terminal_window", None)
     return {
         "estimated_tokens": estimated, "input_limit": agent.token_limit,
-        "context_window": model_context_window(llm), "utilization": estimated / agent.token_limit,
+        "context_window": window.window if window else model_context_window(llm),
+        **({"maximum_window": window.maximum} if window else {}),
+        "utilization": estimated / (window.window if window else agent.token_limit),
         "messages": len(agent.messages), "auto_compact": policy.get("auto_compact", True),
         "threshold": policy.get("compact_threshold"), "token_budget": policy.get("token_budget"),
         "trigger_tokens": int(agent.token_limit * (policy.get("compact_threshold") or 1)),
@@ -128,7 +166,7 @@ def context_status(session: Any) -> dict[str, Any]:
     }
 
 
-def context_breakdown(session: Any) -> dict[str, int]:
+def context_breakdown(session: Any, *, details: Callable[..., None] | None = None) -> dict[str, int]:
     """按类别做本地估算：系统提示词、工具定义、消息，以及自动压缩预留、空闲与上限。
 
     三类之和即已用 token；自动压缩预留是上限中超出压缩触发线的部分，空闲是触发线以内的余量。
@@ -149,18 +187,30 @@ def context_breakdown(session: Any) -> dict[str, int]:
         if definitions else 0
     )
     limit = agent.token_limit
+    window = getattr(session, "_terminal_window", None)
+    total = window.window if window is not None else limit
     policy = getattr(session, "context_policy", {})
-    threshold = policy.get("compact_threshold") if policy.get("auto_compact", True) else None
-    trigger = int(limit * threshold) if threshold is not None else limit
+    trigger = max(1, int(limit * (policy.get("compact_threshold") or 1))) if policy.get("auto_compact", True) else total
     used = system_tokens + tool_tokens + message_tokens
-    return {
+    if window is not None:
+        # 和请求与页脚复用同一份历史投影及服务商校准。分类是估算，取整余量留给消息。
+        calibrated = request_input_tokens(projected, definitions, llm=llm, calibration=agent._context_token_calibration)
+        system_tokens = system_tokens * calibrated // max(1, used)
+        tool_tokens = tool_tokens * calibrated // max(1, used)
+        message_tokens = calibrated - system_tokens - tool_tokens
+        used = calibrated
+    result = {
         "input_limit": limit,
+        "context_window": total,
         "system_prompt": system_tokens,
         "tool_definitions": tool_tokens,
         "messages": message_tokens,
-        "auto_compact_reserve": max(0, limit - max(used, trigger)),
+        "auto_compact_reserve": max(0, total - max(used, trigger)),
         "free": max(0, trigger - used),
     }
+    if details is not None:
+        details(session, projected, definitions, count_text, result)
+    return result
 
 
 class _UnavailablePrompt(ValueError):

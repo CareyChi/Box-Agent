@@ -2702,7 +2702,8 @@ async def run_agent(
                 from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile, validate_permission_mode
                 from box_agent.context_control import configure_context
                 from box_agent.terminal_models import (
-                    ModelCatalogUnavailable, current_effort, ensure_effort_catalog, prepare_model_selection, set_effort,
+                    ModelCatalogUnavailable, current_effort, ensure_context_window, ensure_effort_catalog,
+                    prepare_model_selection, set_effort,
                 )
                 from box_agent.cli_renderer import TerminalRenderer
 
@@ -2782,6 +2783,7 @@ async def run_agent(
                 agent_session._profile_additional_instructions = terminal_options.get("append_system_prompt") or ""
                 await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
                 set_execution_profile(agent_session, terminal_settings.execution_profile)
+                await ensure_context_window(agent_session, fetch=not effort_fallback)
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
                                   compact_threshold=terminal_settings.compact_threshold,
                                   token_budget=terminal_settings.token_budget)

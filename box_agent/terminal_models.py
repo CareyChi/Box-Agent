@@ -18,7 +18,7 @@ from .auth import (
     HostedAuthRefreshError, HostedAuthSnapshot, _jwt_expiry, _xiaohuanxiong_refresh_url,
     bind_hosted_auth, read_hosted_auth_snapshot,
 )
-from .config import Config, HOSTED_GATEWAY_API_KEY_PLACEHOLDER, derive_context_token_limit
+from .config import Config, HOSTED_GATEWAY_API_KEY_PLACEHOLDER
 from .llm import LLMClient, SessionBoundLLM
 from .llm.base import HOSTED_AUTH_API_KEY_PLACEHOLDERS
 from .llm.invocation_policy import effort_choices, native_effort_effect as _native_effect
@@ -31,6 +31,7 @@ from .llm.model_profiles import (
 from .llm.reasoning import REASONING_EFFORTS, is_raccoon_gateway, normalize_raccoon_thinking
 from .schema import LLMProvider
 from .terminal_auth import RACCOON_API_BASE, _shared_office_path, office_auth_path, terminal_model_profile_path
+from .terminal_context_window import TerminalWindow, read_window_preferences, resolve_terminal_window
 
 
 _OFFICE_EFFORTS = {
@@ -201,10 +202,14 @@ def _catalog_chat_models(payload: Any) -> list[dict[str, Any]]:
         # 目录名称只用于终端单行展示。提交与匹配始终使用未经改写的模型 ID。
         description = next((value.strip() for value in labels
                             if isinstance(value, str) and value.strip() and value.isprintable()), name)
+        params = params if isinstance(params, dict) else {}
         rows.append({
             "model_name": name, "description": description,
             "is_default": name == chat.get("default_model"),
-            "raccoon_thinking": params.get("raccoon_thinking") if isinstance(params, dict) else None,
+            "raccoon_thinking": params.get("raccoon_thinking"),
+            # 只接纳合法整数能力；0 表示未声明，不能让单个错误字段破坏整个模型列表。
+            **{key: params[key] for key, minimum in (("context_window", 4), ("max_tokens", 1))
+               if type(params.get(key)) is int and minimum <= params[key] <= 2_147_483_647},
         })
     return rows
 
@@ -289,7 +294,45 @@ async def _refresh_model_catalog(
             and _client(active) is client and active.raccoon_thinking_level is not None
             and not any(option["selected"] for option in effort_options(active))):
         set_effort(active, "default")
+    if active is not None and not active.turn_active and not active.run_handle.is_active:
+        _apply_current_window(active)
     return catalog
+
+
+def current_window(session: AgentSession) -> TerminalWindow:
+    client = _client(session)
+    return resolve_terminal_window(
+        session, client, cached_model_catalog(client),
+        profile=bool(getattr(session, "_terminal_model_profile_revision", None)),
+    )
+
+
+def _apply_current_window(session: AgentSession) -> None:
+    from .context_control import activate_terminal_window
+
+    if session.session_llm is not None:
+        activate_terminal_window(session, current_window(session))
+
+
+async def ensure_context_window(session: AgentSession, *, fetch: bool = True) -> None:
+    """启动、恢复会话及打开上下文面板时复用原生目录；离线使用配置，不影响问答。"""
+    from .session_log import run_session_io
+
+    if not isinstance(getattr(session, "session_llm", None), SessionBoundLLM):
+        return
+    client = _client(session)
+    if not isinstance(client, LLMClient):
+        return
+    if not hasattr(session, "_terminal_window_preferences"):
+        session._terminal_window_preferences = await run_session_io(read_window_preferences)
+    if fetch and uses_model_catalog(session) and cached_model_catalog(client) is None:
+        try:
+            await asyncio.wait_for(_refresh_model_catalog(client, active=session), timeout=2.5)
+            return
+        except (ModelCatalogUnavailable, HostedAuthRefreshError, asyncio.TimeoutError):
+            # 目录请求失败不能把上一账号的能力当作当前模型的上限。
+            pass
+    _apply_current_window(session)
 
 
 async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
@@ -412,8 +455,9 @@ def _bind(session: AgentSession, client: LLMClient) -> None:
     bound._reasoning_effort = session.reasoning_effort
     bound._raccoon_thinking_level = session.raccoon_thinking_level
     bound.bind(client)
-    bound.context_window = client.context_window
-    bound.max_output_tokens = client.max_output_tokens
+    window = getattr(session, "_terminal_window", None)
+    bound.context_window = window.window if window is not None else client.context_window
+    bound.max_output_tokens = window.output_limit if window is not None else client.max_output_tokens
     session.agent.llm = bound
 
 
@@ -443,7 +487,7 @@ class PreparedModelSelection:
     _profile_revision: str | None
     _owns_transport: bool
     _receipt: dict[str, Any] = field(default_factory=dict)
-    _native_limit: int | None = None
+    _window: TerminalWindow | None = None
     _reasoning_effort: str | None = None
     _raccoon_thinking_level: str | None = None
     _thinking_enabled: bool = False
@@ -495,12 +539,15 @@ class PreparedModelSelection:
             else:
                 self._reasoning_effort = selected
                 self._thinking_enabled = selected != "fast"
-        window = client.context_window
-        self._native_limit = derive_context_token_limit(window, client.max_output_tokens) if window is not None else None
-        effective_limit = self._native_limit if self._native_limit is not None else session.agent.token_limit
-        if self._native_limit is not None and hasattr(session, "_context_native_limit"):
-            budget = getattr(session, "context_policy", {}).get("token_budget")
-            effective_limit = min(effective_limit, budget) if budget else effective_limit
+        self._window = resolve_terminal_window(
+            session, client, cached_model_catalog(client), profile=bool(self._profile_revision),
+        )
+        budget = getattr(session, "context_policy", {}).get("token_budget")
+        effective_limit = self._window.input_limit
+        if budget:
+            effective_limit = min(effective_limit, budget)
+        # 未知模型仍不把回退值标成模型的声明能力。
+        window = self._window.window if self._window.source != "fallback" else None
         self._receipt = {
             "model": client.model, "provider": client.provider.value,
             "profile_revision": self._profile_revision,
@@ -508,7 +555,9 @@ class PreparedModelSelection:
             "effort": selected, "effort_reset": bool(requested not in (None, "default") and not supported),
             "supported_efforts": ["default", *choices], "route_changed": route_changed,
             "effective": "next_request",
-            "capability_source": "profile" if window is not None and self._profile else "existing" if window is not None else "unknown",
+            "capability_source": {"config": "existing", "fallback": "unknown"}.get(
+                self._window.source, self._window.source,
+            ),
         }
 
     def _transfer_transport(self) -> None:
@@ -542,11 +591,10 @@ class PreparedModelSelection:
         session.thinking_enabled = session.agent.thinking_enabled = self._thinking_enabled
         _bind(session, client)
         session._terminal_model_profile_revision = self._profile_revision
-        if self._native_limit is not None:
-            session.agent.token_limit = self._native_limit
-            if hasattr(session, "_context_native_limit"):
-                from .context_control import refresh_context_limit
-                refresh_context_limit(session, self._native_limit)
+        from .context_control import activate_terminal_window
+
+        assert self._window is not None
+        activate_terminal_window(session, self._window)
         config = session.config
         if config is not None:
             config.llm.model = client.model
@@ -554,9 +602,6 @@ class PreparedModelSelection:
             config.llm.api_base = client.api_base
             config.llm.api_key = client.api_key
             config.llm.auth_file = client.auth_file
-            config.llm.max_output_tokens = client.max_output_tokens
-            if client.context_window is not None:
-                config.llm.context_window = client.context_window
         self._committed = True
         return self.receipt
 
@@ -609,6 +654,8 @@ def _model_candidate(
             == (old.provider, old.api_base, old.auth_file, old.api_key, old.auth_token)
             and (catalog := cached_model_catalog(old)) is not None):
         _apply_catalog_capabilities(client, catalog, scope=old._client._terminal_catalog_scope)
+    if profile is not None:
+        client.__dict__.pop("_terminal_configured_output", None)
     revision = (getattr(session, "_terminal_model_profile_revision", None) if unchanged
                 else profile["profileRevision"] if profile else None)
     return PreparedModelSelection(session, client, old, profile, revision, owns_transport)
