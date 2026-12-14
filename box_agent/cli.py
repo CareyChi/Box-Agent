@@ -4118,6 +4118,7 @@ async def _run_interactive_terminal(
 ) -> int:
     from box_agent.cli_screen import TerminalDisplay, suspend_screen
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
+    from box_agent.terminal_balance import OfficeBalance
     from box_agent.terminal_commands import split_command
     from box_agent import cli_clipboard
     from box_agent.cli_input import (
@@ -4227,12 +4228,14 @@ async def _run_interactive_terminal(
         terminal.session.app.invalidate()
         return mode
 
+    balance = OfficeBalance(session, lambda: terminal.session.app.invalidate())
     terminal.configure_host(
         unavailable_commands=await controller.command_filter(),
         permission_mode=lambda: controller.settings.permission_mode,
         set_permission_mode=_set_permission_mode,
         cycle_permission_mode=_cycle_permission_mode,
         context_info=controller.context_info,
+        office_points=lambda: balance.label,
         queued_messages=lambda: tuple(controller.queued),
         pop_queued_message=controller.pop_queued_message,
         tasks_provider=controller.todo_snapshot,
@@ -4258,7 +4261,7 @@ async def _run_interactive_terminal(
         agent.set_memory_proposal_negotiator(PausingNegotiator(terminal, agent._proposal_negotiator))
 
     idle_input_task = None
-    async with _terminal_scope(renderer, status_line, display), _terminal_title(write_title):
+    async with _terminal_scope(renderer, status_line, display), _terminal_title(write_title), balance:
         refresh_welcome = None
         if show_welcome:
             refresh_welcome = await _print_terminal_header(session, settings, workspace_dir, session_id)
@@ -4278,6 +4281,7 @@ async def _run_interactive_terminal(
             # 模型请求也可能轮换令牌；只在回到输入时核对，不在重绘时联网。
             if refresh_welcome:
                 await refresh_welcome()
+            balance.sync()
             try:
                 if controller.queued:
                     user_text = controller.queued.pop(0)
@@ -4308,8 +4312,10 @@ async def _run_interactive_terminal(
                         # 命令没有用到图片：占位与图片放回输入草稿，下一次输入仍带着该图片。
                         terminal.restore_draft(cli_clipboard.PastedText(" ".join(placeholders), images))
                     # 手动压缩不经过渲染器事件，在这里刷新状态行。
-                    if command == "/compact" and status_line is not None:
-                        status_line.trigger()
+                    if command == "/compact":
+                        balance.sync(force=True)
+                        if status_line is not None:
+                            status_line.trigger()
                     if command in {"/rename", "/session", "/resume"}:
                         idle_title = _refresh_title()
                     if outcome.resume:
@@ -4480,6 +4486,7 @@ async def _run_interactive_terminal(
                             await asyncio.gather(agent_task, return_exceptions=True)
                         # 回合成功、出错或取消都算回合结束，通知由 Notifier 按空闲判定发出。
                         notifier.turn_finished()
+                        balance.sync(force=True)
                         if retry_indicator is not None:
                             retry_indicator.clear()
                         session.cancelled = False

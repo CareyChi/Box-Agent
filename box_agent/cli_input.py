@@ -42,6 +42,7 @@ from box_agent import cli_clipboard, cli_editor, cli_theme
 from box_agent.api.input import UserInput
 from box_agent.cli_effort import EffortAnimation, effort_track
 from box_agent.cli_history_search import HistorySearch
+from box_agent.cli_meter import footer_meter
 from box_agent.cli_permissions import (
     apply_permission_decision,
     has_existing_permission_grant,
@@ -881,6 +882,10 @@ def _mode_label_fragments(
 def format_footer_line(
     permission_mode: str = "default",
     *,
+    context: Mapping[str, Any] | None = None,
+    office_points: str | None = None,
+    color: bool = False,
+    notice: str | None = None,
     context_remaining_percent: int | None = None,
     auto_compact: bool = True,
     exit_prompt: str | None = None,
@@ -898,7 +903,9 @@ def format_footer_line(
     """
 
     left: list[tuple[str, str]] = [("", "  ")]
-    if exit_prompt:
+    if notice is not None:
+        left = [("class:error", notice)]
+    elif exit_prompt:
         left.append(("class:inactive", exit_prompt))
     elif paste_collapsed:
         left.append(("class:inactive", PASTE_EXPAND_HINT))
@@ -920,6 +927,15 @@ def format_footer_line(
             warning = f"Context low ({pct}% remaining) · Run /compact to compact & continue"
         right = [("class:warning", warning)]
 
+    meter = footer_meter(context, office_points, width=width, color=color)
+    if meter:
+        # 紧张提示独立放在上面，确保进度条、分隔符和积分始终锚定右下角。
+        warning_line = [*_truncate_fragments(right, width), ("", "\n")] if right else []
+        meter_w = sum(calculate_display_width(text) for _, text in meter)
+        gap = width - meter_w - sum(calculate_display_width(text) for _, text in left)
+        if gap >= 2:
+            return [*warning_line, *left, ("", " " * gap), *meter]
+        return [*warning_line, *_truncate_fragments(left, width), ("", "\n" + " " * (width - meter_w)), *meter]
     if not right:
         return _truncate_fragments(left, width)
 
@@ -1404,6 +1420,7 @@ class TerminalInput:
         self._set_permission_mode = set_permission_mode
         self._cycle_permission_mode = cycle_permission_mode
         self._context_info = context_info
+        self._office_points: Callable[[], str | None] | None = None
         self._queued_messages = queued_messages
         self._pop_queued_message = pop_queued_message
         self._tasks_provider = tasks_provider
@@ -1455,6 +1472,7 @@ class TerminalInput:
         set_permission_mode: Callable[[str], Any] | None = None,
         cycle_permission_mode: Callable[[], Any] | None = None,
         context_info: Callable[[], Mapping[str, Any] | None] | None = None,
+        office_points: Callable[[], str | None] | None = None,
         queued_messages: Callable[[], Iterable[str]] | None = None,
         pop_queued_message: Callable[[], str | None] | None = None,
         tasks_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
@@ -1477,6 +1495,8 @@ class TerminalInput:
             self._cycle_permission_mode = cycle_permission_mode
         if context_info is not None:
             self._context_info = context_info
+        if office_points is not None:
+            self._office_points = office_points
         if queued_messages is not None:
             self._queued_messages = queued_messages
         if pop_queued_message is not None:
@@ -1762,7 +1782,7 @@ class TerminalInput:
         width = self.columns()
         exit_prompt = self._active_exit_prompt()
         insert = [("class:subtle", VIM_INSERT_LABEL), ("", "  ")] if self._vim_insert() else []
-        if self._notice is not None:
+        if self._notice is not None and self._context_info is None and self._office_points is None:
             return _truncate_fragments([("class:error", self._notice)], width)
         if self._permission_mode is None and self._context_info is None:
             raw = self._status()
@@ -1787,6 +1807,10 @@ class TerminalInput:
         remaining, auto_compact = _context_remaining(info)
         return format_footer_line(
             mode,
+            context=info,
+            office_points=self._office_points() if self._office_points else None,
+            color=self._theme.enabled,
+            notice=self._notice,
             context_remaining_percent=remaining,
             auto_compact=auto_compact,
             exit_prompt=exit_prompt,

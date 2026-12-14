@@ -697,6 +697,7 @@ class CommandController:
 
         agent = self.session.agent
         cache_key = (len(agent.messages), agent.api_total_tokens, agent.token_limit,
+                     getattr(self.session, "_terminal_window", None),
                      self.settings.auto_compact, self.settings.compact_threshold, self.settings.token_budget)
         if cache_key != self._context_cache_key:
             self._context_cache = context_status(self.session)
@@ -704,10 +705,12 @@ class CommandController:
         return self._context_cache
 
     def footer(self) -> list[tuple[str, str]]:
-        remaining, auto_compact = _context_remaining(self.context_info())
+        info = self.context_info()
+        remaining, auto_compact = _context_remaining(info)
         width = self.terminal.columns() if hasattr(self.terminal, "columns") else 80
         return format_footer_line(
             self.settings.permission_mode,
+            context=info,
             context_remaining_percent=remaining,
             auto_compact=auto_compact,
             width=width,

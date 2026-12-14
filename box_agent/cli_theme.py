@@ -275,6 +275,8 @@ class Theme:
             "prompt": f"{self.hex('claude')} bold",
             "bottom-toolbar": "noreverse",
             "bottom-toolbar.text": self.hex("subtle"),
+            "context-filled": f"bg:{self.hex('suggestion')} {self.hex('userMessageBackground')} bold",
+            "context-track": f"bg:{self.hex('userMessageBackground')} {self.hex('suggestion')} bold",
             "usermessagebackground": f"bg:{self.hex('userMessageBackground')}",
             "usermessagehoverbackground": f"bg:{self.hex('userMessageHoverBackground')}",
             "selector-tab.current": f"#000000 bg:{self.hex('suggestion')}",

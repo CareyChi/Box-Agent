@@ -1,0 +1,199 @@
+"""终端积分的登录边界、刷新时机及真实输入区布局。"""
+
+from __future__ import annotations
+
+import asyncio
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.utils import get_cwidth
+
+from box_agent import terminal_auth, terminal_balance
+from box_agent.cli_input import TerminalInput, format_footer_line
+from box_agent.terminal_balance import OfficeBalance
+
+
+def _text(parts):
+    return "".join(text for _, text in parts)
+
+
+@pytest.mark.parametrize("color", [True, False])
+def test_meter_uses_selected_window_and_preserves_columns_at_each_width(color):
+    # 可用输入预算、压缩线、累计总量不应充当当前上下文窗口。
+    context = {"estimated_tokens": 6_700, "context_window": 300_000,
+               "input_limit": 267_000, "trigger_tokens": 220_000, "maximum_window": 1_000_000}
+    for width in (120, 96, 80, 60, 39, 34):
+        row = _text(format_footer_line(context=context, office_points="—", width=width, color=color))
+        line = row.splitlines()[-1]
+        assert "2.2%" in line and "6.7K / 300K" in line and "✦ —" in line
+        positions = (line.index("/"), line.index("✦"))
+        for used, window, points in ((0, 80_000, "0"), (123_456, 256_000, "10000000"),
+                                     (1_048_576, 1_048_576, "1000000000")):
+            info = dict(context, estimated_tokens=used, context_window=window)
+            for options in ({"busy": True}, {"exit_prompt": "ctrl+c again to exit"},
+                            {"notice": "报错" * 100}, {"context_remaining_percent": 5}):
+                rows = _text(format_footer_line("full", context=info, office_points=points, width=width,
+                                                color=color, **options)).splitlines()
+                assert all(get_cwidth(item) <= width for item in rows)
+                assert (rows[-1].index("/"), rows[-1].index("✦")) == positions
+
+
+def test_meter_fill_and_narrow_terminal_degradation():
+    context = {"estimated_tokens": 50_000, "context_window": 200_000}
+    parts = format_footer_line(context=context, width=120, color=True)
+    assert "25%" in _text(parts) and "✦" not in _text(parts)
+    assert len(dict(parts)["class:context-filled"]) == 4
+    assert len(dict(parts)["class:context-track"]) == 12
+    for width in range(1, 40):
+        rows = _text(format_footer_line(context=context, office_points="460", width=width)).splitlines()
+        assert all(get_cwidth(row) <= width for row in rows)
+        if width >= 6:
+            assert "25%" in rows[-1]
+    missing = _text(format_footer_line(context={"estimated_tokens": 5, "input_limit": 100}, office_points="0"))
+    assert "✦ 0" in missing and "%" not in missing
+
+
+@pytest.fixture
+def office(tmp_path, monkeypatch):
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"access_token":"fixture","office_identity":"personal"}', encoding="utf-8")
+    monkeypatch.setattr(terminal_auth, "office_auth_path", lambda: auth)
+    monkeypatch.delenv("RACCOON_PRIVATE_DEPLOYMENT", raising=False)
+    llm = SimpleNamespace(api_base=terminal_auth.RACCOON_API_BASE, provider="openai",
+                          api_key="box-agent-auth-json", auth_token="", auth_file=str(auth))
+    return SimpleNamespace(agent=SimpleNamespace(llm=llm))
+
+
+def _mock_http(monkeypatch, handler):
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handler)))
+
+
+def _response(points):
+    return httpx.Response(200, json={"code": 0, "data": {
+        "available_points": points, "topup_points": 1000, "owner_id": "hidden",
+    }})
+
+
+async def _until(condition):
+    async def wait():
+        while not condition():
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(wait(), timeout=4)
+
+
+@pytest.mark.asyncio
+async def test_office_meter_updates_on_the_live_prompt_without_spending_on_redraw(office, monkeypatch, tmp_path):
+    calls = []
+
+    def respond(request):
+        assert request.method == "GET"
+        assert str(request.url) == "https://xiaohuanxiong.com/api/web/points/v1/balance"
+        assert request.headers["Authorization"] == "Bearer fixture" and "X-Org-Code" not in request.headers
+        calls.append(request.url.path)
+        return _response(471 if len(calls) == 1 else 0)
+
+    _mock_http(monkeypatch, respond)
+
+    class Output(DummyOutput):
+        def get_size(self):
+            return Size(rows=20, columns=100)
+
+    with create_pipe_input() as pipe:
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history", commands={},
+                                 input=pipe, output=Output(), theme="plain", todo_panel_formatter=lambda _: [])
+        app = terminal.session.app
+        info = {"context_window": 300_000, "estimated_tokens": 6_700, "input_limit": 270_000}
+        balance = OfficeBalance(office, app.invalidate)
+        terminal.configure_host(context_info=lambda: info, office_points=lambda: balance.label)
+
+        def frame():
+            screen = app.renderer._last_screen
+            if screen is None:
+                return ""
+            return "\n".join("".join(screen.data_buffer[y][x].char for x in range(100))
+                             for y in range(screen.height))
+
+        async with balance:
+            draft = asyncio.create_task(terminal.read())
+            try:
+                pipe.send_text("输入中")
+                await _until(lambda: "✦ 471" in frame() and "输入中" in frame())
+                assert "6.7K / 300K" in frame() and "2.2%" in frame()
+                for _ in range(20):
+                    assert "✦ 471" in _text(terminal._footer_fragments())
+                assert len(calls) == 1
+                info.update(estimated_tokens=30_000)
+                balance.sync(force=True)
+                await _until(lambda: "✦ 0" in frame() and "10%" in frame())
+                assert len(calls) == 2 and "hidden" not in frame()
+                pipe.send_text("\r")
+                assert await asyncio.wait_for(draft, 3) == "输入中"
+            finally:
+                draft.cancel()
+                await asyncio.gather(draft, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_balance_drops_old_account_even_if_it_returns_late(office, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    displayed = []
+
+    async def respond(request):
+        if request.headers.get("X-Org-Code") == "org-b":
+            assert request.headers["authorization"] == "Bearer rotated"
+            return _response(123)
+        started.set()
+        await release.wait()
+        return _response(789)
+
+    _mock_http(monkeypatch, respond)
+    balance = OfficeBalance(office, lambda: displayed.append(balance.label))
+    async with balance:
+        await asyncio.wait_for(started.wait(), 3)
+        Path(office.agent.llm.auth_file).write_text(
+            '{"access_token":"rotated","office_identity":"org-b"}', encoding="utf-8")
+        release.set()
+        await _until(lambda: balance.label == "123")
+        assert "789" not in displayed
+        office.agent.llm.api_base = "https://example.com/v1"
+        balance.sync()
+        assert balance.label is None
+
+
+@pytest.mark.asyncio
+async def test_balance_periodic_refresh_hides_failed_values_and_rejects_redirects(office, monkeypatch):
+    seen = []
+
+    async def respond(request):
+        assert request.url.host == "xiaohuanxiong.com"
+        if not seen:
+            seen.append("initial")
+            return _response(42)
+        return httpx.Response(302, headers={"Location": "https://example.com/moved"})
+
+    _mock_http(monkeypatch, respond)
+    monkeypatch.setattr(terminal_balance, "_CHECK_LOGIN_SECONDS", 0.01)
+    monkeypatch.setattr(terminal_balance, "_POLL_SECONDS", 0.02)
+    balance = OfficeBalance(office, lambda: seen.append(balance.label) if seen else None)
+    async with balance:
+        await _until(lambda: seen == ["initial", "42", "—"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"api_base": "https://example.com/v1"}, {"api_key": "explicit"}, {"auth_token": "explicit"},
+    {"auth_file": ""}, {"provider": "anthropic"},
+])
+async def test_no_credit_request_for_non_office_logins(office, monkeypatch, change):
+    vars(office.agent.llm).update(change)
+    _mock_http(monkeypatch, lambda _: pytest.fail("unexpected balance request"))
+    async with OfficeBalance(office, lambda: None) as balance:
+        balance.sync(force=True)
+        await asyncio.sleep(0)
+        assert balance.label is None
