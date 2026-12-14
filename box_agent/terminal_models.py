@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import Callable
@@ -13,7 +14,10 @@ from typing import Any
 import httpx
 
 from .agent_session import AgentSession
-from .auth import _jwt_expiry, _xiaohuanxiong_refresh_url, read_hosted_auth_snapshot
+from .auth import (
+    HostedAuthRefreshError, HostedAuthSnapshot, _jwt_expiry, _xiaohuanxiong_refresh_url,
+    bind_hosted_auth, read_hosted_auth_snapshot,
+)
 from .config import Config, HOSTED_GATEWAY_API_KEY_PLACEHOLDER, derive_context_token_limit
 from .llm import LLMClient, SessionBoundLLM
 from .llm.base import HOSTED_AUTH_API_KEY_PLACEHOLDERS
@@ -156,6 +160,10 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
 MODEL_CATALOG_TIMEOUT = 10.0
 
 
+class ModelCatalogUnavailable(ValueError):
+    """目录查询失败；只有恢复非显式的默认档位时可回落。"""
+
+
 def uses_model_catalog(session: AgentSession) -> bool:
     """当前客户端是托管小浣熊网关且用 Office 登录文件时，模型列表取自网关目录。"""
     client = _client(session)
@@ -195,6 +203,7 @@ def _catalog_chat_models(payload: Any) -> list[dict[str, Any]]:
                             if isinstance(value, str) and value.strip() and value.isprintable()), name)
         rows.append({
             "model_name": name, "description": description,
+            "is_default": name == chat.get("default_model"),
             "raccoon_thinking": params.get("raccoon_thinking") if isinstance(params, dict) else None,
         })
     return rows
@@ -220,22 +229,73 @@ async def _request_model_catalog(client: LLMClient) -> list[dict[str, Any]]:
     return _catalog_chat_models(payload)
 
 
-def _apply_catalog_capabilities(client: LLMClient, catalog: list[dict[str, Any]]) -> None:
-    """目录给出的 raccoon_thinking 写进当前传输的能力表。"""
-    # 目录跟随路由视图，同一路由切模型可复用，换登录或服务商不能沿用旧账号数据。
-    client._client._terminal_model_catalog = catalog
-    # 目录明确列出的模型即使没有有效档位，也不能继续沿用旧目录或本机档案的档位。
-    capabilities = {entry["model_name"]: normalize_raccoon_thinking(entry["raccoon_thinking"])
-                    for entry in catalog}
-    client._client.raccoon_thinking_models = {
-        **getattr(client._client, "raccoon_thinking_models", {}), **capabilities}
+def _catalog_uses_login(client: LLMClient) -> bool:
+    return bool(client.auth_file and client.api_key.strip() in HOSTED_AUTH_API_KEY_PLACEHOLDERS
+                and not client.auth_token.strip())
+
+
+def _catalog_scope(client: LLMClient, auth: HostedAuthSnapshot | None = None) -> int:
+    """只在进程内比较路由和登录快照的指纹，不把凭据附加到目录或持久化。"""
+    if auth is None and _catalog_uses_login(client):
+        auth = read_hosted_auth_snapshot(client.auth_file)
+    return hash((client.provider, client.api_base, client.api_key, client.auth_token, client.auth_file, auth))
+
+
+def cached_model_catalog(client: LLMClient) -> list[dict[str, Any]] | None:
+    """同一路径可切换账号或组织。失效后不能从旧能力表或同路径的旧档案补回。"""
+    transport = client._client
+    catalog = getattr(transport, "_terminal_model_catalog", None)
+    if catalog is not None and getattr(transport, "_terminal_catalog_scope", None) != _catalog_scope(client):
+        transport._terminal_model_catalog = None
+        transport.raccoon_thinking_models = {}
+        return None
+    return catalog
+
+
+def _apply_catalog_capabilities(
+    client: LLMClient, catalog: list[dict[str, Any]], *, scope: int | None = None,
+) -> None:
+    """实时目录整批替换能力表；撤回的模型或档位不得残留。"""
+    transport = client._client
+    transport._terminal_catalog_scope = _catalog_scope(client) if scope is None else scope
+    transport._terminal_model_catalog = catalog
+    transport.raccoon_thinking_models = {
+        entry["model_name"]: normalize_raccoon_thinking(entry.get("raccoon_thinking")) for entry in catalog
+    }
+
+
+async def _refresh_model_catalog(
+    client: LLMClient, *, active: AgentSession | None = None,
+) -> list[dict[str, Any]]:
+    previous_scope = getattr(client._client, "_terminal_catalog_scope", None)
+    cached_model_catalog(client)
+    # 本次原生 OAuth 刷新会同步更新绑定；其他来源换登录时，丢弃旧请求的在途响应。
+    binding = bind_hosted_auth(client.auth_file) if _catalog_uses_login(client) else None
+    try:
+        catalog = await _request_model_catalog(client)
+    except (ValueError, httpx.HTTPError, asyncio.TimeoutError, HostedAuthRefreshError) as exc:
+        cached_model_catalog(client)
+        raise ModelCatalogUnavailable(str(exc)) from exc
+    if binding is not None:
+        current = read_hosted_auth_snapshot(client.auth_file)
+        if binding.snapshot != current:
+            cached_model_catalog(client)
+            binding.require_unchanged(current)
+    scope = _catalog_scope(client, binding.snapshot if binding is not None else None)
+    _apply_catalog_capabilities(client, catalog, scope=scope)
+    # 账号切换后若旧档位不再可用，只清运行时绑定，不能让发往新账号的请求继续携带旧值。
+    # 预览中的隔离候选没有 active，不修改会话；同一账号的普通预览仍在确认后才改变档位。
+    if (previous_scope is not None and previous_scope != scope and active is not None
+            and _client(active) is client and active.raccoon_thinking_level is not None
+            and not any(option["selected"] for option in effort_options(active))):
+        set_effort(active, "default")
+    return catalog
 
 
 async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
     """按网关实时目录列出模型；当前模型不在目录时单独排在最前。"""
     client = _client(session)
-    catalog = await _request_model_catalog(client)
-    _apply_catalog_capabilities(client, catalog)
+    catalog = await _refresh_model_catalog(client, active=session)
     current = client.model
     active_revision = getattr(session, "_terminal_model_profile_revision", None)
     provider = client.provider.value if isinstance(client.provider, LLMProvider) else client.provider
@@ -258,7 +318,7 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
 def model_completion_ids(config: Config, session: AgentSession) -> list[str]:
     """`/model` 参数补全：网关路由只用本次会话最近一次取到的目录，未取过时不补全。"""
     if uses_model_catalog(session):
-        return [entry["model_name"] for entry in getattr(_client(session)._client, "_terminal_model_catalog", ())]
+        return [entry["model_name"] for entry in cached_model_catalog(_client(session)) or ()]
     return [entry["id"] for entry in model_options(config, session)]
 
 
@@ -274,7 +334,13 @@ def _matching_profile(
     return max(matches, key=_profile_order) if matches else None
 
 
-def _thinking_capability(client: LLMClient) -> dict[str, Any] | None:
+def _thinking_capability(client: LLMClient, *, catalog_checked: bool = False) -> dict[str, Any] | None:
+    if hasattr(client._client, "_terminal_model_catalog"):
+        if not catalog_checked:
+            cached_model_catalog(client)
+        if client._client._terminal_model_catalog is None:
+            return None
+        return normalize_raccoon_thinking(client._client.raccoon_thinking_models.get(client.model))
     capabilities = getattr(client._client, "raccoon_thinking_models", {})
     if client.model in capabilities:
         return normalize_raccoon_thinking(capabilities[client.model])
@@ -286,22 +352,23 @@ def _thinking_capability(client: LLMClient) -> dict[str, Any] | None:
     return profile["raccoonThinkingModels"].get(client.model) if profile else None
 
 
-async def _ensure_office_efforts(client: LLMClient) -> None:
+async def _ensure_office_efforts(client: LLMClient, *, active: AgentSession | None = None) -> None:
     """无头调用或首次 /effort 可能未打开过 /model，且所选模型仅在服务端目录中。"""
-    if (_local_office_client(client) and client.model and not hasattr(client._client, "_terminal_model_catalog")
-            and _thinking_capability(client) is None):
-        _apply_catalog_capabilities(client, await _request_model_catalog(client))
+    if (_local_office_client(client) and client.model and cached_model_catalog(client) is None
+            and _thinking_capability(client, catalog_checked=True) is None):
+        await _refresh_model_catalog(client, active=active)
 
 
 async def ensure_effort_catalog(session: AgentSession) -> None:
-    await _ensure_office_efforts(_client(session))
+    await _ensure_office_efforts(_client(session), active=session)
 
 
 def _effort_options(
     client: LLMClient, tools: list[Any], *, reasoning_effort: str | None = None,
     raccoon_thinking_level: str | None = None, local_office: bool | None = None,
 ) -> list[dict[str, Any]]:
-    options = effort_choices(client, tools, capability=_thinking_capability(client),
+    capability = _thinking_capability(client, catalog_checked=local_office is not None)
+    options = effort_choices(client, tools, capability=capability,
                              reasoning_effort=reasoning_effort, raccoon_thinking_level=raccoon_thinking_level)
     if local_office is None:
         local_office = _local_office_client(client)
@@ -540,8 +607,8 @@ def _model_candidate(
     if (profile is not None and uses_model_catalog(session)
             and (client.provider, client.api_base, client.auth_file, client.api_key, client.auth_token)
             == (old.provider, old.api_base, old.auth_file, old.api_key, old.auth_token)
-            and (catalog := getattr(old._client, "_terminal_model_catalog", None))):
-        _apply_catalog_capabilities(client, catalog)
+            and (catalog := cached_model_catalog(old)) is not None):
+        _apply_catalog_capabilities(client, catalog, scope=old._client._terminal_catalog_scope)
     revision = (getattr(session, "_terminal_model_profile_revision", None) if unchanged
                 else profile["profileRevision"] if profile else None)
     return PreparedModelSelection(session, client, old, profile, revision, owns_transport)
@@ -554,6 +621,9 @@ async def model_picker_efforts(
     client = _client(session)
     tools = list(session.agent.tools.values())[:1]
     gateway = uses_model_catalog(session)
+    if gateway:
+        # 同一路由每次预览只校验一次目录身份，不按行读取登录文件。
+        cached_model_catalog(client)
     local_office = gateway and uses_local_office_login(session)
     profiles = [] if gateway else _profiles()
     choices = {}

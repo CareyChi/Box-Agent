@@ -2702,7 +2702,7 @@ async def run_agent(
                 from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile, validate_permission_mode
                 from box_agent.context_control import configure_context
                 from box_agent.terminal_models import (
-                    current_effort, ensure_effort_catalog, prepare_model_selection, set_effort,
+                    ModelCatalogUnavailable, current_effort, ensure_effort_catalog, prepare_model_selection, set_effort,
                 )
                 from box_agent.cli_renderer import TerminalRenderer
 
@@ -2749,16 +2749,23 @@ async def run_agent(
                     terminal_settings = replace(terminal_settings, model=receipt["model"],
                         model_profile_revision=receipt["profile_revision"])
                     effort_applied = explicit_effort
-                if not effort_applied and saved_effort and saved_effort != "default":
-                    await ensure_effort_catalog(agent_session)
                 if explicit_effort and not effort_applied:
                     # 命令行显式传入的档位：当前模型不支持时照旧报错退出。
+                    if terminal_options["effort"] != "default":
+                        await ensure_effort_catalog(agent_session)
                     set_effort(agent_session, terminal_options["effort"])
                     effort_applied = True
                 if saved_effort and not effort_applied:
-                    # 保存的默认：当前模型不支持该档位时回落为模型默认并提示一行。
-                    if not _apply_startup_effort(agent_session, saved_effort):
+                    # 恢复偏好时，目录暂时不可用不能阻断启动；显式 --effort 仍严格校验。
+                    try:
+                        if saved_effort != "default":
+                            await ensure_effort_catalog(agent_session)
+                    except ModelCatalogUnavailable:
+                        print("Model catalog unavailable; using provider default for the saved effort.")
                         effort_fallback = True
+                    else:
+                        effort_fallback = not _apply_startup_effort(agent_session, saved_effort)
+                    if effort_fallback:
                         terminal_settings = replace(terminal_settings, effort=None)
                 if saved_effort and not effort_fallback:
                     # 已保存的 level_N 按当前路由还原到实际会话，状态栏和重开元数据保留终端名称。

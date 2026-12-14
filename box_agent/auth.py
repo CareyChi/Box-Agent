@@ -117,7 +117,7 @@ def _read_auth_state(auth_file: str | Path | None) -> tuple[Path | None, dict[st
 
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return path, {}
     return path, data if isinstance(data, dict) else {}
 
