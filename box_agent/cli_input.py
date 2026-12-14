@@ -50,7 +50,7 @@ from box_agent.cli_permissions import (
     prepare_permission_dialog,
     run_permission_dialog,
 )
-from box_agent.cli_renderer import PLAN_APPROVAL_OPTIONS, PLAN_APPROVAL_QUESTION
+from box_agent.cli_renderer import PLAN_APPROVAL_OPTIONS, PLAN_APPROVAL_QUESTION, visible_command
 from box_agent.cli_screen import ClickControl, TerminalDisplay, prepare_dialog, suspend_screen
 from box_agent.terminal_commands import (
     COMMANDS, CONTEXT_COMMANDS, QUICK_COMMANDS, REQUIRES_ARGUMENT, RUN_COMMANDS,
@@ -1008,7 +1008,7 @@ def format_queued_messages(messages: Iterable[str], width: int) -> list[tuple[st
     全部为 `inactive` 色。
     """
 
-    items = [re.split(r"[\r\n]", str(msg), maxsplit=1)[0] for msg in messages]
+    items = [visible_command(re.split(r"[\r\n]", str(msg), maxsplit=1)[0]) for msg in messages]
     if not items:
         return []
     result: list[tuple[str, str]] = []

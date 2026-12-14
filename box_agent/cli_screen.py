@@ -156,6 +156,7 @@ def _split_cells(text: str) -> tuple[list[tuple[str, str]], str]:
 class _Prompt(NamedTuple):
     seq: int
     render: Callable[[int, bool], str]
+    attached_result: bool
 
 
 class ScreenTranscript:
@@ -218,15 +219,16 @@ class ScreenTranscript:
         *,
         source_chars: int | None = None,
         pinned: Callable[[int, bool], str] | None = None,
+        attached_result: bool = False,
     ) -> int:
         """重排依赖宽度的条目；只有真实用户消息提供置顶行，欢迎区不参与轮次定位。"""
         if source_chars is None:
             source_chars = len(render(80))
         with self._lock:
             self._close_open()
-            seq = self._new_seq()
+            seq = self._content_seq(prompt=pinned is not None)
             if pinned is not None:
-                self._prompts += (_Prompt(seq, pinned),)
+                self._prompts += (_Prompt(seq, pinned, attached_result),)
             self._append(_Entry(seq, "", render=render, source_chars=source_chars))
         self._notify()
         return seq
@@ -249,7 +251,7 @@ class ScreenTranscript:
             self._close_open()
             block = _Block(self._next_block_id, collapsed, expanded)
             self._next_block_id += 1
-            seq = self._new_seq()
+            seq = self._content_seq()
             self._block_seq[block.id] = seq
             self._append(_Entry(seq, block.text, block=block))
         self._notify()
@@ -330,6 +332,18 @@ class ScreenTranscript:
         self._next_seq += 1
         return seq
 
+    def _content_seq(self, *, prompt: bool = False) -> int:
+        """只在相邻内容之间补用户消息的留白，空行本身不参与置顶定位。"""
+        if self._entries:
+            last = self._entries[-1]
+            previous = self._prompts[-1] if self._prompts else None
+            after_prompt = previous and previous.seq == last.seq and not previous.attached_result
+            if after_prompt or (prompt and (
+                last.render is not None or _SGR_RE.sub("", last.text.rsplit("\n", 1)[-1]).strip()
+            )):
+                self._append(_Entry(self._new_seq(), ""))
+        return self._new_seq()
+
     def _append(self, entry: _Entry) -> None:
         self._entries += (entry,)
         self._chars += entry.size
@@ -405,7 +419,7 @@ class ScreenTranscript:
 
     def _open_line(self) -> None:
         if self._open_seq is None:
-            self._open_seq = self._new_seq()
+            self._open_seq = self._content_seq()
             self._open_text = "".join(self._sgr_history)
 
     def _put_text(self, chunk: str) -> None:

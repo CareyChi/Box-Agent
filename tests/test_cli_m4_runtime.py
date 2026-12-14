@@ -26,6 +26,7 @@ from box_agent.api.input import UserInput
 from box_agent.cli_commands import WORKFLOWS, SessionSwitch
 from box_agent.cli_renderer import TerminalRenderer
 from box_agent.cli_settings import CLISettings
+from box_agent.cli_transcript import ENTRY_USER, Transcript
 from box_agent.cli_trust import (
     TRUST_FILE_NAME,
     TRUST_NO,
@@ -287,7 +288,7 @@ def test_queued_image_input_keeps_its_images_for_its_own_turn(interactive_loop):
     assert turns[1].blocks == ({"type": "text", "text": "next [Image #1]"}, IMAGE)
 
 
-def test_steer_with_images_injects_them_into_the_active_run(interactive_loop):
+def test_steer_with_images_injects_them_into_the_active_run(interactive_loop, capsys):
     steer = image_input("/steer look [Image #1]")
     on_input, wait_turn = _released_by(steer)
     code, _, turns, injected = interactive_loop.run(
@@ -296,6 +297,7 @@ def test_steer_with_images_injects_them_into_the_active_run(interactive_loop):
     assert code == 0
     assert len(turns) == 1
     assert injected[0].payload["input"]["blocks"] == [{"type": "text", "text": "look [Image #1]"}, IMAGE]
+    assert capsys.readouterr().out.count("❯ /steer look [Image #1]") == 1
 
 
 def test_retry_resends_the_last_prompt_with_its_images(interactive_loop):
@@ -322,6 +324,17 @@ def test_slash_command_is_read_from_the_text_of_an_image_input(interactive_loop,
     assert code == 0
     assert turns == []
     assert "Unknown command: /nosuch [Image #1]. Type /help." in capsys.readouterr().out
+
+
+def test_interactive_dispatch_echoes_commands_once_without_expanding_them(interactive_loop):
+    transcript = Transcript()
+    renderer = TerminalRenderer(theme="plain", width=80, transcript=transcript)
+    code, _, turns, _ = interactive_loop.run(["/version", "/review", "/exit"], renderer=renderer)
+    assert code == 0
+    assert turns == [WORKFLOWS["/review"]]
+    assert [entry.payload for entry in transcript.entries if entry.kind == ENTRY_USER] == [
+        "/version", "/review", "/exit",
+    ]
 
 
 def test_workflow_command_keeps_the_images_of_the_submission(interactive_loop):

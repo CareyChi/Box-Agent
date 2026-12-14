@@ -464,6 +464,15 @@ def test_during_run_queues_without_a_hint_and_send_now_injects(tmp_path, capsys)
     assert echoed == ["queued follow up"]
     assert len(sent) == 1
 
+    queued_command = "/login --token private-argument"
+    asyncio.run(controller.during_run(queued_command))
+    assert "private-argument" not in fragments_text(format_queued_messages(controller.queued, 80))
+    asyncio.run(controller.during_run("/queue"))
+    assert "private-argument" not in capsys.readouterr().out
+    assert controller.queued == [queued_command]
+    asyncio.run(controller.during_run(SEND_QUEUED_NOW))
+    assert echoed[-1] == "/login"
+
 
 # ---------------------------------------------------------------------------
 # §5.7 信任对话版式

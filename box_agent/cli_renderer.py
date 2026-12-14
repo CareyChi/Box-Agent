@@ -45,7 +45,7 @@ from box_agent.events import (
 )
 from box_agent.llm.error_messages import TRANSPORT_ERROR_MESSAGES
 from box_agent.llm.token_estimator import estimate_text_tokens
-from box_agent.payload_privacy import redact_diagnostic_text
+from box_agent.payload_privacy import CREDENTIAL_FIELD, redact_diagnostic_text
 from box_agent.terminal_utilities import strip_terminal_controls
 from box_agent.utils.terminal_utils import (
     ANSI_ESCAPE_RE,
@@ -741,6 +741,28 @@ def _is_rejected_tool_result(event: ToolCallResult) -> bool:
     return any(word in error_text for word in ("denied", "rejected", "declined", "拒绝"))
 
 
+def visible_command(text: str) -> str:
+    """只显示提交的斜杠命令，不展开登录参数或可能携带凭据的服务器配置。"""
+    if not text.lstrip().startswith("/"):
+        return text
+    text = strip_terminal_controls(text.strip())
+    parts = text.split(maxsplit=2)
+    if not parts:
+        return ""
+    command = parts[0].lower()
+    if command in {"/login", "/auth", "/setup", "/logout"} and text.lower() not in {
+        "/login discover", "/login office", "/login --token", "/login token", "/auth status", "/auth refresh",
+    }:
+        return parts[0]
+    if command == "/mcp" and len(parts) == 3 and parts[1].lower() == "add":
+        return f"{parts[0]} add <redacted>"
+    if command in {"/config", "/settings"} and any(
+        CREDENTIAL_FIELD.fullmatch(field.split("=", 1)[0]) for field in text.split()[1:]
+    ):
+        return f"{parts[0]} <redacted>"
+    return redact_diagnostic_text(text)
+
+
 class TerminalRenderer:
     """Compact terminal presentation without changing the agent event stream."""
 
@@ -803,6 +825,7 @@ class TerminalRenderer:
         self._rendered = False
         self._assistant_started = False
         self._last_line_blank = False
+        self._classic_prompt_gap = False
         self._thinking = False
         self._thinking_buffer: list[str] = []
         self._thinking_shown_collapsed = False
@@ -906,6 +929,7 @@ class TerminalRenderer:
         self._output = output
 
     def _print(self, *args: Any, **kwargs: Any) -> None:
+        self._classic_prompt_gap = False
         if self._output is None:
             print(*args, **kwargs)
         else:
@@ -917,7 +941,16 @@ class TerminalRenderer:
         if self.transcript is not None:
             self.transcript.record(kind, payload, model=self._model_name(), summary=summary, replayed=replayed)
 
-    def render_user_echo(self, text: str, *, replayed: bool = False) -> None:
+    def render_command_echo(self, text: str) -> None:
+        """命令与普通输入共用回显；/context 的用量图紧接在命令行下。"""
+        if self.modern_interactive:
+            shown = visible_command(text)
+            if shown:
+                self.render_user_echo(shown, attached_result=shown.split(maxsplit=1)[0].lower() == "/context")
+
+    def render_user_echo(
+        self, text: str, *, replayed: bool = False, attached_result: bool = False,
+    ) -> None:
         """用户原文使用默认前景，只有提示符使用次要色。"""
 
         self._record(cli_transcript.ENTRY_USER, text, replayed=replayed)
@@ -958,9 +991,18 @@ class TerminalRenderer:
                 return row(excerpt(width), width, first=True, hovered=hovered)
 
             screen.begin_message()
-            screen.add_user_message(message, source_chars=len(normalized), pinned=pinned)
+            screen.add_user_message(
+                message, source_chars=len(normalized), pinned=pinned, attached_result=attached_result,
+            )
         else:
-            self._print(message(self._terminal_width()))
+            body = message(self._terminal_width())
+            stream = sys.stdout if self._output is None else self._output
+            if self.modern_interactive and getattr(stream, "isatty", lambda: False)():
+                before = "" if self._classic_prompt_gap else "\n"
+                self._print(before + body + ("" if attached_result else "\n"))
+                self._classic_prompt_gap = not attached_result
+            else:
+                self._print(body)
 
     def render_shell_command(self, command: str) -> None:
         """按 ui.md §3.1 回显 shell 模式命令：`! <命令>`（`bashBorder` 色）。"""

@@ -300,18 +300,18 @@ def test_view_opens_at_bottom_and_follows_only_while_at_bottom():
         assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(12, 21)]
 
         renderer.render_user_echo("line-21")
-        assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(13, 21)] + ["❯ line-21"]
+        assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(14, 21)] + ["", "❯ line-21"]
 
         pipe.send_text("k")
-        await wait_until(lambda: view._top == 11)
+        await wait_until(lambda: view._top == 12)
         renderer.render_user_echo("line-22")
-        assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(12, 21)]
+        assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(13, 21)] + [""]
 
         pipe.send_text("G")
-        await wait_until(lambda: view._top == 13)
+        await wait_until(lambda: view._top == 15)
         renderer.render_user_echo("line-23")
         assert plain(view.visible_lines()) == (
-            [f"  line-{i}" for i in range(15, 21)] + ["❯ line-21", "❯ line-22", "❯ line-23"]
+            [f"  line-{i}" for i in range(18, 21)] + ["", "❯ line-21", "", "❯ line-22", "", "❯ line-23"]
         )
 
         pipe.send_text("q")
@@ -498,7 +498,7 @@ def test_transcript_search_user_jumps_and_search_cancellation():
             renderer.render_user_echo(message + "\na\nb\nc\nd")
         view = TranscriptView(transcript, input=pipe, output=FixedSizeOutput(50, 5))
         task = asyncio.create_task(view.run())
-        await wait_until(lambda: view._top == 11)
+        await wait_until(lambda: view._top == 13)
         pipe.send_text("{")
         await wait_until(lambda: plain(view.visible_lines())[0] == "❯ query three")
         pipe.send_text("{")
@@ -510,15 +510,15 @@ def test_transcript_search_user_jumps_and_search_cancellation():
         await wait_until(lambda: view._hit == (0, 2, 8))
         assert "".join(text for style, text in view._body_fragments() if style == "class:suggestion") == "query "
         pipe.send_text("n")
-        await wait_until(lambda: view._top == 5)
+        await wait_until(lambda: view._top == 6)
         pipe.send_text("N")
         await wait_until(lambda: view._top == 0)
         pipe.send_text("N")
-        await wait_until(lambda: view._top == 10)
+        await wait_until(lambda: view._top == 12)
         pipe.send_text("/missing\x1b")
         await wait_until(lambda: view._query is not None)
         await wait_until(lambda: view._query is None)
-        assert view._top == 10 and not task.done()
+        assert view._top == 12 and not task.done()
         pipe.send_text("q")
         await asyncio.wait_for(task, 2)
 

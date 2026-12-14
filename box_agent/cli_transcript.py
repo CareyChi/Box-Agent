@@ -149,6 +149,7 @@ class TranscriptView:
         self._hit: tuple[int, int, int] | None = None
         self._error: str | None = None
         self._in_assistant = False
+        self._after_prompt = False
         self._top = 0
         self._follow = True
         self._closed = asyncio.Event()
@@ -372,8 +373,6 @@ class TranscriptView:
         return [("class:inactive", FOOTER_TEXT)]
 
     def _replay(self, entry: TranscriptEntry) -> None:
-        if entry.kind == ENTRY_USER:
-            self._prompts.append(len(self._lines))
         if _is_assistant_output(entry) and not self._in_assistant:
             self._buffer.write(self.theme.ansi(_header_line(entry), "inactive") + "\n")
         _replay_entry(self._renderer, entry)
@@ -383,6 +382,13 @@ class TranscriptView:
         self._buffer.truncate(0)
         parts = text.split("\n")
         self._pending = parts.pop()
+        if parts:
+            prompt = entry.kind == ENTRY_USER
+            if (prompt or self._after_prompt) and self._lines and self._lines[-1] and parts[0]:
+                self._lines.append("")
+            if prompt:
+                self._prompts.append(len(self._lines))
+            self._after_prompt = prompt
         self._lines.extend(parts)
 
     def _sync(self) -> None:
@@ -400,6 +406,7 @@ class TranscriptView:
             self._reset_target()
             self._pending = ""
             self._in_assistant = False
+            self._after_prompt = False
             self._consumed = 0
             self._renderer, self._buffer = self._new_renderer(columns)
         entries = self.transcript.entries

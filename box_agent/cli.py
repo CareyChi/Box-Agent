@@ -48,7 +48,7 @@ from box_agent.agent_service import AgentService
 from box_agent.api import RunRequest, UserInput
 from box_agent.session_context import HostBindings, SessionOptions
 from box_agent.tools.tool_rules import parse_tool_rules, tool_is_hidden
-from box_agent.cli_renderer import render_agent_events
+from box_agent.cli_renderer import render_agent_events, visible_command
 from box_agent.agent_runtime import (
     build_agent,
     build_llm_client,
@@ -4190,6 +4190,10 @@ async def _run_interactive_terminal(
 
         text = _submitted_text(value)
         command, tail = split_command(text)
+        # 只回显本轮立即执行的指令；排队的指令由空闲循环出队时回显一次。
+        if (command in {"/queue", "/add-dir"} or (command == "/stop" and not tail)
+                or (command == "/steer" and tail)):
+            renderer.render_command_echo(text)
         images = _input_images(text)
         if images and command == "/steer" and tail:
             from box_agent.api import ControlCommand
@@ -4295,12 +4299,18 @@ async def _run_interactive_terminal(
                 command_invocation = None
                 explicit_skill_invocation = False
                 submitted_text = user_text
-                if user_text.lower() in {"exit", "quit", "q", "/exit", "/quit", "/q"}:
+                if user_text.lower() in {"exit", "quit", "q"}:
                     break
-                if user_text.lstrip().startswith("/"):
+                is_command = user_text.lstrip().startswith("/")
+                if is_command:
                     images = _input_images(user_text)
                     command, arguments = split_command(user_text)
                     placeholders = _builtin_command_image_placeholders(user_text)
+                    # /clear 成功清屏后再回显；其他命令在输出或打开面板前回显原文。
+                    if command != "/clear" or (arguments and placeholders is None):
+                        renderer.render_command_echo(command if placeholders is not None else submitted_text)
+                    if user_text.lower() in {"/exit", "/quit", "/q"}:
+                        break
                     if placeholders is not None:
                         # 占位不是命令参数：按不带参数的命令执行。
                         user_text = command
@@ -4390,7 +4400,7 @@ async def _run_interactive_terminal(
                             print("No memory candidates")
                         continue
                     elif resolve_explicit_skill_invocation(session.skill_loader, user_text) is None:
-                        print(f"Unknown command: {user_text}. Type /help.")
+                        print(f"Unknown command: {visible_command(user_text)}. Type /help.")
                         continue
 
                 await _complete_cli_mcp_loading(session, mcp_task)
@@ -4414,7 +4424,8 @@ async def _run_interactive_terminal(
                 controller.last_attachments = tuple(controller.attachments)
                 controller.attachments.clear()
                 session.cancelled = False
-                renderer.render_user_echo(submitted_text)
+                if not is_command or not renderer.modern_interactive:
+                    renderer.render_user_echo(submitted_text)
                 renderer.activity = "thinking"
                 input_task = None
                 agent_task = None
@@ -4494,7 +4505,9 @@ async def _run_interactive_terminal(
                         save_goal()
                         if session.skill_scratch_dir is not None:
                             await acleanup_skill_scratch_dir(session.skill_scratch_dir)
-                print()
+                # 非全屏交互终端由下一条输入自行留白，避免回合之间出现两行间隙。
+                if display.mode == "fullscreen" or not (renderer.modern_interactive and sys.stdout.isatty()):
+                    print()
                 if session.pending_plan_approval is not None and "/exit" not in controller.queued:
                     await cli_transcript.close_active_view()
                     choice = await terminal.choose_plan_approval()

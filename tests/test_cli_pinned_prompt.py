@@ -10,9 +10,52 @@ from prompt_toolkit.utils import get_cwidth
 from box_agent.cli_renderer import TerminalRenderer
 from box_agent.cli_screen import ScreenTranscript, TranscriptControl
 from box_agent.cli_theme import resolve_theme
+from box_agent.cli_transcript import Transcript
 from tests.test_cli_screen import (
     JUMP_HINT, RecordingOutput, _frame, _lines, _make_input, _mouse, _rows, _until,
 )
+
+
+def test_message_margins_cover_welcome_multiline_adjacent_and_streamed_output():
+    stream = ScreenTranscript()
+    control = TranscriptControl(stream)
+    renderer = TerminalRenderer(theme="plain", output=stream)
+    stream.add_user_message(lambda w: "welcome")
+    renderer.render_user_echo("用户\n第二行", replayed=True)
+    stream.write("ans")
+    stream.write("wer\n\n")
+    renderer.render_user_echo("next")
+    renderer.render_user_echo("again")
+    stream.add_block("result", "result\ndetails")
+    assert _rows(control, 30, 12) == [
+        "welcome", " ", "❯ 用户", "  第二行", " ", "answer", " ", "❯ next", " ", "❯ again", " ", "result",
+    ]
+
+
+def test_command_echo_is_a_user_bar_with_context_attached_and_no_phantom_clear_row():
+    stream = ScreenTranscript()
+    control = TranscriptControl(stream)
+    renderer = TerminalRenderer(theme="plain", output=stream)
+    renderer.render_command_echo("/version")
+    stream.write("v1\n")
+    renderer.render_command_echo("/context")
+    stream.write("  ⎿  Context usage\n")
+    assert _rows(control, 36, 6) == ["❯ /version", " ", "v1", " ", "❯ /context", "  ⎿  Context usage"]
+    stream.clear()
+    renderer.render_command_echo("/clear")
+    assert _rows(control, 36, 10) == ["❯ /clear"] + [" "] * 9
+
+
+def test_command_echo_keeps_sensitive_values_out_of_screen_and_transcript():
+    transcript = Transcript()
+    stream = ScreenTranscript()
+    renderer = TerminalRenderer(theme="plain", output=stream, transcript=transcript)
+    for value in ("/login --token sensitive-value", "/mcp add x sensitive-value",
+                  "/settings set api_key sensitive-value", "/unknown --token sensitive-value"):
+        renderer.render_command_echo(value)
+    assert "sensitive-value" not in "\n".join(_rows(TranscriptControl(stream), 50, 20))
+    assert len(transcript.entries) == 4
+    assert all("sensitive-value" not in entry.payload for entry in transcript.entries)
 
 
 def test_pinned_user_belongs_to_top_visible_turn_and_click_reveals_original():
@@ -26,14 +69,14 @@ def test_pinned_user_belongs_to_top_visible_turn_and_click_reveals_original():
     stream.write(_lines(12))
 
     def view():
-        return _rows(control, 40, 7)
+        return _rows(control, 40, 9)
 
     assert view()[0] == "❯ 现在"
     control.scroll_home()
+    control.scroll_lines(3)
+    assert view()[:3] == ["  第一条", " ", "line0"]  # 多行原文尚未完全移出。
     control.scroll_lines(2)
-    assert view()[:2] == ["  第一条", "line0"]  # 多行原文尚未完全移出。
-    control.scroll_lines(1)
-    assert view()[:6] == ["❯ 先前 第一条", "line1", "line2", "line3", "line4", "❯ 现在"]
+    assert view()[:8] == ["❯ 先前 第一条", "line1", "line2", "line3", "line4", " ", "❯ 现在", " "]
     assert view()[-1].strip() == JUMP_HINT
     renderer.render_user_echo("最新")
     assert view()[0] == "❯ 先前 第一条"
@@ -41,7 +84,7 @@ def test_pinned_user_belongs_to_top_visible_turn_and_click_reveals_original():
 
     for kind in (MouseEventType.MOUSE_DOWN, MouseEventType.MOUSE_UP):
         control.mouse_handler(_mouse(kind, 30, 0))
-    assert view()[:3] == ["❯ 先前", "  第一条", "line0"]
+    assert view()[:4] == ["❯ 先前", "  第一条", " ", "line0"]
     assert not control.following
     assert control.unseen_messages == 1
     control.scroll_end()
@@ -60,11 +103,11 @@ def test_jump_after_viewport_grows_keeps_the_message_at_the_very_top():
     control.scroll_lines(-1)
     assert _rows(control, 30, 15)[0] == "❯ question"
     control.mouse_handler(_mouse(MouseEventType.MOUSE_DOWN, 0, 0))
-    assert _rows(control, 30, 15)[:2] == ["❯ question", "line0"]
+    assert _rows(control, 30, 15)[:3] == ["❯ question", " ", "line0"]
 
 
 def test_no_phantom_prompt_for_welcome_trimmed_or_cleared_input_and_one_row():
-    stream = ScreenTranscript(max_lines=5)
+    stream = ScreenTranscript(max_lines=6)
     control = TranscriptControl(stream)
     stream.add_user_message(lambda w: "welcome")
     stream.write(_lines(4))
@@ -90,7 +133,7 @@ def test_first_row_of_next_turn_does_not_hide_the_previous_tail():
     stream.write("tail\n\n")
     renderer.render_user_echo("next")
     stream.write("answer\n")
-    assert _rows(control, 30, 4) == ["tail", " ", "❯ next", "answer"]
+    assert _rows(control, 30, 5) == ["tail", " ", "❯ next", " ", "answer"]
 
 
 def test_prompt_clips_to_cells_while_body_keeps_its_copy_coordinates():
@@ -153,10 +196,11 @@ def test_pipe_mouse_hover_then_jump_keeps_draft_and_does_not_duplicate(tmp_path,
             pipe.send_text("\x1b[<35;4;2M")
             await _until(lambda: theme.hex("userMessageBackground") in first_style())
             pipe.send_text("\x1b[<0;40;1M\x1b[<0;40;1m")
-            await _until(lambda: _frame(app)[2].startswith("line0"))
+            await _until(lambda: _frame(app)[3].startswith("line0"))
             rows = _frame(app)
             assert rows[0].startswith("❯ 提问") and "第二行" not in rows[0]
             assert rows[1].startswith("  第二行")
+            assert not rows[2].strip(" │┃")
             assert any(JUMP_HINT in row for row in rows)
             pipe.send_text("\r")
             assert await asyncio.wait_for(pending, 3) == "草稿"

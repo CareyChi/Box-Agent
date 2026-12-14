@@ -54,6 +54,7 @@ from box_agent.cli_settings import (
     switch_permission_mode,
     validate_settings,
 )
+from box_agent.cli_renderer import visible_command
 from box_agent.cli_screen import suspend_screen
 from box_agent.runtime import invoke_tool_with_permissions
 from box_agent.terminal_commands import COMMANDS, canonical_command, command_entries, split_command
@@ -1568,7 +1569,8 @@ class CommandController:
                 self.queued.pop(position - 1)
             elif args:
                 raise ValueError("Usage: /queue [clear | remove POSITION]")
-            print_value([{"position": index + 1, "text": item} for index, item in enumerate(self.queued)])
+            print_value([{"position": index + 1, "text": visible_command(item)}
+                         for index, item in enumerate(self.queued)])
         elif command in {"/stop", "/steer"}:
             print("No active run")
         return CommandOutcome()
@@ -1602,7 +1604,7 @@ class CommandController:
         messages = list(self.queued)
         self.queued.clear()
         for message in messages:
-            self.renderer.render_user_echo(message)
+            self.renderer.render_user_echo(visible_command(message))
             value = prepare_input(message, self.workspace,
                 extra_allowed_directories=getattr(self.session.agent, "_input_allowed_directories", ()))
             await self.session.run_handle.send(ControlCommand.inject_message(value))
