@@ -249,3 +249,60 @@ def test_context_report_assigns_only_runtime_data_and_preserves_request_total(mo
     assert resources == {"MCP tools": ["mcp-docs"], "agents": ["one agent"],
                          "memory files": ["MEMORY.md"], "skills": ["safe"]}
     assert not deferred
+
+
+def test_context_report_counts_only_stable_tool_descriptors_and_separate_instructions(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from box_agent import context_control
+    from box_agent.cli_panels import context_used
+    from box_agent.kernel.context_engine import _local_message_tokens
+    from box_agent.schema import Message
+    from box_agent.terminal_context import context_report
+    from box_agent.tools.mcp_tool_search import TOOL_SEARCH_NAME
+    from tests.test_stable_tool_exposure import BrowserTool, Remote, make
+
+    catalog, exposure, search, engine = make()
+    remote = Remote()
+    remote.mcp_server_instructions = "Only use the currently selected workspace."
+    catalog.replace_server("crm", [remote])
+    engine.prepare_tools()
+    result = asyncio.run(search.execute(tool_names=[BrowserTool.name, remote.name]))
+    payload = json.loads(result.content)
+    local, mcp = payload["activated"]
+    assert local["source"] == "local" and mcp["server_name"] == "crm"
+    assert payload["mcp_server_instructions"][0]["instructions"] == remote.mcp_server_instructions
+
+    def size(descriptor):
+        fields = ("name", "description", "tool_ref", "input_schema", "callable_function", "invocation")
+        return len(json.dumps({k: descriptor[k] for k in fields}, ensure_ascii=False, separators=(",", ":")))
+
+    startup = {**local, "name": "plan_read"}
+    del startup["source"]
+    projected = [
+        Message(role="tool", name=TOOL_SEARCH_NAME, tool_call_id="discovery", content=result.content),
+        Message(role="user", name="tool_descriptions", source="runtime", content=json.dumps(local)),
+        Message(role="user", name="tool_descriptions", source="runtime", content=json.dumps(mcp)),
+        Message(role="user", name="tool_descriptions", source="runtime", content=json.dumps(startup)),
+        # 普通用户文字、其他工具字面相同的输出以及缺失 schema 的诊断不可误报。
+        Message(role="user", name="tool_descriptions", content=json.dumps(local)),
+        Message(role="tool", name="other", content=result.content),
+        Message(role="tool", name=TOOL_SEARCH_NAME, content=json.dumps({"activated": [{**mcp, "name": "unknown"}]})),
+        Message(role="tool", name=TOOL_SEARCH_NAME, content='{"activated": [{"name": "remote_lookup"}]}'),
+    ]
+    total = sum(_local_message_tokens(message, len) for message in projected)
+
+    def breakdown(session, *, details):
+        counts = {"system_prompt": 0, "messages": total, "tool_definitions": 17}
+        details(session, projected, [], len, counts)
+        return counts
+
+    monkeypatch.setattr(context_control, "context_breakdown", breakdown)
+    session = SimpleNamespace(agent=SimpleNamespace(mcp_tool_exposure=exposure), skill_loader=None)
+    report, _, _ = context_report(session, [])
+    assert report["mcp_tools"] == 2 * size(mcp)
+    assert report["tool_definitions"] == 17 + 2 * size(local) + size(startup)
+    assert report["mcp_instructions"] == len(remote.mcp_server_instructions)
+    assert 0 < report["messages"] < total and context_used(report) == total + 17
