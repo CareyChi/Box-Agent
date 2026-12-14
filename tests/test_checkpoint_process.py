@@ -20,7 +20,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from box_agent import cli
 from box_agent.agent_session import AgentSession
-from box_agent.cli_commands import SessionSwitch
+from box_agent.cli_commands import CommandController, SessionSwitch
 
 class PlainOutput(DummyOutput):
     def write(self, data):
@@ -46,6 +46,17 @@ async def until(predicate):
     await asyncio.wait_for(wait(), 12)
 
 async def exercise(pipe):
+    restore_done = asyncio.Event()
+    restore_command = '/rewind ' + mode
+    real_dispatch = CommandController.dispatch
+
+    async def observe_dispatch(controller, text):
+        outcome = await real_dispatch(controller, text)
+        if text == restore_command:
+            restore_done.set()
+        return outcome
+
+    CommandController.dispatch = observe_dispatch
     options = {'agent': 'original', 'permission_mode': 'full', 'theme': 'plain'} if adapter == 'modern' else None
     async def run():
         try:
@@ -65,10 +76,12 @@ async def exercise(pipe):
         session = opened['session']
         assert session.plugin_session.context.options.code_checkpoints is True
         assert session.code_checkpoints is session.agent.code_checkpoints
+        previous_run = session.run_handle
         pipe.send_text('CHECKPOINT_INTERACTIVE_WRITE\r')
         target = workspace / 'managed.txt'
-        await until(lambda: target.read_bytes() == b'after' and
+        await until(lambda: session.run_handle is not previous_run and
                     not session.turn_active and not session.run_handle.is_active)
+        assert target.read_bytes() == b'after'
         checkpoint, = (await session.code_checkpoints.list())['checkpoints']
         assert checkpoint['state'] == 'ready', checkpoint
         pipe.send_text('/rewind list\r')
@@ -77,7 +90,9 @@ async def exercise(pipe):
             await until(lambda: 'switch' in opened)
             assert target.read_bytes() == b'after'
         else:
-            await until(lambda: target.read_bytes() == b'before')
+            # Do not open the target while Windows is replacing it.
+            await asyncio.wait_for(restore_done.wait(), 12)
+            assert target.read_bytes() == b'before'
             pipe.send_text('/exit\r')
 
     driver = asyncio.create_task(drive())
