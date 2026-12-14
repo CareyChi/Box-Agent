@@ -13,3 +13,4 @@
 | B50 | 测试、Windows | 2026-12-14 | `tests/test_python_pdf_key_paths.py::test_real_pdf_readback_recovers_after_outside_read_is_denied` 用 bash heredoc，本机没有内置 Git Bash 时由 PowerShell 执行而解析失败；基线 429c5cc2 同样失败 | 本机全量测试通过 | Windows 上固定红一个用例 |
 | B51 | 命令守卫 | 2026-12-14 | `-开关:值` 写法（如 `Add-Content -Path:C:\…`）的目标不被记录；有权限引擎时仍由绝对路径扫描拒绝 | 代码审查确认，未运行复现 | 仅“显式非 full 且无权限引擎”的兼容分支漏判 |
 | B52 | 测试、Windows | 2026-12-14 | `test_workspace/acp_eval/tests/test_case_runner.py::test_post_write_validation_detects_corrupt_evidence[raw-mismatch-raw_stdout_protocol_mismatch]` 期望 `corrupt`、实际 `complete`；基线 429c5cc2 同样失败 | 本机全量测试 `acp_eval` 段 | Windows 上固定红一个用例 |
+| B53 | 测试、Windows | 2026-12-14 | `test_workspace/acp_eval/tests/test_case_runner.py::test_workspace_setup_stages_a_git_baseline_with_dirty_user_work` 在并行全量运行中缺少 `?? NOTES.md`；单独重跑通过 | 本机全量测试 `acp_eval` 段 | 偶发失败，原因未定位 |

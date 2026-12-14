@@ -180,7 +180,7 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 | --- | --- | --- | --- | --- |
 | X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | ✔ 完成 |
 | X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | ✔ 完成 |
-| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线；D46步骤计时保持原run、内部预算及非Windows有效限 | Linux 已采集；Windows 全量基线在全部开发结束后执行 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线；D46步骤计时保持原run、内部预算及非Windows有效限 | ✔ 完成（Windows 见 [X03 基线](review/X03-windows-baseline.md)） |
 
 ## 10. 构建与 CI
 
