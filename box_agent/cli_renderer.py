@@ -941,6 +941,11 @@ class TerminalRenderer:
         if self.transcript is not None:
             self.transcript.record(kind, payload, model=self._model_name(), summary=summary, replayed=replayed)
 
+    def render_startup_line(self, text: str, *, gap_after: bool = False) -> None:
+        """经典终端的欢迎区和首条输入共用同一行留白。"""
+        self._print(text, end="\n\n" if gap_after else "\n")
+        self._classic_prompt_gap = gap_after
+
     def render_command_echo(self, text: str) -> None:
         """命令与普通输入共用回显；/context 的用量图紧接在命令行下。"""
         if self.modern_interactive:

@@ -3670,7 +3670,7 @@ async def _print_terminal_header(session, settings, workspace: Path, session_id:
     stream = sys.stdout
     if isinstance(stream, ScreenTranscript):
         # Windows 下视口可能比终端少一列；按当前视口截断，缩放后也不把省略号折到下一行。
-        seq = stream.add_user_message(render_for(*state))
+        seq = stream.add_user_message(render_for(*state), gap_after=True)
 
         def redraw():
             nonlocal state
@@ -3688,10 +3688,14 @@ async def _print_terminal_header(session, settings, workspace: Path, session_id:
                 info = await welcome_info(session)
             redraw()
             if reset:
-                seq = stream.add_user_message(render_for(*state))
+                seq = stream.add_user_message(render_for(*state), gap_after=True)
 
         return refresh
-    print(render_for(*state)(width))
+    header = render_for(*state)(width)
+    if renderer is not None and renderer.modern_interactive:
+        renderer.render_startup_line(header, gap_after=True)
+    else:
+        print(header)
     return None
 
 
@@ -4288,7 +4292,7 @@ async def _run_interactive_terminal(
         if settings_reopen is not None:
             settings_reopen.commit()
         for notice in startup_notices:
-            print(notice)
+            renderer.render_startup_line(notice)
         while True:
             # 模型请求也可能轮换令牌；只在回到输入时核对，不在重绘时联网。
             if refresh_welcome:

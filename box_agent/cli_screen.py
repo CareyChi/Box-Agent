@@ -105,6 +105,7 @@ class _Entry:
     block: _Block | None = None
     render: Callable[[int], str] | None = None
     source_chars: int = 0
+    gap_after: bool = False
 
     @property
     def size(self) -> int:
@@ -220,6 +221,7 @@ class ScreenTranscript:
         source_chars: int | None = None,
         pinned: Callable[[int, bool], str] | None = None,
         attached_result: bool = False,
+        gap_after: bool = False,
     ) -> int:
         """重排依赖宽度的条目；只有真实用户消息提供置顶行，欢迎区不参与轮次定位。"""
         if source_chars is None:
@@ -229,7 +231,7 @@ class ScreenTranscript:
             seq = self._content_seq(prompt=pinned is not None)
             if pinned is not None:
                 self._prompts += (_Prompt(seq, pinned, attached_result),)
-            self._append(_Entry(seq, "", render=render, source_chars=source_chars))
+            self._append(_Entry(seq, "", render=render, source_chars=source_chars, gap_after=gap_after))
         self._notify()
         return seq
 
@@ -333,12 +335,12 @@ class ScreenTranscript:
         return seq
 
     def _content_seq(self, *, prompt: bool = False) -> int:
-        """只在相邻内容之间补用户消息的留白，空行本身不参与置顶定位。"""
+        """只在相邻内容之间补欢迎区或用户消息的留白，空行本身不参与置顶定位。"""
         if self._entries:
             last = self._entries[-1]
             previous = self._prompts[-1] if self._prompts else None
             after_prompt = previous and previous.seq == last.seq and not previous.attached_result
-            if after_prompt or (prompt and (
+            if last.gap_after or after_prompt or (prompt and (
                 last.render is not None or _SGR_RE.sub("", last.text.rsplit("\n", 1)[-1]).strip()
             )):
                 self._append(_Entry(self._new_seq(), ""))

@@ -143,6 +143,40 @@ def test_fullscreen_welcome_truncates_to_viewport_without_wrapping_on_resize(mon
         assert all(get_cwidth(row) <= columns for row in visible)
 
 
+@pytest.mark.parametrize("fullscreen", [True, False])
+@pytest.mark.parametrize("notice", [True, False])
+def test_welcome_keeps_one_blank_row_before_notices_and_prompts(fullscreen, notice):
+    from io import StringIO
+
+    class ClassicTTY(StringIO):
+        def isatty(self):
+            return True
+
+    stream = ScreenTranscript() if fullscreen else ClassicTTY()
+    renderer = TerminalRenderer(theme="plain", color=False)
+    session = SimpleNamespace(
+        agent=SimpleNamespace(_cli_renderer=renderer),
+        config=SimpleNamespace(llm=SimpleNamespace(model="model", provider="openai")),
+    )
+    workspace = Path("project")
+    with redirect_stdout(stream):
+        asyncio.run(cli._print_terminal_header(session, None, workspace, "session", width=80))
+        if notice:
+            renderer.render_startup_line("session reopened")
+        renderer.render_command_echo("/new")
+
+    if fullscreen:
+        page = TranscriptControl(stream).create_content(80, 10)
+        lines = ["".join(text for _, text in page.get_line(i)).rstrip() for i in range(page.line_count)]
+    else:
+        lines = stream.getvalue().splitlines()
+    expected = [f" ▙▄▄▄▟   {workspace}", ""]
+    if notice:
+        expected += ["session reopened", ""]
+    expected += ["❯ /new"]
+    assert lines[2:2 + len(expected)] == expected
+
+
 def test_retry_indicator_line_counts_down_and_expires():
     now = [100.0]
     indicator = cli._RetryIndicator(clock=lambda: now[0])
@@ -569,8 +603,8 @@ def test_fullscreen_context_and_clear_keep_only_welcome_and_one_command(cli_fixt
             return next(inputs)
 
     monkeypatch.setattr(cli, "_trust_dialog_available", lambda: False)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(type(sys.stdin), "isatty", lambda self: True)
+    monkeypatch.setattr(type(sys.stdout), "isatty", lambda self: True)
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.delenv("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", raising=False)
     monkeypatch.setenv("NO_COLOR", "1")
@@ -585,5 +619,5 @@ def test_fullscreen_context_and_clear_keep_only_welcome_and_one_command(cli_fixt
     for snapshot, command in zip(seen[2:], ("/new", "/clear")):
         assert snapshot.count("Box Agent") == 1 and "fixture-model" in snapshot
         assert "Cleared" not in snapshot and "Context usage" not in snapshot
-        assert [line.strip() for line in snapshot.splitlines() if line.startswith("❯")] == ["❯ " + command]
+        assert snapshot.splitlines()[3:] == ["", "❯ " + command]
     assert transcript_snapshots[-1] == ["/new"]
