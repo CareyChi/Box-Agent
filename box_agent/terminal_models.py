@@ -182,12 +182,17 @@ def _catalog_chat_models(payload: Any) -> list[dict[str, Any]]:
     for item in models:
         if not isinstance(item, dict):
             raise ValueError("Model catalog response has an invalid model entry")
-        name, description, params = item.get("model_name"), item.get("description"), item.get("params")
-        if not isinstance(name, str) or not name.strip() or not isinstance(description, str):
+        name, params = item.get("model_name"), item.get("params")
+        labels = (item.get("display_name"), item.get("description"))
+        if (not isinstance(name, str) or not name.strip() or not name.isprintable()
+                or not any(isinstance(value, str) for value in labels)):
             raise ValueError("Model catalog response has an invalid model entry")
         if name in seen:
             continue
         seen.add(name)
+        # 目录名称只用于终端单行展示。提交与匹配始终使用未经改写的模型 ID。
+        description = next((value.strip() for value in labels
+                            if isinstance(value, str) and value.strip() and value.isprintable()), name)
         rows.append({
             "model_name": name, "description": description,
             "raccoon_thinking": params.get("raccoon_thinking") if isinstance(params, dict) else None,

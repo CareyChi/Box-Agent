@@ -183,13 +183,28 @@ class ScreenTranscript:
 
     # ---- 内容块 ----
 
-    def add_user_message(self, render: Callable[[int], str], *, source_chars: int | None = None) -> None:
+    def add_user_message(self, render: Callable[[int], str], *, source_chars: int | None = None) -> int:
         """用户行的底色填充依赖当前宽度，窗口改变时由视口重排。"""
         if source_chars is None:
             source_chars = len(render(80))
         with self._lock:
             self._close_open()
-            self._append(_Entry(self._new_seq(), "", render=render, source_chars=source_chars))
+            seq = self._new_seq()
+            self._append(_Entry(seq, "", render=render, source_chars=source_chars))
+        self._notify()
+        return seq
+
+    def update_render(self, seq: int, render: Callable[[int], str]) -> None:
+        """原位更新随窗口宽度重排的条目；不重插已清空或淘汰的内容。"""
+        with self._lock:
+            if not self._entries:
+                return
+            index = seq - self._entries[0].seq
+            if not 0 <= index < len(self._entries) or self._entries[index].render is None:
+                return
+            entry = self._entries[index]
+            self._replace(index, replace(entry, version=entry.version + 1, render=render,
+                                         source_chars=len(render(80))))
         self._notify()
 
     def add_block(self, collapsed: str, expanded: str | None = None) -> int:

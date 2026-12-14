@@ -78,7 +78,7 @@ def test_welcome_area_lines_narrow_terminal_and_no_color():
     assert "\x1b" not in area
     assert lines == [
         f" ▛▀▀▀▜   Box Agent v{__version__}",
-        " ▌ ▪ ▐   fixture-model · openai",
+        " ▌ ▪ ▐   fixture-model default · openai",
         f" ▙▄▄▄▟   {workspace}",
     ]
     assert cli.format_welcome_area(workspace, model="fixture-model", provider="openai",
@@ -122,7 +122,7 @@ def test_fullscreen_welcome_truncates_to_viewport_without_wrapping_on_resize(mon
     )
     stream = ScreenTranscript()
     with redirect_stdout(stream):
-        cli._print_terminal_header(session, None, workspace, "session")
+        asyncio.run(cli._print_terminal_header(session, None, workspace, "session"))
 
     control = TranscriptControl(stream)
     for columns, expected_path in (
@@ -137,7 +137,7 @@ def test_fullscreen_welcome_truncates_to_viewport_without_wrapping_on_resize(mon
         visible = [row for row in rows if row.strip()]
         assert visible == [
             f" ▛▀▀▀▜   Box Agent v{__version__}",
-            " ▌ ▪ ▐   model · openai",
+            " ▌ ▪ ▐   model default · openai",
             f" ▙▄▄▄▟   {expected_path}",
         ]
         assert all(get_cwidth(row) <= columns for row in visible)
@@ -198,7 +198,7 @@ def test_interactive_welcome_exit_and_empty_session(cli_fixture, monkeypatch, ca
 
     assert status == 0, captured
     assert "Box Agent" in captured.out
-    assert "fixture-model · openai" in captured.out
+    assert "fixture-model default · openai" in captured.out
     assert str(workspace) in captured.out
     assert f"Resume this session with: box-agent --resume {session_id}" in captured.out
     assert "Session saved:" not in captured.out

@@ -126,11 +126,12 @@
 
 ```
  ▛▀▀▀▜   Box Agent v<版本>
- ▌ ▪ ▐   <模型 ID> · <服务商名>
+ ▌ ▪ ▐   <模型名称> <当前 effort> · <套餐或服务商名>
  ▙▄▄▄▟   <工作目录>
 ```
 
-  `Box Agent` 粗体、默认前景色，版本号与后两行 `inactive` 色。服务商名与 `/status` 显示的一致。超出终端宽度的行按显示宽度以 `…` 截断。恢复会话时在欢迎区后按 §4.4 重放会话记录。
+  `Box Agent` 粗体、默认前景色，版本号与后两行用 `inactive` 色，effort 沿用选择器的静态配色。模型名称与当前生效的 effort 之间留一个空格，未显式设置时显示 `default`。全屏下切换模型或档位后原位刷新，不重复输出欢迎区。超出终端宽度的行按显示宽度以 `…` 截断。恢复会话时在欢迎区后按 §4.4 重放会话记录。
+- 仅使用本机 Office 登录及官方小浣熊网关时，在交互启动时向同一官方站点只读查询 `/api/web/auth/v1/user_info` 和 `/api/web/llm/v2/model_catalog`（已有本路由目录时复用）。不跟随重定向，不保存账户资料。按当前身份显示 `Enterprise Standard`、`Education`、`Personal Pro` 或 `Personal Free`，不带 `Version`，不显示组织、学校或账号名。套餐不可用或其他服务商沿用原服务商名。正式模型名按目录中 ID 精确匹配，优先 `display_name`、其次 `description`，找不到时显示 ID；请求和会话记录仍使用 ID。
 - 输入框上下各一条占满终端宽度的 `─` 横线（`promptBorder` 色），无左右边框，提示符 `❯ `（shell 模式为 `! `），续行缩进两格。仅两种占位文字：有排队消息时 `Press up to edit queued messages`（默认前景色）；上一回合因请求错误结束时 `Resend your message to try again`（`inactive` 色）。
 - 输入框上方依次为：排队消息、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）；全屏渲染的顺序见 §4.11。排队消息每条显示为 `❯ <首行>`，最后一条下方一行 `  ⎿  Queued · ctrl+x ctrl+s to send now`，均为 `inactive` 色；排队时不另外打印提示行。
 

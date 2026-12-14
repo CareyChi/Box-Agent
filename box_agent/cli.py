@@ -3604,13 +3604,18 @@ def _render_welcome_line(theme, columns: int, parts: tuple[tuple[str, str, dict[
 
 
 def format_welcome_area(workspace: str | Path, *, model: str, provider: str,
-                        theme, width: int | None = None) -> str:
+                        theme, effort: str = "default", width: int | None = None) -> str:
     """按 ui.md §4.2 格式化无边框三行欢迎区；超出终端宽度的行按显示宽度以 `…` 截断。"""
+    from box_agent.cli_effort import effort_label_fragments
 
     columns = width if width is not None else shutil.get_terminal_size(fallback=(80, 24)).columns
+    effort_parts = tuple(
+        (text, style.removeprefix("class:") if style.startswith("class:effort-") else "inactive", {})
+        for style, text in effort_label_fragments(effort)
+    )
     rows = (
         (("Box Agent", "text", {"bold": True}), (f" v{__version__}", "inactive", {})),
-        ((f"{model} · {provider}", "inactive", {}),),
+        ((f"{model} ", "inactive", {}), *effort_parts, (f" · {provider}", "inactive", {})),
         ((str(workspace), "inactive", {}),),
     )
     lines = []
@@ -3620,24 +3625,35 @@ def format_welcome_area(workspace: str | Path, *, model: str, provider: str,
     return "\n".join(lines)
 
 
-def _print_terminal_header(session, settings, workspace: Path, session_id: str, *, width: int | None = None) -> None:
+async def _print_terminal_header(session, settings, workspace: Path, session_id: str, *,
+                                 width: int | None = None) -> Callable[[], None] | None:
     from box_agent.cli_screen import ScreenTranscript
+    from box_agent.terminal_welcome import welcome_info
 
     renderer = getattr(session.agent, "_cli_renderer", None)
     theme = getattr(renderer, "theme", None)
     if theme is None:
         from box_agent import cli_theme
         theme = cli_theme.resolve_theme(settings.theme, stream=sys.stdout)
-    model, provider = session.config.llm.model, session.config.llm.provider
+    info = await welcome_info(session)
 
-    def render(columns: int | None) -> str:
-        return format_welcome_area(workspace, model=model, provider=provider, theme=theme, width=columns)
+    def snapshot():
+        model, effort, provider = info.labels(session)
+        current_theme = getattr(renderer, "theme", None) or theme
 
-    if isinstance(sys.stdout, ScreenTranscript):
+        def render(columns: int | None) -> str:
+            return format_welcome_area(workspace, model=model, effort=effort, provider=provider,
+                                       theme=current_theme, width=columns)
+
+        return render
+
+    stream = sys.stdout
+    if isinstance(stream, ScreenTranscript):
         # Windows 下视口可能比终端少一列；按当前视口截断，缩放后也不把省略号折到下一行。
-        sys.stdout.add_user_message(render)
-    else:
-        print(render(width))
+        seq = stream.add_user_message(snapshot())
+        return lambda: stream.update_render(seq, snapshot())
+    print(snapshot()(width))
+    return None
 
 
 def _print_terminal_exit(renderer, session_id: str) -> None:
@@ -4211,8 +4227,9 @@ async def _run_interactive_terminal(
 
     idle_input_task = None
     async with _terminal_scope(renderer, status_line, display), _terminal_title(write_title):
+        refresh_welcome = None
         if show_welcome:
-            _print_terminal_header(session, settings, workspace_dir, session_id)
+            refresh_welcome = await _print_terminal_header(session, settings, workspace_dir, session_id)
             if replay_history:
                 _replay_resumed_session(agent, renderer)
         idle_title = _refresh_title()
@@ -4258,6 +4275,8 @@ async def _run_interactive_terminal(
                     # 手动压缩不经过渲染器事件，在这里刷新状态行。
                     if command == "/compact" and status_line is not None:
                         status_line.trigger()
+                    if refresh_welcome and command in {"/model", "/effort", "/agent", "/settings", "/login", "/logout"}:
+                        refresh_welcome()
                     if command in {"/rename", "/session", "/resume"}:
                         idle_title = _refresh_title()
                     if outcome.resume:
