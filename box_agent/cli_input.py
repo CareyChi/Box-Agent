@@ -3055,19 +3055,19 @@ class TerminalInput:
         values: list[tuple[str, str]],
         *,
         current: str | None = None,
-        effort_options: list[str] | None = None,
+        effort_options: Mapping[str, Sequence[tuple[str, str]]] | list[str] | None = None,
         current_effort: str | None = None,
     ) -> ModelSelection | None:
         """按 ui.md §3.1 运行模型选择器：←/→ 调 effort、Enter 保存默认、s 仅本会话。"""
 
         if not values:
             return None
-        efforts = list(effort_options) if effort_options else []
-        effort_index = (
-            efforts.index(current_effort)
-            if current_effort in efforts
-            else 0
-        )
+        if isinstance(effort_options, Mapping):
+            by_model = effort_options
+        else:
+            # 兼容直接传入所有模型共用档位的调用方。
+            common = [(item, item) for item in effort_options or ()]
+            by_model = {value: common for value, _ in values}
         async with self.pause():
             selection = next(
                 (index for index, item in enumerate(values) if item[0] == current), 0
@@ -3076,8 +3076,16 @@ class TerminalInput:
             visible = list(values)
             bindings = KeyBindings()
 
-            def current_effort_value() -> str | None:
-                return efforts[effort_index] if efforts else None
+            def row_efforts(index: int) -> tuple[Sequence[tuple[str, str]], int]:
+                # 以原始行值定位，筛选或重名模型不会串用档案。档位按 ID 而非下标继承。
+                choices = by_model.get(visible[index][0], ()) if visible else ()
+                position = next((i for i, (key, _) in enumerate(choices) if key == current_effort), 0)
+                return choices, position
+
+            def result_for(index: int, *, save_default: bool = True) -> ModelSelection:
+                choices, position = row_efforts(index)
+                effort = choices[position][0] if choices else None
+                return ModelSelection(visible[index][0], effort, save_default)
 
             def refilter() -> None:
                 nonlocal visible, selection
@@ -3092,6 +3100,7 @@ class TerminalInput:
             option_rows: dict[int, int] = {}
 
             def fragments() -> list[tuple[str, str]]:
+                efforts, effort_index = row_efforts(selection)
                 return format_selector_fragments(
                     title,
                     visible,
@@ -3101,15 +3110,14 @@ class TerminalInput:
                     width=self.columns(),
                     border_style="class:promptborder",
                     numbered=True,
-                    effort_options=efforts or None,
+                    effort_options=[label for _, label in efforts],
                     effort_index=effort_index,
                     footer=MODEL_KEY_HINT,
                 )
 
             def click(row, _column):
                 if row in option_rows:
-                    get_app().exit(result=ModelSelection(
-                        value=visible[option_rows[row]][0], effort=current_effort_value(), save_default=True))
+                    get_app().exit(result=result_for(option_rows[row]))
 
             control = ClickControl(fragments, click, focusable=True)
 
@@ -3131,17 +3139,13 @@ class TerminalInput:
                     event.app.invalidate()
 
             @bindings.add("left")
-            def prev_effort(event) -> None:
-                nonlocal effort_index
-                if efforts:
-                    effort_index = (effort_index - 1) % len(efforts)
-                    event.app.invalidate()
-
             @bindings.add("right")
-            def next_effort(event) -> None:
-                nonlocal effort_index
+            def adjust_effort(event) -> None:
+                nonlocal current_effort
+                efforts, position = row_efforts(selection)
                 if efforts:
-                    effort_index = (effort_index + 1) % len(efforts)
+                    step = -1 if event.key_sequence[-1].key == Keys.Left else 1
+                    current_effort = efforts[(position + step) % len(efforts)][0]
                     event.app.invalidate()
 
             for digit in range(1, 10):
@@ -3150,11 +3154,7 @@ class TerminalInput:
                     def digit_key(event) -> None:
                         nonlocal query
                         if not query and num <= len(visible):
-                            event.app.exit(result=ModelSelection(
-                                value=visible[num - 1][0],
-                                effort=current_effort_value(),
-                                save_default=True,
-                            ))
+                            event.app.exit(result=result_for(num - 1))
                             return
                         query += str(num)
                         refilter()
@@ -3166,11 +3166,7 @@ class TerminalInput:
             def session_only(event) -> None:
                 nonlocal query
                 if not query and visible:
-                    event.app.exit(result=ModelSelection(
-                        value=visible[selection][0],
-                        effort=current_effort_value(),
-                        save_default=False,
-                    ))
+                    event.app.exit(result=result_for(selection, save_default=False))
                     return
                 query += "s"
                 refilter()
@@ -3179,11 +3175,7 @@ class TerminalInput:
             @bindings.add("enter")
             def accept_default(event) -> None:
                 if visible:
-                    event.app.exit(result=ModelSelection(
-                        value=visible[selection][0],
-                        effort=current_effort_value(),
-                        save_default=True,
-                    ))
+                    event.app.exit(result=result_for(selection))
 
             @bindings.add("escape")
             @bindings.add("c-c")

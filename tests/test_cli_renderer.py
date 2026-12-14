@@ -466,6 +466,16 @@ def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens(monkeypatc
     assert renderer.format_indicator() == ""
 
 
+def test_terminal_renderer_spinner_keeps_title_icon_out_of_every_frame() -> None:
+    renderer = TerminalRenderer(theme=_make_theme("dark"), clock=lambda: 0.0)
+    renderer.render(StepStart(step=1, max_steps=1))
+    for index in range(10):
+        lead = renderer.indicator_fragments(now=index * 0.12)[0][1]
+        symbol = lead.split(" ", 1)[0]
+        assert "✳" not in symbol
+        assert calculate_display_width(symbol) == 1
+
+
 def test_terminal_renderer_indicator_reduced_motion_and_no_color(monkeypatch) -> None:
     monkeypatch.setattr("box_agent.cli_renderer.random.choice", lambda choices: choices[0])
     now = [10.0]

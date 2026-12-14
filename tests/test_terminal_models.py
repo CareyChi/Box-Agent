@@ -23,7 +23,7 @@ from box_agent.session_log import SessionLog
 from box_agent.terminal_auth import RACCOON_API_BASE, terminal_model_profile_path
 from box_agent.terminal_models import (
     commit_model_selection, effort_options, gateway_model_options, model_completion_ids, model_options,
-    prepare_model_selection, set_effort, set_model, uses_model_catalog,
+    model_picker_efforts, prepare_model_selection, set_effort, set_model, uses_model_catalog,
 )
 from box_agent.tools.base import Tool, ToolResult
 
@@ -722,6 +722,91 @@ async def test_gateway_model_options_use_live_catalog_order_dedupe_and_current_m
 
 
 @pytest.mark.asyncio
+async def test_model_picker_keeps_live_efforts_when_local_profile_is_stale(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    payload = catalog_payload()
+    with catalog_gateway(payload) as gateway:
+        session, raw = gateway_session(tmp_path, gateway, monkeypatch)
+        profile = raccoon_profile("stale", raw.auth_file)
+        profile.update(apiBase=gateway.base, defaultModel="fixture-chat-b",
+                       raccoonThinkingModels={"fixture-chat-b": profile["raccoonThinkingModels"]["catalog-model"]})
+        registry = terminal_model_profile_path()
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(json.dumps({"version": 1, "profiles": {"stale": profile}}))
+        try:
+            rows = await gateway_model_options(session)
+            preview = await model_picker_efforts(session, rows)
+            assert preview["2"] == [("default", "Provider default"), ("level_1", "Minimal"), ("level_5", "Deep")]
+            assert session.session_llm.model == "fixture-retired"
+            prepared = await prepare_model_selection(session, "fixture-chat-b", effort="level_5")
+            assert prepared.commit()["profile_revision"] == "stale"
+            await prepared.aclose()
+            assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_5"}
+            assert preview["2"][1:] == [(row["id"], row["label"]) for row in effort_options(session)]
+            # 新目录撤掉该模型的能力，旧档案和上一次的实时结果均不能补回。
+            payload["data"]["categories"][1]["models"][1]["params"] = {}
+            rows = await gateway_model_options(session)
+            assert "1" not in await model_picker_efforts(session, rows)
+            assert effort_options(session) == []
+        finally:
+            await raw.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_picker_does_not_reuse_another_login_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    with catalog_gateway(catalog_payload()) as gateway:
+        session, raw = gateway_session(tmp_path, gateway, monkeypatch)
+        cleanup = SessionCleanup()
+        session.plugin_session = SimpleNamespace(resources=SimpleNamespace(cleanup=cleanup))
+        profile = raccoon_profile("other", tmp_path / "other.json")
+        profile.update(apiBase=gateway.base, defaultModel="fixture-chat-b",
+                       raccoonThinkingModels={"fixture-chat-b": profile["raccoonThinkingModels"]["catalog-model"]})
+        registry = terminal_model_profile_path()
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(json.dumps({"version": 1, "profiles": {"other": profile}}))
+        try:
+            await gateway_model_options(session)
+            candidate = await prepare_model_selection(session, profile_revision="other")
+            await candidate.aclose()
+            assert model_completion_ids(session.config, session) == ["fixture-chat-a", "fixture-chat-b"]
+            set_model(session, profile_revision="other")
+            set_model(session, "fixture-chat-b")
+            assert [row["id"] for row in effort_options(session)] == ["off", "level_1"]
+            assert model_completion_ids(session.config, session) == []
+            assert len(gateway.requests) == 1 and not raw._client.client.is_closed()
+        finally:
+            await cleanup.aclose()
+            await raw.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_picker_separates_local_profiles_for_same_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
+    session, raw = make_session(tmp_path)
+    cleanup = SessionCleanup()
+    session.plugin_session = SimpleNamespace(resources=SimpleNamespace(cleanup=cleanup))
+    profiles = {
+        "one": raccoon_profile("one", tmp_path / "one.json"),
+        "two": raccoon_profile("two", tmp_path / "two.json", level="level_5"),
+    }
+    registry = terminal_model_profile_path()
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(json.dumps({"version": 1, "profiles": profiles}))
+    try:
+        rows = model_options(session.config, session)
+        preview = await model_picker_efforts(session, rows)
+        assert [row["id"] for row in rows] == ["gpt-5", "catalog-model", "catalog-model"]
+        assert preview["1"] == [("default", "Provider default"), ("off", "Off"), ("level_1", "Standard")]
+        assert preview["2"] == [*preview["1"], ("level_5", "level_5")]
+        assert session.session_llm.model == "gpt-5" and not cleanup._callbacks
+        assert not raw._client.client.is_closed()
+    finally:
+        await cleanup.aclose()
+        await raw.aclose()
+
+
+@pytest.mark.asyncio
 async def test_catalog_only_model_switches_with_catalog_effort_levels(tmp_path, monkeypatch):
     with catalog_gateway(catalog_payload()) as gateway:
         session, original = gateway_session(tmp_path, gateway, monkeypatch, model="fixture-chat-a")
@@ -757,7 +842,7 @@ async def test_gateway_model_options_report_failures_without_local_fallback(tmp_
             with pytest.raises(ValueError, match=reason) as failure:
                 await gateway_model_options(session)
             assert "fixture-access-token" not in str(failure.value)
-            assert not hasattr(session, "_terminal_model_catalog")
+            assert not hasattr(original._client, "_terminal_model_catalog")
             assert model_completion_ids(session.config, session) == []
             assert not hasattr(original._client, "raccoon_thinking_models")
         finally:

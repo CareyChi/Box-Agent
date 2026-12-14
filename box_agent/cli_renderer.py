@@ -305,7 +305,8 @@ class CliRenderer:
             print(self._style(f"🧠 Matched memories: none for {query}", "inactive"))
 
 
-SPINNER_FRAMES: tuple[str, ...] = ("·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢")
+# 使用文本星号，避免终端将标题的 ✳ 渲染成彩色表情。
+SPINNER_FRAMES: tuple[str, ...] = ("·", "✢", "✲", "✶", "✻", "✽", "✻", "✶", "✲", "✢")
 SPINNER_STATIC = "✻"
 SPINNER_INTERVAL_SECONDS = 0.12
 

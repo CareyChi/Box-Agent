@@ -1159,8 +1159,8 @@ class CommandController:
         elif command == "/model":
             from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import (
-                effort_options, gateway_model_options, model_options, prepare_model_selection, set_model,
-                uses_model_catalog,
+                gateway_model_options, model_options, model_picker_efforts, prepare_model_selection,
+                set_model, uses_model_catalog,
             )
             revision = args[1] if len(args) > 1 else None
             if args:
@@ -1173,8 +1173,7 @@ class CommandController:
                 else:
                     options = model_options(self.session.config, self.session)
                 current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
-                efforts = [item["id"] for item in effort_options(self.session)]
-                effort_choices = ["default", *efforts] if efforts else None
+                effort_choices = await model_picker_efforts(self.session, options)
                 current_effort = (self.settings.effort or "default") if effort_choices else None
                 selection = await self.terminal.choose_model(
                     "Model",
@@ -1186,11 +1185,13 @@ class CommandController:
                 )
                 if selection is not None:
                     chosen = options[int(selection.value)]
+                    # 目录可能刚撤掉当前模型的档位；此时传 None 会让同一路由继续校验旧档位。
+                    effort = "default" if chosen["selected"] and selection.value not in effort_choices else selection.effort
                     prepared = await prepare_model_selection(
                         self.session,
                         chosen["id"],
                         profile_revision=chosen.get("profile_revision"),
-                        effort=selection.effort,
+                        effort=effort,
                         effort_explicit=False,
                     )
                     try:

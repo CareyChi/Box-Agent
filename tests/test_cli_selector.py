@@ -236,6 +236,55 @@ def test_model_selector_selects_current_shows_key_hint_and_adjusts_effort(tmp_pa
         asyncio.run(exercise(pipe))
 
 
+def test_model_selector_uses_focused_effort_labels_and_submits_row_ids(tmp_path, monkeypatch):
+    frames = record_frames(monkeypatch)
+    values = [("0", "same (alpha)"), ("1", "same (beta)"), ("2", "plain")]
+    default = ("default", "Provider default")
+    choices = {
+        "0": [default, ("off", "Off"), ("level_1", "Quick"), ("level_3", "Balanced"), ("level_5", "Deep")],
+        "1": [default, ("level_1", "Minimal"), ("level_5", "Thorough")],
+    }
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+
+        def start():
+            frames.clear()
+            return asyncio.create_task(terminal.choose_model(
+                "Model", values, current="0", effort_options=choices, current_effort="level_3"))
+
+        pending = start()
+        await wait_for_frame(frames, lambda frame: "Effort: ← Balanced →" in frame)
+        pipe.send_text("\x1b[B")
+        await wait_for_frame(frames, lambda frame: "Effort: ← Provider default →" in frame)
+        pipe.send_text("\x1b[C")
+        await wait_for_frame(frames, lambda frame: "Effort: ← Minimal →" in frame)
+        pipe.send_text("\x1b[C")
+        await wait_for_frame(frames, lambda frame: "Effort: ← Thorough →" in frame)
+        pipe.send_text("\x1b[B")
+        await wait_for_frame(frames, lambda frame: "❯ 3. plain" in frame)
+        assert "Effort:" not in frames[-1]
+        pipe.send_text("\x1b[C\x1b[A")
+        await wait_for_frame(frames, lambda frame: "Effort: ← Thorough →" in frame)
+        pipe.send_text("s")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "level_5", False)
+
+        pending = start()
+        await wait_for_frame(frames, lambda frame: "Effort: ← Balanced →" in frame)
+        pipe.send_text("beta\x1b[D")
+        await wait_for_frame(frames, lambda frame: "Effort: ← Thorough →" in frame)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "level_5", True)
+
+        pending = start()
+        await wait_for_frame(frames, lambda frame: "Effort: ← Balanced →" in frame)
+        pipe.send_text("2")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "default", True)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 def test_model_selector_filter_ignores_the_current_item_mark(tmp_path, monkeypatch):
     """筛选不匹配当前项标记 ✔；显示与返回值不变。"""
 

@@ -158,7 +158,7 @@
 ### 4.5 运行中指示器
 
 - 运行中在输入框上方显示一行：`<符号> <动词>… (<秒数>s · <箭头> <token 数> tokens)`；中断提示只在输入框下方（§4.3）。
-  - 符号按 `·`、`✢`、`✳`、`✶`、`✻`、`✽` 依次循环再反向，每 120 毫秒一帧，`claude` 色；`prefers_reduced_motion` 或无颜色时固定为 `✻`。
+  - 符号按 `·`、`✢`、`✲`、`✶`、`✻`、`✽` 依次循环再反向，每 120 毫秒一帧，`claude` 色，不使用终端标题图标 `✳`；`prefers_reduced_motion` 或无颜色时固定为 `✻`。
   - 动词：每回合从固定词表随机取一个（`Thinking`、`Working`、`Pondering`、`Crafting`、`Computing`、`Brewing`、`Cultivating`、`Deliberating`、`Mulling`、`Tinkering`），压缩时为 `Compacting conversation`；动词与省略号为 `claude` 色。
   - 括号内 `inactive` 色；`↑` 表示发送中（输入 token），`↓` 表示接收中（输出 token），token 数超过 1000 时显示为 `1.2k`；接收中按已收到的内容估算并持续更新；尚无数据时省略该段。
 - 模型请求重试期间该行换为 `✻ <失败原因> · retrying in <N>s · attempt <第几次>/<上限>`，秒数倒数；不在会话区另打印重试行。
@@ -271,7 +271,7 @@
 - `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。
 - `/context`：10×10 色块网格（已用 `⛁`、空闲 `⛶`、自动压缩预留 `⛝`），右侧或下方图例逐行 `<类别>: <token 数> (<占比>%)`，类别依次为 `System prompt`、`Tool definitions`、`Messages`、`Autocompact reserve`、`Free`；数值为本地估算，首行注明模型与 `已用/上限`。已用超过压缩触发线时预留只取上限的剩余部分、空闲为 0，五类之和等于上限与已用中的较大者。窄终端图例排在网格下方。
 - Ctrl+R 历史搜索：输入框下方显示 `reverse-i-search: <查询>`，当前匹配显示在输入框中；再按 Ctrl+R 找更早的匹配；Tab 或 Esc 接受并继续编辑，Enter 接受并提交，Ctrl+C 或查询为空时按 Backspace 取消并恢复原草稿；无匹配时该行显示 `no matching history: <查询>`，Enter 不提交；查询为空时 Enter 提交输入框现有内容。只匹配历史记录，不匹配当前草稿。
-- `/model` 选择器：打开时选中当前模型，当前项标 `✔`；底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
+- `/model` 选择器：打开时选中当前模型，当前项标 `✔`；←/→ 使用高亮行所属模型与档案的实际档位名称和范围，与 `/effort` 一致，提交时传档位 ID；原档位不可用时回到服务商默认，无可调档位时隐藏调节行。底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
 - 现代输入的交互终端中，`/model`、`/effort`（选择器或带参数）切换后只输出一行，不输出结构化结果：`Set model to <模型 ID>`、`Set effort level to <档位>`；经选择器保存为默认时追加 ` and saved as your default for new sessions`，仅本会话时追加 ` for this session only`。无头与兼容输入不变。
 - `/effort`（无参数）：一行水平档位，←/→ 移动，当前值标 `✔`；`Enter` 保存为默认，`s` 只用于本会话，Esc 取消。保存的默认档位不被启动时的模型支持时，回落为模型默认并提示一行，不改写已保存的默认；命令行显式传入不支持的 `--effort` 照旧报错。
 - `/resume`（无参数）：选择器每项两行：标题（用户命名，否则首条提示摘要）；`<相对时间> · <消息数> messages`（`inactive` 色）。默认只列当前工作目录的会话，Ctrl+A 在当前目录与全部项目间切换；输入任意可打印字符（Space 除外）进入搜索，匹配标题与用户消息正文；Space 打开只读预览（该会话最近的用户与助手消息），Esc 返回列表；Ctrl+R 重命名选中会话；Enter 恢复，Esc 关闭。底部提示 `↑/↓ to select · Enter to resume · Space to preview · Ctrl+R to rename · Ctrl+A all projects · type to search · Esc to cancel`。列出与搜索覆盖范围内的全部会话，不设条数上限。标题 `Resume session`；有搜索词时显示 `Filter: <查询>`，重命名时显示 `Rename: <文本>`；无结果显示 `No matching options`；预览按行显示，每条以 `user:` 或 `assistant:` 开头。

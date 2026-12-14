@@ -186,8 +186,11 @@ async def _request_model_catalog(client: LLMClient) -> list[dict[str, Any]]:
 
 def _apply_catalog_capabilities(client: LLMClient, catalog: list[dict[str, Any]]) -> None:
     """目录给出的 raccoon_thinking 写进当前传输的能力表。"""
-    capabilities = {entry["model_name"]: capability for entry in catalog
-                    if (capability := normalize_raccoon_thinking(entry["raccoon_thinking"])) is not None}
+    # 目录跟随路由视图，同一路由切模型可复用，换登录或服务商不能沿用旧账号数据。
+    client._client._terminal_model_catalog = catalog
+    # 目录明确列出的模型即使没有有效档位，也不能继续沿用旧目录或本机档案的档位。
+    capabilities = {entry["model_name"]: normalize_raccoon_thinking(entry["raccoon_thinking"])
+                    for entry in catalog}
     client._client.raccoon_thinking_models = {
         **getattr(client._client, "raccoon_thinking_models", {}), **capabilities}
 
@@ -196,7 +199,6 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
     """按网关实时目录列出模型；当前模型不在目录时单独排在最前。"""
     client = _client(session)
     catalog = await _request_model_catalog(client)
-    session._terminal_model_catalog = catalog
     _apply_catalog_capabilities(client, catalog)
     current = client.model
     active_revision = getattr(session, "_terminal_model_profile_revision", None)
@@ -217,7 +219,7 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
 def model_completion_ids(config: Config, session: AgentSession) -> list[str]:
     """`/model` 参数补全：网关路由只用本次会话最近一次取到的目录，未取过时不补全。"""
     if uses_model_catalog(session):
-        return [entry["model_name"] for entry in getattr(session, "_terminal_model_catalog", ())]
+        return [entry["model_name"] for entry in getattr(_client(session)._client, "_terminal_model_catalog", ())]
     return [entry["id"] for entry in model_options(config, session)]
 
 
@@ -234,11 +236,11 @@ def _matching_profile(
 
 
 def _thinking_capability(client: LLMClient) -> dict[str, Any] | None:
-    capability = normalize_raccoon_thinking(
-        getattr(client._client, "raccoon_thinking_models", {}).get(client.model)
-    )
-    if capability is not None:
-        return capability
+    capabilities = getattr(client._client, "raccoon_thinking_models", {})
+    if client.model in capabilities:
+        return normalize_raccoon_thinking(capabilities[client.model])
+    if not is_raccoon_gateway(client._client):
+        return None
     profile = _matching_profile(client, client.model)
     if profile is None and not client.auth_file:
         profile = _matching_profile(client, client.model, credentials=False)
@@ -426,11 +428,13 @@ class PreparedModelSelection:
 
 def _model_candidate(
     session: AgentSession, model: str | None, profile_revision: str | None,
+    *, profiles: list[dict[str, Any]] | None = None,
 ) -> PreparedModelSelection:
     _require_idle(session)
     old = _client(session)
     unchanged = model is None and profile_revision is None
-    profiles = [] if unchanged else _profiles()
+    if profiles is None:
+        profiles = [] if unchanged else _profiles()
     profile = next((p for p in profiles if p["profileRevision"] == profile_revision), None) if profile_revision else None
     if profile_revision and profile is None:
         raise ModelProfileUnavailable("Requested model profile revision is unavailable")
@@ -464,9 +468,46 @@ def _model_candidate(
             raise ValueError("Changing provider profiles requires a managed session")
         client = _profile_client(profile, model, old)
         owns_transport = True
+    # 匹配到本地档案时也保留同一网关路由的实时能力，确保确认选择时与预览一致。
+    if (profile is not None and uses_model_catalog(session)
+            and (client.provider, client.api_base, client.auth_file, client.api_key, client.auth_token)
+            == (old.provider, old.api_base, old.auth_file, old.api_key, old.auth_token)
+            and (catalog := getattr(old._client, "_terminal_model_catalog", None))):
+        _apply_catalog_capabilities(client, catalog)
     revision = (getattr(session, "_terminal_model_profile_revision", None) if unchanged
                 else profile["profileRevision"] if profile else None)
     return PreparedModelSelection(session, client, old, profile, revision, owns_transport)
+
+
+async def model_picker_efforts(
+    session: AgentSession, rows: list[dict[str, Any]],
+) -> dict[str, list[tuple[str, str]]]:
+    """按选择器行号预览各路由的档位，显示名称与提交值分离；不绑定到会话。"""
+    client = _client(session)
+    tools = list(session.agent.tools.values())[:1]
+    gateway = uses_model_catalog(session)
+    profiles = [] if gateway else _profiles()
+    choices = {}
+    for index, row in enumerate(rows):
+        if row["selected"]:
+            options = effort_options(session)
+        elif gateway:
+            # 目录已一次性取回，借用当前传输的模型视图，不逐行创建连接或读档案。
+            options = _effort_options(client.for_model(row["id"]), tools)
+        else:
+            try:
+                candidate = _model_candidate(session, row["id"], row.get("profile_revision"), profiles=profiles)
+            except ValueError:
+                # 不可用的路由不能阻止打开列表，选中确认时仍由原有校验给出具体错误。
+                continue
+            try:
+                options = _effort_options(candidate._client, tools)
+            finally:
+                await candidate.aclose()
+        if options:
+            choices[str(index)] = [("default", "Provider default"), *(
+                (item["id"], item["label"]) for item in options)]
+    return choices
 
 
 async def prepare_model_selection(

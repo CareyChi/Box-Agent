@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -53,7 +54,7 @@ def test_model_picker_preserves_provider_revision_and_effort_reset(tmp_path, mon
         {"id": "same", "label": "same (provider A)", "selected": True, "profile_revision": "rev-a"},
         {"id": "same", "label": "same (provider B)", "selected": False, "profile_revision": "rev-b"},
     ])
-    monkeypatch.setattr(models, "effort_options", lambda *args: [])
+    monkeypatch.setattr(models, "model_picker_efforts", AsyncMock(return_value={}))
     calls = []
 
     class FakePrepared:
@@ -987,7 +988,7 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
     try:
         await controller.dispatch("/model")
         assert recorded_calls[0][0] == "Model"
-        assert "high" in recorded_calls[0][3]
+        assert ("high", "high") in recorded_calls[0][3]["0"]
         assert recorded_calls[0][4] == "medium"
         assert session.config.llm.model == "gpt-5"
         assert session.reasoning_effort == "high"
@@ -1085,7 +1086,12 @@ async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_mod
     from box_agent.cli_input import ModelSelection
     from tests.test_terminal_models import catalog_gateway, catalog_payload, gateway_session
 
-    with catalog_gateway(catalog_payload()) as gateway:
+    payload = catalog_payload()
+    payload["data"]["categories"][1]["models"][0]["params"]["raccoon_thinking"] = {
+        "supported": True, "can_disable": True, "default_level": "off",
+        "display_levels": [{"value": "level_1", "label": "Light"}],
+    }
+    with catalog_gateway(payload) as gateway:
         controller, writes = _controller(tmp_path)
         session, raw = gateway_session(tmp_path / "state", gateway, monkeypatch)
         controller.session = session
@@ -1102,10 +1108,28 @@ async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_mod
             assert recorded[0][0] == "Model" and recorded[0][2] == "0"
             assert recorded[0][1] == [
                 ("0", "fixture-retired ✔"), ("1", "fixture-chat-a · Fixture Chat A"), ("2", "fixture-chat-b · Fixture Chat B")]
+            assert recorded[0][3] == {
+                "1": [("default", "Provider default"), ("off", "Off"), ("level_1", "Light")],
+                "2": [("default", "Provider default"), ("level_1", "Minimal"), ("level_5", "Deep")],
+            }
+            assert len(gateway.requests) == 1
             assert session.config.llm.model == "fixture-chat-b"
             assert session.raccoon_thinking_level == "level_5"
             assert controller.choices("/model") == ["fixture-chat-a", "fixture-chat-b"]
             assert writes[-1] == {"model": "fixture-chat-b", "model_profile_revision": None, "effort": "level_5"}
+
+            # 目录撤回当前模型的全部档位时，确认原行也应清除旧值，而非报不支持。
+            payload["data"]["categories"][1]["models"][1]["params"] = {}
+
+            async def confirm_current(title, values, *, current, effort_options, current_effort):
+                assert current == "1" and current not in effort_options
+                return ModelSelection(value=current, effort=None, save_default=False)
+
+            controller.terminal.choose_model = confirm_current
+            await controller.dispatch("/model")
+            assert session.raccoon_thinking_level is None
+            assert controller.choices("/effort") == []
+            assert writes[-1] == {"model": "fixture-chat-b", "model_profile_revision": None, "effort": None}
         finally:
             await raw.aclose()
 
@@ -1350,7 +1374,7 @@ def test_config_model_enters_the_model_selector(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "uses_model_catalog", lambda session: False)
     monkeypatch.setattr(models, "model_options", lambda config, session: [
         {"id": "first", "label": "first", "selected": True}])
-    monkeypatch.setattr(models, "effort_options", lambda session: [])
+    monkeypatch.setattr(models, "model_picker_efforts", AsyncMock(return_value={}))
 
     asyncio.run(controller.dispatch("/config"))
 
@@ -2110,6 +2134,7 @@ def _install_switch_services(monkeypatch):
         {"id": "gpt-5", "label": "gpt-5", "selected": True, "profile_revision": None},
         {"id": "gpt-4o", "label": "gpt-4o", "selected": False, "profile_revision": None},
     ])
+    monkeypatch.setattr(models, "model_picker_efforts", AsyncMock(return_value={}))
     monkeypatch.setattr(models, "effort_options", lambda session: [
         {"id": "high", "label": "high"}, {"id": "low", "label": "low"}])
     monkeypatch.setattr(models, "prepare_model_selection", prepare)
