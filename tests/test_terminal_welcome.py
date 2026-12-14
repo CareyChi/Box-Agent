@@ -71,19 +71,21 @@ async def test_office_header_uses_catalog_and_refreshes_in_place_without_network
     assert office.agent.llm.model == "id-a" and office.raccoon_thinking_level == "level_4"
     office.agent.llm.model = "id-b"
     office.raccoon_thinking_level = "level_5"
-    refresh()
+    await refresh()
     assert "Public B max · Personal Pro" in visible()
     assert "Public A" not in visible() and visible().count("unchanged history") == 1
     assert "Public B max · Personal Pro" in visible(42)
     office.agent.llm.model = "id-c"
-    refresh()
+    await refresh()
     assert "id-c max · Personal Pro" in visible()
-    office.agent.llm._client._terminal_model_catalog = [{"model_name": "id-c", "description": "Fresh"}]
-    refresh()
+    terminal_models._apply_catalog_capabilities(office.agent.llm, [
+        {"model_name": "id-c", "description": "Fresh", "raccoon_thinking": None}
+    ])
+    await refresh()
     assert "Fresh max · Personal Pro" in visible()
     stream.clear()
     stream.write("after clear\n")
-    refresh()
+    await refresh()
     assert visible().strip() == "after clear"
     assert sorted(calls) == ["/api/web/auth/v1/user_info", "/api/web/llm/v2/model_catalog"]
 
@@ -92,7 +94,7 @@ async def test_office_header_uses_catalog_and_refreshes_in_place_without_network
 async def test_enterprise_uses_current_org_and_drops_old_labels_after_account_switch(office, monkeypatch):
     auth = Path(office.agent.llm.auth_file)
     auth.write_text(json.dumps({"access_token": "fixture-token", "office_identity": "org-b"}))
-    office.agent.llm._client._terminal_model_catalog = terminal_models._catalog_chat_models(catalog())
+    terminal_models._apply_catalog_capabilities(office.agent.llm, terminal_models._catalog_chat_models(catalog()))
 
     def respond(request):
         assert request.url.path.endswith("user_info") and request.headers["X-Org-Code"] == "org-b"
@@ -146,3 +148,65 @@ def test_personal_and_education_names_exclude_private_data():
         {"is_office_university_applied": True, "office_applied_university_name": "Private"}, ""
     ) == "Education"
     assert terminal_welcome._plan_name({"office_identity": "org-a"}, "org-b") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("default", "label"), [
+    ("id-b", "Public B"), ("retired", "Gateway default"), (None, "Gateway default"),
+])
+async def test_empty_model_only_uses_explicit_chat_catalog_default(office, monkeypatch, default, label):
+    office.agent.llm.model = ""
+    payload = catalog()
+    if default:
+        payload["data"]["categories"][0]["default_model"] = default
+
+    def respond(request):
+        if request.url.path.endswith("user_info"):
+            return httpx.Response(200, json={"code": 0, "data": {"pro_office_enabled": True}})
+        return httpx.Response(200, json=payload)
+
+    mock_office(monkeypatch, respond)
+    info = await terminal_welcome.welcome_info(office)
+    assert info.labels(office) == (label, "xhigh", "Personal Pro")
+    assert office.agent.llm.model == ""
+    assert terminal_welcome.WelcomeInfo().labels(office)[0] == "Gateway default"
+
+
+@pytest.mark.asyncio
+async def test_welcome_reloads_once_per_active_login_and_not_during_redraw(office, monkeypatch, tmp_path):
+    calls = []
+    stream = ScreenTranscript()
+    auth = Path(office.agent.llm.auth_file)
+    terminal_models._apply_catalog_capabilities(office.agent.llm, terminal_models._catalog_chat_models(catalog()))
+
+    def header():
+        return stream._entries[0].display_text(100)
+
+    def respond(request):
+        if request.url.path.endswith("model_catalog"):
+            payload = catalog()
+            payload["data"]["categories"][0]["models"][0]["display_name"] = "New name"
+            return httpx.Response(200, json=payload)
+        token = request.headers["Authorization"]
+        calls.append(token)
+        if len(calls) > 1:
+            assert "Personal" not in header()
+        return httpx.Response(200, json={"code": 0, "data": {"pro_office_enabled": token != "Bearer new-account"}})
+
+    mock_office(monkeypatch, respond)
+    with redirect_stdout(stream):
+        refresh = await cli._print_terminal_header(office, None, tmp_path, "session")
+    assert "Public A xhigh · Personal Pro" in header()
+    for token, plan in (("rotated", "Personal Pro"), ("new-account", "Personal Free")):
+        auth.write_text(json.dumps({"access_token": token, "office_identity": "personal"}))
+        await refresh()
+        assert f"New name xhigh · {plan}" in header()
+        await refresh()
+    office.agent.llm.api_base = "https://example.com/v1"
+    await refresh()
+    assert "id-a level_4 · openai" in header()
+    office.agent.llm.api_base = terminal_auth.RACCOON_API_BASE
+    await refresh()
+    assert "New name xhigh · Personal Free" in header()
+    await refresh()
+    assert calls == ["Bearer fixture-token", "Bearer rotated", "Bearer new-account", "Bearer new-account"]

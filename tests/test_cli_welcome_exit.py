@@ -399,6 +399,45 @@ def test_theme_command_updates_renderer_and_input_immediately(cli_fixture, monke
     assert terminal._indicator is not None
 
 
+def test_nested_config_changes_and_theme_refresh_the_same_welcome_line(cli_fixture, monkeypatch):
+    workspace, config, _ = cli_fixture
+    header = ScreenTranscript()
+    original_header = cli._print_terminal_header
+    inputs = iter(["/status", "/cost", "/usage", "/theme plain", "/exit"])
+    changes = iter([("from-status", "low"), ("from-cost", "medium"), ("from-usage", "high")])
+    seen = []
+
+    async def show_header(*args, **kwargs):
+        with redirect_stdout(header):
+            return await original_header(*args, **kwargs)
+
+    async def change_in_panel(controller, initial):
+        controller.session.config.llm.model, controller.session.reasoning_effort = next(changes)
+        controller.renderer.set_theme("dark", color=True)
+
+    class InspectTerminal(cli_input.TerminalInput):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, input=pipe, output=DummyOutput())
+
+        async def read(self, **kwargs):
+            seen.append(header._entries[0].display_text(100).splitlines()[1])
+            return next(inputs)
+
+    monkeypatch.setattr(cli, "_print_terminal_header", show_header)
+    monkeypatch.setattr(cli_input, "TerminalInput", InspectTerminal)
+    monkeypatch.setattr(CommandController, "_panels_available", lambda self: True)
+    monkeypatch.setattr(CommandController, "_settings_panel", change_in_panel)
+    monkeypatch.setattr(sys, "argv", [
+        "box-agent", "--config", str(config), "--workspace", str(workspace), "--no-verify-api", "--no-sandbox",
+    ])
+    with create_pipe_input() as pipe:
+        assert cli.main() == 0
+    assert len(header._entries) == 1
+    for row, name, effort in zip(seen[1:4], ("status", "cost", "usage"), ("low", "medium", "high")):
+        assert f"from-{name}" in row and effort in row and "\x1b[" in row
+    assert seen[-1] == " ▌ ▪ ▐   from-usage high · openai"
+
+
 def test_question_mark_does_not_map_to_help_and_user_echoes(cli_fixture, monkeypatch, capsys):
     workspace, config, _ = cli_fixture
     turns: list[object] = []

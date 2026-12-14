@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext, redirect_stdout, redirect_stderr
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -3628,9 +3628,9 @@ def format_welcome_area(workspace: str | Path, *, model: str, provider: str,
 
 
 async def _print_terminal_header(session, settings, workspace: Path, session_id: str, *,
-                                 width: int | None = None) -> Callable[[], None] | None:
+                                 width: int | None = None) -> Callable[[], Awaitable[None]] | None:
     from box_agent.cli_screen import ScreenTranscript
-    from box_agent.terminal_welcome import welcome_info
+    from box_agent.terminal_welcome import WelcomeInfo, welcome_info
 
     renderer = getattr(session.agent, "_cli_renderer", None)
     theme = getattr(renderer, "theme", None)
@@ -3640,8 +3640,10 @@ async def _print_terminal_header(session, settings, workspace: Path, session_id:
     info = await welcome_info(session)
 
     def snapshot():
-        model, effort, provider = info.labels(session)
-        current_theme = getattr(renderer, "theme", None) or theme
+        return info.labels(session), getattr(renderer, "theme", None) or theme
+
+    def render_for(labels, current_theme):
+        model, effort, provider = labels
 
         def render(columns: int | None) -> str:
             return format_welcome_area(workspace, model=model, effort=effort, provider=provider,
@@ -3649,12 +3651,30 @@ async def _print_terminal_header(session, settings, workspace: Path, session_id:
 
         return render
 
+    state = snapshot()
     stream = sys.stdout
     if isinstance(stream, ScreenTranscript):
         # Windows 下视口可能比终端少一列；按当前视口截断，缩放后也不把省略号折到下一行。
-        seq = stream.add_user_message(snapshot())
-        return lambda: stream.update_render(seq, snapshot())
-    print(snapshot()(width))
+        seq = stream.add_user_message(render_for(*state))
+
+        def redraw():
+            nonlocal state
+            updated = snapshot()
+            if updated != state:
+                state = updated
+                stream.update_render(seq, render_for(*state))
+
+        async def refresh():
+            nonlocal info
+            if not info.is_current(session):
+                # 先移除上一个身份的套餐与名称，查询新身份期间也不串号。
+                info = WelcomeInfo()
+                redraw()
+                info = await welcome_info(session)
+            redraw()
+
+        return refresh
+    print(render_for(*state)(width))
     return None
 
 
@@ -4246,6 +4266,9 @@ async def _run_interactive_terminal(
         for notice in startup_notices:
             print(notice)
         while True:
+            # 模型请求也可能轮换令牌；只在回到输入时核对，不在重绘时联网。
+            if refresh_welcome:
+                await refresh_welcome()
             try:
                 if controller.queued:
                     user_text = controller.queued.pop(0)
@@ -4278,8 +4301,6 @@ async def _run_interactive_terminal(
                     # 手动压缩不经过渲染器事件，在这里刷新状态行。
                     if command == "/compact" and status_line is not None:
                         status_line.trigger()
-                    if refresh_welcome and command in {"/model", "/effort", "/agent", "/settings", "/login", "/logout"}:
-                        refresh_welcome()
                     if command in {"/rename", "/session", "/resume"}:
                         idle_title = _refresh_title()
                     if outcome.resume:
