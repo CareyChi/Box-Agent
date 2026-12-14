@@ -79,7 +79,44 @@ def test_interrupted_or_failed_turn_never_emits_success_or_repeated_error(reason
     assert renderer.live_fragments() == []
     renderer.render(StepStart(1, 1))
     renderer.render(DoneEvent(StopReason.END_TURN, "API timeout"))
-    assert buffer.getvalue().splitlines()[-2] == "● API timeout"
+    assert buffer.getvalue().splitlines()[-3:-1] == ["● API timeout", ""]
+
+
+@pytest.mark.parametrize("body", ["Finished", "Finished\n\n", "```\nFinished\n```"])
+def test_turn_end_keeps_one_gap_after_answer_but_none_for_replay(body):
+    stream = ScreenTranscript()
+    renderer = TerminalRenderer(theme="plain", output=stream)
+    renderer.render(StepStart(1, 1))
+    renderer.render(ContentEvent(body, _streaming=True))
+    renderer.render(DoneEvent(StopReason.END_TURN, ""))
+    renderer.render(ContentEvent("History"), replayed=True)
+    renderer.render(DoneEvent(StopReason.END_TURN, ""), replayed=True)
+    rows = _rows(TranscriptControl(stream), 60)
+    assert rows[:2] == ["● Finished", " "]
+    assert " · done " in rows[2]
+    assert rows[3:5] == ["● History", " "]
+
+
+def test_screen_previews_wide_single_line_result_at_current_width_and_preserves_details():
+    stream = ScreenTranscript()
+    control = TranscriptControl(stream)
+    theme = cli_theme.resolve_theme("dark", env={"COLORTERM": "truecolor"}, color=True)
+    renderer = TerminalRenderer(theme=theme, output=stream, width=120)
+    payload = '{"结果":"' + "晴天" * 11 + '"}'
+    renderer.render(ToolCallStart("a", "web_search", {"query": "天气"}))
+    renderer.render(ToolCallResult("a", "web_search", True, payload))
+    renderer.render(ContentEvent("OK"))
+    for width in (48, 19, 25):
+        header, result, answer = _rows(control, width)[:3]
+        assert header == "● Web Search(天气)"
+        assert result.startswith('  ⎿  {"结果":') and result.endswith("…")
+        assert calculate_display_width(result) <= width
+        assert answer == "● OK"
+        assert any(style for style, _ in control.create_content(width, 10).get_line(1))
+    stream.set_all_expanded(True)
+    assert "".join(_rows(control, 25)[1:4]) == f"  ⎿  {payload}"
+    stream.set_all_expanded(False)
+    assert _rows(control, 90)[1] == f"  ⎿  {payload}"
 
 
 def test_server_context_category_precedes_localized_text():

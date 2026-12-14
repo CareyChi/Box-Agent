@@ -1846,9 +1846,11 @@ class TerminalRenderer:
         if screen is None or self.verbose:
             self._render_completed_tool(start, result, expanded=self.verbose)
             return
-        collapsed = self._capture(lambda: self._render_completed_tool(start, result))
         expanded = self._capture(lambda: self._render_completed_tool(start, result, expanded=True))
-        screen.add_block(collapsed, expanded if expanded != collapsed else None)
+        # 保留调用行与第一条结果。可用列宽要到会话区排版时才知道。
+        lines = expanded.split("\n", 2)
+        preview = expanded if len(lines) < 3 else f"{lines[0]}\n{lines[1]}…"
+        screen.add_block(preview, expanded)
 
     def _exploration_line(self) -> str:
         parts: list[str] = []
@@ -2236,6 +2238,8 @@ class TerminalRenderer:
                     else:
                         self._content(content)
                         self._flush()
+                if end_line is not None:
+                    self._emit_blank_line()
                 self._assistant_started = False
                 self._last_line_blank = False
                 if reason in {StopReason.CANCELLED, StopReason.INTERRUPTED}:

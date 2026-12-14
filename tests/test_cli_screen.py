@@ -336,7 +336,39 @@ def test_blocks_update_in_place_and_toggle():
 
     control.mouse_handler(_mouse(MouseEventType.MOUSE_DOWN, 1, 1))
     control.mouse_handler(_mouse(MouseEventType.MOUSE_UP, 1, 1))
+    assert _rows(control, 40, 6)[:4] == ["before", "x1", "x2", "after"]
+    control.mouse_handler(_mouse(MouseEventType.MOUSE_DOWN, 1, 1))
+    control.mouse_handler(_mouse(MouseEventType.MOUSE_UP, 1, 1))
     assert _rows(control, 40, 6)[:3] == ["before", "collapsed2", "after"]
+
+
+def test_only_double_clicks_within_one_result_toggle_and_drag_still_copies(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr("box_agent.cli_screen.monotonic", lambda: now[0])
+    transcript = ScreenTranscript()
+    transcript.add_block("first", "first\nA")
+    transcript.add_block("second", "second\nB\nC")
+    copied = []
+    control = TranscriptControl(transcript, copy=copied.append)
+
+    def click(row, drag=False):
+        control.mouse_handler(_mouse(MouseEventType.MOUSE_DOWN, 0, row))
+        if drag:
+            control.mouse_handler(_mouse(MouseEventType.MOUSE_MOVE, 2, row))
+        control.mouse_handler(_mouse(MouseEventType.MOUSE_UP, 2 if drag else 0, row))
+        return _rows(control)[:4]
+
+    _rows(control)
+    click(0)
+    assert click(1)[:2] == ["first", "second"]
+    now[0] += 1
+    assert click(1)[:3] == ["first", "second", " "]
+    click(1, drag=True)
+    assert copied == ["sec"]
+    assert click(1)[:3] == ["first", "second", " "]
+    assert click(1) == ["first", "second", "B", "C"]
+    click(3)
+    assert click(3) == ["first", "second", " ", " "]
 
 
 def test_block_without_expanded_text_stays_collapsed():
@@ -731,6 +763,54 @@ def test_fullscreen_transcript_preserves_background_updates_and_prompt(tmp_path,
             pipe.send_text("\r")
             assert await asyncio.wait_for(pending, 3) == "保持输入"
         assert output.calls.count("quit") == 1
+
+    with create_pipe_input() as pipe:
+        terminal = _make_input(tmp_path, monkeypatch, pipe, output,
+                               toggle_details=lambda: cli._open_transcript_view(renderer, terminal))
+        asyncio.run(exercise())
+
+
+def test_tool_preview_receives_real_double_clicks_and_survives_ctrl_o(tmp_path, monkeypatch):
+    import asyncio
+    from box_agent import cli, cli_transcript
+    from box_agent.cli_renderer import TerminalRenderer
+    from box_agent.events import ToolCallResult, ToolCallStart
+
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", raising=False)
+    monkeypatch.delenv("BOX_AGENT_DISABLE_MOUSE", raising=False)
+    output = RecordingOutput(18, 60)
+    renderer = TerminalRenderer(theme="plain", transcript=cli_transcript.Transcript())
+
+    def double_click(row):
+        pipe.send_text(f"\x1b[<0;7;{row}M\x1b[<0;7;{row}m" * 2)
+
+    async def exercise():
+        app = terminal.session.app
+        with terminal.display.running():
+            for key in ("A", "B"):
+                renderer.render(ToolCallStart(key, "web_search", {"query": key}))
+                renderer.render(ToolCallResult(key, "web_search", True, f"item-{key}\ndetail-{key}"))
+            pending = asyncio.create_task(terminal.read())
+            pipe.send_text("草稿")
+            await _until(lambda: "❯ 草稿" in _frame(app))
+            assert _frame(app)[:4] == [
+                "● Web Search(A)", "  ⎿  item-A…", "● Web Search(B)", "  ⎿  item-B…",
+            ]
+            double_click(2)
+            await _until(lambda: "     detail-A" in _frame(app))
+            assert "  ⎿  item-B…" in _frame(app)
+            pipe.send_text("\x0f")
+            await _until(lambda: cli_transcript._active_view is not None and
+                         "     detail-B" in cli_transcript._active_view.visible_lines())
+            pipe.send_text("q")
+            await _until(lambda: cli_transcript._active_view is None and "     detail-A" in _frame(app))
+            assert "  ⎿  item-B…" in _frame(app)
+            double_click(3)
+            await _until(lambda: "  ⎿  item-A…" in _frame(app))
+            assert "     detail-A" not in _frame(app)
+            pipe.send_text("\r")
+            assert await asyncio.wait_for(pending, 3) == "草稿"
 
     with create_pipe_input() as pipe:
         terminal = _make_input(tmp_path, monkeypatch, pipe, output,

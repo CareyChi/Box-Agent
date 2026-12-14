@@ -84,7 +84,7 @@ X10 本轮核对：参考仓库已按登记提交浅检出到被忽略的 `refer
 | U27 | 欢迎区与正文颜色 | [ui.md](ui.md) §4.1 `text`、§4.2 欢迎区；`cli.py`、`cli_theme.py` | 欢迎区各行与窄终端截断 | ✔ 完成 |
 | U28 | 全屏会话区组件 | [ui.md](ui.md) §4.11；新建 `cli_screen.py` | 单测：缓冲与折行、滚动与跟随、滚动条拖动、置顶用户消息的截断与悬停跳转、跳到底部提示、可更新与可折叠块、拖选复制、备用屏进出 | ✔ 完成 |
 | U29 | 全屏渲染接入与 `/tui` | [ui.md](ui.md) §4.11、[data-model.md](data-model.md) §3.1；`cli.py`、`cli_input.py`、`cli_commands.py`、`cli_permissions.py`、`cli_resume.py`、`cli_transcript.py`、`cli_settings.py` | pipe-input 与进程测试：两种渲染器、弹窗位置、编辑器往返、退出输出 | ✔ 完成 |
-| U30 | 消息、指示行与工具呈现对齐 | [ui.md](ui.md) §4.4–§4.6、§4.9；`cli_renderer.py`、`cli.py`、`cli_theme.py` | 用户消息底色、回合结束行、重试行、token 估算、读搜命令折叠、压缩行、错误只打印一次 | ✔ 完成 |
+| U30 | 消息、指示行与工具呈现对齐 | [ui.md](ui.md) §4.4–§4.6、§4.9；`cli_renderer.py`、`cli_screen.py`、`cli.py`、`cli_theme.py` | 用户消息底色、回合结束行与正文间距、重试行、token 估算、读搜命令折叠、工具结果单行预览和逐条双击收展、压缩行、错误只打印一次 | ✔ 完成 |
 | U31 | 权限对话版式与补充说明 | [ui.md](ui.md) §4.8；`cli_permissions.py`、`cli_input.py` | 版式各行、Tab 输入说明并随应答提交 | ✔ 完成 |
 | U32 | 面板与命令输出对齐 | [ui.md](ui.md) §3.1 面板版式、§5.4 `/export`、§5.5 Stats、§5.6 `/permissions` 与 `/agents`、§6.3 `/copy`；`cli_commands.py`、`cli_rules_panel.py`、`cli_input.py` | 各面板页签与动作、增删规则、删除 Agent、导出菜单 | ✔ 完成 |
 | U33 | 记录视图按键补齐 | [ui.md](ui.md) §4.10；`cli_transcript.py` | 搜索、按提示跳转、写回滚区、编辑器打开 | ✔ 完成 |

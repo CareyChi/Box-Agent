@@ -5,7 +5,7 @@
 - `ScreenTranscript`：类文件对象的会话缓冲区，保留 SGR 样式，支持分多次写入的半行、
   `\\r` 回到行首覆盖当前行、可原地更新的内容块。
 - `TranscriptControl`：会话区的 prompt_toolkit 控件，按显示宽度折行，跟随底部，
-  支持滚动、拖选复制与点击展开块。
+  支持滚动、拖选复制与双击展开块。
 - `Screen`：备用屏进出、包装 output、整屏布局、按键与输出重定向。
 """
 
@@ -19,6 +19,7 @@ from bisect import bisect_left, bisect_right
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from time import monotonic
 from typing import TYPE_CHECKING, Callable, Iterator, NamedTuple
 
 from prompt_toolkit.application import Application
@@ -41,6 +42,8 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.utils import get_cwidth
 
+from box_agent.cli_theme import RESET_CODE
+
 if TYPE_CHECKING:
     from prompt_toolkit.key_binding.key_bindings import (
         KeyBindingsBase,
@@ -58,6 +61,7 @@ JUMP_HINT = "Jump to bottom (ctrl+end)"
 NEW_MESSAGES_HINT = "{count} new messages (ctrl+end)"
 WHEEL_LINES = 3
 TAB_WIDTH = 8
+_DOUBLE_CLICK_SECONDS = 0.5
 
 # 折行缓存最多保留的条目数；超过后整体清空，只重新计算视口附近的内容。
 _WRAP_CACHE_LIMIT = 4096
@@ -108,7 +112,25 @@ class _Entry:
         return self.source_chars if self.render else len(self.text)
 
     def display_text(self, width: int) -> str:
+        if self.block is not None and not self.block.is_expanded:
+            return "\n".join(_clip_preview(line, width) for line in self.text.split("\n"))
         return self.render(width).removesuffix("\n") if self.render else self.text
+
+
+def _clip_preview(line: str, width: int) -> str:
+    """预览不折行，截断时为省略号预留一列，不切断宽字符或颜色序列。"""
+    used = index = cut = 0
+    while index < len(line):
+        if line[index] == "\x1b" and (sgr := _SGR_RE.match(line, index)):
+            index = sgr.end()
+        else:
+            used += get_cwidth(line[index])
+            index += 1
+            if used > width:
+                return line[:cut] + "…" + (RESET_CODE if "\x1b" in line else "")
+        if used < width:
+            cut = index
+    return line
 
 
 def _split_cells(text: str) -> tuple[list[tuple[str, str]], str]:
@@ -577,6 +599,7 @@ class TranscriptControl(UIControl):
         self._seen_messages = transcript._message_count
         self._selection: tuple[_Caret, _Caret] | None = None
         self._drag_origin: tuple[_Caret, _Caret] | None = None
+        self._last_click: tuple[_Caret, float] | None = None
         self._moved = False
         self._rows: list[StyleAndTextTuples] = []
         self._row_carets: list[_Caret | None] = []
@@ -599,6 +622,7 @@ class TranscriptControl(UIControl):
     def scroll_lines(self, n: int) -> None:
         """向下滚动 n 行（负数为向上）；滚到底部后恢复跟随。"""
 
+        self._last_click = None
         if n == 0:
             return
         entries = self.transcript._entries
@@ -630,6 +654,7 @@ class TranscriptControl(UIControl):
         self._settle(entries, (entries[0].seq, 0))
 
     def scroll_end(self) -> None:
+        self._last_click = None
         self._following = True
         self._anchor = None
         self._seen_messages = self.transcript._message_count
@@ -642,6 +667,7 @@ class TranscriptControl(UIControl):
             self._width = width
             self._wrap_cache.clear()
             self._selection = None
+            self._last_click = None
         self._height = max(1, height)
         entries = self.transcript._entries
         rows: list[StyleAndTextTuples] = []
@@ -738,6 +764,7 @@ class TranscriptControl(UIControl):
             caret = self._caret_at(y, x, 0)
             if caret is None:
                 self._selection = None
+                self._last_click = None
                 return None
             self._selection = self._drag_origin = (caret, self._caret_at(y, x, 1))
             self._moved = False
@@ -759,9 +786,15 @@ class TranscriptControl(UIControl):
             self._drag_origin = None
             moved = self._moved
             self._moved = False
+            previous, self._last_click = self._last_click, None
             if not moved:
                 self._selection = None
-                self._toggle_at(start)
+                if start == self._caret_at(y, x, 0):
+                    now = monotonic()
+                    if previous and previous[0] == start and now - previous[1] <= _DOUBLE_CLICK_SECONDS:
+                        self._toggle_at(start)
+                    else:
+                        self._last_click = (start, now)
                 return None
             text = self._selected_text()
             if text and self._copy is not None:

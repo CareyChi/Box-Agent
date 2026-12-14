@@ -278,7 +278,7 @@ def test_terminal_renderer_streaming_chunks_code_block_and_table(capsys) -> None
     assert "名称" in table_lines[0] and "值" in table_lines[0]
     assert "─" in table_lines[1]
     assert "数量" in table_lines[2] and "42" in table_lines[2]
-    assert plain_lines[-2] == "  Tail."
+    assert plain_lines[-3:-1] == ["  Tail.", ""]
     assert " · done " in plain_lines[-1]
 
 
