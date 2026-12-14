@@ -110,7 +110,7 @@ class TranscriptWindow(Window):
         for row in range(p.height):
             thumb = self._top <= row < self._top + self._size
             screen.data_buffer[p.ypos + row][x] = (
-                Char("┃", "class:suggestion") if thumb else Char("│", "class:subtle")
+                Char("┃", "class:claude") if thumb else Char("│", "class:subtle")
             )
         mouse_handlers.set_mouse_handler_for_range(x, x + 1, p.ypos, p.ypos + p.height, self._mouse)
 

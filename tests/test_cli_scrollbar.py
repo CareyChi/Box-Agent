@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import contextmanager
 
-from prompt_toolkit.application import Application
+from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.layout import Layout, Window
@@ -45,6 +45,9 @@ def test_bar_appears_only_on_visual_overflow_and_shares_no_text_cells():
         assert render() == ["abcdefghij", "中文中文中", "short"]
         transcript.toggle_block(block)
         assert render() == ["a        │", "b        │", "c        ┃"]
+        cells = get_app().renderer._last_screen.data_buffer
+        assert cells[2][9].style == "class:claude"
+        assert cells[0][9].style == "class:subtle"
         mouse(MouseEventType.MOUSE_DOWN, 9, 0)
         mouse(MouseEventType.MOUSE_UP, 9, 0)
         assert render()[:2] == ["abcdefghi┃", "j        │"]
