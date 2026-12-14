@@ -67,7 +67,7 @@ def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
         commands = [step.get("run", "").strip() for step in jobs["test"]["steps"]]
         assert [cmd for cmd in commands if "general_review/ci/test.sh" in cmd] == [
-            "bash general_review/ci/test.sh --skip-pty"
+            'bash general_review/ci/test.sh --skip-pty "${{ matrix.shard }}"'
         ]
         result = _run(TEST_SCRIPT, "--skip-pty")
         assert result.returncode == 0, result.stderr
@@ -100,6 +100,16 @@ def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake
             "--ignore=tests/test_terminal_startup_mcp.py",
         ]
         assert github_acp == acp_call
+        for shard in jobs["test"]["strategy"]["matrix"]["shard"]:
+            fake_uv.write_text("")
+            result = _run(TEST_SCRIPT, "--skip-pty", str(shard))
+            assert result.returncode == 0, result.stderr
+            main, *offline = [json.loads(line)["args"] for line in fake_uv.read_text().splitlines()]
+            assert main == [
+                "run", "python", "-m", "pytest", "-p", "general_review.ci.pytest_shard",
+                f"--ci-shard=main-{shard}", *github_main[2:],
+            ]
+            assert offline == ([acp_call] if shard == 2 else [])
     if entry == "preflight":
         assert calls[0] == ["sync", "--frozen", "--all-extras"]
         assert calls[1] == ["run", "python", "-m", "compileall", "-q", "box_agent"]
@@ -107,6 +117,38 @@ def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake
         assert calls[3:] == [acp_call, ["build"]]
     else:
         assert calls == [pytest_call, acp_call]
+
+
+@pytest.mark.parametrize("suite", ["main", "terminal"])
+def test_ci_shards_cover_each_file_once_and_preserve_order(suite):
+    from general_review.ci.pytest_shard import pytest_collection_modifyitems
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    job = jobs["test" if suite == "main" else "terminal"]
+    assert job["strategy"]["fail-fast"] is False
+    assert job["strategy"]["matrix"]["shard"] == [1, 2]
+    if suite == "terminal":
+        upload = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
+        assert "${{ matrix.shard }}" in upload["with"]["name"]
+    files = ("tests/test_cli_experience_process.py", "tests/test_cli_commands.py",
+             "tests/new/test_example.py", "box_agent/skills/example/tests/test_example.py")
+    original = [SimpleNamespace(nodeid=f"{path}::test_example[{i}]") for path in files for i in range(2)]
+    parts = []
+    for shard in (1, 2):
+        items = original.copy()
+        omitted = []
+        config = SimpleNamespace(getoption=lambda name: f"{suite}-{shard}",
+                                 hook=SimpleNamespace(pytest_deselected=lambda items: omitted.extend(items)))
+        pytest_collection_modifyitems(config, items)
+        assert items and omitted == [item for item in original if item not in items]
+        assert items == [item for item in original if item not in omitted]
+        parts.append(items)
+    for path in files:
+        owners = [part for part in parts if any(item.nodeid.startswith(path + "::") for item in part)]
+        assert len(owners) == 1
+        assert all(item in owners[0] for item in original if item.nodeid.startswith(path + "::"))
+    if suite == "terminal":
+        assert parts[0] == original[:2]
 
 
 def test_native_suite_skips_tests_only_with_explicit_flag(fake_uv):
@@ -251,7 +293,7 @@ def test_windows_terminal_supervision_preserves_original_result_and_does_not_rec
         monkeypatch.setenv("PREFLIGHT_FAIL_COMMAND", "pytest")
 
     def run_step(step):
-        script.write_bytes(step["run"].encode("utf-8"))
+        script.write_bytes(step["run"].replace("${{ matrix.shard }}", "2").encode("utf-8"))
         return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
                               cwd=ROOT, capture_output=True, text=True, timeout=15)
 
@@ -272,7 +314,11 @@ def test_windows_terminal_supervision_preserves_original_result_and_does_not_rec
     calls = [json.loads(line)["args"] for line in fake_uv.read_text().splitlines()]
     assert len(calls) == (2 if runner_os == "Windows" else 1)
     pytest_call = next(args for args in calls if "pytest" in args)
-    assert pytest_call[:5] == ["run", "--frozen", "pytest", "-q", "--tb=short"]
+    assert pytest_call[:10] == [
+        "run", "--frozen", "python", "-m", "pytest", "-q", "--tb=short", "--durations=20",
+        "-p", "general_review.ci.pytest_shard",
+    ]
+    assert pytest_call[10] == "--ci-shard=terminal-2"
     assert "tests/test_ci_command_supervisor.py" in pytest_call
     assert "--box-agent-ci-supervised" not in pytest_call
     capture = runner_temp / "windows-terminal-command.log"
@@ -293,6 +339,7 @@ def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path
     assert any(matches(pattern, path) for pattern in SCOPES["terminal"])
     command = next(step["run"] for step in terminal["steps"] if step.get("name") == "Verify terminal and native compatibility")
     arguments = shlex.split(command.split("\nfi\n", 1)[1].replace("\\\n", ""))
+    arguments = arguments[arguments.index("pytest") + 1:]
     selected = {candidate.relative_to(ROOT).as_posix()
                 for argument in arguments if argument.startswith("tests/")
                 for candidate in ROOT.glob(argument)}

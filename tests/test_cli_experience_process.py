@@ -1549,6 +1549,7 @@ def test_real_hook_save_failure_leaves_native_file_results_unchanged(terminal_pr
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives configured and plugin Hook reassembly")
 def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(terminal_process, tmp_path):
     import pexpect
+    from box_agent.cli_notify import title_sequence
     from tests.test_terminal_extensions import plugin_package
 
     case = terminal_process
@@ -1589,6 +1590,24 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
             result.setdefault(instance, []).append(event)
         return result
 
+    def expect_reopened(hook_count):
+        # 全屏重绘也会重发旧页眉、保存回执和页脚。先等旧会话退出时清空标题，
+        # 再核对新会话的回执并提交 /status，避免把输入发给即将关闭的会话。
+        child.expect_exact(title_sequence(""))
+        child.expect_exact("Box Agent")
+        child.expect_exact(f"Saved {hook_count} configured lifecycle hooks")
+        child.expect_exact("bypass permissions on")
+        assert _read_status_panel(child, footer="bypass permissions on") == session_id
+
+    def run_tool_turn(label, prompt):
+        tool_request(label)
+        # 每轮先请求工具，再提交工具结果；只匹配本轮的回复及其结束行。
+        reply = len(case["requests"]) + 2
+        child.send(prompt + "\r")
+        child.expect_exact(f"Hello from fixture #{reply}")
+        child.expect(r"· done \d\d:\d\d")
+
+    case["behavior"]["number_replies"] = True
     tool_request("before-reload")
     gate = threading.Event()
     case["behavior"]["tool_gate"] = gate
@@ -1608,16 +1627,9 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
         assert list(instances().values()) == [["opened"]]
         case["behavior"].pop("tool_gate")
         gate.set()
-        child.expect("Box Agent")
-        child.expect("Saved 0 configured lifecycle hooks")
-        child.expect_exact("bypass permissions on")
-        assert _read_status_panel(child, footer="bypass permissions on") == session_id
+        expect_reopened(0)
         assert sorted(instances().values()) == [["opened"], ["opened", "closed"]]
-        tool_request("after-reload")
-        child.send("Task after empty configuration reload\r")
-        child.expect("Hello from fixture")
-        child.send("\x0c")  # 权限文字不变时增量绘制不会重发它。
-        child.expect_exact("bypass permissions on")
+        run_tool_turn("after-reload", "Task after empty configuration reload")
         actions = [
             ("add configured_audit.AuditHook", "after-add", ["first"]),
             ("reload", "after-source-reload", ["first", "reloaded-source"]),
@@ -1627,17 +1639,10 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
             if action == "reload":
                 hook_file.write_text(hook_file.read_text().replace("LABEL = 'first'", "LABEL = 'reloaded-source'"))
             child.send("/hooks " + action + "\r")
-            child.expect("Box Agent")
-            child.expect("Saved [0-9]+ configured lifecycle hooks")
-            child.expect_exact("bypass permissions on")
-            assert _read_status_panel(child, footer="bypass permissions on") == session_id
+            expect_reopened(0 if action.startswith("remove") else 1)
             events = list(instances().values())
             assert events.count(["opened", "closed"]) == count and events.count(["opened"]) == 1
-            tool_request(label)
-            child.send("Task " + label + "\r")
-            child.expect("Hello from fixture")
-            child.send("\x0c")
-            child.expect_exact("bypass permissions on")
+            run_tool_turn(label, "Task " + label)
             assert hook_runs.read_text().splitlines() == expected_runs
         child.send("/exit\r")
         child.expect(pexpect.EOF)

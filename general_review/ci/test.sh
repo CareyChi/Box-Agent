@@ -17,6 +17,8 @@ run_acp_tests() {
 
 # The default CI suite includes these offline contracts. This switch is the
 # focused local/CI gate; it never invokes the real-model ACP benchmark.
+main_pytest=(pytest)
+shard=""
 skip_pty_args=()
 if [[ "${1:-}" == "--skip-pty" ]]; then
   skip_pty_args=(
@@ -25,6 +27,10 @@ if [[ "${1:-}" == "--skip-pty" ]]; then
     --ignore=tests/test_terminal_extensions_process.py
     --ignore=tests/test_terminal_startup_mcp.py
   )
+  if (( $# > 1 )); then
+    shard="$2"
+    main_pytest=(python -m pytest -p general_review.ci.pytest_shard --ci-shard="main-$shard")
+  fi
 fi
 
 if [[ "${1:-}" == "--context-cache-only" ]]; then
@@ -40,11 +46,13 @@ if [[ "${1:-}" == "--context-cache-only" ]]; then
   exit 0
 fi
 
-uv run pytest tests/ -q --tb=short \
+uv run "${main_pytest[@]}" tests/ -q --tb=short \
   box_agent/skills/document-skills/pptx/tests/test_native_delegation_status.py::test_revised_header_is_one_current_request_in_its_own_session \
   -n auto --maxprocesses=4 --dist=loadfile --durations=20 \
   --deselect tests/test_mcp.py::test_connection_timeout_on_unreachable_server \
   "${skip_pty_args[@]}"
 
-# Exercise multi-turn capture with the local fake ACP server, without model calls.
-run_acp_tests
+# 每个 Python 版本的离线 ACP 只跑一次；本地与 Windows 基线仍执行完整套件。
+if [[ "$shard" != "1" ]]; then
+  run_acp_tests
+fi

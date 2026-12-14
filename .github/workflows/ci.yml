@@ -130,6 +130,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.12"]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -157,7 +158,7 @@ jobs:
         # auto-skip in CI; deselect the network-flaky timeout test.
         # tests/ includes offline context-cache contracts and a local stdio MCP
         # fixture. Real cache measurements are explicit manual ACP runs only.
-        run: bash general_review/ci/test.sh --skip-pty
+        run: bash general_review/ci/test.sh --skip-pty "${{ matrix.shard }}"
   terminal:
     needs: changes
     if: needs.changes.outputs.terminal == 'true'
@@ -167,6 +168,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ['3.12']
+        shard: [1, 2]
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
@@ -221,7 +223,8 @@ jobs:
               --log-file "$RUNNER_TEMP/windows-terminal-command.log" -- \
               "$BASH" --noprofile --norc -e -o pipefail "$0" --box-agent-ci-supervised
           fi
-          uv run --frozen pytest -q --tb=short \
+          uv run --frozen python -m pytest -q --tb=short --durations=20 \
+          -p general_review.ci.pytest_shard --ci-shard="terminal-${{ matrix.shard }}" \
           tests/test_cli*.py tests/test_terminal_*.py tests/test_settings_*.py \
           tests/test_permission_rules_*.py tests/test_tool_rules.py tests/test_control_paths.py \
           tests/test_command_hook*.py tests/test_project_instruction*.py tests/test_project_services*.py \
@@ -243,7 +246,7 @@ jobs:
         if: ${{ always() && runner.os == 'Windows' && (steps.terminal_tests.outcome == 'failure' || steps.terminal_tests.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v4
         with:
-          name: windows-terminal-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          name: windows-terminal-logs-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/windows-terminal-command.log
 
   native-suite:
