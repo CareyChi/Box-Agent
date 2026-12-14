@@ -165,21 +165,27 @@ def _import_profiles(source: Path, auth_file: Path, api_base: str) -> dict[str, 
     return result
 
 
-def discover_office_auth() -> list[dict[str, str]]:
-    """List existing Office credential files without reading their contents."""
+def _office_auth_candidates() -> tuple[Path, ...]:
     candidates = [office_auth_path()]
     for name in ("APPDATA", "LOCALAPPDATA"):
         directory = os.environ.get(name)
         if directory:
             candidates.append(Path(directory) / "office-raccoon" / "agent" / "config" / "auth.json")
+    return tuple(dict.fromkeys(candidates))
+
+
+def discover_office_auth() -> list[dict[str, str]]:
+    """List existing Office credential files without reading their contents."""
     return [
         {"path": str(path), "label": "Office Raccoon"}
-        for path in dict.fromkeys(candidates) if path.is_file()
+        for path in _office_auth_candidates() if path.is_file()
     ]
 
 
-def _shared_office_path(path: str | Path) -> bool:
+def _shared_office_path(path: str | Path, *, include_missing: bool = False) -> bool:
     resolved = resolve_auth_file_path(path).resolve()
+    if include_missing:
+        return any(resolved == item.resolve() for item in _office_auth_candidates())
     return resolved in {office_auth_path().resolve(), *(Path(item["path"]).resolve() for item in discover_office_auth())}
 
 

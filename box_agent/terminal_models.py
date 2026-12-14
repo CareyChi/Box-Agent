@@ -99,12 +99,16 @@ def _client(session: AgentSession) -> LLMClient:
     return llm._delegate if isinstance(llm, SessionBoundLLM) else llm
 
 
+def _local_office_route(client: LLMClient, *, include_missing: bool = False) -> bool:
+    return bool(getattr(client, "api_base", None) == RACCOON_API_BASE and client.provider == LLMProvider.OPENAI
+                and client.api_key.strip() in HOSTED_AUTH_API_KEY_PLACEHOLDERS and not client.auth_token.strip()
+                and client.auth_file and _xiaohuanxiong_refresh_url(client.api_base)
+                and _shared_office_path(client.auth_file, include_missing=include_missing))
+
+
 def _local_office_client(client: LLMClient) -> bool:
     """按请求实际使用的凭据判断，不把独立导入、显式密钥或私有网关算作共享登录。"""
-    if (getattr(client, "api_base", None) != RACCOON_API_BASE or client.provider != LLMProvider.OPENAI
-            or client.api_key.strip() not in HOSTED_AUTH_API_KEY_PLACEHOLDERS or client.auth_token.strip()
-            or not client.auth_file or not _xiaohuanxiong_refresh_url(client.api_base)
-            or not _shared_office_path(client.auth_file)):
+    if not _local_office_route(client):
         return False
     snapshot = read_hosted_auth_snapshot(client.auth_file)
     expiry = _jwt_expiry(snapshot.token)
@@ -113,6 +117,11 @@ def _local_office_client(client: LLMClient) -> bool:
 
 def uses_local_office_login(session: AgentSession) -> bool:
     return hasattr(session.agent, "llm") and _local_office_client(_client(session))
+
+
+def watches_office_login(session: AgentSession) -> bool:
+    """只用于决定是否检查共享凭据文件的恢复；不授权请求。"""
+    return hasattr(session.agent, "llm") and _local_office_route(_client(session), include_missing=True)
 
 
 def current_effort(session: AgentSession) -> str:

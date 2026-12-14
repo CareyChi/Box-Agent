@@ -1131,6 +1131,14 @@ class CommandController:
         return result
 
     async def dispatch(self, text: str) -> CommandOutcome:
+        try:
+            return await self._dispatch(text)
+        finally:
+            # 命令可重载工具、记忆与项目规则而不改变消息数和累计用量。仅在命令结束时
+            # 失效，下次读取重新投影；输入中逐帧重绘仍复用同一份估算。
+            self._context_cache_key = None
+
+    async def _dispatch(self, text: str) -> CommandOutcome:
         command, tail = split_command(text)
         if command not in COMMANDS:
             from .custom_commands import aload_command_catalog

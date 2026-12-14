@@ -58,6 +58,7 @@ class OfficeBalance:
         self._session = session
         self._on_update = on_update
         self._scope: int | None = None
+        self._watch_login = False
         self._refresh = asyncio.Event()
         self.label: str | None = None
 
@@ -70,8 +71,10 @@ class OfficeBalance:
         """切换账号、组织或模型路由时，先清除上个账号的数值。"""
         scope = (terminal_models._catalog_scope(terminal_models._client(self._session))
                  if terminal_models.uses_local_office_login(self._session) else None)
-        if self._scope != scope:
+        watch = scope is not None or terminal_models.watches_office_login(self._session)
+        if self._scope != scope or self._watch_login != watch:
             self._scope = scope
+            self._watch_login = watch
             self._show("—" if scope is not None else None)
             force = True
         if force:
@@ -90,8 +93,9 @@ class OfficeBalance:
                 due = monotonic() + _POLL_SECONDS
                 continue
             self._refresh.clear()
+            # 登录轮换时凭据可能暂时为空；仅共享登录路由继续检查文件，不发未授权请求。
             try:
-                await asyncio.wait_for(self._refresh.wait(), _CHECK_LOGIN_SECONDS if scope is not None else None)
+                await asyncio.wait_for(self._refresh.wait(), _CHECK_LOGIN_SECONDS if self._watch_login else None)
             except asyncio.TimeoutError:
                 self.sync()
 

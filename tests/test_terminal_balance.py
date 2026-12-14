@@ -197,3 +197,64 @@ async def test_no_credit_request_for_non_office_logins(office, monkeypatch, chan
         balance.sync(force=True)
         await asyncio.sleep(0)
         assert balance.label is None
+        assert not balance._watch_login
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location", ["home", "APPDATA", "LOCALAPPDATA"])
+async def test_office_meter_recovers_after_idle_logout_without_user_input(office, monkeypatch, tmp_path, location):
+    auth = Path(office.agent.llm.auth_file)
+    if location != "home":
+        monkeypatch.setenv(location, str(tmp_path / location))
+        auth = tmp_path / location / "office-raccoon" / "agent" / "config" / "auth.json"
+        auth.parent.mkdir(parents=True)
+        office.agent.llm.auth_file = str(auth)
+    auth.write_text('{"access_token":"first"}', encoding="utf-8")
+    calls = []
+
+    def respond(request):
+        calls.append(request.headers["authorization"])
+        return _response(17 if len(calls) == 1 else 32)
+
+    _mock_http(monkeypatch, respond)
+    monkeypatch.setattr(terminal_balance, "_CHECK_LOGIN_SECONDS", 0.01)
+    async with OfficeBalance(office, lambda: None) as balance:
+        await _until(lambda: balance.label == "17")
+        auth.unlink()
+        await _until(lambda: balance.label is None)
+        auth.write_text('{"access_token":"second"}', encoding="utf-8")
+        await _until(lambda: balance.label == "32")
+    assert calls == ["Bearer first", "Bearer second"]
+
+
+@pytest.mark.asyncio
+async def test_context_meter_reprojects_changed_tools_after_command_not_per_frame(monkeypatch, tmp_path):
+    from box_agent import context_control, terminal_mcp
+    from box_agent.cli_commands import CommandController
+    from box_agent.cli_settings import CLISettings
+
+    agent = SimpleNamespace(workspace_dir=tmp_path, messages=[], api_total_tokens=0, token_limit=100_000,
+                            tools={"example": 2_000})
+    controller = CommandController(
+        session=SimpleNamespace(agent=agent, config=object()), workspace=tmp_path, settings=CLISettings(),
+        terminal=SimpleNamespace(), renderer=SimpleNamespace(), config_path=tmp_path / "config.yaml",
+        session_id="meter",
+    )
+    projections = []
+
+    def status(session):
+        projections.append(sum(session.agent.tools.values()))
+        return {"estimated_tokens": projections[-1], "context_window": 100_000}
+
+    async def reconnect(config, *, session, name, **kwargs):
+        # 同名工具换了一份定义，消息数、工具数和累计用量均未变。
+        session.agent.tools[name] = 6_000
+        return {}
+
+    monkeypatch.setattr(context_control, "context_status", status)
+    monkeypatch.setattr(terminal_mcp, "manage_mcp", reconnect)
+    assert "2K / 100K" in _text(controller.footer())
+    await controller.dispatch("/mcp reconnect example")
+    for _ in range(3):
+        assert "6K / 100K" in _text(controller.footer())
+    assert projections == [2_000, 6_000]
