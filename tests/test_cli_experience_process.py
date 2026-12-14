@@ -462,7 +462,7 @@ def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, 
         "--permission-mode", "acceptEdits", "--session-id", "directory-commands"],
         cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 180))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("accept edits on")
         child.send("/copy\r")
         child.expect("No visible assistant response")
@@ -481,13 +481,13 @@ def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, 
         child.expect_exact('"copied": true')
         assert clipboard.read_text(encoding="utf-8") == "Hello from fixture\n"
         child.send("/session new\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         # 换会话沿用当前权限模式；附加目录不继承（下面的 /add-dir 断言）。
         child.expect_exact("accept edits on")
         child.send("/add-dir\r")
         child.expect_exact('"directories": []')
         child.send("/resume directory-commands\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("accept edits on")
         child.send("/add-dir\r")
         child.expect_exact('"directories": [')
@@ -958,7 +958,7 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
     attachment = case["workspace"] / "setup-pending-reference.txt"
     attachment.write_text("Evidence retained across the selected configuration change")
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         session_id = _read_status_panel(child)
         child.send("/attach " + attachment.name + "\r")
@@ -969,7 +969,7 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
             child.expect_exact("Enter choice [1] (1/2/3):")
             child.send("1\r")
             child.expect("已绑定本机小浣熊登录信息")
-            child.expect("Welcome to Box Agent!")
+            child.expect("Box Agent")
             child.expect_exact("? for shortcuts")
             assert _read_status_panel(child, "Agent: original", "Model: office-source-model") == session_id
             selected = selected.with_name("terminal-config.yaml")
@@ -984,7 +984,7 @@ def test_real_interactive_setup_reopens_its_actual_saved_configuration(terminal_
         child.expect_exact("API Key:")
         child.send("synthetic-local-provider-key\r")
         child.expect("Configuration saved to:")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child, "Agent: original", "Model: chosen-wizard-model") == session_id
         child.send("after-interactive-setup-marker\r")
@@ -1011,7 +1011,7 @@ def test_real_tasks_set_missing_json_keeps_the_session_usable(terminal_process):
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("/tasks set\r")
         child.expect("Usage: /tasks")
@@ -1043,7 +1043,7 @@ def test_real_clear_preserves_selected_agent_and_execution_in_following_requests
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "clear-profile"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("discarded-user-turn-before-clear\r")
         child.expect("Hello from fixture")
@@ -1088,7 +1088,7 @@ def test_real_composite_agent_switch_and_resume_keep_the_selected_binding(termin
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original", "--model", "gpt-5", "--effort", "high"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("before-composite-agent-switch\r")
         child.expect("Hello from fixture")
@@ -1144,7 +1144,7 @@ def test_real_invalid_commands_and_rejected_permission_save_keep_terminal_usable
     child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original"],
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("/queue remove 1\r")
         child.expect("Queue position")
@@ -1188,7 +1188,7 @@ def test_real_invalid_queue_position_does_not_cancel_an_active_turn(terminal_pro
     child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original"],
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=20, dimensions=(40, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("warm up the session\r")
         child.expect("Hello from fixture")
@@ -1197,7 +1197,8 @@ def test_real_invalid_queue_position_does_not_cancel_an_active_turn(terminal_pro
         child.send("/queue remove 1\r")
         child.expect("Queue position")
         child.send("queued-after-validation-error\r")
-        child.expect("Queued message 1")
+        child.expect_exact("❯ queued-after-validation-error")
+        child.expect_exact("Queued · ctrl+x ctrl+s to send now")
         child.expect("Hello from fixture")
         child.send("/exit\r")
         child.expect(pexpect.EOF)
@@ -1248,14 +1249,14 @@ def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(te
     child = pexpect.spawn(case["base"][0], case["base"][1:] + arguments,
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(40, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         session_id = _read_status_panel(child)
         child.send("history-before-null-model\r")
         child.expect("Hello from fixture")
         child.send("/settings set model null" + (f" --{scope}" if scope != "user" else "") + "\r")
         child.expect("reopening the session with inherited model settings")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child, f"Agent: {agent}", f"Model: {expected}") == session_id
         child.send("continue-after-null-model\r")
@@ -1347,7 +1348,7 @@ def test_real_profile_only_settings_switch_saves_actual_effort_and_resumes(termi
     child = pexpect.spawn(case["base"][0], case["base"][1:] + ["--agent", "original", "--model", "gpt-5", "--effort", "high"],
                          cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(40, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("before-profile-only-switch\r")
         child.expect("Hello from fixture")
@@ -1394,14 +1395,14 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
                          cwd=terminal_process["cwd"], env=terminal_process["env"],
                          encoding="utf-8", timeout=30, dimensions=(36, 120))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         original_id = _read_status_panel(child)
         child.send("original-workspace-only-marker\r")
         child.expect("Hello from fixture")
         time.sleep(0.3)
         child.send(f'/workspace "{destination}"\r')
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         new_id = _read_status_panel(child, "Agent: codex", "Model: fixture-model")
         assert new_id != original_id
@@ -1422,7 +1423,7 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
         time.sleep(0.3)
         terminal_process["behavior"]["tool"] = None
         child.send(f"/resume {original_id}\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child, "Agent: original", "Model: fixture-model") == original_id
         child.send("restore-old-session-marker\r")
@@ -1455,7 +1456,7 @@ def test_real_pty_draft_workflows_execute_file_tool(terminal_process, command):
                          cwd=terminal_process["cwd"], env=terminal_process["env"],
                          encoding="utf-8", timeout=25, dimensions=(36, 120))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send(command + " describe the parser change\r")
         child.expect("Do you want to proceed?")
@@ -1505,7 +1506,7 @@ def test_real_hook_save_failure_leaves_native_file_results_unchanged(terminal_pr
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=25, dimensions=(44, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("/hooks add unsaved_hook.MarkerHook\r")
         child.expect("Error:.*Is a directory")
@@ -1583,20 +1584,21 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], "--agent", "original", "--permission-mode", "full"],
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=30, dimensions=(44, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("bypass permissions on")
         session_id = _read_status_panel(child, footer="bypass permissions on")
         before_yaml = case["config"].read_bytes()
         child.send("First task before Hook reload\r")
         child.expect("Preparing tool request")
         child.send("/hooks reload\r")
-        child.expect("Queued message 1")
+        child.expect_exact("❯ /hooks reload")
+        child.expect_exact("Queued · ctrl+x ctrl+s to send now")
         assert case["config"].read_bytes() == before_yaml
         assert list(instances().values()) == [["opened"]]
         case["behavior"].pop("tool_gate")
         gate.set()
         child.expect("Saved 0 configured lifecycle hooks")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("bypass permissions on")
         assert _read_status_panel(child, footer="bypass permissions on") == session_id
         assert sorted(instances().values()) == [["opened"], ["opened", "closed"]]
@@ -1614,7 +1616,7 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
                 hook_file.write_text(hook_file.read_text().replace("LABEL = 'first'", "LABEL = 'reloaded-source'"))
             child.send("/hooks " + action + "\r")
             child.expect("Saved [0-9]+ configured lifecycle hooks")
-            child.expect("Welcome to Box Agent!")
+            child.expect("Box Agent")
             child.expect_exact("bypass permissions on")
             assert _read_status_panel(child, footer="bypass permissions on") == session_id
             events = list(instances().values())
@@ -1699,24 +1701,24 @@ def descriptors():
                          cwd=terminal_process["cwd"], env=environment,
                          encoding="utf-8", timeout=30, dimensions=(36, 120))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         session_id = _read_status_panel(child)
         assert marker.read_text().splitlines() == ["opened"]
         child.send("/tools\r")
         child.expect('"name": "fixture_echo"')
         child.send("/plugins disable example.echo\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child) == session_id
         assert marker.read_text().splitlines() == ["opened", "closed"]
         child.send("/plugins enable example.echo\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child) == session_id
         assert marker.read_text().splitlines() == ["opened", "closed", "opened"]
         child.send("/plugins uninstall example.echo\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child) == session_id
         assert marker.read_text().splitlines() == ["opened", "closed", "opened", "closed"]
@@ -1759,14 +1761,14 @@ def test_real_project_skill_install_select_uninstall_and_resume(terminal_process
     transcript = io.StringIO()
     child.logfile_read = transcript
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         session_id = _read_status_panel(child)
         child.send("/skills use fixture-guide follow installed guidance\r")
         child.expect("Hello from fixture")
         assert "FOLLOW_FIXTURE_SKILL_INSTRUCTIONS" in json.dumps(terminal_process["requests"][-1]["messages"])
         child.send("/skills uninstall fixture-guide --scope project\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child) == session_id
         assert not installation.exists()
@@ -1809,7 +1811,7 @@ def test_real_pty_picker_stream_queue_and_escape(terminal_process):
         child.send(text + "\r")
 
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         submit("/model")
         child.expect("Model")
@@ -1821,8 +1823,13 @@ def test_real_pty_picker_stream_queue_and_escape(terminal_process):
         submit("slow first")
         child.expect("Started slow turn")
         submit("queued second")
-        child.expect("Queued message 1")
+        child.expect_exact("❯ queued second")
+        child.expect_exact("Queued · ctrl+x ctrl+s to send now")
         child.send("\x1b")
+        child.expect_exact("Interrupted by user")
+        child.expect_exact("❯ queued second")  # Esc restores the draft, it does not auto-send.
+        assert len(terminal_process["requests"]) == 2
+        child.send("\r")
         child.expect("Hello from fixture")
         time.sleep(0.3)
         submit("/exit")
@@ -1831,7 +1838,7 @@ def test_real_pty_picker_stream_queue_and_escape(terminal_process):
         child.close()
         assert child.exitstatus == 0
         assert len(terminal_process["requests"]) == 3
-        assert "Interrupted by user" in "".join(transcript)
+        assert "queued second" in json.dumps(terminal_process["requests"][-1]["messages"][-1])
     except Exception:
         print("PTY transcript:\n" + re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", "".join(transcript))[-16000:])
         raise
@@ -1857,7 +1864,7 @@ def test_real_pty_permission_picker_retains_busy_draft(terminal_process, tmp_pat
     transcript = io.StringIO()
     child.logfile_read = transcript
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("read requested outside file\r")
         child.expect("Preparing tool request")
@@ -2238,3 +2245,127 @@ print("SAME_ID_RESET_RECOVERED")
     assert resumed.returncode == 0, resumed.stderr
     assert case["requests"][-1]["model"] == "working-model"
     assert "history-before-reset" in json.dumps(case["requests"][-1]["messages"])
+
+
+@pytest.mark.parametrize("initial", ["fullscreen", "default"])
+def test_real_tui_switches_in_place_and_returns_exit_line_to_primary_screen(terminal_process, initial):
+    """子进程走真实 run_agent 和 prompt_toolkit，仅替换终端设备，不访问外部服务。"""
+    case = terminal_process
+    (case["home"] / "settings.json").write_text(json.dumps({"tui": initial}), encoding="utf-8")
+    driver = r'''
+import asyncio
+import json
+from pathlib import Path
+import sys
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli
+
+class Capture(DummyOutput):
+    def __init__(self):
+        self.calls = []
+        self.frames = []
+    def enter_alternate_screen(self):
+        self.calls.append("enter")
+    def quit_alternate_screen(self):
+        self.calls.append("quit")
+    def write(self, data):
+        self.frames.append(data)
+    write_raw = write
+
+workspace, config, initial = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+sys.stdin.isatty = sys.stdout.isatty = lambda: True
+commands = iter(("/tui", "/tui default", "/tui fullscreen", "/tui", "/exit"))
+states = []
+native_prompt = PromptSession.prompt_async
+async def scripted(self, *args, **kwargs):
+    states.append(self.app.full_screen)
+    pipe.send_text(next(commands) + "\r")
+    return await asyncio.wait_for(native_prompt(self, *args, **kwargs), 5)
+
+PromptSession.prompt_async = scripted
+output = Capture()
+with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
+    status = asyncio.run(cli.run_agent(
+        workspace, task=None, sandbox_mode=False, verify_api=False,
+        session_id="screen-switch", config_file=config, cli_options={"agent": "original", "theme": "plain"},
+        goal_autopilot_enabled=False,
+    ))
+assert status == 0
+assert states == [initial == "fullscreen"] * 2 + [False, True, True], states
+assert output.calls == (["enter", "quit"] if initial == "default" else ["enter", "quit"] * 2), output.calls
+frames = "".join(output.frames)
+assert "fullscreen" in frames and "default" in frames, frames
+assert "Resume this session with:" not in frames
+if initial == "fullscreen":
+    assert "Box Agent" in frames and "fixture-model" in frames, frames
+'''
+    env = {**case["env"], "PYTHONUTF8": "1"}
+    env.pop("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", None)
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"]), initial],
+        cwd=case["cwd"], env=env, input="", capture_output=True, text=True, encoding="utf-8", timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "Resume this session with: box-agent --resume screen-switch"
+    assert not case["requests"]
+
+
+def test_real_tui_request_failure_sets_resend_hint(terminal_process):
+    """回环模型返回 HTTP 500 后，仍在运行的输入框不重启就应显示重发占位。"""
+    case = terminal_process
+    driver = r'''
+import asyncio
+import sys
+from pathlib import Path
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from box_agent import cli, cli_input
+
+class Capture(DummyOutput):
+    def __init__(self):
+        self.text = []
+    def write(self, data):
+        self.text.append(data)
+    write_raw = write
+
+class Terminal(cli_input.TerminalInput):
+    async def read(self, **kwargs):
+        if not self._busy:
+            pipe.send_text("server-error\r")
+        else:
+            async def exit_after_failure():
+                while "Resend your message to try again" not in "".join(output.text):
+                    await asyncio.sleep(0.02)
+                assert self._resend_hint and not self._busy
+                pipe.send_text("/exit\r")
+            checker = asyncio.create_task(exit_after_failure())
+            result = await asyncio.wait_for(super().read(**kwargs), 12)
+            await checker
+            return result
+        return await super().read(**kwargs)
+
+sys.stdin.isatty = sys.stdout.isatty = lambda: True
+cli_input.TerminalInput = Terminal
+output = Capture()
+with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
+    status = asyncio.run(cli.run_agent(
+        Path(sys.argv[1]), task=None, sandbox_mode=False, verify_api=False, session_id="screen-request",
+        config_file=Path(sys.argv[2]), cli_options={"agent": "original", "theme": "plain"},
+        goal_autopilot_enabled=False,
+    ))
+assert status == 0
+assert "Resend your message to try again" in "".join(output.text)
+'''
+    env = {**case["env"], "PYTHONUTF8": "1"}
+    env.pop("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", None)
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(case["workspace"]), str(case["config"])],
+        cwd=case["cwd"], env=env, input="", capture_output=True, text=True, encoding="utf-8", timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "Resume this session with: box-agent --resume screen-request"
+    assert case["requests"]

@@ -252,7 +252,9 @@ def test_shortcuts_panel_lists_the_transcript_shortcut(tmp_path):
         pipe.send_text("?")
         await wait_until(lambda: bool(terminal._shortcuts_fragments()))
         panel = "".join(text for _, text in terminal._shortcuts_fragments())
-        assert "ctrl + o for transcript" in panel
+        # 条目超出列宽时在列内折行，按去空白后的文本比对
+        compact_panel = "".join(panel.split())
+        assert "".join("ctrl+o to see full transcript".split()) in compact_panel
         assert "ctrl + o to expand" not in panel
 
         await terminal.stop_reading()

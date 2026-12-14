@@ -90,6 +90,35 @@ async def test_save_failure_rolls_back_local_and_never_publishes(tmp_path, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["add", "delete", "save"])
+async def test_rule_write_keeps_publication_error_when_rollback_fails(tmp_path, monkeypatch, action):
+    runtime, _, _, _ = await runtime_at(tmp_path, permissions={"ask": ["Read(example)"]})
+    original = runtime.snapshot
+    failure = ValueError("fixture publication failure")
+    conflict = SettingsConflictError("fixture rollback conflict")
+
+    def reject_candidate(*args, **kwargs):
+        raise failure
+
+    def reject_rollback(self):
+        raise conflict
+
+    monkeypatch.setattr(runtime, "_candidate", reject_candidate)
+    monkeypatch.setattr(SettingsWrite, "rollback", reject_rollback)
+    with pytest.raises(ValueError) as caught:
+        if action == "save":
+            await runtime.save_rule("Bash(echo exact)", original.generation)
+        elif action == "add":
+            await runtime.manage("add", rule_action="ask", rule_text="Write", scope="local", is_idle=lambda: True)
+        else:
+            entry = original.entries[0]
+            await runtime.manage("delete", entry_id=entry.id, expected_fingerprint=entry.fingerprint, is_idle=lambda: True)
+    assert caught.value is failure
+    assert failure.__cause__ is conflict
+    assert runtime.snapshot is original
+
+
+@pytest.mark.asyncio
 async def test_cancel_during_owned_write_settles_and_rolls_back(tmp_path, monkeypatch):
     import box_agent.permission_rules as module
     runtime, store, home, workspace = await runtime_at(tmp_path)

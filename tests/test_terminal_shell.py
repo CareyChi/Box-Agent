@@ -57,9 +57,30 @@ async def test_nonzero_exit_is_recorded(shell_session):
     assert log.events[-1]["data"]["content"].endswith("(exit code 7)")
 
 
-async def test_timeout_stops_process_and_records_output(shell_session):
-    session, log, _ = shell_session
-    command = python_command("import time; print('started',flush=True); time.sleep(30)")
+async def test_timeout_stops_process_and_records_output(shell_session, monkeypatch):
+    session, log, workspace = shell_session
+    command = python_command(
+        "import time; print('started', flush=True); open('started.flag', 'x').close(); time.sleep(30)"
+    )
+    # 命令计时从启动器返回开始。等真实子进程已刷新输出再交给计时器，
+    # 不把高负载下 PowerShell 和 Python 的冷启动时间计入这 3 秒。
+    spawn = bash_tool._ShellProcessRunner._create_subprocess
+    ready = workspace / "started.flag"
+
+    async def wait_for_output():
+        while not ready.exists():
+            await asyncio.sleep(0.02)
+
+    async def start_ready(self, command, *, merge_stderr):
+        process = await spawn(self, command, merge_stderr=merge_stderr)
+        try:
+            await asyncio.wait_for(wait_for_output(), timeout=10)
+        except BaseException:
+            await self._terminate_process_tree(process)
+            raise
+        return process
+
+    monkeypatch.setattr(bash_tool._ShellProcessRunner, "_create_subprocess", start_ready)
     result = await run_shell_command(session, command, timeout=3.0)
     assert result.exit_code is None and result.timed_out
     assert "started" in result.output

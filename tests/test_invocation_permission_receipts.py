@@ -162,7 +162,11 @@ async def test_runtime_receipt_excludes_native_permission_refusals(files, tmp_pa
     path = files.first
     negotiator = ChoiceNegotiator(files.store, "reject") if mode == "reject" else None
     if mode == "hard_denial":
-        path = tmp_path / "outside-home.txt"
+        # Windows 显式盘符路径允许申请目录授权；未授权的附件则在各平台均硬拒。
+        attachments = tmp_path / "attachments"
+        attachments.mkdir()
+        files.store.register_input_resource_root(attachments)
+        path = attachments / "unverified.txt"
         path.write_text("must remain unread", encoding="utf-8")
     receipts = []
     result, _ = await invoke_tool_with_permissions(files.read, {"path": str(path)},
@@ -170,6 +174,22 @@ async def test_runtime_receipt_excludes_native_permission_refusals(files, tmp_pa
     assert not result.success and receipts == []
     if mode == "hard_denial":
         assert result.permission_request is None and result._invocation_rejected
+        assert "MCP_RESOURCE_READ_ONLY" in result.error
+
+
+async def test_outside_home_receipt_distinguishes_explicit_drive_approval(files, tmp_path):
+    path = tmp_path / "outside-home.txt"
+    path.write_text("must remain unread", encoding="utf-8")
+    receipts = []
+    result, _ = await invoke_tool_with_permissions(files.read, {"path": str(path)},
+        on_invoke=lambda: receipts.append(True))
+    assert not result.success and result._invocation_rejected and receipts == []
+    if path.drive:
+        assert result.permission_request["requested_scope"] == "user_home"
+        assert result.permission_request["path"] == str(path)
+        assert result.permission_request["operation"] == "read"
+    else:
+        assert result.permission_request is None
 
 
 class OutcomeTool(Tool):

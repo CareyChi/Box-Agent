@@ -1,4 +1,4 @@
-"""U20：回退菜单（ui.md §5.7）。
+"""U20、U34：回退菜单（ui.md §5.7）。
 
 用真实 SessionLog 覆盖提示列表与回合的对应、shell 模式消息、排队消息与压缩后的情况，
 并用真实 SessionService 与真实检查点清单校验回退计数、代码动作的出现条件与冲突显示。
@@ -6,10 +6,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
+from box_agent import cli_commands, context_control
+from box_agent.cli_input import TerminalInput
 from box_agent.cli_rewind import (
     ACTION_BOTH,
     ACTION_CANCEL,
@@ -26,11 +33,15 @@ from box_agent.cli_rewind import (
     REWIND_TITLE,
     rewind_menu,
 )
+from box_agent.events import DoneEvent, ErrorEvent, StopReason, SummarizationEvent
 from box_agent.file_checkpoints import FileCheckpointStore
 from box_agent.schema import Message
 from box_agent.session_control import SessionService
 from box_agent.session_log import SessionLog
 from box_agent.tools.file_tools import WriteTool
+from tests.test_partial_compaction import _session_with_shell
+
+_SUMMARY_LABELS = ["Summarize from here", "Summarize up to here"]
 
 
 class _FakeTerminal:
@@ -45,6 +56,9 @@ class _FakeTerminal:
 
     def columns(self) -> int:
         return 80
+
+    async def wait_for_interrupt(self):
+        await asyncio.Event().wait()
 
     async def choose(self, title, values, current=None, description=(), *, hint=None,
                      numbered=True, **kwargs):
@@ -84,14 +98,21 @@ class _FakeSessions:
         return None
 
 
+def _agent(log):
+    return SimpleNamespace(session_log=log, token_limit=4096, messages=[
+        Message(role="system", content="fixture"), *log.replay().messages])
+
+
 class _FakeController:
     """只提供菜单用到的控制器属性。"""
+
+    run_manual_compaction = cli_commands.CommandController.run_manual_compaction
 
     def __init__(self, terminal, log, sessions, session_id="rewind-session") -> None:
         self.terminal = terminal
         self.log = log
         self.sessions = sessions
-        self.session = SimpleNamespace(agent=SimpleNamespace(session_log=log))
+        self.session = SimpleNamespace(agent=_agent(log))
         self.session_id = session_id
 
 
@@ -222,7 +243,7 @@ async def test_second_screen_lists_the_actions_and_the_notes(session_log):
     assert call["title"] == REWIND_TITLE
     assert call["hint"] == RESTORE_HINT
     assert [label for _, label in call["values"]] == [
-        ACTION_CONVERSATION, ACTION_CANCEL]
+        ACTION_CONVERSATION, *_SUMMARY_LABELS, ACTION_CANCEL]
     assert call["description"] == [
         RESTORE_HEADER, "│ first prompt", CONVERSATION_NOTE]
 
@@ -339,7 +360,7 @@ async def test_code_actions_appear_after_a_recorded_change(session_log):
 
     call = terminal.choose_calls[1]
     assert [label for _, label in call["values"]] == [
-        ACTION_BOTH, ACTION_CONVERSATION, ACTION_CODE, ACTION_CANCEL]
+        ACTION_BOTH, ACTION_CONVERSATION, ACTION_CODE, *_SUMMARY_LABELS, ACTION_CANCEL]
     assert call["description"][-2:] == [
         "The code will be restored in 2 files: a.txt, b.txt.", CODE_WARNING]
     assert sessions.restore_calls == [{"action": "restore", "mode": "code", "turns": 2}]
@@ -378,7 +399,7 @@ async def test_code_actions_are_hidden_without_a_change_after_the_prompt(session
     await rewind_menu(controller)
 
     call = terminal.choose_calls[1]
-    assert [label for _, label in call["values"]] == [ACTION_CONVERSATION, ACTION_CANCEL]
+    assert [label for _, label in call["values"]] == [ACTION_CONVERSATION, *_SUMMARY_LABELS, ACTION_CANCEL]
     assert CODE_WARNING not in call["description"]
 
 
@@ -396,10 +417,85 @@ async def test_code_actions_are_hidden_when_an_earlier_turn_has_no_checkpoint(se
     await rewind_menu(controller)
 
     first = terminal.choose_calls[1]
-    assert [label for _, label in first["values"]] == [ACTION_CONVERSATION, ACTION_CANCEL]
+    assert [label for _, label in first["values"]] == [ACTION_CONVERSATION, *_SUMMARY_LABELS, ACTION_CANCEL]
     second = terminal.choose_calls[3]
     assert [label for _, label in second["values"]] == [
-        ACTION_BOTH, ACTION_CONVERSATION, ACTION_CODE, ACTION_CANCEL]
+        ACTION_BOTH, ACTION_CONVERSATION, ACTION_CODE, *_SUMMARY_LABELS, ACTION_CANCEL]
+
+
+@pytest.mark.parametrize("changed,number,direction", [
+    (False, "2", "from"), (False, "3", "up_to"),
+    (True, "4", "from"), (True, "5", "up_to"),
+])
+async def test_rewind_summary_keys_compact_in_place(session_log, monkeypatch, changed, number, direction):
+    workspace, log = session_log
+    original = "second prompt" * 12 + "\nnext line"
+    for turn, text in enumerate(("first", original, "third"), start=1):
+        _turn(log, turn, text)
+        _turn_end(log, turn)
+    monkeypatch.setenv("BOX_AGENT_HOME", str(workspace.parent / "state"))
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: True)
+    compact = AsyncMock(return_value={
+        "before_tokens": 1200, "after_tokens": 250, "mode": "summary", "summary_calls": 1})
+    monkeypatch.setattr(context_control, "compact_session", compact)
+    session = SimpleNamespace(agent=_agent(log))
+    renderer = Mock(activity="ready")
+    sessions = _FakeSessions(listing=_listing(log, changed_turns={2} if changed else ()))
+    with create_pipe_input() as pipe:
+        terminal = TerminalInput(
+            workspace=workspace, history_path=workspace / ".history", commands={}, theme="plain",
+            input=pipe, output=DummyOutput(), todo_panel_formatter=lambda items: [])
+        # 从 current 向上两行，分别选中第二条提示或其文件摘要行。
+        keys = iter(["\x1b[A\x1b[A\r", number])
+        choose = terminal.choose
+
+        async def choose_with_keys(*args, **kwargs):
+            pipe.send_text(next(keys))
+            return await choose(*args, **kwargs)
+
+        monkeypatch.setattr(terminal, "choose", choose_with_keys)
+        controller = cli_commands.CommandController(
+            session=session, workspace=workspace, settings=None, terminal=terminal,
+            renderer=renderer, config_path=workspace / "config.yaml", session_id=log.header["id"])
+        controller.sessions = sessions
+        outcome = await asyncio.wait_for(controller.dispatch("/rewind"), 5)
+
+    compact.assert_awaited_once_with(session, turns=2, direction=direction)
+    renderer.render.assert_called_once_with(SummarizationEvent(
+        estimated_tokens=1200, api_tokens=0, token_limit=4096, estimated_after=250,
+        mode="summary", summary_calls=1))
+    assert renderer.activity == "ready"
+    assert sessions.rewind_calls == sessions.restore_calls == []
+    assert outcome.resume is None and outcome.prompt is None
+    assert terminal.take_draft() == (original if direction == "from" else "")
+
+
+@pytest.mark.parametrize("key,turns,error", [
+    ("0", 2, ValueError("No messages on the selected side to summarize")),
+    ("1", 1, RuntimeError("summary unavailable")),
+    ("1", 1, asyncio.CancelledError()),
+])
+async def test_failed_summary_never_restores_or_refills(session_log, monkeypatch, key, turns, error):
+    _, log = session_log
+    for turn in (1, 2):
+        _turn(log, turn, str(turn))
+        _turn_end(log, turn)
+    direction = "up_to" if key == "0" else "from"
+    compact = AsyncMock(side_effect=error)
+    monkeypatch.setattr(context_control, "compact_session", compact)
+    controller = _FakeController(_FakeTerminal([key, direction]), log, _FakeSessions())
+    controller.renderer = Mock(activity="ready")
+    if isinstance(error, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await rewind_menu(controller)
+        controller.renderer.render.assert_not_called()
+    else:
+        outcome, prompt = await rewind_menu(controller)
+        assert outcome.resume is None and prompt is None
+        controller.renderer.render.assert_called_once_with(ErrorEvent(message=str(error)))
+    compact.assert_awaited_once_with(controller.session, turns=turns, direction=direction)
+    assert controller.renderer.activity == "ready"
+    assert controller.sessions.rewind_calls == controller.sessions.restore_calls == []
 
 
 async def test_code_conflict_reports_state_and_files(session_log):
@@ -480,13 +576,116 @@ async def test_compacted_session_still_lists_the_recorded_prompts(session_log):
     ], turn=1, step=0)
     _turn(log, 2, "second prompt")
     _turn_end(log, 2)
-    terminal = _FakeTerminal(choices=[None])
+    terminal = _FakeTerminal(choices=["0", "cancel"])
     controller = _FakeController(terminal, log, _FakeSessions())
 
     await rewind_menu(controller)
 
     assert [label for _, label in terminal.choose_calls[0]["values"]] == [
         "first prompt", "second prompt", CURRENT_ITEM]
+    assert terminal.choose_calls[1]["values"] == [
+        ("conversation", ACTION_CONVERSATION), ("cancel", ACTION_CANCEL)]
+
+
+@pytest.mark.parametrize("options,removed,retained", [
+    ({}, "0", "2"),
+    ({"turns": 2, "direction": "up_to"}, "0", "1"),
+    ({"turns": 1, "direction": "from"}, "2", "1"),
+])
+async def test_rewind_only_offers_summary_for_live_prompt_sequences(session_log, options, removed, retained):
+    workspace, log = session_log
+    # 同名提示与插入的 shell 消息不能替代已经被摘要覆盖的原提示。
+    session, model = await _session_with_shell(workspace, log, ("same", "same", "same"))
+    await context_control.compact_session(session, **options)
+    terminal = _FakeTerminal([retained, None, removed, "conversation"])
+    sessions = _FakeSessions(listing=_listing(log, changed_turns={3}))
+    controller = _FakeController(terminal, log, sessions)
+    controller.session = session
+
+    outcome, prompt = await rewind_menu(controller)
+
+    assert [label for _, label in terminal.choose_calls[1]["values"]] == [
+        ACTION_BOTH, ACTION_CONVERSATION, ACTION_CODE, *_SUMMARY_LABELS, ACTION_CANCEL]
+    assert [label for _, label in terminal.choose_calls[3]["values"]] == [
+        ACTION_BOTH, ACTION_CONVERSATION, ACTION_CODE, ACTION_CANCEL]
+    assert sessions.rewind_calls == [3 - int(removed)]
+    assert outcome.resume == controller.session_id and prompt == "same"
+    assert len(model.requests) == 1
+
+
+@pytest.mark.parametrize("command", ["/compact", "/rewind"])
+@pytest.mark.parametrize("during_write", [False, True], ids=["before-write", "during-write"])
+async def test_compact_ctrl_c_matches_durable_result(session_log, monkeypatch, command, during_write):
+    workspace, log = session_log
+    prompt = "second prompt\nbody"
+    session, _ = await _session_with_shell(workspace, log, ("first", prompt))
+    before = log.replay().messages
+    renderer = Mock(activity="ready")
+    monkeypatch.setattr(cli_commands, "interactive_panels", lambda: True)
+    loop = asyncio.get_running_loop()
+    cancelled = threading.Event()
+    compact = context_control.ControlledCompactEngine.compact_if_needed
+    flush, shield = log.flush, asyncio.shield
+    operation = None
+
+    async def computed(engine, inputs):
+        nonlocal operation
+        result = await compact(engine, inputs)
+        operation = asyncio.current_task()
+        if not during_write:
+            pipe.send_text("\x03")
+            await asyncio.Event().wait()
+        return result
+
+    def observe_shield(worker):
+        protected = shield(worker)
+        if asyncio.current_task() is operation:
+            protected.add_done_callback(lambda future: cancelled.set() if future.cancelled() else None)
+        return protected
+
+    def pause_flush():
+        # 卡住最后一次落盘，直到 Ctrl+C 确实取消了等待磁盘工作的任务。
+        if during_write and log.events[-1]["type"] == "compaction/end":
+            loop.call_soon_threadsafe(pipe.send_text, "\x03")
+            assert cancelled.wait(5)
+        flush()
+
+    monkeypatch.setattr(context_control.ControlledCompactEngine, "compact_if_needed", computed)
+    monkeypatch.setattr(asyncio, "shield", observe_shield)
+    monkeypatch.setattr(log, "flush", pause_flush)
+    with create_pipe_input() as pipe:
+        terminal = TerminalInput(
+            workspace=workspace, history_path=workspace / ".history", commands={}, theme="plain",
+            input=pipe, output=DummyOutput(), todo_panel_formatter=lambda items: [])
+        choose = terminal.choose
+        keys = iter(["\x1b[A\r", "2"])
+
+        async def choose_with_keys(*args, **kwargs):
+            pipe.send_text(next(keys))
+            return await choose(*args, **kwargs)
+
+        monkeypatch.setattr(terminal, "choose", choose_with_keys)
+        controller = cli_commands.CommandController(
+            session=session, workspace=workspace, settings=None, terminal=terminal,
+            renderer=renderer, config_path=workspace / "config.yaml", session_id=log.header["id"])
+        controller.sessions = _FakeSessions()
+        await asyncio.wait_for(controller.dispatch(command), 10)
+
+    assert not session.turn_active and renderer.activity == "ready"
+    assert session.agent.messages[1:] == log.replay().messages
+    assert terminal.take_draft() == (prompt if during_write and command == "/rewind" else "")
+    ends = [e["data"] for e in log.events if e["type"] == "compaction/end"]
+    assert len(ends) == 1
+    if during_write:
+        assert cancelled.is_set() and ends[0]["mode"] == "summary"
+        assert any(m.compaction_node == "summary_head" for m in log.replay().messages)
+        renderer.render.assert_called_once_with(SummarizationEvent(
+            estimated_tokens=ends[0]["estimatedBefore"], api_tokens=0,
+            token_limit=session.agent.token_limit, estimated_after=ends[0]["estimatedAfter"],
+            mode="summary", summary_calls=1))
+    else:
+        assert ends[0]["mode"] == "error" and log.replay().messages == before
+        renderer.render.assert_called_once_with(DoneEvent(stop_reason=StopReason.INTERRUPTED, final_content=""))
 
 
 async def test_turn_count_matches_the_session_service_rewind(session_log):

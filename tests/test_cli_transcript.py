@@ -183,7 +183,8 @@ def test_unreadable_compaction_summary_reports_error_and_keeps_the_entry():
     )
     assert transcript.entries[-1].summary is None
     lines = output.getvalue().splitlines()
-    assert lines[-3] == "● Compacted conversation"
+    assert lines[-2] == "  ⎿  Compacted (ctrl+o to see full summary)"
+    assert not any("tokens" in line for line in lines)
     assert lines[-1] == "  ⎿  Error: [Errno 13] Permission denied: 'summary.md'"
 
 
@@ -198,7 +199,7 @@ def test_view_replays_every_entry_expanded_in_order():
     lines = plain(view.visible_lines())
 
     ordered = [
-        "> hello",
+        "❯ hello",
         "step one",
         "● answer",
         "● Bash(seq 1 5)",
@@ -217,8 +218,7 @@ def test_view_replays_every_entry_expanded_in_order():
         "! echo hi",
         "  ⎿  row-1",
         "     row-5",
-        "● Compacted conversation",
-        "  ⎿  2.0k → 500 tokens (ctrl+o to see full summary)",
+        "  ⎿  Compacted (ctrl+o to see full summary)",
         "  ⎿  line one",
         "     line two",
     ]
@@ -300,7 +300,7 @@ def test_view_opens_at_bottom_and_follows_only_while_at_bottom():
         assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(12, 21)]
 
         renderer.render_user_echo("line-21")
-        assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(13, 21)] + ["> line-21"]
+        assert plain(view.visible_lines()) == [f"  line-{i}" for i in range(13, 21)] + ["❯ line-21"]
 
         pipe.send_text("k")
         await wait_until(lambda: view._top == 11)
@@ -311,7 +311,7 @@ def test_view_opens_at_bottom_and_follows_only_while_at_bottom():
         await wait_until(lambda: view._top == 13)
         renderer.render_user_echo("line-23")
         assert plain(view.visible_lines()) == (
-            [f"  line-{i}" for i in range(15, 21)] + ["> line-21", "> line-22", "> line-23"]
+            [f"  line-{i}" for i in range(15, 21)] + ["❯ line-21", "❯ line-22", "❯ line-23"]
         )
 
         pipe.send_text("q")
@@ -383,7 +383,7 @@ def test_show_transcript_holds_main_output_until_the_view_closes(capsys):
         transcript = Transcript()
         renderer = TerminalRenderer(color=False, transcript=transcript)
         renderer.render_user_echo("before")
-        assert "> before" in capsys.readouterr().out
+        assert "❯ before" in capsys.readouterr().out
 
         task = asyncio.create_task(show_transcript(renderer, input=pipe, output=FixedSizeOutput(80, 24)))
         await wait_until(lambda: cli_transcript._active_view is not None)
@@ -488,3 +488,93 @@ def test_permission_request_through_the_terminal_closes_the_view_first(tmp_path)
 
 def test_close_active_view_without_a_view_returns_immediately():
     asyncio.run(cli_transcript.close_active_view())
+
+
+def test_transcript_search_user_jumps_and_search_cancellation():
+    async def exercise(pipe):
+        transcript = Transcript()
+        renderer = TerminalRenderer(color=False, output=io.StringIO(), transcript=transcript)
+        for message in ("query one", "query two", "query three"):
+            renderer.render_user_echo(message + "\na\nb\nc\nd")
+        view = TranscriptView(transcript, input=pipe, output=FixedSizeOutput(50, 5))
+        task = asyncio.create_task(view.run())
+        await wait_until(lambda: view._top == 11)
+        pipe.send_text("{")
+        await wait_until(lambda: plain(view.visible_lines())[0] == "❯ query three")
+        pipe.send_text("{")
+        await wait_until(lambda: plain(view.visible_lines())[0] == "❯ query two")
+        pipe.send_text("}")
+        await wait_until(lambda: plain(view.visible_lines())[0] == "❯ query three")
+        # q、n、v、空格与普通搜索词一样可输入，不应触发对应快捷键。
+        pipe.send_text("g/query vn\x7f\x7f\r")
+        await wait_until(lambda: view._hit == (0, 2, 8))
+        assert "".join(text for style, text in view._body_fragments() if style == "class:suggestion") == "query "
+        pipe.send_text("n")
+        await wait_until(lambda: view._top == 5)
+        pipe.send_text("N")
+        await wait_until(lambda: view._top == 0)
+        pipe.send_text("N")
+        await wait_until(lambda: view._top == 10)
+        pipe.send_text("/missing\x1b")
+        await wait_until(lambda: view._query is not None)
+        await wait_until(lambda: view._query is None)
+        assert view._top == 10 and not task.done()
+        pipe.send_text("q")
+        await asyncio.wait_for(task, 2)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_transcript_writes_all_expanded_lines_to_scrollback_and_editor(monkeypatch):
+    exported = []
+    edited = []
+
+    class Capture(FixedSizeOutput):
+        alternate = False
+
+        def enter_alternate_screen(self):
+            self.alternate = True
+
+        def quit_alternate_screen(self):
+            self.alternate = False
+
+        def write(self, text):
+            if not self.alternate and "row-5" in text:
+                exported.append(text)
+
+    output = Capture(80, 6)
+
+    async def editor(text):
+        assert not output.alternate
+        edited.append(text)
+        if len(edited) == 1:
+            raise cli_transcript.cli_editor.EditorError("Editor failed to start")
+        return "changed"
+
+    monkeypatch.setattr(cli_transcript.cli_editor, "edit_text", editor)
+
+    async def exercise(pipe):
+        transcript, _ = build_transcript()
+        view = TranscriptView(transcript, input=pipe, output=output, theme="plain")
+        task = asyncio.create_task(view.run())
+        await wait_until(lambda: output.alternate)
+        pipe.send_text("[")
+        await wait_until(lambda: exported and output.alternate)
+        pipe.send_text("v")
+        await wait_until(lambda: view._error == "Editor failed to start" and output.alternate)
+        pipe.send_text("v")
+        await wait_until(lambda: len(edited) == 2 and output.alternate)
+        assert view._error is None
+        pipe.send_text("q")
+        await asyncio.wait_for(task, 2)
+        assert not output.alternate
+        assert edited == [exported[0], exported[0]]
+        assert exported[0].startswith("❯ hello\n")
+        assert "\x1b" not in exported[0]
+        assert "     25 + new-25" in exported[0]
+        assert "     row-5" in exported[0] and "     line two" in exported[0]
+        assert transcript.entries[0].payload == "hello"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))

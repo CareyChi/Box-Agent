@@ -113,8 +113,10 @@ async def test_real_background_process_recovers_after_twenty_empty_polls(tmp_pat
     )
     owner = BashTool(workspace_dir=str(tmp_path), process_owner_id="real-poll-owner", non_interactive=True)
     arguments = (sys.executable, str(script))
+    # PowerShell 的隐式失败返回 1；显式转交原进程的退出码才能验证轮询结果。
     command = (shlex.join(arguments) if owner.command_is_posix else
-               "& " + " ".join("'" + value.replace("'", "''") + "'" for value in arguments))
+               "& " + " ".join("'" + value.replace("'", "''") + "'" for value in arguments)
+               + "; exit $LASTEXITCODE")
     started = await owner.execute(command, run_in_background=True, lifetime="runtime")
     assert started.success, started.error
     shell = manager.get(started.bash_id, "real-poll-owner")

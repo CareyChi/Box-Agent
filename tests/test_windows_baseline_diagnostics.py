@@ -230,14 +230,15 @@ def test_external_observer_survives_old_tree_checkout_and_original_suite_entries
     calls = tmp_path / "calls.jsonl"
     proxy = tmp_path / "uv_proxy.py"
     proxy.write_text(
-        "import json, os, sys\nfrom pathlib import Path\n"
+        "import json, os, subprocess, sys\nfrom pathlib import Path\n"
         "args = sys.argv[1:]\n"
         "if args[:2] == ['run', 'python']:\n"
-        "    os.execv(sys.executable, [sys.executable, *args[2:]])\n"
+        # Windows 的 os.execv 不为含空格的参数加引号，且不能回传子进程退出码。
+        "    sys.exit(subprocess.call([sys.executable, *args[2:]]))\n"
         "assert args[:2] == ['run', 'pytest'], args\n"
         "with Path(os.environ['BASELINE_ENTRY_CALLS']).open('a', encoding='utf-8') as output:\n"
         "    output.write(json.dumps(args) + '\\n')\n"
-        "os.execv(sys.executable, [sys.executable, '-m', 'pytest', *args[2:]])\n",
+        "sys.exit(subprocess.call([sys.executable, '-m', 'pytest', *args[2:]]))\n",
         encoding="utf-8")
     proxy_bin = tmp_path / "proxy-bin"
     proxy_bin.mkdir()
@@ -454,8 +455,10 @@ def test_uv_xdist_failure_is_visible_while_a_later_test_is_still_blocked(tmp_pat
         env.pop(name, None)
     env["PYTHONPATH"] = os.pathsep.join((str(ROOT), str(tmp_path)))
     env["PYTEST_ADDOPTS"] = "-ra -p general_review.ci.windows_baseline_diagnostics -p worker_stderr_layout"
+    # 固定独立用例的根，避免临时目录和仓库共享上级目录时带入额外的 nodeid 前缀。
     process = subprocess.Popen(
-        [uv, "run", "pytest", str(fixture), "-q", "--tb=short", "-n", "2", "--dist=loadfile"],
+        [uv, "run", "pytest", str(fixture), "--rootdir", str(tmp_path),
+         "-q", "--tb=short", "-n", "2", "--dist=loadfile"],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace")
     output: list[str] = []

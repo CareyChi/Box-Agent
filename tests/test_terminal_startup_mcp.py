@@ -134,7 +134,7 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
     with (tmp_path / "pty.txt").open("w") as transcript:
         child.logfile_read = transcript
         try:
-            child.expect("Welcome to Box Agent!")
+            child.expect("Box Agent")
             child.expect_exact("bypass permissions on")
             child.send("before-switch\r")
             outcome = child.expect(["MODEL_OBSERVED:verified:before-switch", "CAPABILITY_ABSENT:before-switch"])

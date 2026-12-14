@@ -87,9 +87,12 @@ def record_effort_frames(monkeypatch) -> list[str]:
 
 
 def inner_lines(text: str) -> list[str]:
-    """去掉边框与补白后的框内各行文本。"""
+    """取选择器顶线下方的正文。"""
 
-    return [line[2:-2] for line in text.splitlines() if line.startswith("│ ")]
+    top, *lines = text.splitlines()
+    assert set(top) == {"▔"}
+    assert not any(char in text for char in "╭╮╰╯│")
+    return lines
 
 
 def compact(text: str) -> str:
@@ -202,7 +205,7 @@ def test_model_selector_selects_current_shows_key_hint_and_adjusts_effort(tmp_pa
         pending = asyncio.create_task(terminal.choose_model(
             "Model", GROUPED_CHOICES, current="b1",
             effort_options=["default", "low", "high"], current_effort="low"))
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "Effort: ← low →" in frame)
         frame = frames[-1]
         assert "❯ 3. Beta one" in frame
         assert compact(MODEL_KEY_HINT) in compact("".join(inner_lines(frame)))
@@ -210,7 +213,7 @@ def test_model_selector_selects_current_shows_key_hint_and_adjusts_effort(tmp_pa
 
         # ←/→ 调节 effort，Enter 保存为默认
         pipe.send_text("\x1b[C")
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "Effort: ← high →" in frame)
         assert "Effort: ← high →" in frames[-1]
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == ModelSelection(
@@ -218,14 +221,14 @@ def test_model_selector_selects_current_shows_key_hint_and_adjusts_effort(tmp_pa
 
         # s 只用于本会话
         pending = asyncio.create_task(terminal.choose_model("Model", GROUPED_CHOICES, current="a2"))
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "❯ 2. Alpha two" in frame)
         pipe.send_text("s")
         assert await asyncio.wait_for(pending, 2) == ModelSelection(
             value="a2", effort=None, save_default=False)
 
         # Esc 取消
         pending = asyncio.create_task(terminal.choose_model("Model", GROUPED_CHOICES, current="a1"))
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "❯ 1. Alpha one" in frame)
         pipe.send_text("\x1b")
         assert await asyncio.wait_for(pending, 2) is None
 
@@ -569,7 +572,7 @@ def test_current_tab_uses_theme_style_class_without_inline_reverse():
     assert all("reverse" not in style for style in styles)
 
     theme = cli_theme.resolve_theme("dark", color=True)
-    assert theme.style_rules()["selector-tab.current"] == f"{theme.hex('suggestion')} reverse"
+    assert theme.style_rules()["selector-tab.current"] == f"#000000 bg:{theme.hex('suggestion')}"
     assert "selector-tab.current" not in cli_theme.resolve_theme("plain").style_rules()
     assert "selector-tab.current" not in cli_theme.resolve_theme(
         "dark", env={"NO_COLOR": "1"}
@@ -595,11 +598,10 @@ def test_selector_and_panel_wrap_at_sixty_columns(tmp_path, monkeypatch):
         pending = asyncio.create_task(terminal.show_panel("Panel", tabs))
         await asyncio.sleep(0.1)
         frame = frames[-1]
-        for line in frame.splitlines():
-            assert calculate_display_width(line) == 60
+        assert frame.splitlines()[0] == "▔" * 60
         inner = inner_lines(frame)
         for line in inner:
-            assert calculate_display_width(line) <= 56
+            assert calculate_display_width(line) <= 60
         # 标签名与按键提示折行后文字完整、不被截断
         assert PANEL_LIST_KEY_HINT not in frame
         content = compact("".join(inner))
@@ -614,8 +616,9 @@ def test_selector_and_panel_wrap_at_sixty_columns(tmp_path, monkeypatch):
         )
         await asyncio.sleep(0.1)
         frame = frames[-1]
-        for line in frame.splitlines():
-            assert calculate_display_width(line) == 60
+        assert frame.splitlines()[0] == "▔" * 60
+        for line in inner_lines(frame):
+            assert calculate_display_width(line) <= 60
         assert SELECTOR_KEY_HINT in frame
         pipe.send_text("\x1b")
         assert await asyncio.wait_for(pending, 2) is None

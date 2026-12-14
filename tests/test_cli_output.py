@@ -59,11 +59,12 @@ def test_renderer_streams_complete_markdown_and_collapses_tools(capsys):
     text = capsys.readouterr().out
     assert text.count("Done.") == 1
     assert "print(42)" in text
-    assert "Read(app.py)" in text
-    assert "Read 5 lines" in text
+    assert "  Read 1 file" in text
+    assert "Read(app.py)" not in text
     assert "\x1b" not in text
     renderer.toggle_details()
     assert capsys.readouterr().out.splitlines() == [
+        "● Read(app.py)",
         "  ⎿  Read 5 lines",
         "     a",
         "     b",

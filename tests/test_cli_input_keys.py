@@ -321,7 +321,7 @@ def test_ctrl_c_idle_clears_input_or_prompts_then_exits(tmp_path):
 
         # 空输入首次 Ctrl+C 显示提示，不退出
         pipe.send_text("\x03")
-        await wait_until(lambda: "Press Ctrl-C again to exit" in fragments_text(terminal._footer_fragments()))
+        await wait_until(lambda: "ctrl+c again to exit" in fragments_text(terminal._footer_fragments()))
         assert not pending.done()
 
         # 再次 Ctrl+C 退出
@@ -347,13 +347,13 @@ def test_ctrl_d_deletes_char_when_nonempty_and_exits_within_800ms_when_empty(tmp
 
         # 空输入首次 Ctrl+D 显示提示，超过 800ms 后再按仍不退出
         pipe.send_text("\x04")
-        await wait_until(lambda: "Press Ctrl-D again to exit" in fragments_text(terminal._footer_fragments()))
+        await wait_until(lambda: "ctrl+d again to exit" in fragments_text(terminal._footer_fragments()))
         await asyncio.sleep(0.85)
-        assert "Press Ctrl-D again to exit" not in fragments_text(terminal._footer_fragments())
+        assert "ctrl+d again to exit" not in fragments_text(terminal._footer_fragments())
 
         # 800ms 内连按两次退出
         pipe.send_text("\x04")
-        await wait_until(lambda: "Press Ctrl-D again to exit" in fragments_text(terminal._footer_fragments()))
+        await wait_until(lambda: "ctrl+d again to exit" in fragments_text(terminal._footer_fragments()))
         pipe.send_text("\x04")
         with pytest.raises(EOFError):
             await asyncio.wait_for(pending, 2)
@@ -460,8 +460,14 @@ def test_question_mark_toggles_shortcuts_panel_when_empty_and_types_when_nonempt
         assert terminal.session.default_buffer.text == ""
         panel = terminal._shortcuts_fragments()
         panel_text = fragments_text(panel)
+        # 第二列最后一项必须在同一列折行；第三列的编辑器提示不是其正文。
+        rows = panel_text.splitlines()
+        assert len(rows) == 6
         for item in SHORTCUT_PANEL_ITEMS:
-            assert item in panel_text
+            if item.startswith("backslash"):
+                assert " ".join(line[18:47].strip() for line in rows[-2:]) == item
+            else:
+                assert item in panel_text
         assert all(style in {"class:inactive", ""} for style, _ in panel)
 
         # 再按 ? 隐藏面板
@@ -500,29 +506,37 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         pending = asyncio.create_task(terminal.read())
         await asyncio.sleep(0.05)
 
-        # 默认模式：? for shortcuts
-        assert terminal._footer_fragments() == [("class:subtle", "? for shortcuts")]
+        # 默认模式：常驻标签与 `? for shortcuts`（ui.md §4.3）
+        assert terminal._footer_fragments() == [
+            ("", "  "),
+            ("class:inactive", "⏸ manual mode on · ? for shortcuts"),
+        ]
 
         # Shift+Tab -> acceptEdits
         pipe.send_text("\x1b[Z")
         await wait_until(lambda: state["mode"] == "acceptEdits")
         assert terminal._footer_fragments() == [
+            ("", "  "),
             ("class:autoaccept", "⏵⏵ accept edits on"),
-            ("class:subtle", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab to cycle)"),
         ]
 
         # Shift+Tab -> plan
         pipe.send_text("\x1b[Z")
         await wait_until(lambda: state["mode"] == "plan")
         assert terminal._footer_fragments() == [
+            ("", "  "),
             ("class:planmode", "⏸ plan mode on"),
-            ("class:subtle", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab to cycle)"),
         ]
 
         # Shift+Tab -> default
         pipe.send_text("\x1b[Z")
         await wait_until(lambda: state["mode"] == "default")
-        assert terminal._footer_fragments() == [("class:subtle", "? for shortcuts")]
+        assert terminal._footer_fragments() == [
+            ("", "  "),
+            ("class:inactive", "⏸ manual mode on · ? for shortcuts"),
+        ]
 
         await terminal.stop_reading()
         pending.cancel()
@@ -554,8 +568,9 @@ def test_shift_tab_includes_full_mode_when_host_provides_it(tmp_path):
         pipe.send_text("\x1b[Z")
         await wait_until(lambda: state["mode"] == "full")
         assert terminal._footer_fragments() == [
+            ("", "  "),
             ("class:error", "⏵⏵ bypass permissions on"),
-            ("class:subtle", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab to cycle)"),
         ]
 
         await terminal.stop_reading()
@@ -682,11 +697,11 @@ def test_above_input_region_order_border_and_indicator(tmp_path):
         )
         terminal._show_tasks = True
 
-        # 圆角边框占满 60 列
+        # 上下各一条占满宽度的横线，无左右边框（ui.md §4.2）
         top = terminal._top_border_fragments()
         bottom = terminal._bottom_border_fragments()
-        assert top == [("class:promptborder", "╭" + "─" * 58 + "╮")]
-        assert bottom == [("class:promptborder", "╰" + "─" * 58 + "╯")]
+        assert top == [("class:promptborder", "─" * 60)]
+        assert bottom == [("class:promptborder", "─" * 60)]
         assert calculate_display_width(fragments_text(top)) == 60
 
         # 上方区域按 排队消息 -> 任务列表 -> 运行中指示器 顺序排布在输入框之前
@@ -695,8 +710,14 @@ def test_above_input_region_order_border_and_indicator(tmp_path):
         assert "queued one" in fragments_text(terminal._queued_fragments())
         assert "☐ check" in fragments_text(terminal._tasks_fragments())
         ind_text = fragments_text(terminal._indicator_fragments())
-        assert "Thinking…" in ind_text
-        assert "esc to interrupt" in ind_text
+        assert ind_text.split("…", 1)[0][2:] in {
+            "Thinking", "Working", "Pondering", "Crafting", "Computing",
+            "Brewing", "Cultivating", "Deliberating", "Mulling", "Tinkering",
+        }
+        assert ind_text.endswith("… (2s)")
+        assert "esc to interrupt" not in ind_text
+        terminal.set_busy(True)
+        assert "esc to interrupt" in fragments_text(terminal._footer_fragments())
 
 
 def test_narrow_terminal_cjk_and_no_color(tmp_path):
@@ -711,7 +732,8 @@ def test_narrow_terminal_cjk_and_no_color(tmp_path):
         assert calculate_display_width(line) <= width
 
     queued = format_queued_messages(["这是一段很长的中文排队消息用于验证窄终端下的显示宽度截断效果与省略号"], width)
-    assert calculate_display_width(fragments_text(queued)) <= width
+    for line in fragments_text(queued).splitlines():
+        assert calculate_display_width(line) <= width
 
     tasks = format_task_list([{"task": "这是一段很长的中文任务描述用于验证窄终端显示宽度截断", "status": "in_progress"}], width)
     assert calculate_display_width(fragments_text(tasks)) <= width
@@ -792,8 +814,9 @@ def test_shift_tab_async_failure_keeps_input_responsive_and_mode_unchanged(tmp_p
 
             assert loop_exceptions == []
             assert terminal._footer_fragments() == [
+                ("", "  "),
                 ("class:autoaccept", "⏵⏵ accept edits on"),
-                ("class:subtle", " (shift+tab to cycle)"),
+                ("class:inactive", " (shift+tab to cycle)"),
             ]
 
             pipe.send_text("still responsive\r")

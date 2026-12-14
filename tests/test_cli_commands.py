@@ -1233,6 +1233,9 @@ class _PanelTerminal:
         self.panels.append((title, tabs, initial))
         return self.panel_results.pop(0) if self.panel_results else None
 
+    async def wait_for_interrupt(self):
+        await asyncio.Event().wait()
+
     async def choose(self, title, values, current=None):
         self.choices.append((title, values, current))
         return self.choice_results.pop(0) if self.choice_results else self.choice
@@ -1263,6 +1266,7 @@ def _panel_controller(tmp_path, monkeypatch, terminal):
     controller.usage = UsageAccumulator()
     controller.terminal = terminal
     controller.session.agent.tools = {}
+    controller.session.config.llm.provider = "openai"
     controller.renderer.set_theme = lambda theme: None
     return controller, writes
 
@@ -1273,6 +1277,7 @@ def _saved_settings(tmp_path) -> dict:
 
 @pytest.mark.parametrize("command, tab", [
     ("/status", 0), ("/info", 0), ("/config", 1), ("/settings", 1), ("/usage", 2), ("/cost", 2),
+    ("/stats", 3),
 ])
 def test_panel_commands_open_the_matching_tab(tmp_path, monkeypatch, command, tab):
     terminal = _PanelTerminal()
@@ -1282,13 +1287,16 @@ def test_panel_commands_open_the_matching_tab(tmp_path, monkeypatch, command, ta
 
     title, tabs, initial = terminal.panels[0]
     assert (title, initial) == ("Settings", tab)
-    assert [item.title for item in tabs] == ["Status", "Config", "Usage"]
+    assert [item.title for item in tabs] == ["Status", "Config", "Usage", "Stats"]
     if tab == 0:
         assert "Session ID: session-1" in tabs[0].lines
+        assert "Provider: openai" in tabs[0].lines
         assert "MCP server: docs · connected · 2 tools" in tabs[0].lines
         assert "Settings files: none" in tabs[0].lines
     elif tab == 1:
         assert ("theme", "theme  auto") in tabs[1].values
+    elif tab == 3:
+        assert tabs[3].lines == ["No stats yet"]
     else:
         assert tabs[2].lines == [
             "Session total: input 0 · output 0 · cache read not reported",
@@ -2187,9 +2195,8 @@ def test_compact_renders_the_summary_event_in_modern_terminal(tmp_path, monkeypa
         "before_tokens": 1200, "after_tokens": 300, "mode": "summary", "summary_calls": 1})
     asyncio.run(controller.dispatch("/compact"))
     output = capsys.readouterr().out
-    assert "● Compacted conversation" in output
-    assert "1.2k → 300 tokens" in output
-    assert "(ctrl+o to see full summary)" in output
+    assert "  ⎿  Compacted (ctrl+o to see full summary)" in output
+    assert "tokens" not in output
     assert "{" not in output
     # 手动压缩不在回合内：渲染完指示器回到空闲
     assert controller.renderer.format_indicator() == ""

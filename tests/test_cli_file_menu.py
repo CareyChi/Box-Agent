@@ -326,7 +326,7 @@ def test_rows_use_theme_tokens(tmp_path):
         fragments = terminal._file_menu.fragments(80)
         assert fragments[0] == ("class:suggestion", "my dir/")
         tokens = {style for style, _ in fragments} - {""}
-        assert tokens == {"class:suggestion", "class:text"}
+        assert tokens == {"class:suggestion", "class:inactive"}
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))

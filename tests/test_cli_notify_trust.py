@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
+from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.plain_text import PlainTextOutput
 
@@ -70,24 +71,6 @@ class FakeClock:
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
-
-
-class FakeTerminal:
-    """记录 `choose` 调用并返回预设选择的终端替身。"""
-
-    def __init__(self, selection: str | None) -> None:
-        self.selection = selection
-        self.calls: list[dict[str, object]] = []
-
-    async def choose(
-        self, title: str, values: list[tuple[str, str]], current: str | None = None,
-        description=(), **kwargs: object,
-    ) -> str | None:
-        self.calls.append({
-            "title": title, "values": list(values), "current": current,
-            "description": list(description), **kwargs,
-        })
-        return self.selection
 
 
 def test_explicit_channels_emit_their_own_sequence() -> None:
@@ -312,33 +295,46 @@ def test_clearing_the_session_trust_forgets_the_user_home(tmp_path: Path, monkey
     assert is_trusted(home, user_home) is False
 
 
+async def _trust_dialog_with_keys(tmp_path: Path, keys: str) -> tuple[bool, str]:
+    """宽终端不折行，便于逐行核对真实对话的完整文案。"""
+
+    class WideOutput(PlainTextOutput):
+        def get_size(self) -> Size:
+            return Size(rows=40, columns=512)
+
+    buffer = io.StringIO()
+    with create_pipe_input() as pipe:
+        terminal = _real_terminal(tmp_path, pipe, WideOutput(buffer))
+        pipe.send_text(keys)
+        accepted = await asyncio.wait_for(trust_dialog(terminal, tmp_path), 5)
+    return accepted, buffer.getvalue()
+
+
 async def test_trust_dialog_accepts_the_yes_option(tmp_path: Path) -> None:
-    terminal = FakeTerminal(TRUST_YES)
+    accepted, rendered = await _trust_dialog_with_keys(tmp_path, "\x1b[B\r")
 
-    assert await trust_dialog(terminal, tmp_path) is True
-
-    call = terminal.calls[0]
-    assert call["title"] == TRUST_TITLE
-    assert call["values"] == list(TRUST_OPTIONS)
-    assert [label for _, label in call["values"]] == ["No, exit", "Yes, I trust this folder"]
-    assert call["description"] == [
-        str(tmp_path), TRUST_SAFETY_CHECK, TRUST_EXPLANATION,
+    assert accepted is True
+    assert TRUST_OPTIONS == ((TRUST_NO, "No, exit"), (TRUST_YES, "Yes, I trust this folder"))
+    # PlainTextOutput 在末列单独写出横线的最后一个字符。
+    body = rendered.lstrip("─\r\n ")
+    assert "".join(rendered[:len(rendered) - len(body)].split()) == "─" * 512
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    assert lines[:7] == [
+        TRUST_TITLE, str(tmp_path), TRUST_SAFETY_CHECK, TRUST_EXPLANATION,
+        "❯ No, exit", "Yes, I trust this folder", TRUST_KEY_HINT,
     ]
-    assert call["current"] == TRUST_NO
-    assert call["hint"] == TRUST_KEY_HINT
-    assert call["escape_result"] == TRUST_NO
 
 
 async def test_trust_dialog_rejects_the_no_option(tmp_path: Path) -> None:
-    terminal = FakeTerminal(TRUST_NO)
+    accepted, _ = await _trust_dialog_with_keys(tmp_path, "\x1b[B\x1b[A\r")
 
-    assert await trust_dialog(terminal, tmp_path) is False
+    assert accepted is False
 
 
 async def test_trust_dialog_treats_escape_as_no(tmp_path: Path) -> None:
-    terminal = FakeTerminal(None)
+    accepted, _ = await _trust_dialog_with_keys(tmp_path, "\x1b[B\x1b")
 
-    assert await trust_dialog(terminal, tmp_path) is False
+    assert accepted is False
 
 
 def _real_terminal(tmp_path: Path, pipe, output) -> cli_input.TerminalInput:

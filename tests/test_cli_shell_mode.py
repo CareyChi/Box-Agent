@@ -95,7 +95,7 @@ def test_shell_mode_enter_and_exit_on_empty_input(tmp_path, exit_key):
         await asyncio.sleep(0.05)
 
         assert not terminal.shell_mode
-        assert terminal._prompt_fragments() == [("class:text", "> ")]
+        assert terminal._prompt_fragments() == [("class:text", "❯ ")]
         assert terminal._top_border_fragments()[0][0] == "class:promptborder"
 
         pipe.send_text("!")
@@ -108,7 +108,7 @@ def test_shell_mode_enter_and_exit_on_empty_input(tmp_path, exit_key):
 
         pipe.send_text(exit_key)
         await wait_until(lambda: not terminal.shell_mode)
-        assert terminal._prompt_fragments() == [("class:text", "> ")]
+        assert terminal._prompt_fragments() == [("class:text", "❯ ")]
         assert terminal._top_border_fragments()[0][0] == "class:promptborder"
 
         # 退出后仍可正常提交普通消息，不会误触发 /rewind
@@ -237,7 +237,7 @@ def test_renderer_shell_echo_collapse_expand_and_plain_theme(capsys):
     )
     plain_out = capsys.readouterr().out
     assert ANSI_ESCAPE_RE.search(plain_out) is None
-    assert "(No content)" in plain_out
+    assert "  ⎿  Done" in plain_out
     for line in plain_out.splitlines():
         assert calculate_display_width(line) <= 50
 

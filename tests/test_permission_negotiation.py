@@ -639,6 +639,27 @@ class TestLegacyPermissionEvent:
 
 
 class TestACPConversationPermissionBroker:
+    async def test_timeout_denies_without_permission_feedback(self, engine, grant_store, outside_file):
+        from box_agent.acp import _PermissionNegotiator
+
+        connection = AsyncMock()
+        connection.request_permission.side_effect = asyncio.TimeoutError
+        tool = PermDeniedTool(engine, outside_file)
+        messages = _msgs()
+        events = await collect(run_agent_loop(
+            llm=_llm_with_tool_call(tool.name, {"path": outside_file}), messages=messages,
+            tools={tool.name: tool}, max_steps=3,
+            permission_negotiator=_PermissionNegotiator(connection, "session-1", grant_store),
+        ))
+
+        connection.request_permission.assert_awaited_once()
+        result = next(event for event in events if isinstance(event, ToolCallResult))
+        assert not result.success and result.policy_decision["decision"] == "denied"
+        assert tool._call_count == 1
+        reply = next(message for message in messages if message.role == "tool")
+        assert reply.content == f"Error: {result.error}"
+        assert "User's additional permission instructions:" not in reply.content
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("option,expected_prompts", [("approve", 2), ("approve_session", 1)])
     async def test_concurrent_calls_only_reuse_explicit_session_approval(

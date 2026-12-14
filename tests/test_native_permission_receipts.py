@@ -10,7 +10,7 @@ from box_agent.runtime import invoke_tool_with_permissions
 from box_agent.tools.bash_tool import BashTool
 from box_agent.tools.chat_references import ChatReferences, bind_chat_references
 from box_agent.tools.file.email_tool import ExtractEmailAttachmentTool
-from box_agent.tools.permissions import CapabilityPolicy, PermissionEngine
+from box_agent.tools.permissions import CapabilityPolicy, GrantStore, PermissionEngine
 from box_agent.tools.ripgrep_tool import GlobTool, GrepTool, _RipgrepTool
 
 
@@ -108,7 +108,12 @@ async def test_native_search_refusal_has_no_receipt_or_process(
     if gate in {"permission", "legacy"}:
         target = workspace.parent / "outside"
         if gate == "permission":
-            options["permission_engine"] = permission_engine(workspace)
+            # 资源授权只针对经验证的附件，不能递归搜索整个附件目录。
+            store = GrantStore()
+            store.register_input_resource_root(target)
+            options["permission_engine"] = PermissionEngine(
+                CapabilityPolicy(session_workspace_root=str(workspace)), workspace, grant_store=store,
+            )
         else:
             options["allow_full_access"] = False
     elif gate == "home":
@@ -125,8 +130,33 @@ async def test_native_search_refusal_has_no_receipt_or_process(
         assert result.error.startswith("BROAD_HOME_SEARCH_BLOCKED:")
     elif gate == "git":
         assert result.error.startswith("Searching Git metadata (.git)")
+    elif gate == "permission":
+        assert result.error.startswith("MCP_RESOURCE_READ_ONLY:")
     else:
         assert "Access denied" in result.error
+
+
+@pytest.mark.parametrize("tool_class", [GrepTool, GlobTool])
+async def test_search_outside_home_distinguishes_explicit_drive_approval(
+    workspace, monkeypatch, forbidden_processes, tool_class,
+):
+    target = workspace.parent / "outside"
+    target.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: workspace / "isolated-home"))
+    tool = tool_class(
+        workspace_dir=str(workspace), executable="must-not-launch", allow_full_access=True,
+        permission_engine=permission_engine(workspace),
+    )
+    result, receipts = await invoke(tool, {"path": str(target), "pattern": "needle"})
+    assert_refused(result, receipts, forbidden_processes)
+    assert "Access denied" in result.error
+    if target.drive:
+        assert result.permission_request["scope"] == "filesystem"
+        assert result.permission_request["requested_scope"] == "user_home"
+        assert result.permission_request["path"] == str(target)
+        assert result.permission_request["operation"] == "read"
+    else:
+        assert result.permission_request is None
 
 
 @pytest.mark.parametrize("tool_class", [GrepTool, GlobTool])

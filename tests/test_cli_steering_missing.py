@@ -96,11 +96,19 @@ def test_steering_file_error_keeps_the_active_run(steering_workspace, monkeypatc
             elif self.input_index == 2:
                 assert self._busy
                 indicator = "".join(text for _, text in self._indicator_fragments())
-                assert "Thinking…" in indicator
-                assert "esc to interrupt" in indicator
+                assert indicator.split("…", 1)[0][2:] in {
+                    "Thinking", "Working", "Pondering", "Crafting", "Computing",
+                    "Brewing", "Cultivating", "Deliberating", "Mulling", "Tinkering",
+                }
+                assert "… (" in indicator and "esc to interrupt" not in indicator
+                assert "esc to interrupt" in "".join(text for _, text in self._footer_fragments())
                 if failure == "missing":
                     guidance.write_text("fixture guidance", encoding="utf-8")
                 deny_guidance = False
+            elif self.input_index == 4:
+                assert "".join(text for _, text in self._queued_fragments()).splitlines() == [
+                    "❯ next request", "  ⎿  Queued · ctrl+x ctrl+s to send now",
+                ]
             elif self.input_index == 5:
                 await asyncio.wait_for(next_started.wait(), 5)
             elif self.input_index == 6:
@@ -163,7 +171,7 @@ def test_steering_file_error_keeps_the_active_run(steering_workspace, monkeypatc
     assert error_text in errors[0]
     assert "teardown.txt" in errors[1]
     assert "No active run" not in captured.out
-    assert "Queued message 1" in captured.out
+    assert "Queued message" not in captured.out
     assert turns == ["first request", "next request", "after stop"]
     assert cleanups == [tuple(turns[:1]), tuple(turns[:2]), tuple(turns)]
     command, = controls

@@ -203,7 +203,7 @@ def test_history_pruning_preserves_live_groups_readers_and_failed_reads(manager,
 
 
 @pytest.mark.asyncio
-async def test_kill_drains_final_partial_output_and_closes_spool(manager):
+async def test_kill_retains_final_partial_output_until_polled(manager):
     shell = make_shell()
     killed = asyncio.Event()
     expected = "final:" + "x" * (512 * 1024)
@@ -230,8 +230,10 @@ async def test_kill_drains_final_partial_output_and_closes_spool(manager):
     assert len(result.stdout) <= bash.MAX_BASH_OUTPUT_CHARS + 500
     assert result.exit_code == -15
     assert shell.status == "terminated"
+    assert manager.get(shell.bash_id) is shell
+    polled = await bash.BashOutputTool("owner").execute(shell.bash_id)
+    assert expected in polled.persistence_content
     assert shell._output._stream is None
-    assert not manager._shells
     assert not manager._monitor_tasks
 
 
@@ -263,7 +265,10 @@ async def test_blocked_reader_has_bounded_stop_and_explicit_drain_failure(manage
 
     shell.process.stdout = SimpleNamespace(read=AsyncMock(side_effect=read))
     shell.process._transport = Mock()
-    shell.terminate = AsyncMock()
+    async def terminate():
+        shell.status = "terminated"
+        shell.process.returncode = shell.exit_code = -15
+    shell.terminate = terminate
     manager.add(shell)
     await manager.start_monitor(shell.bash_id)
     await asyncio.wait_for(waiting.wait(), 5)
@@ -271,7 +276,8 @@ async def test_blocked_reader_has_bounded_stop_and_explicit_drain_failure(manage
     assert not result.success
     assert "Timed out draining" in result.error
     assert not manager._monitor_tasks
-    assert not manager._shells
+    assert manager.get(shell.bash_id) is shell
+    assert shell.status == "terminated"
     shell.process._transport.close.assert_called_once()
 
 
@@ -375,6 +381,11 @@ async def test_stop_after_spool_failure_closes_paused_pipe_without_gc(
             assert not result.success
             assert "synthetic disk full" in result.error
             assert result.persistence_content is not None
+            assert manager.get(shell.bash_id, "owner") is shell and shell.status == "terminated"
+            polled = await bash.BashOutputTool("owner").execute(shell.bash_id)
+            assert not polled.success and polled.error == result.error
+            assert polled.persistence_content == result.persistence_content
+            assert await manager.terminate_owner("owner") == []
         elif stop_scope == "owner":
             assert await asyncio.wait_for(manager.terminate_owner("owner"), 5) == [shell.bash_id]
         else:

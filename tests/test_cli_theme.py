@@ -19,8 +19,8 @@ class FakeTty(io.StringIO):
 
 DARK_SAMPLE = {
     "claude": (215, 119, 87),
-    "text": (255, 255, 255),
     "inactive": (153, 153, 153),
+    "userMessageBackground": (55, 55, 55),
     "subtle": (80, 80, 80),
     "suggestion": (177, 185, 249),
     "error": (255, 107, 128),
@@ -28,8 +28,8 @@ DARK_SAMPLE = {
 
 LIGHT_SAMPLE = {
     "claude": (215, 119, 87),
-    "text": (0, 0, 0),
     "inactive": (102, 102, 102),
+    "userMessageBackground": (240, 240, 240),
     "subtle": (175, 175, 175),
     "suggestion": (87, 105, 247),
     "error": (171, 43, 63),
@@ -42,14 +42,31 @@ def test_token_values_match_ui_md_4_1():
 
     assert {name: dark.token(name) for name in DARK_SAMPLE} == DARK_SAMPLE
     assert {name: light.token(name) for name in LIGHT_SAMPLE} == LIGHT_SAMPLE
+    # `text` 是终端默认前景色：dark 与 light 都没有 RGB 取值。
+    assert "text" not in dark.tokens
+    assert "text" not in light.tokens
 
 
 def test_every_token_has_a_dark_and_a_light_value():
-    assert set(cli_theme.DARK_TOKENS) == set(cli_theme.TOKEN_NAMES)
-    assert set(cli_theme.LIGHT_TOKENS) == set(cli_theme.TOKEN_NAMES)
-    for name in cli_theme.TOKEN_NAMES:
+    colored = set(cli_theme.TOKEN_NAMES) - cli_theme.DEFAULT_FOREGROUND_TOKENS
+
+    assert set(cli_theme.DARK_TOKENS) == colored
+    assert set(cli_theme.LIGHT_TOKENS) == colored
+    for name in colored:
         assert len(cli_theme.DARK_TOKENS[name]) == 3
         assert len(cli_theme.LIGHT_TOKENS[name]) == 3
+
+
+@pytest.mark.parametrize("theme_name", ["dark", "light"])
+def test_text_token_uses_terminal_default_foreground(theme_name):
+    theme = cli_theme.resolve_theme(
+        theme_name, env={"COLORTERM": "truecolor"}, stream=FakeTty())
+
+    assert theme.ansi("x", "text") == "x"
+    assert theme.ansi("x", "text", bold=True) == "\033[1mx\033[0m"
+    assert theme.code("text") == ""
+    assert theme.style_rules()["text"] == ""
+    assert theme.style().get_attrs_for_style_str("class:text").color == ""
 
 
 @pytest.mark.parametrize("theme_name", ["plain"])
@@ -93,11 +110,6 @@ def test_truecolor_sequence_uses_24_bit_values():
 
     assert theme.ansi("x", "claude") == "\033[38;2;215;119;87mx\033[0m"
     assert theme.ansi("x", "error", background=True) == "\033[48;2;255;107;128mx\033[0m"
-    assert theme.ansi("x", "text", bold=True) == (
-        "\033[1m\033[38;2;255;255;255mx\033[0m")
-    assert theme.ansi("x", "text", italic=True, underline=True,
-                      strikethrough=True) == (
-        "\033[3m\033[4m\033[9m\033[38;2;255;255;255mx\033[0m")
 
 
 def test_windows_terminal_session_enables_24_bit():
@@ -190,6 +202,11 @@ def test_style_contains_every_token_class():
     attrs = style.get_attrs_for_style_str("class:suggestion")
     assert attrs.color == "b1b9f9"
     assert attrs.bgcolor == ""
+    user = style.get_attrs_for_style_str("class:usermessagebackground")
+    assert user.bgcolor == "373737"
+    assert user.color == ""
+    tab = style.get_attrs_for_style_str("class:selector-tab.current")
+    assert (tab.color, tab.bgcolor) == ("000000", "b1b9f9")
     current = style.get_attrs_for_style_str("class:completion-menu.completion.current")
     assert current.color == "b1b9f9"
     assert current.bgcolor == "default"
@@ -200,8 +217,11 @@ def test_light_theme_style_uses_light_token_values():
     theme = cli_theme.resolve_theme("light", env={}, stream=FakeTty())
     style = theme.style()
 
-    assert style.get_attrs_for_style_str("class:text").color == "000000"
+    assert style.get_attrs_for_style_str("class:text").color == ""
     assert style.get_attrs_for_style_str("class:suggestion").color == "5769f7"
+    assert style.get_attrs_for_style_str("class:usermessagebackground").bgcolor == "f0f0f0"
+    tab = style.get_attrs_for_style_str("class:selector-tab.current")
+    assert (tab.color, tab.bgcolor) == ("000000", "5769f7")
 
 
 def test_pygments_style_follows_theme():

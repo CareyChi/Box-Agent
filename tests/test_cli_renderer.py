@@ -190,8 +190,10 @@ def test_terminal_renderer_user_echo_multiline_and_tokens(capsys) -> None:
     output = capsys.readouterr().out.splitlines()
 
     assert output == [
-        theme.ansi("> 第一行", "inactive"),
-        theme.ansi("  第二行", "inactive"),
+        theme.code("userMessageBackground", background=True) + theme.ansi("❯ ", "inactive")
+        + theme.ansi("第一行" + " " * 72, "userMessageBackground", background=True),
+        theme.code("userMessageBackground", background=True) + theme.ansi("  ", "inactive")
+        + theme.ansi("第二行" + " " * 72, "userMessageBackground", background=True),
     ]
 
 
@@ -202,7 +204,7 @@ def test_terminal_renderer_user_echo_plain_no_escape(capsys) -> None:
     output = capsys.readouterr().out
 
     assert "\x1b" not in output
-    assert output.splitlines() == ["> hello", "  world"]
+    assert output.splitlines() == ["❯ hello", "  world"]
 
 
 def test_terminal_renderer_markdown_elements_and_tokens(capsys) -> None:
@@ -226,12 +228,22 @@ def test_terminal_renderer_markdown_elements_and_tokens(capsys) -> None:
     assert theme.ansi("italic", "text", italic=True) in lines[1]
     assert theme.ansi("code", "permission") in lines[1]
     assert theme.ansi("Docs", "text", underline=True) in lines[1]
-    assert theme.ansi(" (https://example.com)", "inactive") in lines[1]
+    assert _strip_ansi(lines[1]) == "  Use bold, italic, code, and Docs."
+    assert "https://example.com" not in lines[1]
     assert lines[2].startswith("  " + theme.ansi("▎ ", "inactive"))
     assert _strip_ansi(lines[2]) == "  ▎ Quoted text"
     assert _strip_ansi(lines[3]) == "  - item one"
     assert _strip_ansi(lines[4]) == "    - nested item"
     assert _strip_ansi(lines[5]) == "  1. first"
+
+
+def test_assistant_controls_stripped_across_stream_boundaries_and_in_code(capsys) -> None:
+    renderer = TerminalRenderer(theme="plain", width=80)
+    renderer.render(ContentEvent("a\x1b[", _streaming=True))
+    renderer.render(ContentEvent("2Jb\x1b]0;forged", _streaming=True))
+    renderer.render(ContentEvent("\x07c\x00\x9b?25ld\r!\n"
+                                 "```\n\x1b[33mprint(1)\x1b[0m\n```", _streaming=False))
+    assert capsys.readouterr().out.splitlines() == ["● abcd!", "", "  print(1)", ""]
 
 
 def test_terminal_renderer_streaming_chunks_code_block_and_table(capsys) -> None:
@@ -266,7 +278,8 @@ def test_terminal_renderer_streaming_chunks_code_block_and_table(capsys) -> None
     assert "名称" in table_lines[0] and "值" in table_lines[0]
     assert "─" in table_lines[1]
     assert "数量" in table_lines[2] and "42" in table_lines[2]
-    assert plain_lines[-1] == "  Tail."
+    assert plain_lines[-2] == "  Tail."
+    assert " · done " in plain_lines[-1]
 
 
 @pytest.mark.parametrize("width", [40, 60, 80])
@@ -325,17 +338,18 @@ def test_terminal_renderer_wide_multicolumn_table_falls_back_to_vertical_list(ca
 
 def test_terminal_renderer_thinking_collapsed_and_toggle_expand(capsys) -> None:
     theme = _make_theme("dark")
-    renderer = TerminalRenderer(theme=theme, width=80)
+    renderer = TerminalRenderer(theme=theme, width=80, clock=lambda: 0.0)
 
     renderer.render(StepStart(step=1, max_steps=3))
     renderer.render(ThinkingEvent("", _streaming=True, _header=True))
     renderer.render(ThinkingEvent("step one\n", _streaming=True))
     renderer.render(ThinkingEvent("step two", _streaming=True))
+    assert "".join(text for _, text in renderer.live_fragments()).startswith("✻ Thinking…\n")
     renderer.render(ContentEvent("Answer", _streaming=False))
 
     out = capsys.readouterr().out.splitlines()
-    collapsed_line = theme.ansi("✻ Thinking…", "inactive", italic=True)
-    assert out.count(collapsed_line) == 1
+    assert [_strip_ansi(line) for line in out] == ["  Thought for 0s (ctrl+o to expand)", "● Answer"]
+    assert theme.ansi("0", "inactive", bold=True) in out[0]
     assert "step one" not in "\n".join(out)
 
     renderer.toggle_details()
@@ -362,7 +376,24 @@ def test_terminal_renderer_interrupt_and_error_lines(capsys) -> None:
     assert len(lines) == 3
 
 
-def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens() -> None:
+@pytest.mark.parametrize("category, expected", [
+    ("connection", "无法连接到模型服务。请检查网络或 api_base 地址是否可达。"),
+    ("timeout", "请求模型服务超时。可能是网络或服务响应缓慢，请重试。"),
+])
+def test_interactive_transport_hint_does_not_replace_shared_error(capsys, category, expected) -> None:
+    original = "模型调用失败：socket stalled"
+    event = ErrorEvent(original, error_category=category,
+                       error_details={"source": "llm_provider", "message": original})
+    for modern, text in ((True, expected), (False, original)):
+        renderer = TerminalRenderer(width=120, modern_interactive=modern)
+        renderer.render(event)
+        renderer.render(DoneEvent(StopReason.ERROR, original))
+        assert _strip_ansi(capsys.readouterr().out).splitlines() == [f"● {text}"]
+        assert event.message == event.error_details["message"] == original
+
+
+def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens(monkeypatch) -> None:
+    monkeypatch.setattr("box_agent.cli_renderer.random.choice", lambda choices: choices[0])
     now = [100.0]
     theme = _make_theme("dark")
     renderer = TerminalRenderer(theme=theme, clock=lambda: now[0])
@@ -376,7 +407,7 @@ def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens() -> None:
     now[0] = 100.0
     assert renderer.format_indicator() == (
         f"{theme.ansi(f'{SPINNER_FRAMES[0]} Thinking…', 'claude')} "
-        f"{theme.ansi('(0s · esc to interrupt)', 'inactive')}"
+        f"{theme.ansi('(0s)', 'inactive')}"
     )
 
     # 每 120ms 切换一帧，循环后反向
@@ -391,20 +422,20 @@ def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens() -> None:
     now[0] = 103.2
     assert _strip_ansi(renderer.format_indicator()) == (
         f"{SPINNER_FRAMES[int(3.2 / 0.12) % len(SPINNER_FRAMES)]} Thinking… "
-        "(3s · ↑ 1.2k tokens · esc to interrupt)"
+        "(3s · ↑ 1.2k tokens)"
     )
 
-    # 生成正文：Responding + 输出 token（↓）
+    # 生成正文：保持本回合动词，显示输出 token（↓）
     renderer.render(LLMOutputEvent(step=1, content="", usage={"completion_tokens": 450}))
     renderer.render(ContentEvent("hi", _streaming=True))
-    assert "Responding…" in _strip_ansi(renderer.format_indicator())
+    assert "Thinking…" in _strip_ansi(renderer.format_indicator())
     assert "↓ 450 tokens" in _strip_ansi(renderer.format_indicator())
     assert renderer.indicator_fragments()[0][0] == "class:claude"
     assert renderer.indicator_fragments()[2][0] == "class:inactive"
 
-    # 工具执行与子代理：Running
+    # 工具与子代理不重新抽取动词
     renderer.render(ToolCallStart("t1", "bash", {"command": "ls"}))
-    assert "Running…" in _strip_ansi(renderer.format_indicator())
+    assert "Thinking…" in _strip_ansi(renderer.format_indicator())
     renderer.render(
         SubAgentEvent(
             parent_tool_call_id="p1",
@@ -413,11 +444,14 @@ def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens() -> None:
             sub_agent_id="s1",
         )
     )
-    assert "Running…" in _strip_ansi(renderer.format_indicator())
+    assert "Thinking…" in _strip_ansi(renderer.format_indicator())
 
-    # 压缩：Compacting conversation
-    renderer.render(SummarizationEvent(estimated_tokens=5000, api_tokens=5000, token_limit=8000))
+    # 压缩仅在请求进行中覆盖动词，完成事件不重新点亮压缩指示。
+    renderer.set_summary_active(True)
     assert "Compacting conversation…" in _strip_ansi(renderer.format_indicator())
+    renderer.set_summary_active(False)
+    renderer.render(SummarizationEvent(estimated_tokens=5000, api_tokens=5000, token_limit=8000))
+    assert "Thinking…" in _strip_ansi(renderer.format_indicator())
 
     # 等待权限 / 计划待批准：指示器隐藏
     renderer.render(
@@ -432,7 +466,8 @@ def test_terminal_renderer_running_indicator_spinner_verbs_and_tokens() -> None:
     assert renderer.format_indicator() == ""
 
 
-def test_terminal_renderer_indicator_reduced_motion_and_no_color() -> None:
+def test_terminal_renderer_indicator_reduced_motion_and_no_color(monkeypatch) -> None:
+    monkeypatch.setattr("box_agent.cli_renderer.random.choice", lambda choices: choices[0])
     now = [10.0]
     theme = _make_theme("dark")
     reduced = TerminalRenderer(theme=theme, prefers_reduced_motion=True, clock=lambda: now[0])
@@ -446,7 +481,7 @@ def test_terminal_renderer_indicator_reduced_motion_and_no_color() -> None:
     now[0] = 12.5
     plain_indicator = plain.format_indicator()
     assert "\x1b" not in plain_indicator
-    assert plain_indicator == "✻ Thinking… (2s · ↓ 1.5k tokens · esc to interrupt)"
+    assert plain_indicator == "✻ Thinking… (2s · ↓ 1.5k tokens)"
     assert _format_token_count(1000) == "1000"
     assert _format_token_count(1200) == "1.2k"
 
@@ -464,7 +499,7 @@ def test_terminal_renderer_theme_param_and_no_color_env(capsys) -> None:
     plain_renderer.render(DoneEvent(StopReason.CANCELLED, ""))
     output = capsys.readouterr().out
     assert "\x1b" not in output
-    assert "> hello" in output
+    assert "❯ hello" in output
     assert "● bold code" in output
     assert "● boom" in output
     assert "  ⎿  Interrupted by user" in output

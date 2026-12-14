@@ -182,7 +182,10 @@ async def test_sixteen_references_are_deduplicated_but_seventeenth_is_rejected(r
     assert not runtime.calls and record == before and images == []
 
 
-@pytest.mark.parametrize("text", ["a" * (MAX_RESOURCE_TEXT + 1), "中" * (MAX_RESOURCE_TEXT // 3 + 1)])
+@pytest.mark.parametrize(
+    "text", ["a" * (MAX_RESOURCE_TEXT + 1), "中" * (MAX_RESOURCE_TEXT // 3 + 1)],
+    ids=["ascii-over-limit", "utf8-over-limit"],
+)
 async def test_single_text_limit_uses_utf8_bytes(resources, text):
     workspace, _, _, store, _ = resources
     record, images = prepared("@docs:fixture://large", workspace)

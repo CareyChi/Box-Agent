@@ -37,6 +37,7 @@ class _Stream(io.StringIO):
 def _status_kwargs(**overrides):
     values = dict(
         version="1.0.0", session_id="session-1", workspace="/work", agent="hybrid", model="fixture",
+        provider="openai",
         effort="default", permission_mode="default", tool_count=3, mcp_servers=[], settings_files=[],
     )
     values.update(overrides)
@@ -59,6 +60,7 @@ def test_status_lines_list_mcp_servers_and_settings_files():
         "Workspace: /work",
         "Agent: hybrid",
         "Model: fixture",
+        "Provider: openai",
         "Effort: default",
         "Permission mode: default",
         "Tools: 3",

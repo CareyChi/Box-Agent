@@ -267,7 +267,7 @@ async def test_real_shell_preserves_spaces_unicode_and_quoted_arguments(tmp_path
     scripts.mkdir()
     command = command_script(scripts,
         "import json,sys\n"
-        "payload=json.load(sys.stdin)\n"
+        "payload=json.loads(sys.stdin.buffer.read().decode('utf-8'))\n"
         "sys.stdout.buffer.write(json.dumps({'argument':sys.argv[1], 'payload':payload}, ensure_ascii=False).encode('utf-8'))\n",
         "capture hook")
     argument = 'literal space 中文 & value'

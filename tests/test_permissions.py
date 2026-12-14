@@ -40,6 +40,41 @@ def test_mutating_executable_from_inline_variable_preserves_write_role(workspace
     assert paths[str(workspace / "output.txt")] is True
 
 
+@pytest.mark.parametrize(("posix", "destination", "suffix"), [
+    (True, "~/out.txt", "/out.txt"),
+    (False, "~/out.txt", "/out.txt"),
+    (False, r"~\out.txt", r"\out.txt"),
+    (False, r"$HOME\out.txt", r"\out.txt"),
+    (False, r'"$HOME\out file.txt"', r"\out file.txt"),
+])
+def test_redirect_home_operand_retains_write_role(workspace, monkeypatch, posix, destination, suffix):
+    home = workspace.parent / "fixture-home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    command = f"cat ~/input.txt > {destination} 2>&1"
+    source, target = str(home) + "/input.txt", str(home) + suffix
+    args = {"environment": {}, "posix": posix}
+    assert set(extract_absolute_paths(command, **args)) == {source, target}
+    roles = extract_relative_shell_paths(command, workspace, **args)
+    assert roles[source] is False
+    assert roles[target] is True
+
+
+@pytest.mark.parametrize("method", ["[IO.File]::WriteAllText", "[System.IO.File]::AppendAllText"])
+def test_powershell_file_write_classifies_only_destination(workspace, method):
+    target = str(workspace.parent / "out file.txt")
+    source = str(workspace.parent / "input.txt")
+    command = f"Get-Content '{source}'; {method}('{target}', 'ok')"
+    roles = extract_relative_shell_paths(command, workspace, posix=False)
+    assert roles[source] is False
+    assert roles[target] is True
+
+
+def test_touch_preserves_read_role_of_reference_file(workspace):
+    paths = extract_relative_shell_paths("touch -r ../input.txt ../out.txt", workspace, posix=True)
+    assert paths[str(workspace / "../input.txt")] is False
+    assert paths[str(workspace / "../out.txt")] is True
+
+
 # ── Fixtures ──────────────────────────────────────────────────
 
 

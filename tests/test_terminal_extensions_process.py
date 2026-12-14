@@ -49,7 +49,7 @@ raise SystemExit(main())
     child = pexpect.spawn(sys.executable, [str(entry), *case["base"][3:], "--agent", "original"],
                           cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("Task before the rejected plugin change\r")
         child.expect("Hello from fixture")
@@ -81,7 +81,7 @@ raise SystemExit(main())
 
         marker.unlink()
         child.send("/plugins disable example.echo\r")
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert disposer.read_text().splitlines() == ["1.0.0"]
         assert not json.loads(registry.read_text())["plugins"][0]["enabled"]
@@ -147,7 +147,7 @@ raise SystemExit(main())
     child = pexpect.spawn(sys.executable, arguments,
                           cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 160))
     try:
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         child.send("Task before the committed plugin cleanup failure\r")
         child.expect("Hello from fixture")
@@ -162,7 +162,7 @@ raise SystemExit(main())
         if failure == "disposer":
             child.expect('"stage": "session_close"')
         child.expect(diagnostic)
-        child.expect("Welcome to Box Agent!")
+        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         saved_plugins = json.loads(registry.read_text())["plugins"]
         assert [row["version"] for row in saved_plugins] == (["2.0.0"] if action == "update" else [])

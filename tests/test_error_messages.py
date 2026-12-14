@@ -1055,3 +1055,40 @@ def test_sdk_timeouts_keep_their_existing_category_without_connection_metadata()
     details = structured_llm_error(error)
     assert details["category"] == "timeout"
     assert not _CONNECTION_FIELDS & details.keys()
+    assert details["httpStatus"] is None
+    assert _PRIVATE_CONNECTION_TEXT not in details["message"]
+
+
+@pytest.mark.parametrize("error, category", [
+    (ConnectionRefusedError("[Errno 10061] Connection refused: port 500"), "connection"),
+    (TimeoutError("timed out connecting to port 504"), "timeout"),
+    (Exception("Name resolution failed for port 503"), "connection"),
+    (Exception("TLS handshake failed at port 502"), "connection"),
+    (_FakeAPIError("upstream connection refused", status_code=503), "server_error"),
+    (Exception("service overloaded: connection timed out"), "server_error"),
+])
+def test_b38_transport_text_does_not_mask_real_server_errors(error, category):
+    assert classify_llm_error(error).category == category
+
+
+@pytest.mark.parametrize("error, category", [
+    (ConnectionError("network down"), "connection"),
+    (ssl.SSLError("peer aborted handshake"), "connection"),
+    (TimeoutError("read stalled at port 504"), "timeout"),
+])
+def test_transport_diagnostics_survive_wrappers_and_nonterminal_outputs(error, category):
+    wrapped = RetryExhaustedError(error, attempts=2)
+    details = structured_llm_error(wrapped)
+    assert details["category"] == details["reason"] == category
+    assert details["message"] == f"模型调用失败：{error}"
+    assert client_error_details(wrapped, SimpleNamespace(), chat=True)["message"] == details["message"]
+    assert humanize_llm_error(wrapped) == details["message"]
+
+
+def test_transport_diagnostics_redact_credentials_before_truncation():
+    details = structured_llm_error(ConnectionError(f"socket closed: {_PRIVATE_CONNECTION_TEXT}\n{'x' * 500}"))
+    assert "socket closed" in details["message"]
+    assert details["message"].endswith("…")
+    assert not any(secret in details["message"] for secret in (
+        "fixture-password", "fixture-api-secret", "fixture-bearer-secret", "fixture-cookie-secret",
+    ))

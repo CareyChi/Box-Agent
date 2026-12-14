@@ -5,7 +5,12 @@ set -euo pipefail
 # Distribute offline cases individually so the largest test module does not
 # serialize the gate. Keep the main suite's file grouping unchanged.
 run_acp_tests() {
-  PYTHONPATH="test_workspace/acp_eval/src${PYTHONPATH:+:$PYTHONPATH}" \
+  local inherited_path="${PYTHONPATH:-}"
+  # Windows 的原生监督进程传回分号分隔的盘符路径，先还原为 Git Bash 路径列表。
+  if [[ "$OSTYPE" == msys* && -n "$inherited_path" ]]; then
+    inherited_path="$(cygpath -up "$inherited_path")"
+  fi
+  PYTHONPATH="test_workspace/acp_eval/src${inherited_path:+:$inherited_path}" \
     uv run pytest test_workspace/acp_eval/tests -q --tb=short \
       -n auto --maxprocesses=2 --dist=load --durations=20
 }

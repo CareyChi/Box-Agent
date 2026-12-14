@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,11 +16,13 @@ import yaml
 from prompt_toolkit import patch_stdout
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.utils import get_cwidth
 
 from box_agent import __version__, cli, cli_input, cli_theme, cli_transcript
 from box_agent.cli_commands import COMMANDS, CommandController
 from box_agent.cli_output import MachineOutput, TextOutput
 from box_agent.cli_renderer import TerminalRenderer
+from box_agent.cli_screen import ScreenTranscript, TranscriptControl
 from box_agent.cli_settings import CLISettings
 from box_agent.events import SummarizationEvent
 from box_agent.schema import Message
@@ -66,38 +68,115 @@ def cli_fixture(tmp_path, monkeypatch):
     return workspace, config, home
 
 
-def test_welcome_box_lines_narrow_terminal_and_no_color(tmp_path):
-    workspace = tmp_path / "demo-project"
+def test_welcome_area_lines_narrow_terminal_and_no_color():
+    workspace = Path("/demo-project")
     plain_theme = cli_theme.resolve_theme("plain", color=False)
-    box = cli.format_welcome_box(workspace, theme=plain_theme, width=48)
-    lines = box.splitlines()
+    area = cli.format_welcome_area(workspace, model="fixture-model", provider="openai",
+                                   theme=plain_theme, width=80)
+    lines = area.splitlines()
 
-    assert "\x1b" not in box
-    assert lines[0].startswith("╭") and lines[0].endswith("╮")
-    assert lines[-1].startswith("╰") and lines[-1].endswith("╯")
-    assert all(calculate_display_width(line) == 48 for line in lines)
-    assert "✻ Welcome to Box Agent!" in lines[1]
-    assert "/help for help, /status for your current" in box
-    assert "setup" in box
-    assert f"cwd: {workspace}" in box or "cwd: " in box
-    assert __version__ not in box
+    assert "\x1b" not in area
+    assert lines == [
+        f" ▛▀▀▀▜   Box Agent v{__version__}",
+        " ▌ ▪ ▐   fixture-model · openai",
+        f" ▙▄▄▄▟   {workspace}",
+    ]
+    assert cli.format_welcome_area(workspace, model="fixture-model", provider="openai",
+                                   theme=plain_theme, width=120) == area
 
-    wide_box = cli.format_welcome_box(workspace, theme=plain_theme, width=120)
-    assert all(calculate_display_width(line) == 60 for line in wide_box.splitlines())
+    narrow = cli.format_welcome_area(workspace, model="a-very-long-model-identifier",
+                                     provider="anthropic", theme=plain_theme, width=18)
+    narrow_lines = narrow.splitlines()
+    assert narrow_lines == [
+        " ▛▀▀▀▜   Box Agen…",
+        " ▌ ▪ ▐   a-very-l…",
+        f" ▙▄▄▄▟   {str(workspace)[:8]}…",
+    ]
+    assert all(calculate_display_width(line) == 18 for line in narrow_lines)
 
-    narrow_box = cli.format_welcome_box(workspace, theme=plain_theme, width=36)
-    assert all(calculate_display_width(line) == 36 for line in narrow_box.splitlines())
+    tiny = cli.format_welcome_area(workspace, model="m", provider="openai", theme=plain_theme, width=6)
+    assert tiny.splitlines() == [" ▛▀▀▀…", " ▌ ▪ …", " ▙▄▄▄…"]
+    assert all(calculate_display_width(line) == 6 for line in tiny.splitlines())
 
-    dark_theme = cli_theme.resolve_theme("dark", env={"COLORTERM": "truecolor"}, color=True)
-    colored_box = cli.format_welcome_box(workspace, theme=dark_theme, width=60)
-    assert dark_theme.code("claude") in colored_box
-    assert dark_theme.code("text", bold=True) in colored_box
-    assert dark_theme.code("inactive") in colored_box
-    assert all(calculate_display_width(line) == 60 for line in colored_box.splitlines())
+    for theme_name in ("dark", "light"):
+        theme = cli_theme.resolve_theme(theme_name, env={"COLORTERM": "truecolor"}, color=True)
+        colored = cli.format_welcome_area(workspace, model="fixture-model", provider="openai",
+                                          theme=theme, width=80)
+        assert theme.code("claude") in colored
+        assert theme.code("inactive") in colored
+        # `Box Agent` 粗体、默认前景色：只有粗体序列，没有前景色序列。
+        assert "\033[1mBox Agent\033[0m" in colored
+        assert all(calculate_display_width(line) <= 80 for line in colored.splitlines())
+
+
+@pytest.mark.parametrize("color", [False, True])
+def test_fullscreen_welcome_truncates_to_viewport_without_wrapping_on_resize(monkeypatch, color):
+    # 60 列的 Windows 终端可能只有 59 列可绘制。徽标与路径前段共占 56 列。
+    monkeypatch.setenv("COLUMNS", "60")
+    stem = str(Path("D:/项目/" + "x" * 39))
+    workspace = Path(stem + "界e\u0301" + "y" * 61)
+    theme = cli_theme.resolve_theme("dark", env={"COLORTERM": "truecolor"}, color=color)
+    session = SimpleNamespace(
+        agent=SimpleNamespace(_cli_renderer=SimpleNamespace(theme=theme)),
+        config=SimpleNamespace(llm=SimpleNamespace(model="model", provider="openai")),
+    )
+    stream = ScreenTranscript()
+    with redirect_stdout(stream):
+        cli._print_terminal_header(session, None, workspace, "session")
+
+    control = TranscriptControl(stream)
+    for columns, expected_path in (
+        (59, stem + "界…"),
+        (60, stem + "界e\u0301…"),
+        (119, stem + "界e\u0301" + "y" * 59 + "…"),
+        (120, str(workspace)),
+        (58, stem + "…"),  # 宽字符放不下时不能拆开。
+    ):
+        content = control.create_content(columns, 8)
+        rows = ["".join(text for _, text in content.get_line(i)) for i in range(content.line_count)]
+        visible = [row for row in rows if row.strip()]
+        assert visible == [
+            f" ▛▀▀▀▜   Box Agent v{__version__}",
+            " ▌ ▪ ▐   model · openai",
+            f" ▙▄▄▄▟   {expected_path}",
+        ]
+        assert all(get_cwidth(row) <= columns for row in visible)
+
+
+def test_retry_indicator_line_counts_down_and_expires():
+    now = [100.0]
+    indicator = cli._RetryIndicator(clock=lambda: now[0])
+
+    assert indicator.fragments(80) == []
+
+    async def schedule():
+        indicator.schedule(RuntimeError("Connection error\n  details"), 1, 4, 2.5)
+
+    asyncio.run(schedule())
+    assert indicator.fragments(80) == [
+        ("class:claude", "✻"), ("", " "),
+        ("class:text", "Connection error details · retrying in 3s · attempt 1/4"),
+    ]
+
+    now[0] += 1.0
+    assert indicator.fragments(80) == [
+        ("class:claude", "✻"), ("", " "),
+        ("class:text", "Connection error details · retrying in 2s · attempt 1/4"),
+    ]
+
+    # 窄终端：失败原因以 `…` 截断，重试信息保持完整。
+    narrow = indicator.fragments(40)
+    assert narrow[-1][1] == "Connec… · retrying in 2s · attempt 1/4"
+    assert calculate_display_width("✻ " + narrow[-1][1]) == 40
+
+    now[0] += 1.5
+    assert indicator.fragments(80) == []
 
 
 def test_interactive_welcome_exit_and_empty_session(cli_fixture, monkeypatch, capsys):
     workspace, config, _ = cli_fixture
+    # 此处核对完整路径，避免临时目录的长度决定是否截断。
+    monkeypatch.setenv("COLUMNS", str(calculate_display_width(f" ▙▄▄▄▟   {workspace}")))
     session_id = "cli-welcome-exit-001"
     monkeypatch.setattr(sys, "argv", [
         "box-agent", "--config", str(config), "--workspace", str(workspace),
@@ -118,7 +197,9 @@ def test_interactive_welcome_exit_and_empty_session(cli_fixture, monkeypatch, ca
     captured = capsys.readouterr()
 
     assert status == 0, captured
-    assert "✻ Welcome to Box Agent!" in captured.out
+    assert "Box Agent" in captured.out
+    assert "fixture-model · openai" in captured.out
+    assert str(workspace) in captured.out
     assert f"Resume this session with: box-agent --resume {session_id}" in captured.out
     assert "Session saved:" not in captured.out
     assert "Goodbye" not in captured.out
@@ -253,7 +334,7 @@ def test_headless_outputs_omit_welcome_and_exit_lines(tmp_path, extra_args, mode
         thread.join(timeout=2)
 
     assert proc.returncode == 0, proc.stderr
-    assert "Welcome to Box Agent!" not in proc.stdout
+    assert "Box Agent v" not in proc.stdout
     assert "Resume this session with:" not in proc.stdout
     if mode == "text":
         assert proc.stdout.strip() == "headless reply"
@@ -362,12 +443,13 @@ def test_replay_resumed_session_echoes_user_messages(capsys):
     ])
     cli._replay_resumed_session(agent, renderer)
     out = capsys.readouterr().out
-    assert "> first question" in out
+    assert "❯ first question" in out
     assert "● first answer" in out
     assert "runtime note" not in out
-    assert "> second" in out
+    assert "❯ second" in out
     assert "  line" in out
     assert renderer.activity == "ready"
+    assert " · done " not in out
 
 
 def test_compaction_summary_expansion_and_todo_snapshot(tmp_path, capsys):

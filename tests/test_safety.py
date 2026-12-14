@@ -206,7 +206,6 @@ class TestDetectDangerousCommand:
     def test_dynamic_executable_construction_requires_approval(self, command):
         assert detect_dangerous_command(command, posix=True) is not None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")
     @pytest.mark.parametrize(
         "command",
         [
@@ -230,7 +229,6 @@ class TestDetectDangerousCommand:
 
         assert detect_dangerous_command(command, posix=True) is None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")
     def test_quoted_home_executable_path_allows_spaces_in_home(self):
         assert detect_dangerous_command(
             '"$HOME/.local/bin/tool" --help',
@@ -297,7 +295,6 @@ class TestDetectDangerousCommand:
         monkeypatch.setenv("HOME", "/home/test-user")
         assert detect_dangerous_command(command, posix=True) is not None
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")
     @pytest.mark.parametrize(
         "command",
         [
@@ -323,13 +320,13 @@ class TestDetectDangerousCommand:
     @pytest.mark.parametrize(
         ("command", "reason"),
         [
-            pytest.param('"$HOME/bin/rm" cache.tmp', "rm: removes files/directories", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
-            pytest.param('"${HOME}/bin/chmod" 777 file', "chmod: changes file permissions", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
-            pytest.param('"$HOME/bin/sh" -c "rm cache.tmp"', "rm: removes files/directories", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
+            ('"$HOME/bin/rm" cache.tmp', "rm: removes files/directories"),
+            ('"${HOME}/bin/chmod" 777 file', "chmod: changes file permissions"),
+            ('"$HOME/bin/sh" -c "rm cache.tmp"', "rm: removes files/directories"),
             ('"$HOME/bin/env" rm cache.tmp', "rm: removes files/directories"),
-            pytest.param('"$HOME/bin/echo" "$(rm cache.tmp)"', "rm: removes files/directories", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
-            pytest.param('"$HOME/bin/mv" cache.tmp /dev/null', "mv to /dev/null: destroys file", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
-            pytest.param('"$HOME/bin/echo" ok > /etc/example', "write to /etc: modifies system config", marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat the POSIX HOME executable as an absolute path")),
+            ('"$HOME/bin/echo" "$(rm cache.tmp)"', "rm: removes files/directories"),
+            ('"$HOME/bin/mv" cache.tmp /dev/null', "mv to /dev/null: destroys file"),
+            ('"$HOME/bin/echo" ok > /etc/example', "write to /etc: modifies system config"),
         ],
     )
     def test_home_executable_paths_still_check_dangerous_operations(self, monkeypatch, command, reason):
@@ -337,7 +334,6 @@ class TestDetectDangerousCommand:
 
         assert detect_dangerous_command(command, posix=True) == reason
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="Windows path handling does not treat POSIX executable paths as absolute paths")
     @pytest.mark.parametrize(
         "command",
         [

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -85,7 +86,8 @@ def test_data_analysis_workflow_references_exist_and_are_not_skill_mds():
     assert skill.skill_path is not None
     root = skill.skill_path.parent
 
-    referenced = set(re.findall(r"references/[a-zA-Z0-9._-]+\.md", skill.content))
+    # 加载器展开为宿主原生绝对路径；按统一的相对路径核对引用集合。
+    referenced = set(re.findall(r"references/[a-zA-Z0-9._-]+\.md", skill.content.replace(os.sep, "/")))
     assert referenced == {
         "references/large-excel.md",
         "references/excel-patterns.md",
@@ -95,6 +97,7 @@ def test_data_analysis_workflow_references_exist_and_are_not_skill_mds():
         "references/image-data-extraction.md",
     }
     for rel in referenced:
+        assert f"`{root / rel}`" in skill.content
         assert (root / rel).is_file(), f"Missing reference file: {rel}"
 
     refs_dir = root / "references"

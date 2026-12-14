@@ -42,7 +42,7 @@ def terminal(case, evidence, *arguments):
 
 
 def prompt(child):
-    child.expect("Welcome to Box Agent!")
+    child.expect("Box Agent")
     child.expect_exact("? for shortcuts")
 
 
@@ -256,7 +256,7 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
     case["behavior"]["tool_gate"] = gate
     try:
         with terminal(case, tmp_path, "--agent", "original", "--permission-mode", "full") as child:
-            child.expect("Welcome to Box Agent!")
+            child.expect("Box Agent")
             child.expect_exact("bypass permissions on")
             session_id = latest_session_id(case)
             child.send(first + "\r")
@@ -279,7 +279,7 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
             case["behavior"].pop("tool_gate")
             gate.set()
             child.expect("Saved [0-9]+ configured lifecycle hooks")
-            child.expect("Welcome to Box Agent!")
+            child.expect("Box Agent")
             assert latest_session_id(case) == session_id
             child.expect("Hello from fixture")
             child.expect("Hello from fixture")
@@ -404,7 +404,7 @@ def test_real_explicit_target_change_clears_old_pending_input_with_notice(termin
             child.expect_exact("Old unsubmitted draft")
             case["behavior"].pop("tool_gate")
             gate.set()
-            child.expect("Welcome to Box Agent!")
+            child.expect("Box Agent")
             new_id = latest_session_id(case)
             assert new_id != old_id
             child.expect("cleared 1 queued messages, 1 pending attachments, and draft/retry state")

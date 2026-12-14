@@ -121,7 +121,7 @@ def test_read_write_search_bash_and_error_result_summaries(capsys) -> None:
     theme = _make_theme("dark")
     renderer = TerminalRenderer(theme=theme, width=80)
 
-    # 读取：Read N lines（默认不显示内容）
+    # 经典渲染器等到组结束只显示摘要，展开后显示逐条结果。
     renderer.render(ToolCallStart("r1", "read_file", {"path": "demo.py"}))
     renderer.render(
         ToolCallResult(
@@ -132,13 +132,16 @@ def test_read_write_search_bash_and_error_result_summaries(capsys) -> None:
             raw_output={"selected_line_count": 12, "total_lines": 50},
         )
     )
+    assert capsys.readouterr().out == ""
+    renderer.render(ContentEvent(""))
     read_out = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
-    assert read_out == ["● Read(demo.py)", "  ⎿  Read 12 lines"]
+    assert read_out == ["  Read 1 file"]
 
     # Ctrl+O 展开读取内容
     renderer.toggle_details()
     expanded_read = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
     assert expanded_read == [
+        "● Read(demo.py)",
         "  ⎿  Read 12 lines",
         "          1|line1",
         "          2|line2",
@@ -168,34 +171,34 @@ def test_read_write_search_bash_and_error_result_summaries(capsys) -> None:
     renderer.render(ToolCallResult("s1", "glob", True, "a.py\nb.py", raw_output={"returned_files": 2}))
     renderer.render(ToolCallStart("s2", "grep", {"pattern": "TODO"}))
     renderer.render(ToolCallResult("s2", "grep", True, "a.py:1:1:TODO", raw_output={"returned_matches": 5}))
+    renderer.render(ContentEvent(""))
+    assert _strip_ansi(capsys.readouterr().out) == "  Searched for 2 patterns\n"
+    renderer.toggle_details()
     search_plain = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
     assert search_plain == [
         "● Search(*.py)",
         "  ⎿  Found 2 files",
+        "     a.py",
+        "     b.py",
         "● Search(TODO)",
         "  ⎿  Found 5 lines",
+        "     a.py:1:1:TODO",
     ]
+    renderer.toggle_details()
 
-    # 命令：默认最多 3 行 + 折叠，空输出为 (No content)
     renderer.render(ToolCallStart("b1", "bash", {"command": "seq 1 5"}))
     renderer.render(ToolCallResult("b1", "bash", True, "1\n2\n3\n4\n5"))
-    bash_plain = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
-    assert bash_plain == [
-        "● Bash(seq 1 5)",
-        "  ⎿  1",
-        "     2",
-        "     3",
-        "     … +2 lines (ctrl+o to expand)",
-    ]
-    renderer.toggle_details()
-    bash_expanded = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
-    assert bash_expanded == ["  ⎿  1", "     2", "     3", "     4", "     5"]
-    renderer.toggle_details()
-
     renderer.render(ToolCallStart("b2", "bash", {"command": "true"}))
     renderer.render(ToolCallResult("b2", "bash", True, ""))
-    empty_plain = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
-    assert empty_plain == ["● Bash(true)", "  ⎿  (No content)"]
+    renderer.render(ContentEvent(""))
+    assert _strip_ansi(capsys.readouterr().out) == "  Ran 2 shell commands\n"
+    renderer.toggle_details()
+    bash_expanded = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
+    assert bash_expanded == [
+        "● Bash(seq 1 5)", "  ⎿  1", "     2", "     3", "     4", "     5",
+        "● Bash(true)", "  ⎿  Done",
+    ]
+    renderer.toggle_details()
 
     # 失败：error 颜色圆点与 Error: <信息>
     renderer.render(ToolCallStart("b3", "bash", {"command": "false"}))
@@ -325,7 +328,7 @@ def test_mcp_consecutive_calls_folding_and_expand(capsys) -> None:
     assert plain[1] == "● slack - post_message (MCP)(hi)"
     assert plain[2] == "  ⎿  ok"
 
-    # 再次连续调用后按 Ctrl+O 展开
+    # 再次连续调用，失败的调用必须单独显示，不能混进成功摘要。
     renderer.render(
         ToolCallStart("m4", "list_issues", {"query": "open"}, server_name="github", tool_id="mcp:github/list_issues")
     )
@@ -340,15 +343,11 @@ def test_mcp_consecutive_calls_folding_and_expand(capsys) -> None:
     )
     renderer.render(DoneEvent(StopReason.END_TURN, ""))
     folded_raw = capsys.readouterr().out.splitlines()
-    assert _strip_ansi(folded_raw[0]) == "● Called github 2 times"
-    assert folded_raw[0].startswith(theme.ansi("●", "error") + " ")
-
-    renderer.toggle_details()
-    expanded_plain = [_strip_ansi(line) for line in capsys.readouterr().out.splitlines()]
-    assert "● github - list_issues (MCP)(open)" in expanded_plain
-    assert "  ⎿  r1" in expanded_plain
-    assert "● github - get_issue (MCP)(#2)" in expanded_plain
-    assert "  ⎿  Error: not found" in expanded_plain
+    assert [_strip_ansi(line) for line in folded_raw[:4]] == [
+        "● github - list_issues (MCP)(open)", "  ⎿  r1",
+        "● github - get_issue (MCP)(#2)", "  ⎿  Error: not found",
+    ]
+    assert folded_raw[2].startswith(theme.ansi("●", "error") + " ")
 
 
 def test_todo_write_three_states_and_ctrl_t_panel(capsys) -> None:
@@ -400,11 +399,7 @@ def test_compaction_notice_success_and_error(capsys) -> None:
         )
     )
     raw = capsys.readouterr().out.splitlines()
-    assert raw[0] == theme.ansi("● Compacted conversation", "text")
-    assert raw[1] == theme.ansi(
-        "  ⎿  5.0k → 1.2k tokens (ctrl+o to see full summary)",
-        "inactive",
-    )
+    assert raw == [theme.ansi("  ⎿  Compacted (ctrl+o to see full summary)", "inactive")]
 
     renderer.render(
         SummarizationEvent(
@@ -461,8 +456,8 @@ def test_plain_and_no_color_output_has_no_escape_sequences(capsys, mode: str) ->
     assert "     1 + x = 2" in output
     assert "● Update Todos" in output
     assert "  ⎿  ☐ step 1" in output
-    assert "● Compacted conversation" in output
-    assert "  ⎿  2.0k → 800 tokens (ctrl+o to see full summary)" in output
+    assert "  ⎿  Compacted (ctrl+o to see full summary)" in output
+    assert "tokens" not in output
     panel = renderer.format_todo_panel()
     assert panel == ["☐ step 1"]
 

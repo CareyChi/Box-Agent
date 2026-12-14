@@ -108,6 +108,7 @@ async def test_repeated_cancel_of_bash_kill_keeps_termination_owned(monkeypatch)
 
     monkeypatch.setattr(bash_tool.BashTool, "_kill_process_tree", stop_tree)
     shell = bash_tool.BackgroundShell("owned", "command", process, 0, owner_id="owner")
+    shell.add_output("before cancellation")
     bash_tool.BackgroundShellManager.add(shell)
     control = RunControl()
     with bind_tool_cancellation(lambda: False, control):
@@ -127,6 +128,11 @@ async def test_repeated_cancel_of_bash_kill_keeps_termination_owned(monkeypatch)
         assert await control.wait_cleanup(0.5)
         assert control.cleanup_confirmed
         assert process.returncode == -9
+        assert bash_tool.BackgroundShellManager.get("owned", "owner") is shell
+        assert shell.status == "terminated"
+        polled = await bash_tool.BashOutputTool("owner").execute("owned")
+        assert polled.success and polled.stdout == "before cancellation" and polled.exit_code == -9
+        assert await bash_tool.BackgroundShellManager.terminate_owner("owner") == []
         assert "owned" not in bash_tool.BackgroundShellManager._shells
     finally:
         release.set()

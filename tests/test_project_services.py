@@ -69,7 +69,7 @@ async def test_session_lifecycle_prompt_and_internal_continuation_hooks(tmp_path
     marker = tmp_path / "events.jsonl"
     command = command_script(tmp_path, "import json,sys\nfrom pathlib import Path\n"
         f"with Path({str(marker)!r}).open('a', encoding='utf-8') as stream:\n"
-        "    stream.write(json.dumps(json.load(sys.stdin), ensure_ascii=False)+'\\n')\n")
+        "    stream.write(json.dumps(json.loads(sys.stdin.buffer.read().decode('utf-8')), ensure_ascii=False)+'\\n')\n")
     hooks = {event: definition(event, command)[event]
              for event in ("SessionStart", "SessionEnd", "UserPromptSubmit")}
     session, _, _ = await open_session(tmp_path, monkeypatch, settings={"hooks": hooks})

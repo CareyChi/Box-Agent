@@ -67,8 +67,13 @@ def test_general_tab_shows_the_intro_and_the_question_panel_shortcuts():
 
     assert "Shortcuts" in lines
     assert compact(HELP_INTRO) in compact(joined)
-    for item in cli_input.SHORTCUT_PANEL_ITEMS:
-        assert item in joined
+    # 逐列读回，不能把第三列的同一行拼入第二列的折行条目。
+    rows = lines[lines.index("Shortcuts") + 1:]
+    assert len(rows) == 6
+    assert [line[:16].strip() for line in rows[:3]] == list(cli_input.SHORTCUT_PANEL_COLUMNS[0])
+    middle = [line[18:47].strip() for line in rows]
+    assert [*middle[:4], " ".join(middle[4:])] == list(cli_input.SHORTCUT_PANEL_COLUMNS[1])
+    assert [line[49:].strip() for line in rows[:5]] == list(cli_input.SHORTCUT_PANEL_COLUMNS[2])
 
 
 def test_commands_tab_lists_every_command_with_its_description():

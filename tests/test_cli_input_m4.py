@@ -128,9 +128,11 @@ def footer_text(terminal: TerminalInput) -> str:
 
 
 def inner_lines(text: str) -> list[str]:
-    """去掉边框与补白后的框内各行文本。"""
+    """取选择器顶线下方的正文。"""
 
-    return [line[2:-2] for line in text.splitlines() if line.startswith("│ ")]
+    top, *lines = text.splitlines()
+    assert set(top) == {"▔"}
+    return lines
 
 
 def record_frames(monkeypatch) -> list[list[tuple[str, str]]]:
@@ -398,7 +400,7 @@ def test_vim_mode_starts_each_round_in_insert_and_labels_the_footer(tmp_path):
         pending = asyncio.create_task(terminal.read())
         await asyncio.sleep(0.05)
         assert vim_input_mode(terminal) == InputMode.INSERT
-        assert footer_text(terminal).startswith("-- INSERT --")
+        assert footer_text(terminal).strip().startswith("-- INSERT --")
         fast_escape(terminal)
         pipe.send_text("hello")
         await wait_until(lambda: buffer_text(terminal) == "hello")
@@ -412,7 +414,7 @@ def test_vim_mode_starts_each_round_in_insert_and_labels_the_footer(tmp_path):
         pending = asyncio.create_task(terminal.read())
         await asyncio.sleep(0.05)
         assert vim_input_mode(terminal) == InputMode.INSERT
-        assert footer_text(terminal).startswith("-- INSERT --")
+        assert footer_text(terminal).strip().startswith("-- INSERT --")
         pipe.send_text("second\r")
         assert await asyncio.wait_for(pending, 2) == "second"
 
@@ -650,7 +652,7 @@ def test_ctrl_underscore_undoes_the_last_edit(tmp_path, mode):
 
 def test_shortcut_panel_and_keybindings_list_the_new_keys():
     panel = fragments_text(format_shortcuts_panel(100))
-    for item in ("ctrl + g to edit in $EDITOR", "alt + v to paste images", "ctrl + _ to undo"):
+    for item in ("ctrl+g to edit in $EDITOR", "alt+v to paste images", "ctrl+shift+_ to undo"):
         assert item in SHORTCUT_PANEL_ITEMS
         assert item in panel
     assert {"Ctrl+G", "Alt+V", "Ctrl+_"} <= set(KEYBINDINGS)
@@ -682,14 +684,14 @@ def test_choose_renders_description_lines_and_replaces_the_key_hint(tmp_path, mo
         lines = [line.strip() for line in inner_lines(frame)]
         assert lines[0] == "Rewind"
         # 说明行在标题下方、按宽度折行，且不在选项里
-        assert lines[1] == "Restore the code and/or"
-        assert lines[2] == "conversation to the point before…"
+        assert lines[1] == "Restore the code and/or conversation to"
+        assert lines[2] == "the point before…"
         assert lines[3] == "│ first prompt"
         assert lines[4:6] == ["❯ (current)", "first prompt"]
         assert lines[6].startswith("↑/↓ to navigate")
         assert "esc to cancel" in " ".join(lines[6:])
         assert "Enter to confirm" not in frame
-        assert ("class:inactive", "Restore the code and/or") in frames[-1]
+        assert ("class:inactive", "Restore the code and/or conversation to ") in frames[-1]
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == "current"
 

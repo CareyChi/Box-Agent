@@ -502,7 +502,8 @@ async def test_import_path_failures_leave_parent_diagnostics_and_repair_access(t
 
     runtime = _runtime(tmp_path)
     target_text = "broken-import.md"
-    source_path = _write(runtime.workspace / "AGENTS.md", f"partial rule\n@{target_text}\n")
+    source_path = (runtime.workspace / "AGENTS.md").resolve()
+    source_path.write_bytes(f"partial rule\n@{target_text}\n".encode("utf-8"))
     original_path = Path
     if stage == "construct":
         def construct(value, *args, **kwargs):

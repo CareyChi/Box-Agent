@@ -7,7 +7,9 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
@@ -22,7 +24,6 @@ from box_agent.cli_input import (
 )
 from box_agent.cli_permissions import (
     CLIPermissionNegotiator,
-    DIALOG_DIFF_MAX_LINES,
     PERMISSION_QUESTION,
     format_permission_dialog_fragments,
     permission_dialog_options,
@@ -34,7 +35,7 @@ from box_agent.cli_renderer import (
     TerminalRenderer,
 )
 from box_agent.events import PlanSnapshotEvent
-from box_agent.tools.permissions import GrantStore
+from box_agent.tools.permissions import GrantStore, PermissionDecision
 from box_agent.utils import calculate_display_width
 
 
@@ -72,6 +73,173 @@ def make_terminal(
 
 def fragments_text(fragments: list[tuple[str, str]]) -> str:
     return "".join(text for _, text in fragments)
+
+
+@pytest.mark.parametrize("request_data,title", [
+    ({"scope": "filesystem", "requested_scope": "user_home", "operation": "read"}, "Read"),
+    ({"scope": "filesystem", "requested_scope": "user_home", "operation": "write"}, "Edit file"),
+    ({"scope": "filesystem", "operation": "create"}, "Create file"),
+    ({"scope": "filesystem", "tool_name": "grep", "operation": "read"}, "Search"),
+    ({"scope": "safety", "requested_scope": "dangerous_command"}, "Bash command"),
+    ({"scope": "tool_rule", "tool_name": "web_extract"}, "Fetch"),
+    ({"scope": "network", "tool_name": "web_search"}, "Web Search"),
+    ({"scope": "network"}, "Fetch"),
+    ({"scope": "tool_rule", "tool_name": "mcp__demo__lookup", "command": "find"}, "demo - lookup (MCP)"),
+    ({"tool_id": "mcp:demo/lookup"}, "demo - lookup (MCP)"),
+    ({"tool_id": "mcp:demo/"}, "Permission"),
+    ({"tool_name": "custom_tool", "server_name": 42}, "custom_tool"),
+    ({"server_name": "demo"}, "Permission"),
+    ({"scope": "tool_rule", "tool_name": "\x1b[2J"}, "Permission"),
+    ({}, "Permission"),
+])
+def test_permission_title_under_rule_uses_tool_not_grant_scope(request_data, title):
+    fragments = format_permission_dialog_fragments(
+        request_data, permission_dialog_options(request_data), width=60)
+    assert fragments_text(fragments).splitlines()[:2] == ["─" * 60, f" {title}"]
+    assert ("class:permission bold", f" {title}") in fragments
+
+
+@pytest.mark.parametrize("columns,fullscreen", [(60, True), (120, False)])
+async def test_bash_outside_write_title_through_terminal_negotiation(tmp_path, monkeypatch, columns, fullscreen):
+    from box_agent.cli_screen import Screen, ScreenTranscript
+    from box_agent.run_control import CancellablePermissionNegotiator, RunControl
+    from box_agent.runtime import invoke_tool_with_permissions
+    from box_agent.tools.bash_tool import BashTool
+    from box_agent.tools.permissions import CapabilityPolicy, PermissionEngine
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = tmp_path / "outside.txt"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    store = GrantStore()
+    engine = PermissionEngine(CapabilityPolicy(session_workspace_root=str(workspace)), workspace, store)
+    tool = BashTool(str(workspace), allow_full_access=False, non_interactive=True, permission_engine=engine)
+    output_text = []
+
+    class Capture(FixedSizeOutput):
+        def write(self, text):
+            output_text.append(text)
+
+        write_raw = write
+
+    output = Capture(columns)
+    with create_pipe_input() as pipe:
+        terminal = TerminalInput(
+            workspace=workspace, history_path=tmp_path / "history", commands={}, theme="plain",
+            input=pipe, output=Screen(output, ScreenTranscript()).output if fullscreen else output,
+            todo_panel_formatter=lambda items: [],
+        )
+        negotiator = TerminalPermissionNegotiator(terminal, store, lambda: asyncio.sleep(0))
+        pipe.send_text("3")
+        result, decision = await asyncio.wait_for(invoke_tool_with_permissions(
+            tool, {"command": f'echo ok > "{target}"'},
+            permission_negotiator=CancellablePermissionNegotiator(negotiator, RunControl()),
+        ), 5)
+
+    assert decision["scope"] == "filesystem" and decision["requested_scope"] == "user_home"
+    assert decision["decision"] == "denied" and not target.exists()
+    assert "Bash command" in "".join(output_text)
+    assert "tool_name" not in result.permission_request
+    assert permission_dialog_title(result.permission_request) != "Bash command"
+
+
+async def test_permission_title_prefers_registered_mcp_identity_over_command_argument():
+    from box_agent.tools.base import ToolResult
+    from box_agent.tools.engine.execution import stream_tool_permission_chain
+
+    tool = SimpleNamespace(name="mcp__demo__alias", server_name="demo", remote_name="lookup")
+    result = ToolResult(success=False, permission_request={
+        "scope": "tool_rule", "requested_scope": "ask", "tool_name": tool.name, "command": "find",
+    })
+    titles = []
+
+    class Deny:
+        async def negotiate(self, request):
+            titles.append(permission_dialog_title(request))
+            return False
+
+    records = [record async for record in stream_tool_permission_chain(
+        result=result, permission_negotiator=Deny(), tool_name=tool.name, tool=tool,
+        arguments={"command": "find"}, retry_offer_error=lambda: None,
+    )]
+    assert titles == ["demo - lookup (MCP)"]
+    assert records[-1].policy_decision["decision"] == "denied"
+    assert permission_dialog_title(result.permission_request) == "demo - alias (MCP)"
+
+
+def test_permission_dialog_body_options_and_feedback_rows(tmp_path):
+    request = {"scope": "safety", "command": "echo hi", "reason": "Check output"}
+    options = permission_dialog_options(request)
+    assert options == [("prompt", "Yes"), ("session", "Yes, and don't ask again this session"), ("reject", "No")]
+    rows = {}
+    fragments = format_permission_dialog_fragments(request, options, width=60, option_rows=rows)
+    assert fragments_text(fragments).splitlines() == [
+        "─" * 60, " Bash command", " Check output", "", "╌" * 60, " echo hi", "╌" * 60, "",
+        " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again this session",
+        "   3. No", "", " tab to amend · esc to cancel",
+    ]
+    assert rows == {9: 0, 10: 1, 11: 2}
+    assert ("class:permission bold", " Bash command") in fragments
+    assert ("class:inactive", " Check output") in fragments
+    assert ("class:subtle", "╌" * 60) in fragments
+    assert ("class:inactive", "1. ") in fragments
+    assert ("class:suggestion", "Yes") in fragments
+    for index, label in ((0, "Yes, and tell Box what to do next"),
+                         (2, "No, and tell Box what to do differently")):
+        fragments = format_permission_dialog_fragments(
+            request, options, selected_index=index, width=60, feedback=Document("建议改为 2"))
+        text = fragments_text(fragments)
+        assert f" ❯ {index + 1}. {label}\n      建议改为 2" in text
+        assert text.endswith("\n\n esc to cancel")
+        assert fragments.count(("[SetCursorPosition]", "")) == 1
+    request = {"scope": "filesystem", "path": str(tmp_path / "data.txt"), "requested_scope": "read"}
+    assert permission_dialog_options(request)[1] == (
+        "session", f"Yes, and always allow access to {tmp_path.resolve()} from this project")
+    assert permission_dialog_title({"tool_name": "lookup", "server_name": "demo"}) == "demo - lookup (MCP)"
+    assert permission_dialog_title({"tool_name": "web_fetch"}) == "Fetch"
+
+
+@pytest.mark.parametrize("standalone", [True, False])
+@pytest.mark.parametrize("keys,expected", [
+    ("\t文字13\x1b[D2\x1b[F\x7f\r", PermissionDecision(allowed=True, feedback="文字12")),
+    ("\x1b[A\t\x1b[200~换 2 种方法\x1b[201~\r", PermissionDecision(allowed=False, feedback="换 2 种方法")),
+    ("\t  \r", True),
+    ("\t取消说明\x1b", False),
+    ("\x1b[A\t取消说明\x03", False),
+])
+async def test_amended_permission_stays_with_one_call(tmp_path, standalone, keys, expected):
+    request = {"scope": "filesystem", "path": str(tmp_path / "data.txt"), "requested_scope": "read"}
+    store = GrantStore()
+    with create_pipe_input() as pipe:
+        if standalone:
+            negotiator = CLIPermissionNegotiator(store, input=pipe, output=FixedSizeOutput(), theme="plain")
+        else:
+            terminal = make_terminal(tmp_path, pipe, columns=30, theme="plain")
+            terminal.restore_draft("暂存输入")
+            negotiator = TerminalPermissionNegotiator(terminal, store, lambda: asyncio.sleep(0))
+        pipe.send_text(keys)
+        assert await asyncio.wait_for(negotiator.negotiate(request), 3) == expected
+        assert not store.has_filesystem_dir_grant(tmp_path / "data.txt")
+        pipe.send_text("3")
+        assert await asyncio.wait_for(negotiator.negotiate(request), 3) is False
+        if not standalone:
+            assert terminal.take_draft() == "暂存输入"
+
+
+async def test_amended_permission_timeout_discards_unsent_text(tmp_path):
+    request = {"scope": "safety", "command": "echo hi", "persistent_supported": False}
+    with create_pipe_input() as pipe:
+        terminal = make_terminal(tmp_path, pipe)
+        negotiator = TerminalPermissionNegotiator(terminal, GrantStore(), lambda: asyncio.sleep(0))
+        typing = asyncio.Event()
+        terminal.on_activity = typing.set
+        pipe.send_text("\tunsent")
+        task = asyncio.create_task(negotiator.negotiate(request))
+        await asyncio.wait_for(typing.wait(), 2)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(task, 0.05)
+        pipe.send_text("2")
+        assert await asyncio.wait_for(negotiator.negotiate(request), 3) is False
 
 
 # ---------------------------------------------------------------------------
@@ -213,15 +381,18 @@ def test_workspace_edit_dialog_displays_update_with_diff_and_create():
         update_request, update_options, selected_index=0, width=80, theme=dark_theme
     )
     update_text = fragments_text(update_frags)
-    assert "╭" in update_text and "╰" in update_text
-    assert "Edit file" in update_text
-    assert "Update: src/app.py" in update_text
+    assert not any(ch in update_text for ch in "╭╮│╰╯")
+    assert update_text.splitlines()[:6] == [
+        "─" * 80, " Edit file", " Workspace file write requires confirmation.",
+        "", "╌" * 80, " src/app.py",
+    ]
+    assert update_text.count("╌" * 80) == 2
     assert "old_value = 1" in update_text
     assert "new_value = 2" in update_text
     assert PERMISSION_QUESTION in update_text
     assert "❯ 1. Yes" in update_text
     assert "2. Yes, allow all edits during this session (shift+tab)" in update_text
-    assert "3. No, and tell Box Agent what to do differently (esc)" in update_text
+    assert update_text.splitlines()[-3:] == ["   3. No", "", " tab to amend · esc to cancel"]
     assert any(style == "class:permission" for style, _ in update_frags)
     assert any(style == "class:suggestion" for style, _ in update_frags)
 
@@ -241,7 +412,7 @@ def test_workspace_edit_dialog_displays_update_with_diff_and_create():
         )
     )
     assert "Create file" in create_text
-    assert "Create: src/new_module.py" in create_text
+    assert " src/new_module.py" in create_text.splitlines()
     assert "def hello():" in create_text
 
 
@@ -533,9 +704,10 @@ def test_narrow_terminal_long_diff_folding_and_plain_theme():
     assert "\x1b" not in rendered
     assert re.search(r"… \+\d+ more lines", rendered)
     assert len(rendered.splitlines()) <= 22
-    assert "(esc)" in rendered
+    assert rendered.endswith(" tab to amend · esc to cancel")
+    assert rendered.splitlines()[0] == "─" * 50
     for line in rendered.splitlines():
-        assert calculate_display_width(line) == 50
+        assert calculate_display_width(line) <= 50
 
     sel_frags = format_selector_fragments(
         "选择一个很长的模型标题用于窄终端测试",
@@ -545,8 +717,9 @@ def test_narrow_terminal_long_diff_folding_and_plain_theme():
     )
     sel_text = fragments_text(sel_frags)
     assert any(style == "class:suggestion" for style, _ in sel_frags)
+    assert sel_text.splitlines()[0] == "▔" * 48
     for line in sel_text.splitlines():
-        assert calculate_display_width(line) == 48
+        assert calculate_display_width(line) <= 48
 
 
 def test_interactive_turn_end_wires_plan_approval_chooser_and_applies_choice(tmp_path, monkeypatch):
@@ -752,7 +925,7 @@ def test_permission_dialog_height_limit_on_24_row_terminal():
     assert PERMISSION_QUESTION in rendered
     assert "❯ 1. Yes" in rendered
     assert "2. Yes, allow all edits during this session (shift+tab)" in rendered
-    assert "3. No, and tell Box Agent what to do differently (esc)" in rendered
+    assert rendered.endswith("   3. No\n\n tab to amend · esc to cancel")
 
     # rows 不可用（<= 0）时回退为 24 行，总行数同样不超过 22
     fallback_rendered = fragments_text(
@@ -761,7 +934,7 @@ def test_permission_dialog_height_limit_on_24_row_terminal():
         )
     )
     assert len(fallback_rendered.splitlines()) <= 22
-    assert "3. No, and tell Box Agent what to do differently (esc)" in fallback_rendered
+    assert fallback_rendered.endswith("   3. No\n\n tab to amend · esc to cancel")
 
 
 def test_permission_dialog_narrow_terminal_wraps_options_and_keeps_esc_visible():
@@ -792,7 +965,7 @@ def test_permission_dialog_narrow_terminal_wraps_options_and_keeps_esc_visible()
             assert "❯ 1." in rendered
             assert "  2." in rendered
             assert "  3." in rendered
-            assert "(esc)" in rendered
+            assert rendered.endswith(" tab to amend · esc to cancel")
             for line in rendered.splitlines():
                 assert calculate_display_width(line) <= width
 
@@ -813,8 +986,24 @@ def test_permission_dialog_narrow_terminal_wraps_options_and_keeps_esc_visible()
     for line in cjk_lines:
         assert calculate_display_width(line) <= 30
     opt2_idx = next(i for i, line in enumerate(cjk_lines) if "  2. " in line)
-    # 续行在左边框 "│ " 之后应缩进 5 格，与 "  2. " 后的标签起点对齐
-    assert cjk_lines[opt2_idx + 1].startswith("│      ")
+    # 续行与选项文字左端对齐。
+    assert cjk_lines[opt2_idx + 1].startswith(" " * 6)
+
+
+def test_short_permission_dialog_retains_requested_action_omission_and_hit_targets():
+    for field in ("command", "path"):
+        request = {"scope": "safety", field: "first action\nsecond\nthird\nfourth"}
+        options = [("prompt", "Yes"), ("reject", "No")]
+        hits = {}
+        lines = fragments_text(format_permission_dialog_fragments(
+            request, options, width=60, rows=11, option_rows=hits,
+        )).splitlines()
+        assert len(lines) <= 11
+        assert " first action" in lines and " … +3 more lines" in lines
+        assert [lines[row].strip() for row in hits] == ["❯ 1. Yes", "2. No"]
+        assert list(hits.values()) == [0, 1]
+        normal = fragments_text(format_permission_dialog_fragments(request, options, width=60))
+        assert normal.splitlines()[2:4] == ["", "╌" * 60]
 
 
 def test_permission_dialog_sanitizes_control_chars_and_escape_sequences():
@@ -840,7 +1029,7 @@ def test_permission_dialog_sanitizes_control_chars_and_escape_sequences():
     assert PERMISSION_QUESTION in rendered
     assert "❯ 1. Yes" in rendered
     assert "2. Yes, and don't ask again this session" in rendered
-    assert "3. No, and tell Box Agent what to do differently (esc)" in rendered
+    assert rendered.endswith("   3. No\n\n tab to amend · esc to cancel")
     assert any(style == "class:permission" for style, _ in frags)
     assert any(style == "class:suggestion" for style, _ in frags)
 

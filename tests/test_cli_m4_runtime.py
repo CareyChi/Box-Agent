@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import sys
 from contextlib import asynccontextmanager, nullcontext
@@ -17,6 +18,7 @@ import yaml
 from prompt_toolkit import patch_stdout
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.output.plain_text import PlainTextOutput
 
 from box_agent import cli, cli_input, cli_notify, cli_trust
 from box_agent.api.input import UserInput
@@ -91,9 +93,19 @@ def terminal_class(inputs, records, *, trust=TRUST_NO, on_input=None):
                 on_input(value)
             return value
 
-        async def choose(self, title, values, current=None, description="", **kwargs):
+        @asynccontextmanager
+        async def pause(self):
+            """主输入让出 stdin 时，以管道驱动独立的信任对话。"""
+
+            buffer = io.StringIO()
+            with create_pipe_input() as pipe:
+                self.session.input = pipe
+                self.session.output = PlainTextOutput(buffer)
+                self.session.style = None
+                pipe.send_text({TRUST_NO: "\r", TRUST_YES: "\x1b[B\r"}[trust])
+                yield
+            title = buffer.getvalue().lstrip("─\r\n ").splitlines()[0]
             records["dialogs"].append(title)
-            return trust
 
         async def finish_read(self, task):
             if task is None:

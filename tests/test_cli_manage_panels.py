@@ -286,6 +286,7 @@ def test_agents_detail_lists_description_model_effort_mode_tools_and_source():
     ]
     assert tabs[1].values == [
         ("use", "Use in this session"), ("set_default", "Set as default"),
+        ("delete", "Delete"),
     ]
 
 
@@ -308,6 +309,7 @@ def test_agents_detail_shows_none_for_an_agent_without_tools():
         "Tools: none",
         "Source: Built-in",
     ]
+    assert tabs[1].values == [("use", "Use in this session"), ("set_default", "Set as default")]
 
 
 def test_agents_detail_shows_all_for_an_agent_that_inherits_every_tool():

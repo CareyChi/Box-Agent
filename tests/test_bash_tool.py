@@ -1085,6 +1085,7 @@ async def test_background_command():
     bash_kill_tool = BashKillTool()
     kill_result = await bash_kill_tool.execute(bash_id=bash_id)
     assert kill_result.success
+    await BackgroundShellManager.terminate(bash_id)
     print("Background process terminated")
 
 
@@ -1196,9 +1197,17 @@ async def test_runtime_cleanup_terminates_all_background_lifetimes():
     )
 
     try:
+        stopped = await owner_a.execute(command="sleep 100", run_in_background=True)
+        retained = BackgroundShellManager.get(stopped.bash_id, "runtime-owner-a")
+        assert retained is not None
+        retained.add_output("unread")
+        stream = retained._output._stream
+        assert (await BashKillTool("runtime-owner-a").execute(stopped.bash_id)).success
+        assert retained.status == "terminated" and not stream.closed
         terminated = await BackgroundShellManager.terminate_all()
 
-        assert set(terminated) == {first.bash_id, second.bash_id}
+        assert sorted(terminated) == sorted([first.bash_id, second.bash_id])
+        assert stream.closed and retained._output.size == 0
         assert BackgroundShellManager.get_available_ids() == []
     finally:
         await BackgroundShellManager.terminate_all()
@@ -1249,9 +1258,7 @@ async def test_bash_output_monitoring():
         print(f"\n--- Check #{i + 1} ---")
         print(f"Output:\n{output_result.content}")
 
-    # Clean up
-    bash_kill_tool = BashKillTool()
-    await bash_kill_tool.execute(bash_id=bash_id)
+    await BackgroundShellManager.terminate(bash_id)
 
 
 @pytest.mark.asyncio
@@ -1280,43 +1287,75 @@ async def test_bash_output_with_filter():
     lines = output_result.content
     print(f"Filtered output:\n{output_result.content}")
 
-    # Clean up
-    bash_kill_tool = BashKillTool()
-    await bash_kill_tool.execute(bash_id=bash_id)
+    await BackgroundShellManager.terminate(bash_id)
 
 
 @pytest.mark.asyncio
 async def test_bash_kill():
-    """Test terminating a background command."""
-    print("\n=== Testing Bash Kill ===")
-
-    bash_tool = BashTool()
-
-    # Start a long-running background command
-    result = await bash_tool.execute(command="sleep 100", run_in_background=True)
-
+    """手动停止保留记录和最后的未读输出，生命周期清理再释放记录。"""
+    owner = "kill-owner"
+    bash_tool = BashTool(process_owner_id=owner)
+    result = await bash_tool.execute(command="echo retained; sleep 100", run_in_background=True)
     assert result.success
     bash_id = result.bash_id
-    print(f"Started long-running command: {bash_id}")
+    shell = BackgroundShellManager.get(bash_id, owner)
+    assert shell is not None
 
-    # Verify it's running
-    await asyncio.sleep(0.5)
-    bg_shell = BackgroundShellManager.get(bash_id)
-    assert bg_shell is not None
-    assert bg_shell.status == "running"
+    async def wait_for_output():
+        while not shell._output.received_bytes:
+            await asyncio.sleep(0.01)
 
-    # Kill it
-    bash_kill_tool = BashKillTool()
-    kill_result = await bash_kill_tool.execute(bash_id=bash_id)
+    try:
+        await asyncio.wait_for(wait_for_output(), 5)
+        assert shell.status == "running"
+        killed = await BashKillTool(owner).execute(bash_id)
+        assert killed.success and killed.bash_id == bash_id
+        assert killed.stdout.splitlines() == ["retained"]
+        assert shell.status == "terminated" and shell.process.returncode is not None
+        assert killed.exit_code == shell.process.returncode
+        assert BackgroundShellManager.get(bash_id, owner) is shell
+        output = BashOutputTool(owner)
+        polled = await output.execute(bash_id)
+        assert polled.success and polled.stdout == killed.stdout and polled.exit_code == killed.exit_code
+        assert (await output.execute(bash_id)).stdout == ""
+        assert await bash_tool.cleanup_background_processes() == []
+        assert BackgroundShellManager.get(bash_id) is None
+    finally:
+        await bash_tool.cleanup_background_processes()
 
-    assert kill_result.success
-    # exit_code -15 means terminated by SIGTERM
-    assert kill_result.exit_code == -15 or kill_result.bash_id == bash_id
-    print(f"Kill result:\n{kill_result.content}")
 
-    # Verify it's removed from manager
-    bg_shell = BackgroundShellManager.get(bash_id)
-    assert bg_shell is None
+@pytest.mark.asyncio
+async def test_lifecycle_cleanup_joins_pending_manual_stop_after_wait_timeout(monkeypatch):
+    from types import SimpleNamespace
+
+    owner = "overlapping-stop"
+    shell = bash_tool_module.BackgroundShell("pending", "fixture", SimpleNamespace(returncode=None), 0, owner_id=owner)
+    shell.add_output("unread")
+    stream = shell._output._stream
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stop():
+        started.set()
+        await release.wait()
+        shell.status = "terminated"
+        shell.process.returncode = shell.exit_code = -9
+
+    shell.terminate = unittest.mock.AsyncMock(side_effect=stop)
+    BackgroundShellManager.add(shell)
+    manual = asyncio.create_task(BashKillTool(owner).execute(shell.bash_id))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        monkeypatch.setattr(bash_tool_module, "_PROCESS_CLEANUP_TIMEOUT", 0)
+        assert await BackgroundShellManager.terminate_owner(owner) == []
+        assert not stream.closed
+        release.set()
+        assert (await asyncio.wait_for(manual, 2)).success
+        shell.terminate.assert_awaited_once()
+        assert stream.closed and BackgroundShellManager.get(shell.bash_id) is None
+    finally:
+        release.set()
+        await asyncio.gather(manual, return_exceptions=True)
+        await BackgroundShellManager.terminate_owner(owner)
 
 
 @pytest.mark.asyncio
@@ -1372,9 +1411,8 @@ async def test_multiple_background_commands():
         print(f"\nOutput for {bash_id}:\n{output_result.content[:100]}...")
 
     # Clean up all
-    bash_kill_tool = BashKillTool()
     for bash_id in bash_ids:
-        await bash_kill_tool.execute(bash_id=bash_id)
+        await BackgroundShellManager.terminate(bash_id)
 
     print("All background processes cleaned up")
 
@@ -2457,7 +2495,6 @@ async def test_background_output_truncated_when_oversize():
     """`bash_output` reads on a background shell that accumulated a large
     stream must also truncate — otherwise the incident just moves to the
     background path."""
-    bg_shell_cls = BackgroundShellManager  # for cleanup access
     bash_tool = BashTool()
 
     # A quick background command that emits a big single line then exits.
@@ -2491,12 +2528,7 @@ async def test_background_output_truncated_when_oversize():
         assert output_result.persistence_content is not None
         assert len(output_result.persistence_content) > MAX_BASH_OUTPUT_CHARS
     finally:
-        # Best-effort cleanup so the test doesn't leak a monitor task.
-        try:
-            await BashKillTool().execute(bash_id=bash_id)
-        except Exception:
-            pass
-        _ = bg_shell_cls  # silence unused
+        await BackgroundShellManager.terminate(bash_id)
 
 
 @pytest.mark.asyncio

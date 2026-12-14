@@ -24,9 +24,10 @@ from box_agent.cli_memory_panel import (
 )
 from box_agent.cli_rules_panel import (
     ALLOW_DESCRIPTION,
+    ASK_DESCRIPTION,
+    DENY_DESCRIPTION,
     HOOKS_KEY_HINT,
     NO_HOOKS,
-    NO_RULES,
     PENDING_MARK,
     PERMISSIONS_KEY_HINT,
     hooks_panel,
@@ -208,7 +209,8 @@ class FakeController:
 
     def __init__(self, terminal, session=None) -> None:
         self.terminal = terminal
-        self.session = session if session is not None else SimpleNamespace()
+        self.session = session if session is not None else SimpleNamespace(plugin_session=None)
+        self.workspace = "/work"
         self.settings = SimpleNamespace(permission_mode="default")
         self.applied = []
 
@@ -274,7 +276,7 @@ def record_frames(monkeypatch) -> list[str]:
     return frames
 
 
-def test_permissions_panel_lists_the_mode_and_rule_tabs(monkeypatch):
+def test_permissions_panel_starts_on_allow_and_keeps_modes_outside_the_panel(monkeypatch):
     calls = []
     install_rules(monkeypatch, {"permissions": PERMISSION_SNAPSHOT}, calls)
     terminal = FakeTerminal()
@@ -282,15 +284,10 @@ def test_permissions_panel_lists_the_mode_and_rule_tabs(monkeypatch):
     asyncio.run(permissions_panel(FakeController(terminal)))
 
     title, tabs, initial, hint = terminal.panels[0]
-    assert title == "Permissions" and initial == 0
+    assert title == "Permissions" and initial == 1
     assert hint == PERMISSIONS_KEY_HINT
-    assert [tab.title for tab in tabs] == ["Mode", "Allow", "Ask", "Deny"]
-    assert tabs[0].values == [
-        ("default", "default ✔"),
-        ("acceptEdits", "acceptEdits"),
-        ("plan", "plan"),
-        ("full", "full"),
-    ]
+    assert [tab.title for tab in tabs] == ["Recently blocked", "Allow", "Ask", "Deny", "Workspace"]
+    assert tabs[4].values == [("add-directory", "Add directory…"), ("workspace", "/work")]
 
 
 def test_permissions_panel_marks_pending_project_rules(monkeypatch):
@@ -302,19 +299,14 @@ def test_permissions_panel_marks_pending_project_rules(monkeypatch):
 
     tabs = terminal.panels[0][1]
     assert tabs[1].values == [
-        ("diagnostic:0", "settings.local.json: invalid permission entry"),
+        ("add", "Add a new rule…"),
         ("allow-1", f"Bash(git status) · project · {PENDING_MARK}"),
         ("allow-2", "Read(*) · user"),
     ]
-    assert tabs[2].values == [("ask-1", "Bash(rm *) · project")]
-    assert tabs[3].values == [("deny-1", "Write(/etc/*) · local")]
-    # Allow 页的页首行说明是分组名，只出现在 Allow 页。
-    assert tabs[1].groups == {
-        "diagnostic:0": ALLOW_DESCRIPTION,
-        "allow-1": ALLOW_DESCRIPTION,
-        "allow-2": ALLOW_DESCRIPTION,
-    }
-    assert tabs[2].groups is None and tabs[3].groups is None
+    assert tabs[2].values == [("add", "Add a new rule…"), ("ask-1", "Bash(rm *) · project")]
+    assert tabs[3].values == [("add", "Add a new rule…"), ("deny-1", "Write(/etc/*) · local")]
+    for tab, description in zip(tabs[1:4], [ALLOW_DESCRIPTION, ASK_DESCRIPTION, DENY_DESCRIPTION]):
+        assert tab.description == [description, "settings.local.json: invalid permission entry"]
 
 
 def test_permissions_panel_shows_the_empty_rule_state(monkeypatch):
@@ -326,9 +318,9 @@ def test_permissions_panel_shows_the_empty_rule_state(monkeypatch):
     asyncio.run(permissions_panel(FakeController(terminal)))
 
     tabs = terminal.panels[0][1]
-    assert tabs[1].lines == [ALLOW_DESCRIPTION, NO_RULES]
-    assert tabs[2].lines == [NO_RULES]
-    assert tabs[3].lines == [NO_RULES]
+    for tab, description in zip(tabs[1:4], [ALLOW_DESCRIPTION, ASK_DESCRIPTION, DENY_DESCRIPTION]):
+        assert tab.description == [description]
+        assert tab.values == [("add", "Add a new rule…")]
 
 
 def test_permissions_allow_page_shows_the_documented_head_description(monkeypatch):
@@ -341,23 +333,27 @@ def test_permissions_allow_page_shows_the_documented_head_description(monkeypatc
     asyncio.run(permissions_panel(FakeController(terminal)))
 
     assert ALLOW_DESCRIPTION == "Box Agent won't ask before using allowed tools."
-    assert PERMISSIONS_KEY_HINT == "↓ to navigate · ←/→ to switch · esc to close"
+    assert ASK_DESCRIPTION == "Box Agent will ask before using these tools."
+    assert DENY_DESCRIPTION == "Box Agent will always reject requests to use these tools."
+    assert PERMISSIONS_KEY_HINT == "↑/↓ to navigate · enter to select · / to search · ←/→ to switch · esc to cancel"
     tabs = terminal.panels[0][1]
-    assert tabs[1].groups["allow-1"] == ALLOW_DESCRIPTION
+    assert tabs[1].description[0] == ALLOW_DESCRIPTION
     assert terminal.panels[0][3] == PERMISSIONS_KEY_HINT
 
 
-def test_permissions_mode_selection_switches_the_permission_mode(monkeypatch):
+def test_permissions_workspace_lists_extra_directories_without_changing_permissions(monkeypatch):
     calls = []
     install_rules(monkeypatch, {"permissions": PERMISSION_SNAPSHOT}, calls)
-    terminal = FakeTerminal([(0, "plan"), None])
+    terminal = FakeTerminal([(4, "workspace"), None])
     controller = FakeController(terminal)
+    controller.session._extra_allowed_directories = ("/other",)
 
     asyncio.run(permissions_panel(controller))
 
-    assert controller.applied == [("permission_mode", "plan")]
-    assert controller.settings.permission_mode == "plan"
-    assert terminal.panels[1][2] == 0
+    assert controller.applied == []
+    assert controller.settings.permission_mode == "default"
+    assert terminal.panels[0][1][4].values[-1] == ("directory:0", "/other")
+    assert terminal.panels[1][2] == 4
 
 
 def test_permissions_rule_detail_approves_a_project_rule_with_its_fingerprint(monkeypatch):
@@ -375,7 +371,7 @@ def test_permissions_rule_detail_approves_a_project_rule_with_its_fingerprint(mo
         "Source: /work/.box-agent/settings.json",
         f"Approval: {PENDING_MARK}",
     ]
-    assert detail_tabs[1].values == [("approve", "Approve")]
+    assert detail_tabs[1].values == [("approve", "Approve"), ("delete", "Delete")]
     assert ("permissions", "approve", "allow-1", "f1") in calls
 
 
@@ -391,7 +387,7 @@ def test_permissions_rule_detail_offers_revoke_for_approved_project_rules(monkey
 
     asyncio.run(permissions_panel(FakeController(terminal)))
 
-    assert terminal.panels[1][1][1].values == [("revoke", "Revoke")]
+    assert terminal.panels[1][1][1].values == [("revoke", "Revoke"), ("delete", "Delete")]
 
 
 def test_permissions_ask_and_deny_details_do_not_show_an_approval_state(monkeypatch):
@@ -418,11 +414,11 @@ def test_permissions_ask_and_deny_details_do_not_show_an_approval_state(monkeypa
     assert not any(line.startswith("Approval:") for line in ask_lines + deny_lines)
     assert not any(PENDING_MARK in line for line in ask_lines + deny_lines)
     # 非 allow 规则没有可批准的动作。
-    assert len(terminal.panels[1][1]) == 1
-    assert len(terminal.panels[3][1]) == 1
+    assert terminal.panels[1][1][1].values == [("delete", "Delete")]
+    assert terminal.panels[3][1][1].values == [("delete", "Delete")]
 
 
-def test_permissions_rule_detail_has_no_actions_for_user_rules(monkeypatch):
+def test_permissions_rule_detail_offers_only_delete_for_user_rules(monkeypatch):
     calls = []
     install_rules(monkeypatch, {"permissions": PERMISSION_SNAPSHOT}, calls)
     terminal = FakeTerminal([(1, "allow-2"), None])
@@ -430,7 +426,7 @@ def test_permissions_rule_detail_has_no_actions_for_user_rules(monkeypatch):
     asyncio.run(permissions_panel(FakeController(terminal)))
 
     detail_tabs = terminal.panels[1][1]
-    assert len(detail_tabs) == 1
+    assert detail_tabs[1].values == [("delete", "Delete")]
     assert detail_tabs[0].lines[-1] == "Approval: approved"
 
 
@@ -519,7 +515,7 @@ def test_hooks_rule_detail_lists_the_event_matcher_command_and_timeout(monkeypat
         "Source: /work/.box-agent/settings.json",
         f"Approval: {PENDING_MARK}",
     ]
-    assert detail_tabs[1].values == [("approve", "Approve")]
+    assert detail_tabs[1].values == [("approve", "Approve"), ("delete", "Delete")]
     assert ("hooks", "approve", "hook-1", "h1") in calls
 
 
@@ -892,12 +888,10 @@ def test_permissions_allow_page_renders_the_head_description_in_a_real_terminal(
         pending = asyncio.create_task(permissions_panel(FakeController(terminal)))
         await asyncio.sleep(0.2)
 
-        # → 切到 Allow 页：页首行是说明，底部是面板按键提示
-        pipe.send_text("\x1b[C")
-        await asyncio.sleep(0.2)
+        # 默认 Allow 页：页首行是说明，底部是面板按键提示。
         frame = frames[-1]
         assert "Box Agent won't ask before using allowed tools." in frame
-        assert "↓ to navigate · ←/→ to switch · esc to close" in frame
+        assert "↑/↓ to navigate" in frame and "/ to search" in frame and "esc to cancel" in frame
 
         pipe.send_text("\x1b")
         assert await asyncio.wait_for(pending, 5) is None
@@ -920,13 +914,15 @@ def test_permissions_panel_closes_with_escape_in_a_real_terminal(tmp_path, monke
         await asyncio.sleep(0.2)
 
         frame = frames[-1]
-        assert "Permissions" in frame and "Mode" in frame and "Allow" in frame
+        assert "Permissions" in frame and "Recently blocked" in frame and "Allow" in frame
+        assert "Mode" not in frame and "Workspace" in frame
+        assert "Bash(git status)" in frame and "pending approval" in frame
 
-        # → 切到 Allow 页：待批准项带 pending approval
+        # → 切到 Ask 页：显示独立说明。
         pipe.send_text("\x1b[C")
         await asyncio.sleep(0.2)
-        assert "Bash(git status)" in frames[-1]
-        assert "pending approval" in frames[-1]
+        assert ASK_DESCRIPTION in frames[-1]
+        assert "Bash(rm *)" in frames[-1]
 
         pipe.send_text("\x1b")
         assert await asyncio.wait_for(pending, 5) is None

@@ -36,7 +36,7 @@ async def test_unexpandable_import_keeps_session_and_host_repair_available(tmp_p
         assert diagnostic["revision"] == source["revision"]
         assert diagnostic["line"] == 2 and diagnostic["target"] == target
         read = await runtime.read_source(source["id"])
-        assert read["content"] == source_path.read_text(encoding="utf-8")
+        assert read["content"] == source_path.read_bytes().decode("utf-8")
         assert read["editable"] and read["revision"]
         with pytest.raises(ProjectInstructionError, match="Cannot expand instruction import"):
             await session.add_user_input("blocked input")

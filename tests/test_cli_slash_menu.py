@@ -376,7 +376,7 @@ def test_rows_use_the_suggestion_token_for_the_selection(tmp_path):
         fragments = terminal._menu.fragments(80)
         assert [style for style, _ in fragments] == [
             "class:suggestion", "class:suggestion", "",
-            "class:text", "class:inactive",
+            "class:inactive", "class:inactive",
         ]
         assert "".join(part for _, part in fragments) == (
             "/alpha  First command\n/beta   Second command")
@@ -385,7 +385,7 @@ def test_rows_use_the_suggestion_token_for_the_selection(tmp_path):
         asyncio.run(exercise(pipe))
 
 
-def test_long_lists_show_ten_rows_and_scroll_with_the_selection(tmp_path):
+def test_long_lists_show_five_rows_and_scroll_with_the_selection(tmp_path):
     commands = {f"/cmd{index:02d}": f"Command {index}" for index in range(20)}
 
     async def exercise(pipe):
@@ -394,13 +394,13 @@ def test_long_lists_show_ten_rows_and_scroll_with_the_selection(tmp_path):
         await asyncio.sleep(0.05)
         pipe.send_text("/")
         await wait_until(lambda: terminal._menu.open)
-        assert len(terminal._menu.rows()) == 10
+        assert len(terminal._menu.rows()) == 5
         for _ in range(11):
             pipe.send_text("\x1b[B")
         await wait_until(lambda: terminal._menu.index == 11)
         rows = terminal._menu.rows()
         assert [item.name for item, _ in rows] == [
-            f"/cmd{index:02d}" for index in range(2, 12)]
+            f"/cmd{index:02d}" for index in range(7, 12)]
         assert rows[-1][1] is True
 
     with create_pipe_input() as pipe:
@@ -453,7 +453,7 @@ def test_menu_styles_only_use_theme_tokens(tmp_path):
         pipe.send_text("/")
         await wait_until(lambda: terminal._menu.open)
         tokens = {style for style, _ in terminal._menu.fragments(80)} - {""}
-        assert tokens == {"class:suggestion", "class:text", "class:inactive"}
+        assert tokens == {"class:suggestion", "class:inactive"}
         theme_style = cli_theme.resolve_theme("dark", color=True).style()
         assert all(theme_style.get_attrs_for_style_str(token).color for token in tokens)
 

@@ -216,7 +216,7 @@ def test_modern_interactive_startup_omits_status_lines(tmp_path, monkeypatch, ca
     captured = capsys.readouterr()
 
     assert status == 0, captured
-    assert "Welcome to Box Agent!" in captured.out
+    assert "Box Agent" in captured.out
     for line in ("✅", "🔒", "Session:", "Loading Claude Skills",
                  "Skipping startup API verification"):
         assert line not in captured.out

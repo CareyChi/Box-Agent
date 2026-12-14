@@ -59,9 +59,12 @@ def record_frames(monkeypatch) -> list[str]:
 
 
 def inner_lines(text: str) -> list[str]:
-    """去掉边框与右侧补白后的框内各行文本。"""
+    """选择器只有一条顶线；内容行不带左右边框。"""
 
-    return [line[2:-2].rstrip() for line in text.splitlines() if line.startswith("│ ")]
+    header, *lines = text.splitlines()
+    assert header == "▔" * 80
+    assert all(not line.startswith(("╭", "│", "╰")) for line in lines)
+    return lines
 
 
 def compact(text: str) -> str:
@@ -407,9 +410,8 @@ def test_resume_selector_preview_keeps_multiline_messages_inside_the_box(tmp_pat
         assert "assistant: first line" in lines
         assert "second line" in [line.strip() for line in lines]
         assert "third line" in [line.strip() for line in lines]
-        # 框内每一行都带边框，没有游离在框外的正文
-        for line in frame.splitlines():
-            assert line.startswith(("╭", "│", "╰"))
+        assert lines[-2:] == [" " * len("assistant: ") + "second line",
+                              " " * len("assistant: ") + "third line"]
 
         pipe.send_text("\x1b")
         await wait_until(lambda: "❯ prompt one" in frames[-1])
