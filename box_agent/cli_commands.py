@@ -725,6 +725,9 @@ class CommandController:
         if key == "model":
             await self.dispatch("/model")
             return
+        if key == "effort":
+            from box_agent.terminal_models import ensure_effort_catalog
+            await ensure_effort_catalog(self.session)
         value = getattr(self.settings, key)
         if isinstance(value, bool):
             selected = not value
@@ -949,7 +952,12 @@ class CommandController:
             self.remember_model(set_model(self.session, self.session.config.llm.model, profile_revision=value))
             return
         elif key == "effort":
-            set_effort(self.session, value or "default")
+            from box_agent.terminal_models import ensure_effort_catalog
+            if value and value != "default":
+                await ensure_effort_catalog(self.session)
+            result = set_effort(self.session, value or "default")
+            if value:
+                value = result["effort"]
         elif key == "permission_mode":
             def committed(permission: dict) -> None:
                 if activation is not None:
@@ -1205,7 +1213,9 @@ class CommandController:
                     self._report_switch("Set model to", result["model"], result, selection)
         elif command == "/effort":
             from box_agent.cli_settings import asaved_settings
-            from box_agent.terminal_models import effort_options, set_effort
+            from box_agent.terminal_models import effort_options, ensure_effort_catalog, set_effort
+            if not args or args[0] != "default":
+                await ensure_effort_catalog(self.session)
             options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]
             if len(options) == 1:
                 print("This model has no declared adjustable effort controls; provider default remains available.")
@@ -1214,7 +1224,7 @@ class CommandController:
                 if selected:
                     result = set_effort(self.session, selected)
                     self._report_switch("Set effort level to", result["effort"], result)
-                    self.remember(effort=selected)
+                    self.remember(effort=result["effort"])
             else:
                 selection = await self.terminal.choose_effort(
                     "Reasoning effort",

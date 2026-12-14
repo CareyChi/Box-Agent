@@ -67,7 +67,7 @@
 | `agent` | 非空字符串；保留 `claudecode` → `clawcode` 别名 |
 | `model` | 字符串或 null；空字符串是网关默认模型，null 表示该层不覆盖下层 |
 | `model_profile_revision` | 非空字符串或 null；该层选择模型但未指定 revision 时清除下层 revision，不能混用另一模型的档案版本；该层 `model` 为 null 时忽略同层 revision 并继承下层完整模型选择 |
-| `effort` | 非空字符串或 null；仍由选定模型校验其支持值 |
+| `effort` | 非空字符串或 null；由选定模型校验。本机 Office 共享登录的托管档位使用 `low`、`medium`、`high`、`xhigh`、`max`；已有的 `level_1` 至 `level_5` 按对应名称恢复，不改写原设置文件。其他路由保留原值。 |
 | `permission_mode` | `default`、`acceptEdits`、`plan`、`full`；项目与本机层不能保存 full，也不能经项目选择的 Agent 默认值间接启用 full |
 | `auto_compact`、`verbose` | 布尔值 |
 | `compact_threshold` | 大于0且不大于1的数字或 null；布尔值不作为数字 |

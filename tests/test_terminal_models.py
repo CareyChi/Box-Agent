@@ -436,7 +436,7 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
                 rejected.append(receipt)
                 assert receipt["profile_revision"] == current_revision and not receipt["effort_reset"]
                 assert receipt["context_token_limit"] == derive_context_token_limit(32000, 8000)
-                assert receipt["supported_efforts"] == ["default", "off", "level_1", "level_5"]
+                assert receipt["supported_efforts"] == ["default", "off", "low", "max"]
                 raise OSError("fixture preference storage is read-only")
             with pytest.raises(OSError, match="read-only"):
                 set_model(session, "catalog-model", before_bind=reject_save)
@@ -451,8 +451,8 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
             assert receipt["profile_revision"] == current_revision and receipt["context_window"] == 32000
             assert session.context_policy["token_budget"] == 40000
             assert session.agent.token_limit == derive_context_token_limit(32000, 8000)
-            assert {row["id"] for row in effort_options(session)} == {"off", "level_1", "level_5"}
-            set_effort(session, "level_5")
+            assert {row["id"] for row in effort_options(session)} == {"off", "low", "max"}
+            set_effort(session, "max")
             await session.add_user_input("Use the current shared Office catalog.")
             _ = [event async for event in session.run_events(options=session.build_run_options(logger=None))]
             assert requests[-1][0]["raccoon_thinking_level"] == "level_5"
@@ -483,7 +483,7 @@ async def test_shared_office_refresh_preserves_explicit_pins_and_copied_credenti
             assert pinned == pinned_prepared[0] and pinned["effort_reset"] and pinned["effort"] == "default"
             assert pinned["profile_revision"] == shared_revision and pinned["context_window"] == 128000
             assert session.agent.token_limit == 40000
-            assert {row["id"] for row in effort_options(session)} == {"off", "level_1"}
+            assert {row["id"] for row in effort_options(session)} == {"off", "low"}
             copied_result = set_model(session, "catalog-model", profile_revision=copied_revision)
             assert copied_result["profile_revision"] == copied_revision
             assert session.agent.llm.auth_file == copied_config.llm.auth_file

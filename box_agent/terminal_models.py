@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from typing import Any
 import httpx
 
 from .agent_session import AgentSession
+from .auth import _jwt_expiry, _xiaohuanxiong_refresh_url, read_hosted_auth_snapshot
 from .config import Config, HOSTED_GATEWAY_API_KEY_PLACEHOLDER, derive_context_token_limit
 from .llm import LLMClient, SessionBoundLLM
 from .llm.base import HOSTED_AUTH_API_KEY_PLACEHOLDERS
@@ -24,7 +26,12 @@ from .llm.model_profiles import (
 )
 from .llm.reasoning import REASONING_EFFORTS, is_raccoon_gateway, normalize_raccoon_thinking
 from .schema import LLMProvider
-from .terminal_auth import RACCOON_API_BASE, office_auth_path, terminal_model_profile_path
+from .terminal_auth import RACCOON_API_BASE, _shared_office_path, office_auth_path, terminal_model_profile_path
+
+
+_OFFICE_EFFORTS = {
+    "level_1": "low", "level_2": "medium", "level_3": "high", "level_4": "xhigh", "level_5": "max",
+}
 
 
 def _profiles() -> list[dict[str, Any]]:
@@ -85,6 +92,30 @@ def _profile_route(profile: dict[str, Any]) -> tuple[str, ...]:
 def _client(session: AgentSession) -> LLMClient:
     llm = session.agent.llm
     return llm._delegate if isinstance(llm, SessionBoundLLM) else llm
+
+
+def _local_office_client(client: LLMClient) -> bool:
+    """按请求实际使用的凭据判断，不把独立导入、显式密钥或私有网关算作共享登录。"""
+    if (getattr(client, "api_base", None) != RACCOON_API_BASE or client.provider != LLMProvider.OPENAI
+            or client.api_key.strip() not in HOSTED_AUTH_API_KEY_PLACEHOLDERS or client.auth_token.strip()
+            or not client.auth_file or not _xiaohuanxiong_refresh_url(client.api_base)
+            or not _shared_office_path(client.auth_file)):
+        return False
+    snapshot = read_hosted_auth_snapshot(client.auth_file)
+    expiry = _jwt_expiry(snapshot.token)
+    return bool(snapshot.refresh_token or (snapshot.token and (expiry is None or expiry > time.time())))
+
+
+def uses_local_office_login(session: AgentSession) -> bool:
+    return hasattr(session.agent, "llm") and _local_office_client(_client(session))
+
+
+def current_effort(session: AgentSession) -> str:
+    """终端显示名称不改变会话绑定到原生请求的字段。"""
+    level = getattr(session, "raccoon_thinking_level", None)
+    if level in _OFFICE_EFFORTS and uses_local_office_login(session):
+        return _OFFICE_EFFORTS[level]
+    return level or getattr(session, "reasoning_effort", None) or "default"
 
 
 def _require_idle(session: AgentSession) -> None:
@@ -247,12 +278,40 @@ def _thinking_capability(client: LLMClient) -> dict[str, Any] | None:
     return profile["raccoonThinkingModels"].get(client.model) if profile else None
 
 
+async def _ensure_office_efforts(client: LLMClient) -> None:
+    """无头调用或首次 /effort 可能未打开过 /model，且所选模型仅在服务端目录中。"""
+    if (_local_office_client(client) and client.model and not hasattr(client._client, "_terminal_model_catalog")
+            and _thinking_capability(client) is None):
+        _apply_catalog_capabilities(client, await _request_model_catalog(client))
+
+
+async def ensure_effort_catalog(session: AgentSession) -> None:
+    await _ensure_office_efforts(_client(session))
+
+
 def _effort_options(
     client: LLMClient, tools: list[Any], *, reasoning_effort: str | None = None,
-    raccoon_thinking_level: str | None = None,
+    raccoon_thinking_level: str | None = None, local_office: bool | None = None,
 ) -> list[dict[str, Any]]:
-    return effort_choices(client, tools, capability=_thinking_capability(client),
-                          reasoning_effort=reasoning_effort, raccoon_thinking_level=raccoon_thinking_level)
+    options = effort_choices(client, tools, capability=_thinking_capability(client),
+                             reasoning_effort=reasoning_effort, raccoon_thinking_level=raccoon_thinking_level)
+    if local_office is None:
+        local_office = _local_office_client(client)
+    if local_office:
+        for item in options:
+            if item["id"] in _OFFICE_EFFORTS:
+                # 按原始等级映射，不能按列表下标；模型可能只声明 1、3、5 档。
+                item["id"] = item["label"] = _OFFICE_EFFORTS[item["id"]]
+    return options
+
+
+def effort_id(choices: dict[str, dict[str, Any]], value: str | None) -> str | None:
+    """旧设置和会话仍可按原始等级恢复，不能把原始等级移植到原生服务商。"""
+    if value in _OFFICE_EFFORTS:
+        name = _OFFICE_EFFORTS[value]
+        if name in choices and choices[name]["source"] == "raccoon_catalog":
+            return name
+    return value
 
 
 def effort_options(session: AgentSession) -> list[dict[str, Any]]:
@@ -330,6 +389,7 @@ class PreparedModelSelection:
         previous_effort = session.raccoon_thinking_level or session.reasoning_effort
         requested = previous_effort if effort is None else effort
         choices = {choice["id"]: choice for choice in _effort_options(client, list(session.agent.tools.values())[:1])}
+        requested = effort_id(choices, requested)
         if previous_selection is None:
             route_changed = (
                 (client.model, client.provider, client.api_base, client.auth_file, client.api_key, self._profile_revision)
@@ -351,7 +411,7 @@ class PreparedModelSelection:
         if supported:
             choice = choices[selected]
             if choice["source"] == "raccoon_catalog":
-                self._raccoon_thinking_level = selected
+                self._raccoon_thinking_level = choice["effective"]["raccoon_thinking_level"]
                 client._client.raccoon_thinking_models = {
                     **getattr(client._client, "raccoon_thinking_models", {}),
                     client.model: _thinking_capability(client),
@@ -486,6 +546,7 @@ async def model_picker_efforts(
     client = _client(session)
     tools = list(session.agent.tools.values())[:1]
     gateway = uses_model_catalog(session)
+    local_office = gateway and uses_local_office_login(session)
     profiles = [] if gateway else _profiles()
     choices = {}
     for index, row in enumerate(rows):
@@ -493,7 +554,7 @@ async def model_picker_efforts(
             options = effort_options(session)
         elif gateway:
             # 目录已一次性取回，借用当前传输的模型视图，不逐行创建连接或读档案。
-            options = _effort_options(client.for_model(row["id"]), tools)
+            options = _effort_options(client.for_model(row["id"]), tools, local_office=local_office)
         else:
             try:
                 candidate = _model_candidate(session, row["id"], row.get("profile_revision"), profiles=profiles)
@@ -518,6 +579,8 @@ async def prepare_model_selection(
     """Prepare a complete model/effort choice without changing the active session."""
     prepared = _model_candidate(session, model, profile_revision)
     try:
+        if effort not in (None, "default"):
+            await _ensure_office_efforts(prepared._client)
         prepared._validate(effort, effort_explicit, previous_selection)
     except BaseException:
         await prepared.aclose()
@@ -562,6 +625,7 @@ def set_effort(session: AgentSession, effort: str) -> dict[str, Any]:
         _bind(session, client)
         return {"effort": "default", "effective": "provider_default"}
     choices = {choice["id"]: choice for choice in effort_options(session)}
+    effort = effort_id(choices, effort)
     if effort not in choices:
         values = ", ".join(choices) or "no declared effort controls"
         raise ValueError(f"Effort '{effort}' is unavailable for {client.model}: {values}")
@@ -571,7 +635,7 @@ def set_effort(session: AgentSession, effort: str) -> dict[str, Any]:
         client._client.raccoon_thinking_models = {
             **getattr(client._client, "raccoon_thinking_models", {}), client.model: capability,
         }
-        session.raccoon_thinking_level = effort
+        session.raccoon_thinking_level = choice["effective"]["raccoon_thinking_level"]
         session.reasoning_effort = None
         enabled = effort != "off"
     else:

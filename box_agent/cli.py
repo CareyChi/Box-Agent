@@ -2701,7 +2701,9 @@ async def run_agent(
             if terminal_settings is not None:
                 from box_agent.agent_profiles import apply_agent_profile, set_permission_mode, set_execution_profile, validate_permission_mode
                 from box_agent.context_control import configure_context
-                from box_agent.terminal_models import prepare_model_selection, set_effort
+                from box_agent.terminal_models import (
+                    current_effort, ensure_effort_catalog, prepare_model_selection, set_effort,
+                )
                 from box_agent.cli_renderer import TerminalRenderer
 
                 await extensions.bind_skills(agent_session)
@@ -2746,6 +2748,8 @@ async def run_agent(
                     terminal_settings = replace(terminal_settings, model=receipt["model"],
                         model_profile_revision=receipt["profile_revision"])
                     effort_applied = explicit_effort
+                if not effort_applied and saved_effort and saved_effort != "default":
+                    await ensure_effort_catalog(agent_session)
                 if explicit_effort and not effort_applied:
                     # 命令行显式传入的档位：当前模型不支持时照旧报错退出。
                     set_effort(agent_session, terminal_options["effort"])
@@ -2755,6 +2759,9 @@ async def run_agent(
                     if not _apply_startup_effort(agent_session, saved_effort):
                         effort_fallback = True
                         terminal_settings = replace(terminal_settings, effort=None)
+                if saved_effort and not effort_fallback:
+                    # 已保存的 level_N 按当前路由还原到实际会话，状态栏和重开元数据保留终端名称。
+                    terminal_settings = replace(terminal_settings, effort=current_effort(agent_session))
                 if verify_api:
                     if not startup_quiet:
                         print("Verifying the selected model...", end=" ", flush=True)
@@ -3731,11 +3738,14 @@ def _session_usage_accumulator(
 def _apply_startup_effort(session, effort: str) -> bool:
     """启动时应用设置里的 effort；当前模型不支持该档位时提示一行并回落。"""
 
-    from box_agent.terminal_models import effort_options, set_effort
+    from box_agent.terminal_models import effort_id, effort_options, set_effort
 
-    if effort != "default" and effort not in {choice["id"] for choice in effort_options(session)}:
-        print(f"Effort {effort!r} is unavailable for the current model; using provider default.")
-        return False
+    if effort != "default":
+        choices = {choice["id"]: choice for choice in effort_options(session)}
+        effort = effort_id(choices, effort)
+        if effort not in choices:
+            print(f"Effort {effort!r} is unavailable for the current model; using provider default.")
+            return False
     set_effort(session, effort)
     return True
 
