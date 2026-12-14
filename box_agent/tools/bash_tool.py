@@ -654,6 +654,7 @@ class BackgroundShell:
         self.bash_id = bash_id
         self.command = command
         self.process = process
+        # 后台登记与完成都使用单调钟，避免系统时间校准影响时长。
         self.start_time = start_time
         self.owner_id = owner_id
         self.lifetime = lifetime
@@ -2237,7 +2238,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                     bash_id=bash_id,
                     command=command,
                     process=process,
-                    start_time=time.time(),
+                    start_time=time.monotonic(),
                     owner_id=self.process_owner_id,
                     lifetime=lifetime,
                 )
@@ -2296,7 +2297,7 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
                         return False
                     shell = BackgroundShell(
                         bash_id=str(uuid.uuid4())[:8], command=command, process=process,
-                        start_time=time.time(), owner_id=self.process_owner_id, lifetime=BASH_LIFETIME_RUNTIME,
+                        start_time=time.monotonic(), owner_id=self.process_owner_id, lifetime=BASH_LIFETIME_RUNTIME,
                     )
                     for _, chunk in output:
                         shell._output.append(chunk)

@@ -82,12 +82,12 @@ def session_owner_id(controller: Any) -> str | None:
     return getattr(bash_tool, "process_owner_id", None)
 
 
-def _elapsed_seconds(shell: Any, now: float, offset: float) -> float:
-    """运行时长。shell 的 start_time 是墙钟而 completed_at 是单调钟，按当前偏移换算。"""
+def _elapsed_seconds(shell: Any, now: float) -> float:
+    """按单调钟计算时长；已完成的任务不随查看时间变化。"""
 
     end = now
     if shell.status != "running" and shell.completed_at is not None:
-        end = shell.completed_at + offset
+        end = shell.completed_at
     return max(0.0, end - shell.start_time)
 
 
@@ -144,8 +144,7 @@ def collect_tasks(controller: Any) -> list[BackgroundTask]:
     from .tools.bash_tool import BackgroundShellManager
 
     owner = session_owner_id(controller)
-    now = time.time()
-    offset = now - time.monotonic()
+    now = time.monotonic()
     tasks: list[BackgroundTask] = []
     for bash_id in BackgroundShellManager.get_available_ids():
         shell = BackgroundShellManager.get(bash_id)
@@ -155,7 +154,7 @@ def collect_tasks(controller: Any) -> list[BackgroundTask]:
             bash_id=shell.bash_id,
             command=_sanitize(shell.command),
             status=shell.status,
-            elapsed_seconds=_elapsed_seconds(shell, now, offset),
+            elapsed_seconds=_elapsed_seconds(shell, now),
             output=tuple(_peek_output(shell, OUTPUT_LINE_LIMIT)),
         ))
     return tasks

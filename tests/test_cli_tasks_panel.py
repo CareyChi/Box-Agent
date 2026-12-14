@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+import box_agent.cli_tasks_panel as panel
 import box_agent.tools.bash_tool as bash
 from box_agent.cli_tasks_panel import (
     DETAIL_HINT,
@@ -25,6 +26,8 @@ from box_agent.cli_tasks_panel import (
     session_owner_id,
     tasks_panel,
 )
+
+_NOW = 10_000.0
 
 
 class _FakeTerminal:
@@ -66,6 +69,7 @@ class _FakeController:
 
 @pytest.fixture
 def manager(monkeypatch):
+    monkeypatch.setattr(panel, "time", SimpleNamespace(monotonic=lambda: _NOW))
     monkeypatch.setattr(bash.BackgroundShellManager, "_shells", {})
     monkeypatch.setattr(bash.BackgroundShellManager, "_monitor_tasks", {})
     yield bash.BackgroundShellManager
@@ -78,7 +82,7 @@ def _shell(bash_id: str, command: str, *, owner: str | None = None,
            output: tuple[str, ...] = ()) -> bash.BackgroundShell:
     process = SimpleNamespace(returncode=None, pid=1234)
     shell = bash.BackgroundShell(
-        bash_id, command, process, time.time() - started_ago,
+        bash_id, command, process, _NOW - started_ago,
         owner_id=owner, lifetime="runtime",
     )
     for line in output:
@@ -86,7 +90,7 @@ def _shell(bash_id: str, command: str, *, owner: str | None = None,
     if status != "running":
         shell.status = status
         shell.exit_code = 0 if status == "completed" else 1
-        shell.completed_at = time.monotonic()
+        shell.completed_at = _NOW
     return shell
 
 
@@ -94,6 +98,33 @@ def test_duration_text_uses_seconds_minutes_and_hours():
     assert format_duration(5) == "5s"
     assert format_duration(90) == "1m 30s"
     assert format_duration(3700) == "1h 1m"
+
+
+async def test_completed_runtime_is_stable_across_clock_sample_offsets(manager, monkeypatch, tmp_path):
+    # 仅替换被测模块的时钟，保留 asyncio 的真实计时。
+    wall, mono = 1_700_000_000.0, 10_000.0
+    clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: mono)
+    monkeypatch.setattr(bash, "time", clock)
+    monkeypatch.setattr(panel, "time", clock)
+    tool = bash.BashTool(workspace_dir=str(tmp_path))
+    monkeypatch.setattr(tool, "_create_subprocess", AsyncMock(return_value=SimpleNamespace(returncode=None)))
+    monkeypatch.setattr(manager, "start_monitor", AsyncMock())
+    result = await tool.execute("echo fixture", run_in_background=True)
+    assert result.success, result.error
+    controller = _FakeController(_FakeTerminal())
+
+    wall += 90
+    mono += 90
+    assert collect_tasks(controller)[0].elapsed_seconds == 90
+    manager.get(result.bash_id).update_status(False, 0)
+    assert collect_tasks(controller)[0].elapsed_seconds == 90
+
+    # 再次打开详情，即使墙钟采样比单调钟落后 1 毫秒，完成时长也不应变化。
+    wall += 4.999
+    mono += 5
+    task = collect_tasks(controller)[0]
+    assert "Runtime:  1m 30s" in panel.detail_lines(task)
+    assert task.elapsed_seconds == 90
 
 
 def test_count_line_uses_shell_and_shells():
