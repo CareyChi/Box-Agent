@@ -42,6 +42,7 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.utils import get_cwidth
 
+from box_agent.cli_scrollbar import TranscriptWindow
 from box_agent.cli_theme import RESET_CODE
 
 if TYPE_CHECKING:
@@ -992,6 +993,14 @@ class TranscriptControl(UIControl):
 class _WindowTranscriptControl(TranscriptControl):
     """Window 已把屏幕列转成字符下标；还原为列后再走统一的拖选处理。"""
 
+    @staticmethod
+    def entry_height(entry: _Entry, width: int) -> int:
+        """滚动条与正文共用折行算法，不把屏外片段存入视口缓存。"""
+        text = entry.display_text(width)
+        if text.isascii() and text.isprintable():
+            return max(1, (len(text) + width - 1) // width)
+        return len(_wrap_text(text, width))
+
     def _caret_at(self, y: int, x: int, extra: int) -> _Caret | None:
         if 0 <= y < len(self._columns):
             x = bisect_left(self._columns[y], x)
@@ -1295,7 +1304,7 @@ class Screen:
 
         return HSplit(
             [
-                Window(self._control, wrap_lines=False),
+                TranscriptWindow(self._control),
                 Window(height=1),
                 _PreferredHeight(bottom),
             ]
