@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from box_agent.cli_input import PanelTab, format_shortcuts_panel
-from box_agent.terminal_commands import command_entries
+from box_agent.terminal_commands import command_entries, command_label
 from box_agent.utils import calculate_display_width
 
 
@@ -88,7 +88,7 @@ def commands_lines(commands: Mapping[str, str], width: int) -> list[str]:
 
     lines: list[str] = []
     for entry in command_entries(commands):
-        lines.extend(wrap_lines(f"{entry.name}  {entry.description}", width))
+        lines.extend(wrap_lines(f"{command_label(entry.name)}  {entry.description}", width))
     return lines
 
 

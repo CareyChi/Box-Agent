@@ -314,6 +314,7 @@ assert status == 0
 
 @pytest.mark.parametrize(("adapter", "command"), [
     pytest.param("modern", "/clear", id="modern-clear"),
+    pytest.param("modern", "/new", id="modern-new"),
     pytest.param("modern", "/clear_all", id="modern-clear_all"),
     pytest.param("legacy", "/clear", id="legacy-clear"),
     pytest.param("legacy", "/clear_all", id="legacy-clear_all"),
@@ -1052,7 +1053,10 @@ def test_real_clear_preserves_selected_agent_and_execution_in_following_requests
         before = case["requests"][-1]["messages"]
         assert profile_marker in json.dumps(before) and execution_marker in json.dumps(before)
         child.send(command + "\r")
-        child.expect(r"Cleared [0-9]+ conversation messages")
+        if command == "/clear":
+            child.expect_exact("/clear")
+        else:
+            child.expect(r"Cleared [0-9]+ conversation messages")
         _read_status_panel(child, "Agent: clear-profile")
         _read_config_panel(child, "agent  clear-profile", "execution_profile  deep")
         case["behavior"]["number_replies"] = True

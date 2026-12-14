@@ -54,7 +54,7 @@ from box_agent.cli_renderer import PLAN_APPROVAL_OPTIONS, PLAN_APPROVAL_QUESTION
 from box_agent.cli_screen import ClickControl, TerminalDisplay, prepare_dialog, suspend_screen
 from box_agent.terminal_commands import (
     COMMANDS, CONTEXT_COMMANDS, QUICK_COMMANDS, REQUIRES_ARGUMENT, RUN_COMMANDS,
-    canonical_command, command_entries,
+    canonical_command, command_entries, command_label,
 )
 from box_agent.tools.permissions import PermissionDecision
 from box_agent.utils import calculate_display_width, truncate_with_ellipsis
@@ -393,7 +393,8 @@ class TerminalCompleter(Completer):
         if before.startswith("/") and " " not in before:
             for entry in sorted(self.menu.candidates(before[1:]), key=lambda value: value.name):
                 if any(name.startswith(before) for name in entry.keys):
-                    yield Completion(entry.name, start_position=-len(before), display_meta=entry.description)
+                    yield Completion(entry.name, start_position=-len(before),
+                                     display=command_label(entry.name), display_meta=entry.description)
             return
         if before.startswith("/"):
             command, _, args = before.partition(" ")
@@ -574,7 +575,7 @@ class SlashMenu:
 
         if not self.matches:
             return 0
-        return max(len(item.name) for item in self.matches) + 2
+        return max(len(command_label(item.name)) for item in self.matches) + 2
 
     def fragments(self, width: int) -> list[tuple[str, str]]:
         """两列渲染：命令名与说明；超出终端宽度以 `…` 截断。
@@ -595,7 +596,7 @@ class SlashMenu:
                 description = ""
             elif len(description) > available:
                 description = description[:available - 1] + "…"
-            result.append((style, item.name.ljust(name_width)))
+            result.append((style, command_label(item.name).ljust(name_width)))
             result.append((style, description))
             if position < len(rows) - 1:
                 result.append(("", "\n"))
@@ -1290,6 +1291,68 @@ def format_effort_fragments(
         *_wrap_fragments([("class:inactive", EFFORT_KEY_HINT)], inner_width),
     ]
     return render_selector_lines(lines, width=inner_width)
+
+
+def format_autocompact_fragments(
+    *, model: str, options: Mapping[str, Any], selection: int, width: int, rows: int,
+) -> list[tuple[str, str]]:
+    """压缩窗口面板：与上方会话区共屏，缩小时优先显示档位和按键。"""
+    from box_agent.cli_panels import token_label
+
+    accent = "class:suggestion bold"
+    dim = "class:inactive"
+    bold = "class:text bold"
+    indent = "  " if width >= 12 else ""
+    room = max(1, width - len(indent))
+    labels = ["auto", *(token_label(value, exact=True) for value in options["choices"])]
+    current = token_label(options["window"], exact=True)
+    source = "from settings" if options["custom"] else "auto"
+    selected = labels[selection] + " tokens" if selection else (
+        "auto (" + token_label(options["default"], exact=True) + ")"
+    )
+
+    # 轨道和标签使用相同的栏宽；不足一屏时仅平移可见范围，所有档位仍可达。
+    cell = max(map(len, labels))
+    span = min(len(labels), max(1, (room + 2) // (cell + 2)))
+    start = min(max(0, selection - span // 2), len(labels) - span)
+    last = labels[start + span - 1].center(cell)
+    track = min(room, (span - 1) * (cell + 2) + len(last.rstrip()))
+    pointer = min(track - 1, (selection - start) * (cell + 2) + (cell - 1) // 2)
+    ticks: list[tuple[str, str]] = []
+    for index in range(start, start + span):
+        if index > start:
+            ticks.append(("", "  "))
+        caption = last.rstrip() if index == start + span - 1 else labels[index].center(cell)
+        ticks.append((accent if index == selection else dim, caption))
+    scale = [
+        [("class:text", "Window: "), (accent, selected)],
+        [(dim, "─" * pointer), ("[SetCursorPosition]", ""), (bold, "▲"), (dim, "─" * (track - pointer - 1))],
+        ticks,
+    ]
+    title = [(bold, "Auto-compact window")]
+    summary = [(dim, f"Current setting for {model}: {current} tokens ({source})")]
+    hint = [(dim, "←/→ to adjust · enter to apply · esc to cancel")]
+    explanation = [
+        [("class:text", "Auto-compact runs as the context nears this size, or your model's maximum context window "
+                        "if that is smaller.")],
+        [],
+        [("class:text", "The auto setting picks a window tuned for your model and is "),
+         (bold, "strongly recommended"), ("class:text", " for the best cost and performance.")],
+        [("class:text", "You can override it below.")],
+    ]
+    lines = [part for line in [title, summary, [], *explanation, []]
+             for part in _wrap_fragments(line, room)]
+    # 含定位标记的轨道必须按显示宽度原样输出。
+    lines += [*scale, [], *_wrap_fragments(hint, room)]
+    if len(lines) + 3 > rows:
+        lines = [title, summary, [], *scale, [], *_wrap_fragments(hint, room)]
+        if len(lines) + 3 > rows:
+            lines = [*scale, [(dim, "←/→ · enter · esc")]]
+    result = [("class:text", "▔" * width)]
+    for line in lines:
+        result.append(("", "\n" + (indent if line else "")))
+        result.extend(_truncate_fragments(line, room))
+    return result
 
 
 async def apply_plan_approval_choice(choice: str | None, controller: Any) -> Any:
@@ -2153,7 +2216,10 @@ class TerminalInput:
                 ends.append(cursor + placeholder.start())
         end = min(ends)
         needs_argument = self._requires_argument(item.name)
-        replacement = item.name if execute and not needs_argument else f"{item.name} "
+        name = item.name
+        if name == "/clear" and "/new".startswith(text[:end].lower()) and len(text[:end]) > 1:
+            name = "/new"
+        replacement = name if execute and not needs_argument else f"{name} "
         buffer.text = replacement + text[end:]
         buffer.cursor_position = len(replacement)
         event.app.invalidate()
@@ -3391,6 +3457,43 @@ class TerminalInput:
                 return await dialog.run_async()
             finally:
                 animation.close()
+
+    async def choose_autocompact(self, model: str, options: Mapping[str, Any]) -> str | None:
+        """返回原始窗口数字、auto，取消则返回 None；仅 Enter 时保存。"""
+        values = ["auto", *(str(size) for size in options["choices"])]
+        selection = values.index(str(options["window"])) if options["custom"] else 0
+        async with self.pause():
+            bindings = KeyBindings()
+
+            @bindings.add("left")
+            @bindings.add("right")
+            def move(event) -> None:
+                nonlocal selection
+                step = -1 if event.key_sequence[0].key == Keys.Left else 1
+                selection = max(0, min(len(values) - 1, selection + step))
+                event.app.invalidate()
+
+            @bindings.add("enter")
+            def apply(event) -> None:
+                event.app.exit(result=values[selection])
+
+            @bindings.add("escape")
+            @bindings.add("c-c")
+            def cancel(event) -> None:
+                event.app.exit(result=None)
+
+            def fragments():
+                size = self.session.output.get_size()
+                return format_autocompact_fragments(model=model, options=options, selection=selection,
+                                                    width=size.columns, rows=size.rows)
+
+            control = FormattedTextControl(fragments, focusable=True, show_cursor=False)
+            window = Window(control, dont_extend_height=True, wrap_lines=False)
+            dialog = self._track_activity(Application(
+                layout=Layout(window, focused_element=control), key_bindings=bindings,
+                style=self.session.style, erase_when_done=True, input=self.session.input, output=self.session.output,
+            ))
+            return await dialog.run_async()
 
     async def choose_permission(
         self,

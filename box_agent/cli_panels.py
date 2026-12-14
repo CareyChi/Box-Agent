@@ -9,11 +9,12 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from . import cli_theme
 from .schema import TokenUsage
+from .utils import calculate_display_width
 
 if TYPE_CHECKING:
     from .session_stats import SessionStats
@@ -27,6 +28,7 @@ __all__ = [
     "UsageTotals",
     "config_rows",
     "context_cells",
+    "token_label",
     "context_view",
     "copy_receipt",
     "interactive_panels",
@@ -60,14 +62,17 @@ NARROW_COLUMNS = 60
 USED_CELL = "⛁"
 RESERVE_CELL = "⛝"
 FREE_CELL = "⛶"
-CELL_TOKENS = {USED_CELL: "claude", RESERVE_CELL: "warning", FREE_CELL: "subtle"}
-
 CONTEXT_CATEGORIES = (
-    ("system_prompt", "System prompt"),
-    ("tool_definitions", "Tool definitions"),
-    ("messages", "Messages"),
-    ("auto_compact_reserve", "Autocompact reserve"),
-    ("free", "Free"),
+    ("system_prompt", "System prompt", "promptBorder"),
+    ("tool_definitions", "System tools", "inactive"),
+    ("mcp_tools", "MCP tools", "context-mcp"),
+    ("mcp_instructions", "MCP server instructions", "context-instructions"),
+    ("custom_agents", "Custom agents", "suggestion"),
+    ("memory_files", "Memory files", "claude"),
+    ("skills", "Skills", "warning"),
+    ("messages", "Messages", "context-messages"),
+    ("free", "Free space", "inactive"),
+    ("auto_compact_reserve", "Autocompact buffer", "inactive"),
 )
 
 
@@ -214,46 +219,102 @@ def usage_lines(usage: UsageAccumulator) -> list[str]:
     ]
 
 
-def context_used(breakdown: Mapping[str, int]) -> int:
-    """已用 token：系统提示词、工具定义、消息三类之和。"""
+def token_label(value: int, *, exact: bool = False) -> str:
+    """占用数显示一位小数；档位保留真实端点，不把 1,048,576 截成 1m。"""
+    if value < 1000:
+        return str(value)
+    scale, suffix = (1_000_000, "m") if value >= 1_000_000 else (1_000, "k")
+    precision = len(str(scale)) - 1 if exact else 1
+    return f"{value / scale:.{precision}f}".rstrip("0").rstrip(".") + suffix
 
-    return breakdown["system_prompt"] + breakdown["tool_definitions"] + breakdown["messages"]
+
+def _percent(value: int, total: int) -> str:
+    ratio = 100 * value / total
+    if 0 < ratio < 0.1:
+        return "<0.1%"
+    return f"{ratio:.1f}%" if 0 < ratio < 1 else f"{int(ratio + 0.5)}%"
+
+
+def context_used(breakdown: Mapping[str, int]) -> int:
+    return sum(breakdown.get(key, 0) for key, _, _ in CONTEXT_CATEGORIES[:-2])
+
+
+def _grid_cells(breakdown: Mapping[str, int]) -> list[tuple[str, str]]:
+    """先固定总占用格数，再按各类余数分配零头，避免吞掉占比接近一格的类别。"""
+    used = context_used(breakdown)
+    total = max(1, breakdown.get("context_window") or breakdown["input_limit"], used)
+    filled = round(100 * used / total)
+    categories = CONTEXT_CATEGORIES[:-2]
+    parts = [divmod(100 * breakdown.get(key, 0), total) for key, _, _ in categories]
+    sizes = [size for size, _ in parts]
+    order = sorted(range(len(parts)), key=lambda i: parts[i][1], reverse=True)
+    for index in order[:filled - sum(sizes)]:
+        sizes[index] += 1
+    cells = [(USED_CELL, color) for (_, _, color), n in zip(categories, sizes) for _ in range(n)]
+    reserve = min(100 - filled, round(100 * breakdown.get("auto_compact_reserve", 0) / total))
+    cells.extend([(FREE_CELL, "inactive")] * (100 - filled - reserve))
+    cells.extend([(RESERVE_CELL, "inactive")] * reserve)
+    return cells
 
 
 def context_cells(breakdown: Mapping[str, int]) -> list[str]:
-    """把占用换算成 10×10 网格的 100 个格子：已用、自动压缩预留、空闲。"""
-
-    limit = breakdown["input_limit"]
-    used = min(GRID_SIZE * GRID_SIZE, round(context_used(breakdown) * 100 / limit))
-    reserve = min(GRID_SIZE * GRID_SIZE - used, round(breakdown["auto_compact_reserve"] * 100 / limit))
-    return ([USED_CELL] * used + [RESERVE_CELL] * reserve
-            + [FREE_CELL] * (GRID_SIZE * GRID_SIZE - used - reserve))
+    return [symbol for symbol, _ in _grid_cells(breakdown)]
 
 
-def context_view(breakdown: Mapping[str, int], *, model: str, width: int,
-                 theme: cli_theme.Theme) -> list[str]:
-    """按 ui.md §5.5 输出 /context：首行模型与已用/上限，10×10 网格与图例。
+def context_view(
+    breakdown: Mapping[str, int], *, model: str, width: int, theme: cli_theme.Theme,
+    display_name: str | None = None, resources: Mapping[str, Sequence[str]] | None = None,
+    expanded: bool = False, deferred: bool = False,
+) -> list[str]:
+    """会话中的上下文快照：宽屏左图右文，窄屏改为上下排列。"""
+    from .cli_renderer import _wrap_ansi_text
 
-    宽终端图例排在网格右侧，窄终端（≤ 60 列）排在网格下方。
-    """
-
-    limit = breakdown["input_limit"]
+    limit = max(1, breakdown.get("context_window") or breakdown["input_limit"])
     used = context_used(breakdown)
-    # 图例占比与网格同基数：五类之和（上限与已用中的较大者）对应 100 个格子。
-    total = max(limit, used)
-    cells = context_cells(breakdown)
+    total = max(limit, used, 1)
+
+    def dim(text: str) -> str:
+        return theme.ansi(text, "inactive")
+
+    window = token_label(limit, exact=True)
+    text = [
+        display_name or model, dim(model), dim(f"{token_label(used)}/{window} tokens ({_percent(used, limit)})"),
+        "", dim("Estimated tokens by category"),
+    ]
+    for key, label, color in CONTEXT_CATEGORIES:
+        count = breakdown.get(key, 0)
+        icon = {"free": FREE_CELL, "auto_compact_reserve": RESERVE_CELL}.get(key, USED_CELL)
+        caption = dim(label) if icon == RESERVE_CELL else label
+        text.append(theme.ansi(icon, color) + " " + caption + ": " +
+                    dim(f"{token_label(count)} ({_percent(count, total)})"))
+
+    cells = _grid_cells(breakdown)
+    margin = " " * (5 if width >= 28 else 0)
+    room = max(1, width - len(margin))
     grid = [
-        "".join(theme.ansi("".join(run), token)
-                for token, run in groupby(cells[row * GRID_SIZE:(row + 1) * GRID_SIZE], key=CELL_TOKENS.get))
-        for row in range(GRID_SIZE)
+        " ".join(theme.ansi(symbol, color) for symbol, color in cells[i:i + GRID_SIZE])
+        for i in range(0, len(cells), GRID_SIZE)
     ]
-    legend = [
-        f"{label}: {breakdown[key]} ({breakdown[key] / total * 100:.1f}%)"
-        for key, label in CONTEXT_CATEGORIES
-    ]
-    if width > NARROW_COLUMNS:
-        body = [f"{grid[index]}  {legend[index]}" if index < len(legend) else grid[index]
-                for index in range(GRID_SIZE)]
+    side = GRID_SIZE * 2 + 2
+    wide = width > NARROW_COLUMNS and room >= side + max(map(calculate_display_width, text[4:]))
+    legend = [part for line in text for part in _wrap_ansi_text(line, room - side if wide else room)]
+    if wide:
+        body = [(row + " " * (side - calculate_display_width(row)) + label).rstrip()
+                for row, label in zip_longest(grid, legend, fillvalue="")]
     else:
         body = [*grid, *legend]
-    return [f"{model} · {used}/{limit} tokens", *body]
+    body += ["", theme.ansi("Auto-compact window:", "text", bold=True) + f"  {window} tokens"]
+    if resources is not None:
+        counts = [f"{len(items)} {label}" + (" (loaded on-demand)" if label == "MCP tools" and deferred else "")
+                  for label, items in resources.items()]
+        body += ["", dim(" · ".join(counts))]
+        if expanded:
+            for label, items in resources.items():
+                if items:
+                    body += ["", theme.ansi(label, "text", bold=True), *("  " + dim(item) for item in items)]
+        else:
+            body.append(dim("/context all to expand"))
+
+    title = "  " + dim("⎿") + "  " + theme.ansi("Context usage", "text", bold=True)
+    return [*_wrap_ansi_text(title, max(1, width)),
+            *(margin + line if line else "" for row in body for line in _wrap_ansi_text(row, room))]

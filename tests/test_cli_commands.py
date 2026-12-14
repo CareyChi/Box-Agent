@@ -281,7 +281,7 @@ def test_help_shows_canonical_names_and_retains_explicit_aliases(tmp_path, capsy
     controller, _ = _controller(tmp_path)
     asyncio.run(controller.dispatch("/help"))
     names = [line.strip().split()[0] for line in capsys.readouterr().out.splitlines() if line.startswith("  /")]
-    assert names == [spec.name for spec in COMMAND_SPECS]
+    assert names == ["/clear(new)" if spec.name == "/clear" else spec.name for spec in COMMAND_SPECS]
     assert canonical_command("/TODOS") == "/tasks"
     assert {"/q", "/quit", "/sandbox_status", "/cua", "/plugin", "/config", "/providers", "/summary"} <= COMMANDS.keys()
     assert "/add-dir" in names and "/todos" not in names
@@ -1402,16 +1402,50 @@ def test_context_grid_reports_model_limit_and_categories(tmp_path, monkeypatch, 
     monkeypatch.setenv("NO_COLOR", "1")
     terminal = _PanelTerminal()
     controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
-    monkeypatch.setattr(context_control, "context_breakdown", lambda session: {
+    controller.registry = SimpleNamespace(list=lambda: [SimpleNamespace(name="my-sample-agent")])
+    monkeypatch.setattr(context_control, "context_breakdown", lambda session, *, details: {
         "input_limit": 1000, "system_prompt": 100, "tool_definitions": 100, "messages": 100,
         "auto_compact_reserve": 200, "free": 500})
 
     asyncio.run(controller.dispatch("/context"))
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "first · 300/1000 tokens"
-    assert lines[1] == "⛁" * 10 + "  System prompt: 100 (10.0%)"
+    assert lines[0] == "  ⎿  Context usage"
+    assert lines[1][27:] == "first"
+    assert lines[3][27:] == "300/1k tokens (30%)"
+    assert lines[6].endswith("⛁ System prompt: 100 (10%)")
+    assert lines[-1].strip() == "/context all to expand"
+    assert "my-sample-agent" not in "".join(lines)
+    asyncio.run(controller.dispatch("/context all"))
+    expanded = capsys.readouterr().out
+    assert "my-sample-agent" in expanded and "/context all to expand" not in expanded
     assert terminal.panels == []
+
+
+@pytest.mark.parametrize(("choice", "saved"), [(None, None), ("auto", None), ("100000", 100_000)])
+def test_autocompact_routes_choices_to_current_model(tmp_path, monkeypatch, capsys, choice, saved):
+    import box_agent.context_control as context_control
+    import box_agent.terminal_models as models
+
+    terminal = _PanelTerminal()
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    options = {"choices": [100_000, 128_000], "custom": False, "window": 128_000, "default": 128_000}
+    terminal.choose_autocompact = AsyncMock(return_value=choice)
+    load = AsyncMock()
+    apply = AsyncMock(return_value={**options, "window": saved or 128_000})
+    monkeypatch.setattr(models, "ensure_context_window", load)
+    monkeypatch.setattr(context_control, "autocompact_options", lambda session: options)
+    monkeypatch.setattr(context_control, "set_autocompact_window", apply)
+
+    asyncio.run(controller.dispatch("/autocompact"))
+    load.assert_awaited_once_with(controller.session)
+    terminal.choose_autocompact.assert_awaited_once_with("first", options)
+    if choice is None:
+        apply.assert_not_awaited()
+        assert not capsys.readouterr().out
+    else:
+        apply.assert_awaited_once_with(controller.session, saved)
+        assert ("auto (128k)" if saved is None else "100k tokens") in capsys.readouterr().out
 
 
 def test_context_arguments_keep_text_output_in_interactive_terminal(tmp_path, monkeypatch, capsys):

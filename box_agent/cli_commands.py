@@ -57,7 +57,7 @@ from box_agent.cli_settings import (
 from box_agent.cli_renderer import visible_command
 from box_agent.cli_screen import suspend_screen
 from box_agent.runtime import invoke_tool_with_permissions
-from box_agent.terminal_commands import COMMANDS, canonical_command, command_entries, split_command
+from box_agent.terminal_commands import COMMANDS, canonical_command, command_entries, command_label, split_command
 
 
 WORKFLOWS = {
@@ -609,7 +609,7 @@ class CommandController:
             return [entry["id"] for entry in effort_options(self.session)]
         return {
             "/permissions": [*PERMISSION_MODES, *(f"default {mode}" for mode in PERMISSION_MODES)],
-            "/context": ["auto on", "auto off", "threshold ", "budget "],
+            "/context": ["all", "auto on", "auto off", "threshold ", "budget "],
             "/mcp": ["list", "status", "add ", "remove ", "enable ", "disable ", "reconnect "],
             "/session": ["list", "new", "use ", "rename ", "fork", "rewind", "export ", "exists ", "delete ", "trash", "restore ", "purge "],
             "/rewind": ["list", "code", "conversation", "both"],
@@ -923,17 +923,48 @@ class CommandController:
 
         return max(10, self.terminal.columns() - 4)
 
-    def _print_context_grid(self) -> None:
-        """打印 /context 的 10×10 网格与分类图例（ui.md §5.5）。"""
+    async def _print_context_grid(self, *, expanded: bool = False) -> None:
+        """冻结本次 /context 数据，只在终端尺寸变化时重新排版。"""
+        from . import cli_theme
+        from .cli_screen import ScreenTranscript
+        from .terminal_context import context_model, context_report
 
-        from box_agent import cli_theme
-        from box_agent.context_control import context_breakdown
-
+        profiles = await asyncio.to_thread(self.registry.list)
+        breakdown, resources, deferred = context_report(self.session, profiles)
+        display_name, model = context_model(self.session)
+        if not self._panels_available():
+            print_value({"model": model, "categories": breakdown, "resources": resources})
+            return
         theme = cli_theme.resolve_theme(self.settings.theme, stream=sys.stdout)
-        lines = context_view(context_breakdown(self.session), model=self.session.config.llm.model,
-                             width=self.terminal.columns(), theme=theme)
-        for line in lines:
-            print(line)
+
+        def render(width: int) -> str:
+            return "\n".join(context_view(breakdown, model=model, display_name=display_name, width=width,
+                                          theme=theme, resources=resources, expanded=expanded, deferred=deferred))
+
+        if isinstance(sys.stdout, ScreenTranscript):
+            sys.stdout.add_user_message(render)
+        else:
+            print(render(self.terminal.columns()))
+
+    async def _autocompact(self) -> None:
+        from .cli_panels import token_label
+        from .context_control import autocompact_options, set_autocompact_window
+        from .terminal_context import context_model
+        from .terminal_models import ensure_context_window
+
+        await ensure_context_window(self.session)
+        options = autocompact_options(self.session)
+        if not self._panels_available():
+            print_value(options)
+            return
+        display_name, _ = context_model(self.session)
+        choice = await self.terminal.choose_autocompact(display_name, options)
+        if choice is not None:
+            saved = await set_autocompact_window(self.session, None if choice == "auto" else int(choice))
+            self._context_cache_key = None
+            label = token_label(saved["window"], exact=True)
+            window = f"auto ({label})" if choice == "auto" else f"{label} tokens"
+            print(f"  ⎿  Auto-compact window for {display_name}: {window}")
 
     async def _select_agent(self, name: str, *, scope: str | None = None) -> Path | None:
         from box_agent.agent_profiles import apply_agent_profile, validate_permission_mode
@@ -1189,17 +1220,28 @@ class CommandController:
             else:
                 print("\nBox Agent commands")
                 for entry in command_entries():
-                    print(f"  {entry.name:18} {entry.description}")
+                    print(f"  {command_label(entry.name):18} {entry.description}")
                 print("\nInput: @file or @\"path with spaces\" · Ctrl+J newline · Esc interrupt · Ctrl+O details")
         elif command == "/keybindings":
             for key, action in KEYBINDINGS.items():
                 print(f"  {key:30} {action}")
+        elif command == "/autocompact":
+            if args:
+                raise ValueError("/autocompact takes no arguments")
+            await self._autocompact()
         elif command in {"/status", "/context", "/tokens", "/cost", "/usage", "/cache"}:
             from box_agent.context_control import context_status
 
-            if command == "/context" and args:
+            if command == "/context" and (not args or args == ["all"]):
+                from .terminal_models import ensure_context_window
+
+                await ensure_context_window(self.session)
+                if args or self._panels_available():
+                    await self._print_context_grid(expanded=bool(args))
+                    return CommandOutcome()
+            elif command == "/context":
                 if len(args) != 2:
-                    raise ValueError("Usage: /context auto on|off, threshold 0.8, or budget TOKENS")
+                    raise ValueError("Usage: /context all, auto on|off, threshold 0.8, or budget TOKENS")
                 if args[0] == "auto" and args[1] in {"on", "off"}:
                     await self.apply_setting("auto_compact", args[1] == "on")
                 elif args[0] == "threshold":
@@ -1207,11 +1249,9 @@ class CommandController:
                 elif args[0] == "budget":
                     await self.apply_setting("token_budget", int(args[1]))
                 else:
-                    raise ValueError("Usage: /context auto on|off, threshold 0.8, or budget TOKENS")
-            if not args and command in {"/context", "/status", "/cost", "/usage"} and self._panels_available():
-                if command == "/context":
-                    self._print_context_grid()
-                elif command == "/status":
+                    raise ValueError("Usage: /context all, auto on|off, threshold 0.8, or budget TOKENS")
+            if not args and command in {"/status", "/cost", "/usage"} and self._panels_available():
+                if command == "/status":
                     await self._settings_panel(0)
                 else:
                     await self._settings_panel(2)

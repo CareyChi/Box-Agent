@@ -58,6 +58,23 @@ def test_aliases_use_explicit_metadata_in_menu_and_completion(tmp_path):
     assert arguments == ["/tasks"]
 
 
+def test_clear_and_new_show_one_shared_executable_command(tmp_path):
+    from box_agent.cli_input import SlashMenu
+    from box_agent.terminal_commands import split_command
+
+    menu = SlashMenu(COMMANDS)
+    for query in ("/clear", "/new", "/clear(new)"):
+        assert split_command(query) == ("/clear", "")
+        menu.update(query)
+        assert menu.selected.name == "/clear"
+        assert "".join(t for _, t in menu.fragments(100)).count("/clear(new)") == 1
+        assert not any(item.name == "/new" for item in menu.matches)
+    completer = TerminalCompleter(tmp_path, COMMANDS)
+    only = list(completer.get_completions(Document("/new"), None))
+    assert [entry.text for entry in only] == ["/clear"]
+    assert only[0].display_text == "/clear(new)"
+
+
 def test_explicit_exit_alias_is_not_replaced_by_queue_prefix(tmp_path):
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe)
@@ -282,7 +299,9 @@ def test_filter_lists_prefix_matches_in_command_order(tmp_path):
         pipe.send_text("/co")
         await wait_until(lambda: terminal._menu.open)
         names = [item.name for item in terminal._menu.matches]
-        assert names == expected_prefix_matches("co")
+        assert names == expected_matches("co")
+        assert names[:len(expected_prefix_matches("co"))] == expected_prefix_matches("co")
+        assert names[-1] == "/autocompact"
         assert "/settings" in names
         assert "/compact" in names
         assert "/summary" not in names

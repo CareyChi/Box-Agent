@@ -1281,6 +1281,9 @@ class Screen:
         for entry in self._transcript._entries:
             self._wrapped.write_raw(entry.display_text(width) + "\r\n")
         self._wrapped.flush()
+        self.clear_scrollback()
+
+    def clear_scrollback(self) -> None:
         self._transcript.clear()
         self._control.scroll_end()
 
@@ -1437,6 +1440,15 @@ class TerminalDisplay:
         app.full_screen = app.renderer.full_screen = False
         app.mouse_support = app.renderer.mouse_support = self._mouse
         app.key_bindings = self._keys
+
+    def clear_scrollback(self, output: Output) -> None:
+        """清掉旧会话和滚动锚点；经典模式只擦除当前视口。"""
+        if self._screen is not None:
+            self._screen.clear_scrollback()
+        if self.mode != "fullscreen":
+            output.erase_screen()
+            output.cursor_goto(0, 0)
+            output.flush()
 
     def switch(self, mode: str) -> None:
         """只切换实际可用的渲染器，不用终端能力覆盖保存的偏好。"""

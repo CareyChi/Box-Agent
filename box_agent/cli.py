@@ -764,8 +764,8 @@ def print_banner():
 
 def print_help():
     """Print help information"""
-    from box_agent.terminal_commands import command_entries
-    commands = "\n".join(f"  {Colors.BRIGHT_GREEN}{entry.name:18}{Colors.RESET} {entry.description}"
+    from box_agent.terminal_commands import command_entries, command_label
+    commands = "\n".join(f"  {Colors.BRIGHT_GREEN}{command_label(entry.name):18}{Colors.RESET} {entry.description}"
                          for entry in command_entries())
     help_text = f"""
 {Colors.BOLD}{Colors.BRIGHT_YELLOW}Available Commands:{Colors.RESET}
@@ -784,7 +784,7 @@ def print_help():
 {Colors.BOLD}{Colors.BRIGHT_YELLOW}Usage:{Colors.RESET}
   - Enter your task directly, Agent will help you complete it
   - Agent remembers all conversation content in this session
-  - Use {Colors.BRIGHT_GREEN}/clear{Colors.RESET} to start a new session (sandbox variables persist)
+  - Use {Colors.BRIGHT_GREEN}/clear(new){Colors.RESET} to start a new session (sandbox variables persist)
   - Use {Colors.BRIGHT_GREEN}/clear_all{Colors.RESET} to start completely fresh (kills sandbox kernel)
   - Press {Colors.BRIGHT_CYAN}Enter{Colors.RESET} to submit your message
   - Use {Colors.BRIGHT_CYAN}Ctrl+J{Colors.RESET} to insert line breaks within your message
@@ -3637,7 +3637,7 @@ def format_welcome_area(workspace: str | Path, *, model: str, provider: str,
 
 
 async def _print_terminal_header(session, settings, workspace: Path, session_id: str, *,
-                                 width: int | None = None) -> Callable[[], Awaitable[None]] | None:
+                                 width: int | None = None) -> Callable[..., Awaitable[None]] | None:
     from box_agent.cli_screen import ScreenTranscript
     from box_agent.terminal_welcome import WelcomeInfo, welcome_info
 
@@ -3673,14 +3673,16 @@ async def _print_terminal_header(session, settings, workspace: Path, session_id:
                 state = updated
                 stream.update_render(seq, render_for(*state))
 
-        async def refresh():
-            nonlocal info
+        async def refresh(*, reset: bool = False):
+            nonlocal info, seq
             if not info.is_current(session):
                 # 先移除上一个身份的套餐与名称，查询新身份期间也不串号。
                 info = WelcomeInfo()
                 redraw()
                 info = await welcome_info(session)
             redraw()
+            if reset:
+                seq = stream.add_user_message(render_for(*state))
 
         return refresh
     print(render_for(*state)(width))
@@ -4349,7 +4351,26 @@ async def _run_interactive_terminal(
                         count = await _clear_cli_history(session)
                         if user_text == "/clear_all" and sandbox_mode:
                             await JupyterSandboxTool.shutdown_all()
-                        print(f"Cleared {count} conversation messages")
+                        controller.last_prompt = None
+                        controller.last_attachments = ()
+                        controller._context_cache_key = None
+                        if user_text == "/clear" and renderer.modern_interactive:
+                            if renderer.transcript is not None:
+                                renderer.transcript.entries.clear()
+                            first_prompt = None
+                            idle_title = _refresh_title()
+                            display.clear_scrollback(terminal.session.output)
+                            if show_welcome:
+                                if refresh_welcome and display.mode == "fullscreen":
+                                    await refresh_welcome(reset=True)
+                                else:
+                                    refresh_welcome = await _print_terminal_header(
+                                        session, settings, workspace_dir, session_id)
+                            renderer.render_command_echo(submitted_text)
+                        else:
+                            print(f"Cleared {count} conversation messages")
+                        if status_line is not None:
+                            status_line.trigger()
                         continue
                     elif user_text == "/history":
                         for message in agent.messages:

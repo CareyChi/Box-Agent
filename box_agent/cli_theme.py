@@ -53,6 +53,9 @@ TOKEN_NAMES = (
     "effort-xhigh",
     "effort-max",
     "effort-glint",
+    "context-mcp",
+    "context-instructions",
+    "context-messages",
 )
 
 # `text` 是终端默认前景色（docs/ui.md §4.1）：没有 RGB 取值，dark 与 light 一致。
@@ -83,6 +86,9 @@ DARK_TOKENS: dict[str, tuple[int, int, int]] = {
     "effort-xhigh": (182, 149, 229),
     "effort-max": (222, 134, 137),
     "effort-glint": (250, 246, 255),
+    "context-mcp": (8, 145, 178),
+    "context-instructions": (22, 163, 74),
+    "context-messages": (130, 125, 189),
 }
 
 LIGHT_TOKENS: dict[str, tuple[int, int, int]] = {
@@ -110,6 +116,9 @@ LIGHT_TOKENS: dict[str, tuple[int, int, int]] = {
     "effort-xhigh": (119, 75, 170),
     "effort-max": (174, 76, 83),
     "effort-glint": (250, 246, 255),
+    "context-mcp": (8, 112, 139),
+    "context-instructions": (20, 120, 56),
+    "context-messages": (93, 84, 160),
 }
 
 RESET_CODE = "\033[0m"

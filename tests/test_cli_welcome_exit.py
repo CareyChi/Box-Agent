@@ -545,3 +545,45 @@ def test_output_stream_input_done_attribute():
     import io
     assert TextOutput(io.StringIO()).stream_input_done is False
     assert MachineOutput("json", io.StringIO()).stream_input_done is False
+
+
+def test_fullscreen_context_and_clear_keep_only_welcome_and_one_command(cli_fixture, monkeypatch):
+    """真实命令控制器和全屏记录，禁用网络与模型调用。"""
+    workspace, config, _ = cli_fixture
+    inputs = iter(["/context", "/new", "/clear", "/exit"])
+    seen = []
+    transcript_snapshots = []
+    dispatch = CommandController.dispatch
+
+    async def inspected_dispatch(controller, text):
+        transcript_snapshots.append([entry.payload for entry in controller.renderer.transcript.entries])
+        return await dispatch(controller, text)
+
+    class InspectTerminal(cli_input.TerminalInput):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, input=pipe, output=DummyOutput())
+
+        async def read(self, **kwargs):
+            assert isinstance(sys.stdout, ScreenTranscript)
+            seen.append("\n".join(entry.display_text(110) for entry in sys.stdout._entries))
+            return next(inputs)
+
+    monkeypatch.setattr(cli, "_trust_dialog_available", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(cli_input, "TerminalInput", InspectTerminal)
+    monkeypatch.setattr(CommandController, "dispatch", inspected_dispatch)
+    monkeypatch.setattr(sys, "argv", [
+        "box-agent", "--config", str(config), "--workspace", str(workspace), "--no-verify-api", "--no-sandbox",
+    ])
+    with create_pipe_input() as pipe:
+        assert cli.main() == 0
+    assert "Context usage" in seen[1] and "Estimated tokens by category" in seen[1]
+    for snapshot, command in zip(seen[2:], ("/new", "/clear")):
+        assert snapshot.count("Box Agent") == 1 and "fixture-model" in snapshot
+        assert "Cleared" not in snapshot and "Context usage" not in snapshot
+        assert [line.strip() for line in snapshot.splitlines() if line.startswith("❯")] == ["❯ " + command]
+    assert transcript_snapshots[-1] == ["/new"]

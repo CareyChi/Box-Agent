@@ -87,6 +87,12 @@ async def test_office_header_uses_catalog_and_refreshes_in_place_without_network
     stream.write("after clear\n")
     await refresh()
     assert visible().strip() == "after clear"
+    stream.clear()
+    await refresh(reset=True)
+    assert "Fresh max · Personal Pro" in visible() and "after clear" not in visible()
+    office.agent.llm.model = "id-d"
+    await refresh()
+    assert "id-d max · Personal Pro" in visible() and "Fresh" not in visible()
     assert sorted(calls) == ["/api/web/auth/v1/user_info", "/api/web/llm/v2/model_catalog"]
 
 

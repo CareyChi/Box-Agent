@@ -811,3 +811,73 @@ def test_selector_and_panel_wrap_at_sixty_columns(tmp_path, monkeypatch):
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
+
+
+_WINDOW_OPTIONS = {
+    "window": 300_000, "default": 400_000, "custom": True,
+    "choices": list(range(100_000, 1_000_001, 100_000)),
+}
+
+
+def test_autocompact_layout_and_small_model_auto():
+    def render(options, selection=3, width=120, rows=30):
+        fragments = cli_input.format_autocompact_fragments(
+            model="Sonnet 5.5", options=options, selection=selection, width=width, rows=rows,
+        )
+        result = "".join(t for _, t in fragments).splitlines()
+        assert all(calculate_display_width(line) <= width for line in result)
+        return result
+
+    lines = render(_WINDOW_OPTIONS)
+    assert lines[0] == "▔" * 120
+    assert lines[1:3] == ["  Auto-compact window", "  Current setting for Sonnet 5.5: 300k tokens (from settings)"]
+    assert lines[4].startswith("  Auto-compact runs as the context nears this size")
+    assert "strongly recommended" in lines[6]
+    assert lines[7] == "  You can override it below."
+    assert lines[9] == "  Window: 300k tokens"
+    assert lines[10].index("▲") == lines[11].index("300k") + 1
+    assert lines[11].split() == ["auto", "100k", "200k", "300k", "400k", "500k",
+                                 "600k", "700k", "800k", "900k", "1m"]
+    assert lines[13] == "  ←/→ to adjust · enter to apply · esc to cancel"
+    assert render(_WINDOW_OPTIONS, 0)[9] == "  Window: auto (400k)"
+    small = dict(window=65536, default=65536, custom=False, choices=[65536])
+    assert render(small, 0)[9] == "  Window: auto (65.536k)"
+    assert "65.536k" in render(small, 1)[11]
+    narrow = render(_WINDOW_OPTIONS, 10, 22, 10)
+    assert "1m" in narrow[-2] and "▲" in narrow[-3]
+
+
+def test_autocompact_arrows_move_enter_saves_escape_cancels(tmp_path, monkeypatch):
+    frames = []
+    original = cli_input.format_autocompact_fragments
+
+    def record(**kwargs):
+        fragments = original(**kwargs)
+        frames.append("".join(t for _, t in fragments))
+        return fragments
+
+    monkeypatch.setattr(cli_input, "format_autocompact_fragments", record)
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.choose_autocompact("MiniMax M4", _WINDOW_OPTIONS))
+        await wait_for_frame(frames, lambda f: "Window: 300k tokens" in f)
+        pipe.send_text("\x1b[C")
+        await wait_for_frame(frames, lambda f: "Window: 400k tokens" in f)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == "400000"
+        frames.clear()
+        pending = asyncio.create_task(terminal.choose_autocompact("MiniMax M4", _WINDOW_OPTIONS))
+        await wait_for_frame(frames, lambda f: "Window: 300k tokens" in f)
+        pipe.send_text("\x1b[D" * 4)
+        await wait_for_frame(frames, lambda f: "Window: auto (400k)" in f)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == "auto"
+        frames.clear()
+        pending = asyncio.create_task(terminal.choose_autocompact("MiniMax M4", _WINDOW_OPTIONS))
+        await wait_for_frame(frames, lambda f: "Window: 300k tokens" in f)
+        pipe.send_text("\x1b")
+        assert await asyncio.wait_for(pending, 2) is None
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))

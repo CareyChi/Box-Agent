@@ -23,7 +23,8 @@ COMMAND_SPECS = (
     CommandSpec("/settings", "Show, get, or set terminal defaults", ("/config",)),
     CommandSpec("/permissions", "Choose a permission mode or manage rules list/reload/approve/revoke"),
     CommandSpec("/compact", "Compact context, optionally with focus instructions", ("/summary",)),
-    CommandSpec("/context", "Context usage; auto on/off, threshold or budget"),
+    CommandSpec("/context", "Context usage; all, auto on/off, threshold or budget"),
+    CommandSpec("/autocompact", "Choose this model's auto-compact window"),
     CommandSpec("/cost", "Reported usage and cache tokens", ("/usage",)),
     CommandSpec("/tokens", "Context and API token counts"),
     CommandSpec("/cache", "Provider-reported cache usage"),
@@ -65,7 +66,7 @@ COMMAND_SPECS = (
     CommandSpec("/steer", "Deliver new instructions to the active run"),
     CommandSpec("/queue", "Show, clear, or remove queued messages"),
     CommandSpec("/retry", "Repeat the last user request"),
-    CommandSpec("/clear", "Clear conversation, preserving the original system prompt"),
+    CommandSpec("/clear", "Clear conversation, preserving the original system prompt", ("/new", "/clear(new)")),
     CommandSpec("/clear_all", "Clear conversation and sandbox state"),
     CommandSpec("/history", "Show conversation history"),
     CommandSpec("/stats", "Session statistics"),
@@ -109,13 +110,18 @@ CONTEXT_COMMANDS = frozenset({
 })
 QUICK_COMMANDS = CONTEXT_COMMANDS | frozenset({
     "/help", "/status", "/model", "/effort", "/agent", "/agents", "/settings", "/permissions",
-    "/compact", "/context", "/cost", "/resume", "/session", "/rewind", "/export",
+    "/compact", "/context", "/autocompact", "/cost", "/resume", "/session", "/rewind", "/export",
     "/mcp", "/skills", "/tasks", "/theme", "/add-dir", "/clear", "/memory", "/exit", "/review",
 })
 RUN_COMMANDS = ("/queue", "/steer", "/stop")
 REQUIRES_ARGUMENT = frozenset({
     "/rename", "/attach", "/image", "/steer", "/teleport", "/budget", "/output-style",
 })
+
+
+def command_label(command: str) -> str:
+    """菜单可以显示别名，但补全和提交仍使用可执行命令。"""
+    return "/clear(new)" if command == "/clear" else command
 
 
 def canonical_command(command: str) -> str:

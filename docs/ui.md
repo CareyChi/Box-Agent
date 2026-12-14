@@ -118,6 +118,8 @@
 | `effort-low` / `effort-medium` | 橙黄、薄荷绿 | 226,176,108 / 122,207,179 | 157,99,28 / 33,125,99 |
 | `effort-high` / `effort-xhigh` | 蓝、紫 | 120,168,232 / 182,149,229 | 48,99,174 / 119,75,170 |
 | `effort-max` / `effort-glint` | 五色中的红、紫色档位扫光（浅色主题用紫底） | 222,134,137 / 250,246,255 | 174,76,83 / 250,246,255 |
+| `context-mcp` / `context-instructions` | MCP 工具及服务指令 | 8,145,178 / 22,163,74 | 8,112,139 / 20,120,56 |
+| `context-messages` | 消息占用 | 130,125,189 | 93,84,160 |
 
 代码块语法高亮：dark 用 `monokai`，light 用 `default`（pygments）。
 
@@ -261,10 +263,10 @@
 
 ### 5.4 上下文与会话
 
-- `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接。
+- `/context`（`all`、`auto on|off`、`threshold`、`budget`）、`/autocompact`、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接。
 - 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
 - `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话，沿用当前权限模式（切换工作区相同）；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。交互终端中无参数的 `/rewind` 打开回退菜单（§5.7）；命令与接口见interfaces§18。交互终端中无参数的 `/export` 打开选择器 `Export conversation`：`Copy to clipboard  Copy the conversation to your system clipboard`（输出 `  ⎿  Conversation copied to clipboard`）与 `Save to file  Save the conversation to a file in the current directory`。
-- `/clear` 清空对话，`/clear_all` 同时关闭 Python 沙箱；两者保留固定系统内容并恢复当前 Agent 快照。
+- `/clear(new)` 显示为单条命令，输入 `/clear` 或 `/new` 均清空对话；现代终端同时清掉可滚动记录和 Ctrl+O 详情，保留欢迎区并只回显本次命令。`/clear_all` 同时关闭 Python 沙箱；两者保留固定系统内容并恢复当前 Agent 快照。
 - `/workspace PATH` 在目标目录建立新会话并重新解析该项目的设置，旧会话保留。
 - 回收：`/session exists|delete|trash|restore|purge ID`，离线为 `box-agent sessions …`。当前会话或被其他进程写入中的会话不能删除；恢复冲突时不覆盖；`purge` 交互中显示标题、ID、轮数并等待确认，离线须加 `--yes`。回收副本存在时同 ID 须先恢复。
 - 同会话同目录的重开（Hook、Skill、插件、配置变更引起）保留已接受的队列、待发附件、未提交草稿与重试缓存，队列按原顺序消费一次；这些待发状态只在当前进程内交接。显式新建、分叉、恢复其他会话或切换工作区时清空，并显示清空的数量。
@@ -279,7 +281,8 @@
   - Config：布尔、枚举与模型项每项一行 `<名称>  <当前值>`，Enter 或 Space 修改：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器；修改立即保存为用户设置并生效，面板停留在 Config；Esc 关闭面板不撤销。
   - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。
 - `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。
-- `/context`：10×10 色块网格（已用 `⛁`、空闲 `⛶`、自动压缩预留 `⛝`），右侧或下方图例逐行 `<类别>: <token 数> (<占比>%)`，类别依次为 `System prompt`、`Tool definitions`、`Messages`、`Autocompact reserve`、`Free`；数值为本地估算，首行注明模型与 `已用/上限`。已用超过压缩触发线时预留只取上限的剩余部分、空闲为 0，五类之和等于上限与已用中的较大者。窄终端图例排在网格下方。
+- `/context`：在会话中回显命令及 `⎿  Context usage`。左侧 10×10 色块网格（已用 `⛁`、空闲 `⛶`、末尾自动压缩预留 `⛝`），右侧依次为模型显示名、原始 ID、`已用/窗口 tokens (占比)`、空行、`Estimated tokens by category` 和同色图例。系统提示、系统工具、MCP 工具、MCP 服务指令、自定义 Agent、记忆文件、Skill、消息按实际请求投影估算，拆分不重复计算；预留和空闲不为负。下方列出当前压缩窗口、可用 MCP 工具/Agent/记忆文件/Skill 的数量；`/context all` 展开名称。窄终端图例排在网格下方。
+- `/autocompact`：输入区替换为 `Auto-compact window` 选择器。模型名和当前值、说明、`Window:` 选中值、带 ▲ 的水平轨道、标签与按键提示依次排列。←/→ 移动，Enter 仅保存本模型的窗口，Esc 取消。`auto` 恢复自动取值（400k 与模型容量取小者；例如 `Window: auto (400k)`）；其余每 100k 一档，以实际模型容量封顶，不足一档仍可选。紧凑终端优先保留当前值、轨道、操作提示。
 - Ctrl+R 历史搜索：输入框下方显示 `reverse-i-search: <查询>`，当前匹配显示在输入框中；再按 Ctrl+R 找更早的匹配；Tab 或 Esc 接受并继续编辑，Enter 接受并提交，Ctrl+C 或查询为空时按 Backspace 取消并恢复原草稿；无匹配时该行显示 `no matching history: <查询>`，Enter 不提交；查询为空时 Enter 提交输入框现有内容。只匹配历史记录，不匹配当前草稿。
 - `/model` 选择器：打开时选中当前模型，当前项标 `✔`；←/→ 使用高亮行所属模型与档案的实际档位名称和范围，与 `/effort` 一致，提交时传档位 ID；原档位不可用时回到服务商默认，无可调档位时隐藏调节行。超出可见高度时，在列表右侧绘制随筛选结果、窗口高度和滚动位置变化的竖向滚动条。底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
 - 现代输入的交互终端中，`/model`、`/effort`（选择器或带参数）切换后只输出一行，不输出结构化结果：`Set model to <模型 ID>`、`Set effort level to <档位>`；经选择器保存为默认时追加 ` and saved as your default for new sessions`，仅本会话时追加 ` for this session only`。无头与兼容输入不变。
