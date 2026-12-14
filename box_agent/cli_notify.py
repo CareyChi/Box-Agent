@@ -1,16 +1,18 @@
 """终端通知与终端标题（U23a，ui.md §5.7）。
 
-本模块只产生终端序列：通知通道由调用方按用户设置 `preferredNotifChannel` 给出，
+本模块产生终端序列并调度回合内的标题帧：通知通道由调用方按用户设置 `preferredNotifChannel` 给出，
 `auto` 按当前终端能力决定用哪种序列；标题由会话名称或首条提示生成。
 设置读写、回合事件与标题落地由调用方负责。
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 
 from .utils import truncate_with_ellipsis
 
@@ -29,6 +31,7 @@ __all__ = [
     "TITLE_PREFIX",
     "WAITING_MESSAGE",
     "Notifier",
+    "active_title",
     "notification_sequence",
     "title_sequence",
     "title_text",
@@ -50,6 +53,7 @@ NOTIFICATION_TITLE = "Box Agent"
 IDLE_SECONDS = 6.0
 
 TITLE_PREFIX = "✳ "
+_ACTIVE_ICONS = ("◐", "◑")
 TITLE_MAX_WIDTH = 40
 DEFAULT_TITLE_NAME = "Box Agent"
 
@@ -158,3 +162,31 @@ def title_sequence(text: str) -> str:
     """返回设置终端标题的 OSC 0 序列；空串表示清空标题。"""
 
     return f"\x1b]0;{text}\x07"
+
+
+@contextmanager
+def active_title(
+    write: Callable[[str], None] | None, idle_title: str, *, animate: bool
+) -> Iterator[None]:
+    """仅在当前回合内轮换标题图标；正文渲染、权限等待和并发工具均不重置计时。"""
+
+    if write is None:
+        yield
+        return
+
+    name = idle_title.removeprefix(TITLE_PREFIX)
+    timer: asyncio.TimerHandle | None = None
+
+    def tick(frame: int) -> None:
+        nonlocal timer
+        write(title_sequence(f"{_ACTIVE_ICONS[frame]} {name}"))
+        if animate:
+            timer = asyncio.get_running_loop().call_later(0.5, tick, 1 - frame)
+
+    tick(0)
+    try:
+        yield
+    finally:
+        if timer is not None:
+            timer.cancel()
+        write(title_sequence(idle_title))

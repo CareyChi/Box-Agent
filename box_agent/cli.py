@@ -3972,13 +3972,14 @@ async def _resolve_command_invocation(workspace: Path, session, value: UserInput
 
 
 @asynccontextmanager
-async def _terminal_title(terminal):
+async def _terminal_title(write: Callable[[str], None] | None):
     """终端标题的作用域：退出时清空，含异常退出路径（ui.md §5.7）。"""
 
     try:
         yield
     finally:
-        terminal.write_sequence(cli_notify.title_sequence(""))
+        if write is not None:
+            write(cli_notify.title_sequence(""))
 
 
 class _RetryIndicator:
@@ -4115,12 +4116,16 @@ async def _run_interactive_terminal(
     terminal.on_activity = notifier.note_keypress
     terminal.on_permission_dialog = notifier.permission_requested
     first_prompt = _first_prompt(agent)
+    write_title = terminal.write_sequence if sys.stdin.isatty() and cli_panels.interactive_panels() else None
 
-    def _write_title() -> None:
+    def _refresh_title(*, show: bool = True) -> str:
         """终端标题：会话名称优先，未命名时取首条提示首行（ui.md §5.7）。"""
 
         name = controller.sessions.metadata(controller.log).get("title")
-        terminal.write_sequence(cli_notify.title_sequence(cli_notify.title_text(name, first_prompt)))
+        text = cli_notify.title_text(name, first_prompt)
+        if show and write_title is not None:
+            write_title(cli_notify.title_sequence(text))
+        return text
 
     async def _during_run(value) -> None:
         """运行中提交的输入：带图片的 /steer 注入图片，其余交给控制器排队。"""
@@ -4195,12 +4200,12 @@ async def _run_interactive_terminal(
         agent.set_memory_proposal_negotiator(PausingNegotiator(terminal, agent._proposal_negotiator))
 
     idle_input_task = None
-    async with _terminal_scope(renderer, status_line, display), _terminal_title(terminal):
+    async with _terminal_scope(renderer, status_line, display), _terminal_title(write_title):
         if show_welcome:
             _print_terminal_header(session, settings, workspace_dir, session_id)
             if replay_history:
                 _replay_resumed_session(agent, renderer)
-        _write_title()
+        idle_title = _refresh_title()
         for path in attachments:
             try:
                 await controller.dispatch(f"/attach {shlex.quote(path)}")
@@ -4244,7 +4249,7 @@ async def _run_interactive_terminal(
                     if command == "/compact" and status_line is not None:
                         status_line.trigger()
                     if command in {"/rename", "/session", "/resume"}:
-                        _write_title()
+                        idle_title = _refresh_title()
                     if outcome.resume:
                         # 切换到未信任的工作区时先询问；拒绝则保持原工作区（ui.md §5.7）。
                         target = outcome.workspace
@@ -4329,13 +4334,13 @@ async def _run_interactive_terminal(
                 prepared = prepare_input(user_text, workspace_dir, controller.attachments,
                     images=_input_images(user_text),
                     extra_allowed_directories=session.agent._input_allowed_directories)
-                if first_prompt is None:
-                    first_prompt = user_text
-                    _write_title()
                 if command_invocation is not None and _input_images(user_text):
                     # 带图片的命令按同一份输入重新解析，图片随展开后的输入发给模型。
                     command_invocation = await _resolve_command_invocation(
                         workspace_dir, session, prepared)
+                if first_prompt is None:
+                    first_prompt = user_text
+                    idle_title = _refresh_title(show=False)
                 session.source_text = bind_user_source_text(agent.tools, session.source_text, user_text)
                 controller.last_prompt = user_text
                 controller.last_attachments = tuple(controller.attachments)
@@ -4346,8 +4351,12 @@ async def _run_interactive_terminal(
                 input_task = None
                 agent_task = None
                 try:
-                    with _cli_traced_turn(trace_writer, content=user_text,
-                            desktop=session.config.agent.memory_backend_type == "desktop") as traced_turn:
+                    with (
+                        cli_notify.active_title(write_title, idle_title,
+                                                animate=renderer.color and not renderer.prefers_reduced_motion),
+                        _cli_traced_turn(trace_writer, content=user_text,
+                                         desktop=session.config.agent.memory_backend_type == "desktop") as traced_turn,
+                    ):
                         async with memory_user_turn(session, user_text=user_text, session_id=session_id,
                                                     turn_id=traced_turn.turn_id):
                             agent_task = asyncio.create_task(_run_session_turn(

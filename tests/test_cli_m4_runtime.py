@@ -12,6 +12,7 @@ import sys
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -158,7 +159,7 @@ def interactive_loop(tmp_path, monkeypatch):
         injected.append(command)
 
     def run(inputs, *, settings=None, trust=TRUST_NO, on_input=None, turn=None, skill_loader=None,
-            stdin_tty=True, stdout_tty=True, term="xterm-256color"):
+            renderer=None, stdin_tty=True, stdout_tty=True, term="xterm-256color"):
         loop.records = records = new_records()
         loop.invocations = invocations = []
         simulate_terminal(monkeypatch, stdin_tty=stdin_tty, stdout_tty=stdout_tty, term=term)
@@ -166,7 +167,7 @@ def interactive_loop(tmp_path, monkeypatch):
                             terminal_class(iter(inputs), records, trust=trust, on_input=on_input))
         log = SessionLog.create(home / "sessions", session_id="m4-runtime", cwd=workspace)
         agent = SimpleNamespace(
-            _cli_renderer=TerminalRenderer(theme="plain", width=80),
+            _cli_renderer=renderer or TerminalRenderer(theme="plain", width=80),
             _permission_negotiator=None, _proposal_negotiator=None,
             _input_allowed_directories=(), session_log=log, tools={}, messages=[],
             last_stop_reason="end_turn", session_id="m4-runtime", workspace_dir=workspace,
@@ -721,10 +722,61 @@ def test_title_updates_on_startup_first_prompt_and_rename_then_clears_on_exit(in
 
     assert records["sequences"] == [
         cli_notify.title_sequence("✳ Box Agent"),
+        cli_notify.title_sequence("◐ first line"),
         cli_notify.title_sequence("✳ first line"),
         cli_notify.title_sequence("✳ Renamed"),
         cli_notify.title_sequence(""),
     ]
+
+
+@pytest.mark.parametrize("error", [None, asyncio.CancelledError, RuntimeError])
+def test_title_alternates_each_half_second_only_during_the_turn(interactive_loop, monkeypatch, error):
+    clock = Mock()
+    handles = [Mock() for _ in range(3)]
+    clock.call_later.side_effect = handles
+    monkeypatch.setattr(cli_notify, "asyncio", SimpleNamespace(get_running_loop=lambda: clock))
+
+    async def turn(_number):
+        for icon in ("◐", "◑"):
+            assert interactive_loop.records["sequences"][-1] == cli_notify.title_sequence(f"{icon} first")
+            delay, tick, frame = clock.call_later.call_args.args
+            assert delay == 0.5
+            tick(frame)
+        if error is not None:
+            raise error
+
+    with pytest.raises(asyncio.CancelledError) if error is asyncio.CancelledError else nullcontext():
+        interactive_loop.run(["first", "/exit", "/exit"], turn=turn,
+                             renderer=TerminalRenderer(theme="dark", color=True, width=80))
+
+    assert interactive_loop.records["sequences"] == [
+        cli_notify.title_sequence(text)
+        for text in ("✳ Box Agent", "◐ first", "◑ first", "◐ first", "✳ first", "")
+    ]
+    handles[-1].cancel.assert_called_once_with()
+
+
+@pytest.mark.parametrize("color, reduced_motion", [(False, False), (True, True)])
+def test_static_title_tracks_queued_turns_without_timers(interactive_loop, monkeypatch, color, reduced_motion):
+    clock = Mock()
+    monkeypatch.setattr(cli_notify, "asyncio", SimpleNamespace(get_running_loop=lambda: clock))
+    renderer = TerminalRenderer(theme="dark", color=color, prefers_reduced_motion=reduced_motion)
+    on_input, wait_turn = _released_by("next")
+    _, records, turns, _ = interactive_loop.run(
+        ["first", "next", "/exit", "/exit"], renderer=renderer, on_input=on_input, turn=wait_turn)
+
+    assert turns == ["first", "next"]
+    assert records["sequences"] == [
+        cli_notify.title_sequence(text)
+        for text in ("✳ Box Agent", "◐ first", "✳ first", "◐ first", "✳ first", "")
+    ]
+    clock.call_later.assert_not_called()
+
+
+@pytest.mark.parametrize("terminal", [{"stdout_tty": False}, {"stdin_tty": False}, {"term": "dumb"}])
+def test_title_is_silent_outside_interactive_terminals(interactive_loop, terminal):
+    _, records, _, _ = interactive_loop.run(["first", "/exit", "/exit"], **terminal)
+    assert records["sequences"] == []
 
 
 def test_title_keeps_the_default_when_the_first_prompt_cannot_be_prepared(interactive_loop):
