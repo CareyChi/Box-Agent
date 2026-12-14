@@ -91,7 +91,8 @@ def test_server_context_category_precedes_localized_text():
 
 
 def test_retry_clear_removes_message_and_does_not_print_diagnostics(capsys):
-    indicator = cli._RetryIndicator()
+    # Adding a deadline to this fractional clock and subtracting it rounds above 10s.
+    indicator = cli._RetryIndicator(clock=lambda: 6.036)
 
     async def run():
         indicator.schedule(RuntimeError("Request failed Authorization: Bearer fake-token"), 2, 4, 10)

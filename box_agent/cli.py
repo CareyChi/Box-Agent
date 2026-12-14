@@ -3992,7 +3992,7 @@ class _RetryIndicator:
 
     def __init__(self, *, clock: Callable[[], float] = monotonic) -> None:
         self._clock = clock
-        self._pending: tuple[str, int, int, float] | None = None
+        self._pending: tuple[str, int, int, float, float] | None = None
         self._timer: asyncio.TimerHandle | None = None
         self.invalidate: Callable[[], None] | None = None
 
@@ -4010,13 +4010,13 @@ class _RetryIndicator:
         from box_agent.payload_privacy import redact_diagnostic_text
 
         self.clear()
-        deadline = self._clock() + delay
+        started_at = self._clock()
         reason = redact_diagnostic_text(str(exception)) or type(exception).__name__
-        self._pending = (reason, attempt, maximum, deadline)
+        self._pending = (reason, attempt, maximum, started_at, delay)
         loop = asyncio.get_running_loop()
 
         def tick() -> None:
-            remaining = deadline - self._clock()
+            remaining = delay - (self._clock() - started_at)
             if remaining > 0:
                 self._timer = loop.call_later(remaining - math.ceil(remaining) + 1, tick)
             else:
@@ -4030,8 +4030,8 @@ class _RetryIndicator:
 
         if self._pending is None:
             return []
-        reason, attempt, maximum, deadline = self._pending
-        remaining = deadline - self._clock()
+        reason, attempt, maximum, started_at, delay = self._pending
+        remaining = delay - (self._clock() - started_at)
         if remaining <= 0:
             self.clear()
             return []
