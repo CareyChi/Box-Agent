@@ -207,3 +207,23 @@ X16及5a在本次修复提交中立即标为“开发、审查与修复完成”
 17个dispatch函数与Memory两个既有测试模块实际同次运行，全部原生数据与拒绝/取消断言保留；两个77P是两解释器分别的结果。验证收据`394e5c3d6fe4d7b11c9a2b2d39966c46801a4880`绑定完整候选、命令、节点与hash。产品/tests在wrapper接线前后相同；最终执行输入指纹为4fb24527b89457da660835daa4c215d52cf97aae76ab54ddd296f58dbcaabba6，真实wrapper尚待新CI，不能把调整前的非docs指纹冒称最终全部执行文件指纹。
 
 **当前处理结论：十类集中修复已完成，新源CI待验。** DATA-02和IFACE-02已实现并通过上述同源必要组合；UI-06已在1fd修正文档，原七项修复保持。此前1fd节的“待实施/待统一发布”是当时状态。本次随源码及时同步进度和里程碑，最终5a验收处置及完成检查点将在实际CI结果后单独推送；整体正式审查仍未开始。旧4b取消或成功、本机定向组合和Windows/Office未知均保留各自边界。
+
+
+## 最终同周期CI修复与5a完成处置
+
+联合源码已发布为`4636d2baf5ef85f2cd5b32f8bf457ebfa7db2914`，parent1fd、tree78e98869bfb9b9754b103838e11d6850b8fcdcae；完整冻结清单`5a60109441a61dc8126706b2a2056365a8090a6b`、发布核验收据`e1f6d5de6d53b5e4e384a827319cc6bdb6816e70`均保持。原两版本各77P只绑定其实际产品/测试，随后真实CI的三项基线夹具失败单独记录，没有把定向成功扩成整库通过。
+
+4636/run49156894234的准确终态为10success/2failure/2cancelled/2skip。两Linux均失败于`test_external_observer_survives_old_tree_checkout_and_original_suite_entries`的none/main/acp：复制最新test.sh的模拟旧检出未构造新增nested精确入口，pytest收集返回5。既有`42ac004f63b4dc7e7793d76abd2be7e0bff765ef`接续修复该夹具，保留原三个场景、外置observer、返回码、日志及ACP补跑约束，新增nested失败和入口只在主集出现一次的断言。产品、test.sh、workflow及原函数外字节保持；未另做同根候选或新增完整审查。静态接缝收据`9fac9e06f3363f25064b74d1ec8f2001f48a5b6b`与完整并发差异收据`2962031cb40eb8a3e5a6ec853c4dbb19396b6ce9`保留其范围，42ac所述串行尝试不代替真实supervisor/xdist CI。
+
+[CI49163318992](https://github.com/CareyChi/Box-Agent/actions/runs/49163318992) attempt1已完整核源为42ac/tree0109，GitHub结论completed/success，实际changes与两Linux共3success、7skip：
+
+| 解释器 | 主集实际结果 | 独立ACP实际结果 |
+| --- | --- | --- |
+| Python3.10 | 17739P / 532S / 2W，1149.97秒 | 247P / 1S，13.21秒 |
+| Python3.12 | 17742P / 529S / 4W，952.32秒 | 247P / 1S，13.60秒 |
+
+两份完整日志无FAILED/ERROR/FAILURES，原三项夹具失败未再出现；`-q`没有逐参数成功行，不虚构单节点日志。terminal、Windows focused等原生矩阵及local-ci均跳过，未新增其平台执行证据。旧4b的12success及各源取消/未知状态保持；4636的12success误记在当前进度中精确改为10，不更改原发现、等级或历史锚点。
+
+**本批后端开发、唯一完整审查、十类集中修复与同周期CI修复完成。** 沿D47/D73按当前可取得的精确源验收范围收口，现有一般门禁和CI范围/断言/时限保持；原生Windows、Office及U14等缺口仍按H03/H04/H10/H13/H14分别保留，不把跳过算实跑。3.10 IOPubThread pending仅是未定位node的M3/M9线索，未计FAILED或标已修。执行环境offline/runtime reset按H11接续，不假设文件丢失或本地已同步。本完成状态立即随进度和里程碑推送，整体正式审查仍待主会话下一步显式启动；5b用户通过不变。
+
+精确源CI的脱敏收据`fb4758d55cfe9cd582e25600ec62650cb0a951d4`已全文回读，记录完整日志核源、主集与ACP计数和跳过边界；原始日志只曾存于私有会话缓存，不承诺离线后长期可恢复。
