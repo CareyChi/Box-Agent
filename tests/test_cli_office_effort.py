@@ -13,7 +13,7 @@ from box_agent import cli, terminal_models as models
 from box_agent.auth import HostedAuthRequiredError
 from box_agent.session_control import SessionService
 from box_agent.session_log import SessionLog
-from box_agent.terminal_auth import RACCOON_API_BASE, office_auth_path
+from box_agent.terminal_auth import RACCOON_API_BASE, office_auth_path, terminal_model_profile_path
 from tests.test_cli_startup_attach import start_terminal
 from tests.test_terminal_models import catalog_payload, make_session, request_body
 
@@ -188,6 +188,129 @@ def test_headless_effort_resolves_catalog_only_model_on_first_call(
     assert result == 0, captured
     assert json.loads(captured.out)["final_content"].strip() == "Verified."
     assert calls == [("GET", "/api/web/llm/v2/model_catalog"), ("POST", "/api/web/llm/v2/chat/completions")]
+
+
+@pytest.mark.parametrize("name,effort,wire,entry", [
+    ("MiniMax-M4", "low", "level_1", "-p"),
+    ("minimax-m4", "high", "level_3", "--task"),
+    ("MiniMax-M4", None, None, "-p"),
+    ("sn-minimax-m4-p", "level_3", "level_3", "-p"),
+])
+def test_headless_office_public_model_and_effort_reach_native_request(
+        office_cli, monkeypatch, capsys, name, effort, wire, entry):
+    payload = full_catalog()
+    first, second, _ = payload["data"]["categories"][1]["models"]
+    first.update(model_name="sn-minimax-m4-p", display_name="MiniMax-M4")
+    # 另一个模型的显示名恰好等于第一项的 ID，不能覆盖显式 ID。
+    second["display_name"] = first["model_name"]
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=payload, request=request)
+        body = json.loads(request.content)
+        assert body["model"] == "sn-minimax-m4-p"
+        if wire is not None:
+            assert body["raccoon_thinking_level"] == wire
+        assert "reasoning_effort" not in body
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    args = [*office_cli[:-2], entry, "Check model", "--model", name]
+    if effort is not None:
+        args += ["--effort", effort]
+    monkeypatch.setattr(sys, "argv", args)
+    result = cli.main()
+    captured = capsys.readouterr()
+    assert result == 0, captured
+    assert json.loads(captured.out)["final_content"].strip() == "Verified."
+    assert calls == ["GET", "POST"]
+
+
+def _save_office_profile(auth, model):
+    profile = {"profileId": "Office", "profileRevision": "office", "provider": "openai",
+               "apiBase": RACCOON_API_BASE, "authFile": str(auth), "apiKey": "box-agent-auth-json",
+               "defaultModel": model, "contextWindow": 1000000}
+    path = terminal_model_profile_path()
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(json.dumps({"version": 1, "profiles": {"office": profile}}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("profile", [True, False])
+def test_explicit_public_name_is_resolved_even_when_yaml_uses_the_same_name(
+        office_cli, office_login, tmp_path, monkeypatch, capsys, profile):
+    payload = full_catalog()
+    first = payload["data"]["categories"][1]["models"][0]
+    first.update(model_name="sn-minimax-m4-p", description="MiniMax-M4")
+    config = tmp_path / "state" / "config.yaml"
+    contents = yaml.safe_load(config.read_text(encoding="utf-8"))
+    contents["model"] = "MiniMax-M4"
+    config.write_text(yaml.safe_dump(contents), encoding="utf-8")
+    args = [*office_cli, "--model", "MiniMax-M4", "--effort", "high"]
+    if profile:
+        _save_office_profile(office_login, first["model_name"])
+        args += ["--model-profile", "office"]
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=payload, request=request)
+        body = json.loads(request.content)
+        assert body["model"] == first["model_name"]
+        assert body["raccoon_thinking_level"] == "level_3"
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(sys, "argv", args)
+    result = cli.main()
+    captured = capsys.readouterr()
+    assert result == 0 and calls == ["GET", "POST"], captured
+
+
+@pytest.mark.parametrize("model,success", [
+    ("fixture-chat-a", True), ("sn-minimax-m4-p", True), ("MiniMax-M4", False),
+])
+def test_headless_office_catalog_failure_does_not_block_known_ids_or_forward_a_public_name(
+        office_cli, office_login, monkeypatch, capsys, model, success):
+    _save_office_profile(office_login, "fixture-chat-a")
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if request.method == "GET":
+            raise httpx.ReadTimeout("offline", request=request)
+        assert json.loads(request.content)["model"] == model
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(sys, "argv", [*office_cli, "--model", model])
+    result = cli.main()
+    captured = capsys.readouterr()
+    if success:
+        assert result == 0 and calls.count("POST") == 1 and calls.count("GET") <= 1, captured
+    else:
+        assert result != 0 and calls == ["GET"], captured
+
+
+def test_headless_office_ambiguous_catalog_name_rejected_before_chat(
+        office_cli, monkeypatch, capsys):
+    payload = full_catalog()
+    first, second, _ = payload["data"]["categories"][1]["models"]
+    second["description"] = first["description"].lower()
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        return httpx.Response(200, json=payload, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(sys, "argv", [*office_cli, "--model", first["description"]])
+    result = cli.main()
+    captured = capsys.readouterr()
+    assert result != 0 and calls == ["GET"], captured
+    assert "ambiguous" in captured.out.lower() + captured.err.lower()
 
 
 @pytest.mark.parametrize("failure", ["timeout", "invalid-json"])

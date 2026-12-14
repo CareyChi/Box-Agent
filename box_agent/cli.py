@@ -1284,9 +1284,9 @@ Examples:
     parser.add_argument("--append-system-prompt", metavar="TEXT", help="Append working instructions")
     parser.add_argument("--agent", help="Select the main-session agent profile")
     parser.add_argument("--default-agent", help="Save the default agent profile before starting")
-    parser.add_argument("--model", help="Override the model for this session")
+    parser.add_argument("--model", help="Model ID or Office Raccoon catalog display name")
     parser.add_argument("--model-profile", dest="model_profile_revision", help="Select a saved provider profile revision")
-    parser.add_argument("--effort", help="Provider-supported effort or Raccoon thinking level")
+    parser.add_argument("--effort", help="Provider-supported effort (Office Raccoon: low, medium, high, xhigh, max)")
     parser.add_argument("--permission-mode", choices=PERMISSION_MODES)
     parser.add_argument("--mcp-config", action="append", default=[], metavar="PATH_OR_JSON",
                         help="Add MCP servers from a JSON file or string (repeatable)")
@@ -2744,7 +2744,7 @@ async def run_agent(
                         agent_session, None if profile_selector and not model_selector else terminal_settings.model,
                         profile_revision=terminal_settings.model_profile_revision,
                         effort=terminal_options.get("effort") if explicit_effort else "default",
-                        effort_explicit=explicit_effort,
+                        effort_explicit=explicit_effort, model_explicit=model_selector,
                         previous_selection=inherited_model_selection,
                     )
                     try:

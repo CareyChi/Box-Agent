@@ -208,7 +208,7 @@ def _catalog_chat_models(payload: Any) -> list[dict[str, Any]]:
         if name in seen:
             continue
         seen.add(name)
-        # 目录名称只用于终端单行展示。提交与匹配始终使用未经改写的模型 ID。
+        # 目录名称用于终端展示和显式 --model 解析；实际请求与会话仍使用原始 ID。
         description = next((value.strip() for value in labels
                             if isinstance(value, str) and value.strip() and value.isprintable()), name)
         params = params if isinstance(params, dict) else {}
@@ -721,13 +721,67 @@ async def model_picker_efforts(
     return choices
 
 
+def _catalog_model_id(catalog: list[dict[str, Any]], name: str) -> str:
+    """精确 ID 优先；重名时不按目录顺序猜测。"""
+    if any(row["model_name"] == name for row in catalog):
+        return name
+    matches = [row["model_name"] for row in catalog if row["description"].casefold() == name.casefold()]
+    if len(matches) > 1:
+        raise ValueError(f"Model name '{name}' is ambiguous; specify a model ID: {', '.join(matches)}")
+    # 保留原先可直接传入未在目录中列出的模型 ID 的行为。
+    return matches[0] if matches else name
+
+
+async def _cli_model_candidate(
+    session: AgentSession, model: str, profile_revision: str | None,
+) -> PreparedModelSelection:
+    """只将显式 --model 当作可能的正式名；设置和会话里保存的 ID 不做反查。"""
+    profiles = _profiles()
+    name = model.strip()
+    # 已知原始 ID 仍可在目录离线时直接选用；显式 effort 的能力校验不变。
+    if profile_revision:
+        profile = next((p for p in profiles if p["profileRevision"] == profile_revision), None)
+        direct = (not profile or profile["apiBase"] != RACCOON_API_BASE
+                  or name == profile["defaultModel"] or name in profile["raccoonThinkingModels"])
+    else:
+        current = _client(session)
+        direct = (current.api_base != RACCOON_API_BASE
+                  or _matching_profile(current, name, profiles=profiles) is not None)
+    if direct or name.startswith("sn-"):
+        return _model_candidate(session, name, profile_revision, profiles=profiles)
+    # 指定档案时应按目标登录态查目录，而不是拿当前路由的名字匹配另一个账号。
+    route = _model_candidate(session, None if profile_revision else name, profile_revision, profiles=profiles)
+    try:
+        client = route._client
+        catalog = None
+        if _local_office_client(client):
+            catalog = cached_model_catalog(client)
+            if catalog is None:
+                catalog = await _refresh_model_catalog(client)
+            name = _catalog_model_id(catalog, name)
+        if name == client.model:
+            return route
+        # 名称解析后重新匹配模型档案，不能沿用临时模型的上下文、图片能力或档位。
+        candidate = _model_candidate(session, name, profile_revision, profiles=profiles)
+        if catalog is not None:
+            _apply_catalog_capabilities(candidate._client, catalog, scope=client._client._terminal_catalog_scope)
+    except BaseException:
+        await route.aclose()
+        raise
+    await route.aclose()
+    return candidate
+
+
 async def prepare_model_selection(
     session: AgentSession, model: str | None = None, *, profile_revision: str | None = None,
     effort: str | None = None, effort_explicit: bool = False,
-    previous_selection: dict[str, str | None] | None = None,
+    previous_selection: dict[str, str | None] | None = None, model_explicit: bool = False,
 ) -> PreparedModelSelection:
     """Prepare a complete model/effort choice without changing the active session."""
-    prepared = _model_candidate(session, model, profile_revision)
+    if model_explicit and model:
+        prepared = await _cli_model_candidate(session, model, profile_revision)
+    else:
+        prepared = _model_candidate(session, model, profile_revision)
     try:
         if effort not in (None, "default"):
             await _ensure_office_efforts(prepared._client)

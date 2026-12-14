@@ -367,7 +367,7 @@
 
 ## 7. 无头模式
 
-输出格式、结果字段与退出码见 [interfaces.md](interfaces.md) §3。常用运行参数与交互设置使用同一生效路径：`--agent`、`--model`、`--model-profile`、`--effort`、`--permission-mode`、`--execution-profile`、`--auto-compact`/`--no-auto-compact`、`--compact-threshold`、`--token-budget`、`--attach`（可重复）、`--resume`、`--continue`、`--approve-plan`。
+输出格式、结果字段与退出码见 [interfaces.md](interfaces.md) §3。本机 Office 共享登录的官方网关接受 `--model MiniMax-M4 --effort high` 这样的正式模型名称与档位组合；无须查找内部 ID 或原始等级。常用运行参数与交互设置使用同一生效路径：`--agent`、`--model`、`--model-profile`、`--effort`、`--permission-mode`、`--execution-profile`、`--auto-compact`/`--no-auto-compact`、`--compact-threshold`、`--token-budget`、`--attach`（可重复）、`--resume`、`--continue`、`--approve-plan`。
 
 ## 8. 输出文字规则
 
