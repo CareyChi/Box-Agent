@@ -1,15 +1,11 @@
 {
   "schema_version": 1,
   "box_agent_version": "1.0.7",
-  "generated_at": "2026-12-08T16:01:25Z",
+  "generated_at": "2026-12-14T17:43:21Z",
   "skills": [
     {
       "name": "browser-use",
       "path": "browser-use/SKILL.md"
-    },
-    {
-      "name": "computer-use",
-      "path": "computer-use/SKILL.md"
     },
     {
       "name": "data-analysis-workflow",
@@ -46,10 +42,6 @@
     {
       "name": "memory-guide",
       "path": "memory-guide/SKILL.md"
-    },
-    {
-      "name": "office-gui-basics",
-      "path": "office-gui-basics/SKILL.md"
     },
     {
       "name": "pptx",

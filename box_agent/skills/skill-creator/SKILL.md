@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Create and refine Codex skill files after the skill architecture is clear. Use when writing or editing SKILL.md, references, scripts, templates, trigger wording, or validating that an existing skill package is concise, discoverable, and portable across macOS, Windows, and Linux. For deciding single skill vs skill suite vs expert/team architecture first, use skill-architect.
+description: Create and refine Codex skill files after the skill architecture is clear. Use when writing or editing SKILL.md, references, scripts, templates, trigger wording, or validating that an existing skill package is concise, discoverable, and portable across Windows and Linux. For deciding single skill vs skill suite vs expert/team architecture first, use skill-architect.
 keywords: [skill, codex skill, 创建skill, 技能开发, 写skill]
 ---
 

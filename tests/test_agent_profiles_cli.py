@@ -472,9 +472,6 @@ async def test_original_policy_cancellation_survives_clear_but_fresh_original_st
 async def test_permission_preflight_sees_hidden_repl_and_leaves_all_bindings_unchanged(tmp_path, monkeypatch):
     from box_agent.plugins.repl.runtime import ReplRuntime
     from box_agent.plugins.repl.tools import ReplTool
-    from box_agent.plugins.repl import worker_sandbox
-
-    monkeypatch.setattr(worker_sandbox, "sandbox_available", lambda: False)
     runtime = ReplRuntime(node="unused-fixture-node", workspace=tmp_path, sandboxed=False)
     with closing(SessionLog.create(tmp_path / "logs", session_id="permission-candidate", cwd=tmp_path)) as log:
         session = session_at(tmp_path, tools=[ReplTool(runtime, "browser")], log=log)

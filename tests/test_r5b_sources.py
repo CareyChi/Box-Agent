@@ -48,10 +48,3 @@ async def test_ancestor_does_not_authorize_a_distinct_case_variant_or_another_si
         await runtime.snapshot_for_request()
     assert caught.value.code == "PROJECT_INSTRUCTION_OUTSIDE_ROOT"
     assert not any(source.content == "Private rule" for source in runtime.snapshot.sources)
-
-
-def test_mac_cua_patch_index_matches_numbered_patches():
-    directory = Path(__file__).resolve().parents[1] / "scripts" / "mac_cua_patches"
-    readme = (directory / "README.md").read_text(encoding="utf-8")
-    entries = re.findall(r"^- (\d{4}): \S", readme, re.MULTILINE)
-    assert entries == sorted(path.name.split("-", 1)[0] for path in directory.glob("*.patch"))

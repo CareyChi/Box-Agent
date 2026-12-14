@@ -149,7 +149,7 @@ def test_windows_pyinstaller_command_includes_web_extract_server(
     assert ("--exclude-module", "sklearn") in hidden_pairs
     assert ("--hidden-import", "PIL.Image") in hidden_pairs
     assert "--add-data" not in captured
-    assert ("--collect-data", "box_agent.mcp_servers") in hidden_pairs
+    assert ("--collect-data", "box_agent.mcp_servers") not in hidden_pairs
 
 
 def test_windows_manifest_advertises_bundled_web_extract_mcp(

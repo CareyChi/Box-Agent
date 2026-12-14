@@ -402,8 +402,8 @@ def test_real_table_with_dash_cell_and_fullwidth_signs_passes_all_extractors(tmp
     from pptx.util import Inches
     from text_verification import pptx_text_pages
 
-    office = verify.executable("soffice") or "/Applications/LibreOffice.app/Contents/MacOS/soffice"
-    if not Path(office).is_file():
+    office = verify.executable("soffice")
+    if not office or not Path(office).is_file():
         pytest.skip("LibreOffice not available")
     prs = Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])

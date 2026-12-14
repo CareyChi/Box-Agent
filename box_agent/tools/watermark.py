@@ -40,7 +40,7 @@ _MARGIN_RATIO = 0.02  # margin from the corner = short_edge * ratio
 _RASTERIZABLE_MIME = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
 
 # Bundled CJK font so non-Latin (e.g. Chinese) custom watermark text renders
-# consistently across macOS/Windows/Linux and inside the frozen runtime. The
+# consistently across Windows/Linux and inside the frozen runtime. The
 # canvas-fonts directory ships with the package (pyproject ``skills/**/*`` and
 # runtime builder copying the Skills resource tree).
 _CANVAS_FONTS_DIR = (
@@ -51,9 +51,6 @@ _BUNDLED_FONT = _CANVAS_FONTS_DIR / "NotoSansSC-Regular.otf"
 
 # Platform system-font fallbacks (only consulted if the bundled font is missing).
 _SYSTEM_FONT_CANDIDATES = (
-    # macOS
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/Helvetica.ttc",
     # Windows
     "C:/Windows/Fonts/msyh.ttc",
     "C:/Windows/Fonts/arial.ttf",

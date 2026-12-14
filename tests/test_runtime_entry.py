@@ -24,33 +24,11 @@ def test_runtime_entry_dispatches_history_import_without_starting_acp(monkeypatc
     assert called == [True]
 
 
-def test_native_helper_returns_only_json_without_starting_acp(monkeypatch, capsys):
-    from box_agent._vendor.mac_cua.cua_adapter import cua_native
-
-    monkeypatch.setattr(sys, "argv", ["box-agent-acp", "--cua-native", "--pid", "123"])
-    monkeypatch.setattr(cua_native, "window_context", lambda pid: {"pid": pid, "status": "ok"})
-    runtime_entry.main()
-    output = capsys.readouterr()
-    assert json.loads(output.out) == {"pid": 123, "status": "ok"}
-    assert output.err == ""
-
-
-@pytest.mark.parametrize("arguments", [[], ["--pid", "abc"], ["--pid", "1", "extra"]])
-def test_native_helper_rejects_invalid_arguments(monkeypatch, capsys, arguments):
-    monkeypatch.setattr(sys, "argv", ["box-agent-acp", "--cua-native", *arguments])
-    with pytest.raises(SystemExit) as error:
-        runtime_entry.main()
-    assert error.value.code == 2
-    assert capsys.readouterr().out == ""
-
-
 @pytest.mark.parametrize(
     ("platform", "frozen", "skip_docs"),
     [
         ("win32", True, True),
         ("win32", False, False),
-        ("darwin", True, True),
-        ("darwin", False, False),
         ("linux", True, True),
         ("linux", False, False),
     ],

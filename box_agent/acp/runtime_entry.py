@@ -12,7 +12,6 @@ import sys
 
 WEB_EXTRACT_MCP_ARG = "--web-extract-mcp"
 CUA_MCP_ARG = "--cua-mcp"
-CUA_NATIVE_ARG = "--cua-native"
 BOOTSTRAP_MCP_CONFIG_ARG = "--bootstrap-mcp-config"
 
 
@@ -57,16 +56,6 @@ def main() -> None:
     if sys.argv[1:] == ["--history-import-worker"]:
         from box_agent.session_import_worker import main as run_history_import
         run_history_import()
-        return
-
-    if sys.argv[1:2] == [CUA_NATIVE_ARG]:
-        import argparse
-        from box_agent._vendor.mac_cua.cua_adapter.cua_native import window_context
-
-        parser = argparse.ArgumentParser(description="Read-only native AX window context")
-        parser.add_argument("--pid", type=int, required=True)
-        args = parser.parse_args(sys.argv[2:])
-        print(json.dumps(window_context(args.pid)))
         return
 
     if sys.argv[1:] == [BOOTSTRAP_MCP_CONFIG_ARG]:

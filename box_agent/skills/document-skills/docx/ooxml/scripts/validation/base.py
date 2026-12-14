@@ -878,7 +878,7 @@ class BaseSchemaValidator:
         import tempfile
         import zipfile
 
-        # Resolve both paths to handle symlinks (e.g., /var vs /private/var on macOS)
+        # Resolve both paths to handle symlinks.
         xml_file = Path(xml_file).resolve()
         unpacked_dir = self.unpacked_dir.resolve()
         relative_path = xml_file.relative_to(unpacked_dir)

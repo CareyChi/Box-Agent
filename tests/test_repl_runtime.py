@@ -22,18 +22,6 @@ from box_agent.tools.browser_runtime_scope import (
 )
 
 
-@pytest.mark.parametrize("frozen", [True, False])
-def test_native_window_helper_selects_executable_entry(monkeypatch, frozen):
-    import sys
-    from box_agent.plugins.repl.runtime import native_window_command
-
-    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
-    expected = [sys.executable]
-    if not frozen:
-        expected += ["-m", "box_agent.acp.runtime_entry"]
-    assert native_window_command() == [*expected, "--cua-native"]
-
-
 def test_repl_uses_host_node_without_path_lookup(monkeypatch, tmp_path):
     from box_agent.plugins.repl.runtime import resolve_node
 
@@ -63,24 +51,6 @@ def test_repl_without_configured_managed_or_system_node_reports_missing(monkeypa
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(ValueError, match="Node runtime missing"):
         resolve_node(None)
-
-
-def test_native_adapter_uses_injected_command_and_validates_response(monkeypatch):
-    from box_agent._vendor.mac_cua.cua_adapter import cua_adapter as native
-
-    adapter = native.Adapter(SimpleNamespace(tools={}), native_command=["/runtime/acp", "--cua-native"])
-    adapter.record = lambda event: None
-    calls = []
-
-    def run(command, **kwargs):
-        calls.append((command, kwargs))
-        return SimpleNamespace(stdout=json.dumps({"pid": 23, "source": "guest_native_ax", "status": "ok"}))
-
-    monkeypatch.setattr(native.subprocess, "run", run)
-    assert adapter.native_window_context({"pid": 23})["structuredContent"]["status"] == "ok"
-    assert calls[0][0] == ["/runtime/acp", "--cua-native", "--pid", "23"]
-    assert calls[0][1]["timeout"] == 5.0
-    assert adapter.native_window_context({"pid": 24})["structuredContent"]["status"] == "helper_failed"
 
 
 class RecordingTool(Tool):
@@ -132,7 +102,7 @@ async def runtime_no_platform_gate(tmp_path):
 @pytest.fixture
 async def runtime(tmp_path):
     if os.name != "posix":
-        pytest.skip("mac_cua worker requires pass_fds and select on pipes")
+        pytest.skip("Browser worker requires POSIX file descriptor inheritance")
     async with _repl_runtime(tmp_path) as value:
         yield value
 
@@ -140,193 +110,6 @@ async def runtime(tmp_path):
 async def js(runtime, code, mode="managed", timeout_ms=3000, context=None):
     tool = create_tools(runtime)[2]
     return await tool.invoke({"mode": mode, "code": code, "timeout_ms": timeout_ms}, context=context)
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="requires the macOS sandbox")
-@pytest.mark.asyncio
-async def test_confined_gui_worker_dispatches_browser_and_native_calls(runtime, monkeypatch):
-    from unittest.mock import AsyncMock
-    from box_agent._vendor.mac_cua.cua_adapter import cua_adapter
-    from tests.test_cua_adapter_port import FakeDriver
-
-    runtime.sandboxed = True
-    runtime.turn_text = "Read my current browser page."
-    for mode, content in (("managed", "button [ref=e1]"),
-                          ("user", '{"ok":true,"data":{"elements":[]}}')):
-        snapshot = RecordingTool(mode + "_browser_snapshot", content)
-        runtime.agent.tools[snapshot.name] = snapshot
-        result = await js(runtime, f"const b = await cua.getBrowser('{mode}'); await b.getTab('current')", mode=mode)
-        assert result.success, result.error
-        assert len(snapshot.calls) == 1
-
-    # The Driver stays in the parent. The isolated JS worker only sends RPC.
-    driver = FakeDriver()
-    monkeypatch.setattr(cua_adapter, "McpClient", lambda *args, **kwargs: driver)
-    runtime.cua_service = SimpleNamespace(prepare=AsyncMock(), driver_command=lambda: [], check_mcp_policy=lambda: None)
-    result = await create_tools(runtime)[0].invoke({"code": "await cua.listApps()"})
-    assert result.success, result.error
-    assert any(name == "list_apps" for name, _ in driver.calls)
-
-
-@pytest.mark.asyncio
-async def test_refresh_blocks_next_native_action_in_running_js_cell(runtime, tmp_path, monkeypatch):
-    from box_agent._vendor.mac_cua.cua_adapter import cua_adapter
-    from box_agent.plugins.cua.ready_tool import CuaService
-    from box_agent.plugins.cua.config import CuaConfig, CuaRuntimeConfig
-    from box_agent.tools import mcp_loader as loader
-    from tests.test_cua_adapter_port import FakeDriver
-    from unittest.mock import AsyncMock
-
-    config = tmp_path / "mcp.json"
-    config.write_text('{"mcpServers": {}}')
-    service = CuaService(CuaConfig(runtime=CuaRuntimeConfig(enabled=True)))
-    monkeypatch.setattr(loader, "_cua_service", service)
-    await loader.load_mcp_tools_async(str(config))
-    runtime.cua_service = service
-    monkeypatch.setattr(service, "prepare", AsyncMock())
-    driver = FakeDriver()
-    loop = asyncio.get_running_loop()
-    original = driver.call
-
-    def call(name, args):
-        result = original(name, args)
-        if name == "list_apps":
-            config.write_text('{"mcpServers":{"computer-use":{"disabled":true}}}')
-            refresh = asyncio.run_coroutine_threadsafe(loader.reconcile_mcp_sources("user"), loop)
-            assert refresh.result(timeout=5)["success"]
-        return result
-
-    monkeypatch.setattr(driver, "call", call)
-    monkeypatch.setattr(cua_adapter, "McpClient", lambda *args, **kwargs: driver)
-    try:
-        result = await create_tools(runtime)[0].invoke({"code": "await cua.listApps(); await cua.listApps()"})
-        assert not result.success and "disabled by MCP configuration" in result.error
-        assert [name for name, _ in driver.calls].count("list_apps") == 1
-    finally:
-        await runtime.close()
-        await loader.cleanup_mcp_connections()
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="requires the macOS sandbox")
-@pytest.mark.asyncio
-async def test_confined_worker_denies_direct_host_io_and_keeps_js_bindings(runtime, tmp_path):
-    runtime.sandboxed = True
-    marker = tmp_path / "marker"
-    marker.write_text("original")
-    path = json.dumps(str(marker))
-    for expression in (
-        f"require('node:fs').readFileSync({path})",
-        f"require('node:fs').writeFileSync({path}, 'changed')",
-        "require('node:child_process').execFileSync('/usr/bin/true')",
-    ):
-        denied = await js(runtime, expression)
-        assert not denied.success and any(code in denied.error for code in ("EPERM", "EACCES")), denied
-    assert marker.read_text(encoding="utf-8") == "original"
-
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        port = listener.getsockname()[1]
-        denied = await js(runtime, f"""
-            await new Promise((resolve, reject) => {{
-                const sock = require('node:net').connect({port}, '127.0.0.1');
-                sock.once('connect', () => {{ sock.destroy(); resolve(); }});
-                sock.once('error', reject);
-            }})
-        """)
-        assert not denied.success and any(code in denied.error for code in ("EPERM", "EACCES")), denied
-    assert (await js(runtime, "const n = 23")).success
-    assert (await js(runtime, "nodeRepl.write(n * 7)")).content == "161"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("trace", "has_log"), [(False, True), (True, False), (True, True)])
-async def test_native_driver_trace_belongs_to_opted_in_session(runtime, tmp_path, monkeypatch, trace, has_log):
-    from unittest.mock import AsyncMock
-    from box_agent._vendor.mac_cua.cua_adapter import cua_adapter
-
-    monkeypatch.setenv("BOX_AGENT_CUA_TRACE", "1" if trace else "0")
-    if has_log:
-        runtime.agent.session_log = SimpleNamespace(path=tmp_path / "session.jsonl")
-    runtime.cua_service = SimpleNamespace(prepare=AsyncMock(), driver_command=lambda: [], check_mcp_policy=lambda: None)
-    tools = {name: {"inputSchema": {"properties": {"session": {}}}}
-             for name in ("start_session", "list_apps", "end_session")}
-    driver = SimpleNamespace(tools=tools, call=lambda *_: {"structuredContent": {"apps": []}},
-                             close=lambda: None)
-    monkeypatch.setattr(cua_adapter, "McpClient", lambda *args, **kwargs: driver)
-    assert (await js(runtime, "nodeRepl.write(1)")).success
-    directory = tmp_path / "cua-evidence"
-    assert not directory.exists()
-    code = "await cua.listApps()"
-    assert (await create_tools(runtime)[0].invoke({"code": code})).success
-    if trace and has_log:
-        [receipt] = directory.glob("*.jsonl")
-        rows = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
-        assert rows[0]["code"] == code
-        assert [(r["phase"], r["tool"]) for r in rows if r.get("tool") == "list_apps"] == [
-            ("dispatch", "list_apps"), ("result", "list_apps")]
-        assert rows[-1]["phase"] == "cell_end" and rows[-1]["status"] == "completed"
-    else:
-        assert not directory.exists()
-
-
-@pytest.mark.asyncio
-async def test_single_axpress_cannot_complete_stops_cell_and_requests_readback(runtime, monkeypatch):
-    from unittest.mock import AsyncMock
-    from box_agent._vendor.mac_cua.cua_adapter import cua_adapter as native
-    from tests.test_cua_adapter_port import FakeDriver
-
-    driver = FakeDriver()
-    driver.responses["list_apps"]["structuredContent"]["apps"][0].update(
-        name="Microsoft Excel", bundle_id="com.microsoft.Excel")
-    driver.responses["list_windows"]["structuredContent"].update(
-        active_window_id=7, frontmost_window_id=7, app_active=True)
-    button = driver.responses["get_window_state"]["structuredContent"]["elements"][0]
-    button.update(role="AXButton", label="排序")
-    raw_error = "AX action failed: AXUIElementPerformAction(AXPress) returned -25204"
-    driver.responses["click"] = {"isError": True, "content": [{"type": "text", "text": raw_error}]}
-    monkeypatch.setattr(native, "McpClient", lambda *args, **kwargs: driver)
-    monkeypatch.setattr(native, "native_window_inventory", lambda pid: [])
-    runtime.cua_service = SimpleNamespace(prepare=AsyncMock(), driver_command=lambda: [], check_mcp_policy=lambda: None)
-
-    tool = create_tools(runtime)[0]
-    initial = await tool.invoke({"code": 'let app = await cua.getApp("com.microsoft.Excel")'})
-    assert initial.success and '0 button "排序"' in initial.content
-    driver.calls.clear()
-    result = await tool.invoke({"code": "await app.click(0); await app.getAXState()"})
-    assert not result.success
-    assert raw_error in result.error
-    assert '"effect": "unverifiable"' in result.error
-    assert "动作可能已生效，先读回界面" in result.error
-    assert "app.getAXState()" in result.error
-    assert [name for name, _ in driver.calls if name in
-            {"click", "double_click", "bring_to_front", "get_window_state"}] == ["click"]
-
-    button.update(label="确定", element_token="s2:1")
-    observed = await tool.invoke({"code": "await app.getAXState({disableDiffing:true})"})
-    assert observed.success and 'button "确定"' in observed.content
-    assert sum(name == "click" for name, _ in driver.calls) == 1
-
-
-@pytest.mark.parametrize(("name", "arguments", "action", "code"), [
-    ("click", {"element_token": "s1:1"}, "AXPress", -25202),
-    ("click", {"element_token": "s1:1", "action": "pick"}, "AXPick", -25204),
-    ("double_click", {"element_token": "s1:1"}, "AXOpen", -25204),
-    ("click", {"x": 10, "y": 20}, "AXPress", -25204),
-])
-def test_other_driver_click_errors_retain_their_original_result(name, arguments, action, code):
-    from box_agent._vendor.mac_cua.cua_adapter.cua_adapter import Adapter
-    from box_agent._vendor.mac_cua.cua_adapter.cua_driver import ActionError
-    from tests.test_cua_adapter_port import FakeDriver
-
-    driver = FakeDriver()
-    message = f"AX action failed: AXUIElementPerformAction({action}) returned {code}"
-    original = {"isError": True, "content": [{"type": "text", "text": message}]}
-    driver.responses[name] = original
-    with pytest.raises(ActionError) as caught:
-        Adapter(driver).call(name, {"pid": 42, "window_id": 7, **arguments})
-    assert caught.value.result == original
-    assert [tool for tool, _ in driver.calls] == [name]
 
 
 @pytest.mark.asyncio
@@ -794,28 +577,6 @@ async def test_managed_manual_price_example_preserves_page_escapes(runtime):
     assert json.loads(page.stdout) == ["10999 元", "999元"]
 
 
-@pytest.mark.parametrize("target,mode", [(0, "background"), ([1, 1], "foreground"), ({"x": 1, "y": 1}, None)])
-def test_native_scroll_accepts_observed_targets_and_rejects_object_before_delivery(monkeypatch, target, mode):
-    from box_agent._vendor.mac_cua.cua_adapter import cua_adapter as native
-    from tests.test_cua_adapter_port import FakeDriver, result
-
-    driver = FakeDriver()
-    api = native.Adapter(driver)
-    monkeypatch.setattr(native, "native_window_inventory", lambda pid: [])
-    monkeypatch.setattr(api, "native_window_context", lambda args: result())
-    state = {"pid": 42}
-    api.handles["app"] = state
-    api.observe(state, "getAXStateAndScreenshot")
-    args = {"target": target, "direction": "up", "pages": 4}
-    if mode is None:
-        with pytest.raises(ValueError, match=r"Expected \[x,y\]"):
-            api.control("scroll", "app", args)
-    else:
-        api.control("scroll", "app", args)
-    sent = [args["delivery_mode"] for name, args in driver.calls if name == "scroll"]
-    assert sent == ([] if mode is None else [mode])
-
-
 @pytest.mark.asyncio
 async def test_managed_page_replacement_requires_rebinding_and_allows_reusing_manual_example(runtime):
     url = "https://example.test/search"
@@ -1213,54 +974,6 @@ async def test_cancelled_cell_does_not_leave_running_worker(runtime):
     assert (await js(runtime, "nodeRepl.write('new cell')")).content == "new cell"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="native driver requires select on subprocess pipes")
-@pytest.mark.parametrize("delay,owner_budget,backend_budget,outcome", [
-    (0.01, 1, 1, "ready"), (0.6, 1, 1, "closed"),
-    (1.2, 1, 2, "expired"), (0.01, -1, 1, "expired"),
-], ids=["within-budget", "cumulative-timeout", "late-handshake", "already-expired"])
-def test_native_driver_setup_shares_one_cell_deadline(tmp_path, delay, owner_budget, backend_budget, outcome):
-    import threading
-
-    server = """
-import json, sys, time
-for line in sys.stdin:
-    request = json.loads(line)
-    if 'id' not in request:
-        continue
-    method = request['method']
-    if method == 'initialize':
-        time.sleep(DELAY)
-        result = {'protocolVersion': '2024-11-05', 'capabilities': {},
-                  'serverInfo': {'name': 'fixture', 'version': '1'}}
-    elif method == 'tools/list':
-        result = {'tools': [{'name': 'get_config',
-                            'inputSchema': {'type': 'object', 'properties': {}}}]}
-    else:
-        time.sleep(DELAY)
-        result = {'structuredContent': {'version': 'fixture'}}
-    print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
-""".replace("DELAY", str(delay))
-    runtime = ReplRuntime(node="unused", workspace=tmp_path, cua_service=SimpleNamespace(
-        driver_command=lambda: [sys.executable, "-u", "-c", server],
-    ))
-    realm = Realm(cell={"deadline": float("inf"), "cancelled": threading.Event()})
-    service = runtime._service("cua", None, realm)
-    started = time.monotonic()
-    deadline = started + owner_budget
-    realm.cell["deadline"] = deadline
-    try:
-        if outcome == "expired":
-            with pytest.raises(TimeoutError):
-                service.backend(started + backend_budget)
-        else:
-            backend = service.backend(started + backend_budget)
-            assert backend.driver.version == ("fixture" if outcome == "ready" else None)
-            assert (backend.driver.client.process.poll() is not None) is (outcome == "closed")
-        assert time.monotonic() < max(deadline, started) + 0.5
-    finally:
-        service.close()
-
-
 @pytest.mark.asyncio
 async def test_large_worker_reply_arrives_intact_and_keeps_reader_usable(runtime):
     snapshot = RecordingTool("managed_browser_snapshot", "button [ref=e1]")
@@ -1334,77 +1047,13 @@ async def test_two_sessions_never_share_js_state(tmp_path, runtime):
         await other.close()
 
 
-@pytest.mark.parametrize(("capability", "mode"), [("cua", None), ("browser", "managed")])
-def test_manual_reads_utf8_resource_with_non_utf8_default(tmp_path, monkeypatch, capability, mode):
-    from box_agent._vendor import mac_cua
-    from box_agent.plugins.repl.documentation import manual
-
-    monkeypatch.setattr(mac_cua, "__file__", str(tmp_path / "__init__.py"))
-    resource = tmp_path / "cua_api.md"
-    resource.write_text("## CUA API\n\n😀\nAll methods are asynchronous:\n## App API\nApp\n", encoding="utf-8")
-    original_open = Path.open
-
-    def open_with_gbk_default(path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
-        return original_open(path, mode, buffering, encoding or "gbk", errors, newline)
-
-    monkeypatch.setattr(Path, "open", open_with_gbk_default)
-    assert "😀" in manual(capability, mode)
-    resource.unlink()
-    with pytest.raises(FileNotFoundError):
-        manual(capability, mode)
-
-
-def test_native_recovery_manual_uses_box_agent_reset_and_keeps_app_observations():
-    from box_agent.plugins.repl.documentation import manual
-
-    native = manual("cua", None)
-    assert "`cua_repl_reset`" in native
-    assert "`Session reset`" in native
-    assert "Window: none" in native and "AXOpen" in native
-    assert "`js_reset`" not in native
-    assert "rediscover browser tabs" not in native
-
-
-@pytest.mark.asyncio
-async def test_native_ax_lookup_manual_example_can_run_twice_with_the_documented_app_binding(runtime):
-    from box_agent.plugins.repl.documentation import manual
-
-    guide = manual("cua", None)
-    example = guide.split("```javascript\n", 1)[1].split("\n```", 1)[0]
-    stub = """var hits = []; var app = {
-        getAXState: async () => '  12 menu bar item "Window"',
-        click: async id => hits.push(id)
-    };"""
-    assert (await js(runtime, stub)).success
-    for _ in range(2):
-        result = await js(runtime, example)
-        assert result.success, result.error
-    assert (await js(runtime, "nodeRepl.write(hits.join(','))")).content == "12,12"
-
-
 def test_press_key_manual_matches_each_realm():
     from box_agent.plugins.repl.documentation import manual
 
-    native = manual("cua", None)
     managed = manual("browser", "managed")
-    assert "exactly one argument" in native and "Use `typeText` for exact text" in native
     assert "exactly one argument" in managed and "Use `tab.fill(ref, text)` for exact text" in managed
     assert "Use `typeText` for exact text" not in managed
     assert "pressKey(" not in manual("browser", "user")
-
-
-def test_vendor_matches_its_source_and_patch_manifest():
-    import hashlib
-    root = Path(__file__).resolve().parents[1]
-    vendor = root / "box_agent/_vendor/mac_cua"
-    manifest = json.loads((vendor / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["source_commit"] == "9ef2fa2604968f056326b2cbcc9ca8a3addc5c31"
-    assert manifest["driver_commit"].startswith("80bcb204")
-    for name, hashes in manifest["files"].items():
-        assert hashlib.sha256((vendor / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() == hashes["sha256"]
-    for patch in manifest["patches"]:
-        assert hashlib.sha256((root / "scripts/mac_cua_patches" / patch["file"]).read_bytes().replace(b"\r\n", b"\n")).hexdigest() == patch["sha256"]
-    assert not (vendor / "cua_adapter/cua_browser.py").exists()
 
 
 @pytest.mark.asyncio

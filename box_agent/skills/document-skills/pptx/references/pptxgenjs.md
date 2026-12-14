@@ -180,5 +180,5 @@ Do not use PowerPoint shapes to draw people, faces, portraits, athletes, celebri
 - Avoid excessive shadows, transparency, and rounded cards unless they are part of the actual design language.
 - Render every deck when a render runtime is available. Valid OOXML can still be visually broken.
 - Do not stop QA after `unzip -t`, file size, slide count, or one extracted title. Run package validation, full text extraction, placeholder scan, and render/preview generation when possible, then a slide-by-slide visual pass.
-- Do not say visual QA passed unless actual rendered slide images or preview images exist. If LibreOffice/Poppler are unavailable and Quick Look did not produce per-slide previews, report rendering as blocked.
+- Do not say visual QA passed unless actual rendered slide images or preview images exist. If no renderer produced per-slide previews, report rendering as blocked.
 - Avoid long streaming narration. Report progress in short blocks or checklists, and keep the final response structured.

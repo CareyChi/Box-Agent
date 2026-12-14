@@ -254,14 +254,8 @@ def _browser_revision(name: str) -> int:
 
 
 def _browser_executable_candidates(platform_name: str) -> tuple[Path, ...]:
-    if platform_name == "darwin":
-        app_root = Path("Google Chrome for Testing.app/Contents/MacOS")
-        return (
-            Path("chrome-mac-arm64") / app_root / "Google Chrome for Testing",
-            Path("chrome-mac") / app_root / "Google Chrome for Testing",
-            Path("chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
-            Path("chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium"),
-        )
     if platform_name == "win32":
         return (Path("chrome-win64/chrome.exe"), Path("chrome-win/chrome.exe"))
-    return (Path("chrome-linux/chrome"),)
+    if platform_name.startswith("linux"):
+        return (Path("chrome-linux/chrome"),)
+    return ()

@@ -22,7 +22,6 @@ except Exception:  # pragma: no cover
 DEFAULT_SKILL_DIRS = list(dict.fromkeys(path.resolve() for path in [
     Path.home() / ".box-agent" / "skills",
     Path(__file__).resolve().parents[2],
-    Path("/Applications/office-raccoon.app/Contents/Resources/box-agent-runtime/skills"),
 ]))
 
 CATEGORY_RULES = [

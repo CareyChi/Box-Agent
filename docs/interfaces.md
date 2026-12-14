@@ -541,7 +541,7 @@ SDK 与 CLI 已有验证入口为 `test_sdk_client_starts_and_completes_a_run`�
 
 内部可选 `PreparedContext.prepare_dispatch() -> bool` 只同步复核记忆资格并在失效时移除本请求的记忆，不pin快照、不写日志；true表示已发生这种单调移除。内核仅在true分支持久化修订头，然后复核取消。之后原 `on_dispatch` 再同步执行最终claim；从该检查到provider首次读取没有await。新增等待只发生在投影已经不含记忆的分支，后来的撤销不能使已去除的记忆再次失效；等待期间取消或写入失败不执行claim、不冻结可选preload，也不调用provider。
 
-审计消费回归 `box_agent/skills/document-skills/pptx/tests/test_native_delegation_status.py::test_revised_header_is_one_current_request_in_its_own_session` 纳入 `general_review/ci/test.sh` 的现有主集，随 Python 3.10/3.12 矩阵验证有序号与无序号修订的归属；原 `tests/` 范围、排除规则和作业时限保持。
+审计消费回归 `box_agent/skills/document-skills/pptx/tests/test_native_delegation_status.py::test_revised_header_is_one_current_request_in_its_own_session` 纳入 `general_review/ci/test.sh` 的现有主集，随 Python 3.10 和 3.12 的分片作业验证有序号与无序号修订的归属；原 `tests/` 范围、排除规则和作业时限保持。
 
 provider前原主header/context或新增修订头的append/flush失败均保持零provider调用；取消保留本请求 `undispatched_header_seq` 归属，不因失败重试模型。可选memory `stage_ignorable` 及兼容persist回调仍按原异步路径工作，不替代任何主日志耐久门；既有IO取消、异常链与shield收束保持。内核必须直接在最终派发接缝补这条门，普通Hook或事件消费者不能改写已准备的请求记录。
 
@@ -576,7 +576,7 @@ L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的�
 
 ### 10.2 复制与终端诊断
 
-`async terminal_utilities.copy_last_response(session)` 优先使用有效 Session Log 原始历史，无日志时使用内存消息；跳过 runtime、压缩节点、思考和工具内容，移除终端控制序列，保留正文的 Unicode 与换行。成功仅返回 `{"copied":true,"characters":int}`。Windows 使用已有 `clip.exe` 与带 BOM 的 UTF-16LE stdin；macOS 使用已有 `pbcopy`，Wayland 使用 `wl-copy`，X11 使用 `xclip`/`xsel`，WSL 可使用 `clip.exe`。不安装工具，不输出被复制的正文；无正文、提供者缺失、进程失败或五秒超时抛出 `ValueError`/`RuntimeError`，取消终止并回收进程后传播 `CancelledError`。
+`async terminal_utilities.copy_last_response(session)` 优先使用有效 Session Log 原始历史，无日志时使用内存消息；跳过 runtime、压缩节点、思考和工具内容，移除终端控制序列，保留正文的 Unicode 与换行。成功仅返回 `{"copied":true,"characters":int}`。Windows 使用已有 `clip.exe` 与带 BOM 的 UTF-16LE stdin；Linux 的 Wayland 会话使用 `wl-copy`，X11 会话使用 `xclip`/`xsel`；WSL 可使用 `clip.exe`。不安装工具，不输出被复制的正文；无正文、提供者缺失、进程失败或五秒超时抛出 `ValueError`/`RuntimeError`，取消终止并回收进程后传播 `CancelledError`。
 
 正文写入与进程等待共用五秒预算。复制操作在启动时建立自己的进程归属，超时、取消和非零退出时清理其仍归属的后代及管道，清理有界且不能因重复取消丢失归属；不按进程名或扫描无关进程终止。正常成功时允许 wl-copy/xclip 等提供者交接给仍需服务 selection 的后台进程，不能在成功返回时一并杀死它们。失败后不能发生本次提供者后代的迟到写入。
 
@@ -643,7 +643,7 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 定位：共享层 `SettingsLayer/read_settings_layers/settings_path/legacy_settings_path/read_settings_file/update_settings/SettingsWrite.rollback`（`SettingsLayer`（`box_agent/settings_store.py:23`）、`read_settings_layers`（`box_agent/settings_store.py:78`）、`settings_path`（`box_agent/settings_store.py:53`）、`legacy_settings_path`（`box_agent/settings_store.py:62`）、`read_settings_file`（`box_agent/settings_store.py:66`）、`update_settings`（`box_agent/settings_store.py:194`）、`SettingsWrite.rollback`（`box_agent/settings_store.py:183`））；终端校验与异步写入（`CLISettings`（`box_agent/cli_settings.py:27`）、`load_settings`（`box_agent/cli_settings.py:118`）、`validate_agent_settings_scope`（`box_agent/cli_settings.py:148`）、`prepare_settings`（`box_agent/cli_settings.py:162`）、`save_settings`（`box_agent/cli_settings.py:172`）、`saved_settings`（`box_agent/cli_settings.py:188`）、`asaved_settings`（`box_agent/cli_settings.py:232`）、`asave_settings`（`box_agent/cli_settings.py:250`））；参数解析（`parse_settings_assignment`（`box_agent/cli_commands.py:199`））。
 
-L06验证接线：新增focused回归对应的实现或测试在后续单路径变更时，也必须命中现有`windows_acp`选择；只向既有patterns补尚未覆盖的本批精确路径，并由现有预检逐路径守卫。路径清单见[dev-core.md](dev-core.md) L06；原95项选择、15分钟时限及完整terminal矩阵保持，不新增job或依赖，实际执行结果另行记录。
+L06验证接线：新增focused回归对应的实现或测试在后续单路径变更时，也必须命中现有`windows_acp`选择；只向既有patterns补尚未覆盖的本批精确路径，并由现有预检逐路径守卫。路径清单见[dev-core.md](dev-core.md) L06；原95项选择、15分钟时限及完整终端测试范围保持，不新增job或依赖，实际执行结果另行记录。
 
 ### 11.1 内部CLI激活与重开回执（D54）
 

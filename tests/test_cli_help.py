@@ -42,15 +42,15 @@ def make_terminal(tmp_path, pipe, *, columns: int = 80) -> TerminalInput:
                          todo_panel_formatter=lambda items: [])
 
 
-def record_frames(monkeypatch) -> list[str]:
-    """记录面板每次渲染的完整文本；frames[-1] 是当前帧。"""
+def record_frames(monkeypatch) -> asyncio.Queue[str]:
+    """按渲染顺序记录面板的完整文本。"""
 
-    frames: list[str] = []
+    frames = asyncio.Queue()
     original = cli_input.format_selector_fragments
 
     def spy(*args, **kwargs):
         fragments = original(*args, **kwargs)
-        frames.append("".join(text for _, text in fragments))
+        frames.put_nowait("".join(text for _, text in fragments))
         return fragments
 
     monkeypatch.setattr(cli_input, "format_selector_fragments", spy)
@@ -150,25 +150,29 @@ def test_help_panel_switches_tabs_scrolls_and_closes_with_escape(tmp_path, monke
     commands = {f"/cmd{index:02d}": f"Command {index}" for index in range(20)}
     tabs = help_tabs(commands=commands, width=56)
 
+    async def next_frame(previous=None):
+        # 相同内容可能被重复绘制，等画面真正改变再核对按键结果。
+        while True:
+            frame = await frames.get()
+            if frame != previous:
+                return frame
+
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe, columns=60)
         pending = asyncio.create_task(terminal.show_panel("Box Agent 1.0.7", tabs))
-        await asyncio.sleep(0.1)
 
-        frame = frames[-1]
+        frame = await asyncio.wait_for(next_frame(), 2)
         assert "general" in frame and "commands" in frame
         assert PANEL_TEXT_KEY_HINT in frame
         assert "Box Agent understands your codebase" in frame
 
         # → 切到 commands 页：内容高于终端时按 ↓ 滚动
         pipe.send_text("\x1b[C")
-        await asyncio.sleep(0.1)
-        frame = frames[-1]
+        frame = await asyncio.wait_for(next_frame(frame), 2)
         assert "/cmd00" in frame and "/cmd09" in frame
         assert "/cmd10" not in frame
         pipe.send_text("\x1b[B")
-        await asyncio.sleep(0.1)
-        frame = frames[-1]
+        frame = await asyncio.wait_for(next_frame(frame), 2)
         assert "/cmd01" in frame and "/cmd10" in frame
         assert "/cmd00" not in frame
 

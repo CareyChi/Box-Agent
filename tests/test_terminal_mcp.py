@@ -170,98 +170,6 @@ async def test_managed_mcp_commands_keep_profile_visibility_and_current_tool_obj
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2])
-@pytest.mark.parametrize("deferred", [False, True])
-async def test_native_app_controls_revoke_and_restore_prepared_tools_with_agent_scope(tmp_path, monkeypatch, version, deferred):
-    from unittest.mock import AsyncMock
-
-    from box_agent import terminal_mcp
-    from box_agent.agent_profiles import AgentProfile, BUILTIN_PROFILES, apply_agent_profile
-    from box_agent.agent_session import AgentSession
-    from box_agent.plugins.cua import tools as cua_tools
-    from box_agent.plugins.cua.ready_tool import create_cua_service
-    from box_agent.schema import Message
-    from box_agent.session_context import HostBindings, SessionOptions
-    from box_agent.tools.engine.preparation import prepare_tools
-    from tests.test_cua_adapter_port import FakeDriver
-
-    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
-    monkeypatch.setattr(terminal_mcp, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(cua_tools, "sys", SimpleNamespace(platform="darwin"))
-    driver = FakeDriver()
-    monkeypatch.setattr("box_agent._vendor.mac_cua.cua_adapter.cua_adapter.McpClient", lambda *args, **kwargs: driver)
-    monkeypatch.setattr("box_agent.mcp_servers.cua_adapter.native_focused_window_id", lambda pid: None)
-    config = config_for(tmp_path / "mcp.json")
-    config.agent.enable_memory = config.agent.enable_memory_extraction = False
-    config.agent.tool_interface_version = version
-    config.tools.enable_skills = False
-    config.tools.mcp.deferred_loading_enabled = deferred
-    config.plugins["cua"] = {"tool_interface": "app", "runtime": {
-        "enabled": False, "mode": "external", "driver_path": sys.executable,
-        "endpoint": str(tmp_path / "fixture.sock"),
-    }}
-    service = loader.register_cua_service(create_cua_service(config), str(tmp_path / "mcp.json"))
-    service.adapter.ready = AsyncMock(return_value=True)
-    session = await AgentSession.open(
-        config=config, host=HostBindings(llm_client=object(), tools=[], system_prompt="Original Box-Agent identity"),
-        options=SessionOptions(profile="cli", workspace_dir=tmp_path),
-    )
-    agent = session.agent
-    restricted = AgentProfile("local-only", mcp_servers=())
-
-    def prepared():
-        return prepare_tools(agent.tools.values(), tool_exposure=agent.mcp_tool_exposure)
-
-    try:
-        await apply_agent_profile(session, restricted)
-        prepared()
-        result = await computer_use(config, "enable", session=session)
-        assert result["success"] and result["available"], result
-        native_tools = [tool for tool in session.plugin_session.resources.tools
-                        if isinstance(tool, cua_tools.NativeCuaTool)]
-        assert native_tools and not any(tool.name in agent.tools for tool in native_tools)
-        assert not driver.calls
-        tool = next(tool for tool in native_tools if "get_app" in tool.aliases)
-
-        async def assert_exposed():
-            prepared()
-            result = await agent.tools["tool_search"].execute(tool_names=[tool.name])
-            payload = json.loads(result.content)
-            assert payload["local_matched_count"] == 1
-            if version == 2:
-                agent.mcp_tool_exposure.record_search_result("desktop-discovery", result.content)
-                agent.mcp_tool_exposure.acknowledge_search_results([
-                    Message(role="tool", name="tool_search", tool_call_id="desktop-discovery", content=result.content),
-                ])
-            targets = prepared()
-            assert {**targets.targets, **targets.routed_targets}[tool.name] is tool
-
-        await apply_agent_profile(session, BUILTIN_PROFILES["hybrid"])
-        await assert_exposed()
-        assert (await tool.invoke({"app": "TextEdit"})).success
-        assert driver.calls
-        await apply_agent_profile(session, restricted)
-        assert (await computer_use(config, "disable", session=session))["success"]
-        await apply_agent_profile(session, BUILTIN_PROFILES["codex"])
-        assert not any(item.name in agent.tools for item in native_tools)
-        targets = prepared()
-        assert tool.name not in targets.targets and tool.name not in targets.routed_targets
-        calls = list(driver.calls)
-        rejected = await tool.invoke({"app": "TextEdit"})
-        assert not rejected.success and "disabled" in rejected.error
-        assert driver.calls == calls
-
-        assert (await computer_use(config, "enable", session=session))["success"]
-        await assert_exposed()
-        assert (await tool.invoke({"app": "TextEdit"})).success
-        assert [item for item in session.plugin_session.resources.tools
-                if isinstance(item, cua_tools.NativeCuaTool)] == native_tools
-    finally:
-        await session.aclose()
-    assert driver.closed
-
-
-@pytest.mark.asyncio
 async def test_invalid_add_and_protected_owner_leave_configuration_unchanged(tmp_path, monkeypatch):
     path = tmp_path / "user.json"
     path.write_text('{"mcpServers": {}}')
@@ -289,10 +197,9 @@ def test_mcp_status_redacts_url_headers_and_env_credentials(tmp_path):
 
 @pytest.mark.asyncio
 async def test_missing_cua_driver_reports_unavailable_without_claiming_enablement(tmp_path, monkeypatch):
-    from box_agent.plugins.cua import driver, pinned_release, ready_tool
+    from box_agent.plugins.cua import driver, ready_tool
     monkeypatch.setattr(driver, "installed_driver", lambda: None)
     monkeypatch.setattr(ready_tool, "installed_driver", lambda: None)
-    monkeypatch.setattr(pinned_release, "installed_pinned_driver", lambda: None)
     config = config_for(tmp_path / "mcp.json")
     result = await computer_use(config, "enable")
     assert not result["success"] and not result["available"]
@@ -310,7 +217,7 @@ async def test_cua_external_driver_uses_verified_readiness_and_real_mcp(tmp_path
     result = await computer_use(config, "enable")
     assert result["success"] and result["available"], result
     assert result["verification"] == "last_probe"
-    assert result["os_permissions"] == ("verified" if sys.platform == "darwin" else "not_checked")
+    assert result["os_permissions"] == "not_checked"
     tool = loader.get_mcp_tools_for_server("computer-use")[0]
     assert (await tool.execute(text="desktop-contract")).success
     assert (await computer_use(config, "disable"))["state"] == "disabled"
@@ -430,30 +337,6 @@ async def test_host_disabled_cua_never_enables_or_contacts_driver(tmp_path, monk
     assert loader._cua_service.manager.config.enabled is False
     assert loader.get_mcp_tools_for_server("computer-use") == []
     assert (path.read_bytes(), config_path.read_bytes()) == before
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(os.name == "nt", reason="POSIX executable fixture uses a shebang")
-@pytest.mark.parametrize("permissions", [True, False])
-async def test_darwin_driver_fixture_preserves_native_permission_decision(tmp_path, monkeypatch, permissions):
-    from box_agent.plugins.cua import driver
-
-    monkeypatch.setattr(driver, "sys", SimpleNamespace(platform="darwin"))
-    config = config_for(tmp_path / "mcp.json")
-    script = server_script(tmp_path, permissions=permissions)
-    config.plugins["cua"] = {"tool_interface": "driver", "runtime": {
-        "enabled": True, "mode": "external", "driver_path": str(script),
-        "endpoint": str(tmp_path / "fixture.sock"),
-    }}
-    result = await computer_use(config, "enable")
-    assert result["success"] is permissions and result["available"] is permissions
-    if permissions:
-        tool = loader.get_mcp_tools_for_server("computer-use")[0]
-        assert (await tool.execute(text="permission-contract")).success
-    else:
-        assert "Accessibility and Screen Recording" in result["reason"]
-        assert result["os_permissions"] != "verified"
-        assert loader.get_mcp_tools_for_server("computer-use") == []
 
 
 @pytest.mark.asyncio

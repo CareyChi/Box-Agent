@@ -23,7 +23,6 @@ def fixture_command(monkeypatch, code, *arguments, encoding="utf-8", name="fixtu
 
 @pytest.mark.parametrize(("platform", "environment", "installed", "expected", "encoding"), [
     ("win32", {}, {"clip.exe"}, ("clip.exe",), "utf-16-le"),
-    ("darwin", {}, {"pbcopy"}, ("pbcopy",), "utf-8"),
     ("linux", {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}, {"wl-copy", "xclip"},
      ("wl-copy", "--type", "text/plain;charset=utf-8"), "utf-8"),
     ("linux", {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}, {"xclip"},
@@ -40,7 +39,7 @@ def test_clipboard_provider_selection(monkeypatch, platform, environment, instal
 
 
 @pytest.mark.parametrize(("platform", "environment"), [
-    ("win32", {}), ("darwin", {}), ("linux", {}), ("linux", {"WAYLAND_DISPLAY": "wayland-0"}),
+    ("win32", {}), ("linux", {}), ("linux", {"WAYLAND_DISPLAY": "wayland-0"}),
 ])
 def test_missing_provider_is_explicit(monkeypatch, platform, environment):
     monkeypatch.setattr(utilities.shutil, "which", lambda _: None)
@@ -75,21 +74,6 @@ async def test_copy_uses_stdin_and_preserves_visible_unicode_and_multiline(monke
         expected = b"\xff\xfe" + expected
     assert destination.read_bytes() == expected
     assert result == {"copied": True, "characters": len(text)}
-
-
-@pytest.mark.asyncio
-async def test_pbcopy_receives_utf8_locale_without_modifying_host(monkeypatch, tmp_path):
-    monkeypatch.setenv("LC_ALL", "C")
-    destination = tmp_path / "clipboard"
-    fixture_command(monkeypatch,
-                    "import os, pathlib, sys; assert os.environ['LC_ALL'] == 'en_US.UTF-8'; "
-                    "pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())",
-                    str(destination), name="pbcopy")
-    assert await utilities.copy_last_response(session_with(Message(role="assistant", content="中文"))) == {
-        "copied": True, "characters": 2,
-    }
-    assert destination.read_bytes() == "中文".encode("utf-8")
-    assert utilities.os.environ["LC_ALL"] == "C"
 
 
 @pytest.mark.asyncio

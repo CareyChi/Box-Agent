@@ -454,7 +454,7 @@ def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, 
     clipboard = tmp_path / "clipboard.txt"
     providers = tmp_path / "clipboard-provider"
     providers.mkdir()
-    provider = providers / ("pbcopy" if sys.platform == "darwin" else "wl-copy")
+    provider = providers / "wl-copy"
     provider.write_text(f"#!{sys.executable}\nimport pathlib, sys\npathlib.Path({str(clipboard)!r}).write_bytes(sys.stdin.buffer.read())\n",
                         encoding="utf-8")
     provider.chmod(0o755)
@@ -559,12 +559,9 @@ def test_real_invalid_profile_selection_fails_before_any_api_request(terminal_pr
 @pytest.mark.parametrize("rejection", ["revision", "effort", "permission", "probe"])
 def test_real_rejected_startup_keeps_prior_agent_policy_and_metadata(terminal_process, rejection):
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
-    from box_agent.plugins.repl.worker_sandbox import sandbox_available
     from box_agent.session_control import SessionService
     from tests.test_terminal_extensions import plugin_package
 
-    if rejection == "permission" and sandbox_available():
-        pytest.skip("This native rejection requires an unavailable REPL sandbox")
     case = terminal_process
     session_id = "startup-policy-transaction"
     marker = "REJECTED_STARTUP_POLICY_807f"

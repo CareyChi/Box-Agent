@@ -9,8 +9,6 @@
   "cli": {
     "min_version": "0.2.0",
     "platforms": [
-      "darwin-arm64",
-      "darwin-amd64",
       "windows-amd64"
     ]
   }

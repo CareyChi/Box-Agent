@@ -1,5 +1,4 @@
 """Capability-specific manuals; the upstream harness manual is not exposed."""
-from pathlib import Path
 
 
 def manual(capability: str, mode: str | None) -> str:
@@ -9,172 +8,27 @@ def manual(capability: str, mode: str | None) -> str:
               "An action error skips later lines in the cell. After errors, timeouts or cancellation, observe in a separate cell before deciding whether to retry. "
               "Reset clears JS and refs, not application changes. "
               "Use cua.rewriteDocumentation() to read this manual again.\n")
-    if capability == "cua" or mode == "managed":
-        from box_agent._vendor import mac_cua
-        source = Path(mac_cua.__file__).with_name("cua_api.md").read_text(encoding="utf-8")
-        # Include the pinned parser contract without exposing upstream browser-harness APIs.
-        shortcuts = source.split("## CUA API\n\n", 1)[1].split("All methods are asynchronous:", 1)[0]
-        if mode == "managed":
-            shortcuts = shortcuts.replace("Use `typeText` for exact text.", "Use `tab.fill(ref, text)` for exact text.")
-        common += shortcuts
+    if capability != "browser":
+        raise ValueError("Only browser REPL documentation is available")
+    if mode == "managed":
+        common += """Tab supports `pressKey(key: string)`, accepting exactly one argument.
+Use a single key or a `+`-joined shortcut, e.g. `Return`, `shift+Left`,
+or `ctrl+s`. Modifiers: `super`, `ctrl`, `alt`, `shift`.
+Use `Backspace` for backward deletion, `ForwardDelete` for forward deletion,
+and `plus` for Shift+Equals. Letter key names are case-insensitive; only explicit
+`shift` changes letter case (`A` means `a`, `shift+a` means `A`). Shifted symbols
+use US key positions. Use `tab.fill(ref, text)` for exact text. Unknown or unsupported keys
+are rejected before dispatch.
+
+Named keys accept driver aliases such as `PgDn`, `Bksp`, `Del` (forward delete),
+and `KP_Enter`. Leading and trailing whitespace is ignored in key names;
+multi-character names also ignore spaces, underscores and hyphens, so
+`Page_Down` and `page-down` mean `PageDown`. A literal space or `-` remains a key.
+
+"""
         common += ("Do not pass an options object or a numeric modifiers argument. "
                    "InvalidArguments from pressKey means that key was never sent; "
                    "earlier actions in the same cell can already have taken effect.\n")
-    if capability == "cua":
-        # Import the App contract and its subsections. Recovery belongs to the host.
-        app_section = source[source.index("## App API\n"):].split("\n## ", 1)[0]
-        # Adapt the upstream example to the persistent binding introduced below.
-        app_section = app_section.replace("TextEdit.", "app.").replace(
-            "const state = await app.getAXState({disableDiffing:true});\n"
-            "const windowMenuId = cua.axElementId(state, 'menu bar item \"Window\"');\n"
-            "await app.click(windowMenuId);",
-            "await app.click(cua.axElementId(\n"
-            "  await app.getAXState({disableDiffing:true}), 'menu bar item \"Window\"'\n));",
-        )
-        return common + r"""
-## Native App workflow
-
-CUA uses cua_repl_js and cua_repl_reset. For web tasks use browser-use.
-Choose the call format from the functions offered for this request.
-
-- **Direct call.** If the target itself is listed as a callable function, pass its input object directly.
-- **Via `call_tool`.** If the route specifies `call_tool`, copy its current `tool_ref`.
-  Build the target input from its schema and serialize it once into `arguments_json`.
-  Send exactly those two fields to `call_tool`.
-- **Search first.** If there is no direct function and the reference or its schema is missing or stale,
-  search by target name, e.g. `tool_search` with `{"tool_names":["cua_repl_js"]}`. Use the returned route on the next model step.
-
-For example, to read an already bound App, the arguments to `call_tool` are:
-
-```json
-{"tool_ref":"<returned tool_ref>","arguments_json":"{\"code\":\"await app.getAXState();\",\"title\":\"Read window\"}"}
-```
-
-The public schema requests a JSON string. Decoded JSON objects are accepted for
-compatibility; other value types give `Invalid arguments_json`. Putting target
-fields at the outer level gives `unexpected outer fields` when both required
-fields are present. These errors occur before JS runs. Keep the valid reference
-and correct the arguments as shown above.
-
-For a direct call to `cua_repl_js`, pass the same input as an object:
-
-```json
-{"code":"await app.getAXState();","title":"Read window"}
-```
-
-If identifying the application first, run only `await cua.listApps()` in that
-cell. Initialize the App in a separate cell using the observed name or bundle ID.
-
-```js
-var targetApp = 'TextEdit'; // Use the name or bundle ID requested for this task.
-var app = await cua.getApp(targetApp);
-```
-
-```js
-await app.listWindows();
-await app.getAXState({disableDiffing: true});
-```
-
-`app.listWindows({emit?})` returns window records with `id`, `title`, `bounds`,
-`layer`, `isActive` and, when available, `isFocused`. It observes windows without
-switching them. Window IDs cannot be used as AX element IDs.
-
-`listWindows()` is inventory only. On WindowChanged or AttachmentUnverified during
-input, keep app. In the next cell only run `await app.getAXStateAndScreenshot({disableDiffing: true})`.
-Check the document, attached panel and focus. If the intended control is verified,
-focus it if needed and read back before continuing. In Finder's Go to Folder panel, use
-a verified writable path field and read back its value. If only a floating image
-is visible and AX still exposes no verified input target, stop and report the panel.
-Switching to paste, Escape or reset does not establish focus.
-
-- A failed cell can reserve `let`/`const` names even after the failing statement.
-  Do not replay its declarations. Assign existing variables, or prepare repeatable
-  temporary data with `var` in a separate cell before GUI actions.
-- `WindowChanged` during getApp: in a new cell run only `app = await cua.getApp(targetApp)` with the same target. Verify the returned window title or menu before sending input.
-- For text entry, check the intended document and focused editor in AX. If necessary, click its fresh AX ID and observe focus. Once focused, use `await app.typeText(text)` or `await app.paste(text)`, then read back the contents with `await app.getAXState({disableDiffing: true})`. Use `app.setValue(id, text)` for a verified writable AX field.
-- `StaleElement` or target missing from an AX diff: read full AX with
-  `await app.getAXState({disableDiffing: true})`. Select an ID from that result.
-- On TargetUnverified during an AX click, this input was refused. Read full AX and
-  verify the window and control. If AX says `Options only; no on-screen menu opened`,
-  use a current enabled menu item ID or press `Escape` to leave. If the refreshed
-  item is still refused, stop clicking it. Only in a visibly open menu with an observable highlight, navigate
-  with `await app.pressKey("Down")` or Up and read back each change. Once the
-  desired item is highlighted, press Return and check the parent dialog's value.
-- For Finder inline rename, keep focus in the observed editor for the selected
-  file. With the filename stem selected, use `await app.typeText(newStem)`.
-  Read full AX to verify the edited name and extension before Return, then
-  check the file listing. If the editor disappears or its owner changes, stop
-  input and observe Finder again. Clicking the main window can end editing.
-- `app.click(target)` defaults to one left click. For an ordinary AX ID, use a
-  single left, right or middle click, or a left double-click with `{clickCount: 2}`.
-  For an application menu AX ID, use one left click on an enabled item.
-  A coordinate click also accepts pointer options such as `{mouseButton: "right"}`.
-- **Ordinary window.** Measure from the top-left of the current original CUA
-  screenshot in pixels. A button at pixel `[1200, 300]` in a 1600 × 1000 image
-  takes `await app.click([1200, 300])`, even when `app.listWindows()` reports
-  800 × 500. Do not divide by 2 or add the window's desktop origin. If you used
-  a crop or resized preview, map the point back to the original image once.
-- **Verified attached menu.** When the screenshot covers exactly the menu,
-  measure from its top-left. Multiply x by menu width / image width and y by
-  menu height / image height, using the reported menu bounds. With a 328 × 308
-  image and 164 × 154 menu bounds, pixel `[164, 230]` takes `await app.click([82, 115])`.
-  If the image includes the parent dialog or padding and the mapping is unclear,
-  use a verified AX item or navigate by a visible keyboard highlight.
-- After a click, check fresh AX or a screenshot for the intended change, such as
-  the selected tab or the new dialog title. If it is present, continue from there.
-  If another view opened, use a verified control to return when needed. Observe
-  the intended view again and locate the control by a fresh AX ID or on the new
-  image before retrying. If the target is still ambiguous, report what you see.
-- For a coordinate click after Escape, end the first cell with
-  `await app.pressKey('Escape'); await app.getScreenshot();`. Read the new image,
-  then choose the point and click it in the next cell. For example, re-locate the
-  slide thumbnail and verify the resulting page number after clicking.
-- For scrolling, use `await app.scroll(axId, 'up', 4)` with the content area's
-  latest numeric AX ID. In an ordinary window, a point has type
-  `Vec2 = [x: number, y: number]`: use `await app.scroll([x, y], 'up', 4)`
-  with the two numbers observed on the current screenshot.
-
-""" + app_section + """
-
-## Output and recovery
-
-Observations emit available text and images by default. With `emit:false`, use
-`nodeRepl.write(value)` for saved text or `await nodeRepl.emitImage(bytes)` for a
-still-current capture. `getScreenshot()` can throw when capture is unavailable.
-`getAXStateAndScreenshot()` can return only `{state}` if only AX is available.
-Image delivery requires screenshot feeding and a model with image input.
-If only AX text, a path or dimensions are visible to the model, use the AX
-state or read fresh AX. Continue with a current AX ID or a shortcut whose target
-and effect you can verify. If the step requires pixels and you cannot see the
-current image, stop and report that limit. Use `await cua.rewriteDocumentation()`
-to recover the manual while the session is still active.
-
-- `Coordinates require a current screenshot of this window` means the click
-  was blocked before sending input. Any screenshot after the rejected click
-  in that cell was skipped. Run only `await app.getScreenshot()` or
-  `await app.getAXStateAndScreenshot()` in the next cell, then pick a point
-  from the new image. An intervening AX-only read, input or window switch requires a fresh image.
-- If a single left AX click throws an error reporting `AXPress` returned
-  `-25204`, the cell stops and the click may have taken effect. In the next cell use
-  `await app.getAXState({disableDiffing: true})` or
-  `await app.getAXStateAndScreenshot()`. For example, if Excel's Sort dialog
-  is open, continue with its fresh controls. Consider clicking again only
-  when the observation establishes the action did not take effect. If the
-  evidence is ambiguous, inspect further.
-- If a left AX double-click emits an `AXOpen` warning, the cell continues
-  even though the effect is unknown. Put the double-click in its own cell.
-  Read back the window before sending more input or deciding whether to retry.
-- If `app.paste(text)` fails, the clipboard may have changed and the text may
-  already be in the target field. Observe that field in a new cell using full AX
-  or the current screenshot before sending any further input. Do not repeat
-  the paste. If the field cannot be verified, report the uncertainty.
-- The timeout covers the whole cell (default 60 seconds, maximum 120).
-  If the error says `Session reset`, initialize the intended App in a fresh
-  cell and read its initial AX to see which earlier actions took effect.
-- For explicit reset, invoke `cua_repl_reset` using the same routing rules, with
-  target input `{}` (use `"arguments_json":"{}"` through `call_tool`). Rebind app and inspect the
-  current window or menu. Open documents and prior edits survive reset.
-"""
     managed = r"""
 ## Managed browser workflow
 
@@ -247,10 +101,10 @@ page cannot be shown and switching resets the session, reopen only the original 
 Never replay the click, form submission or purchase that led to the challenge. After user
 confirmation, take a fresh snapshot in the same browser before continuing.
 
-Use tab.hover(ref), tab.pressKey('super+a') (Command+A on a Mac), and tab.scroll({deltaY: 450}).
+Use tab.hover(ref), tab.pressKey('ctrl+a'), and tab.scroll({deltaY: 450}).
 Tab rejects fn, F1–F12, Caps Lock and standalone modifier keys. Use tab.fill(ref, text)
 for exact text in a managed input. For example, tab.pressKey('a', {modifiers: 4})
-raises InvalidArguments before input; use tab.pressKey('super+a') to select all.
+raises InvalidArguments before input; use tab.pressKey('ctrl+a') to select all.
 Use at least one nonzero wheel delta. Optional x and y together move the mouse
 before scrolling, using observed page coordinates. waitForText accepts only the
 state option; set a longer cell deadline with the tool's timeout_ms if needed.

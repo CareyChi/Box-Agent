@@ -532,10 +532,7 @@ def validate_permission_mode(session: Any, mode: str) -> str:
     if session.config is None:
         raise ValueError("Permission switching requires a configured Agent session")
     if mode != "full" and _permission_runtimes(_permission_tools(session)):
-        from .plugins.repl.worker_sandbox import sandbox_available
-
-        if not sandbox_available():
-            raise RuntimeError("The REPL sandbox is unavailable; restart the session with default permissions")
+        raise RuntimeError("The REPL sandbox is unavailable; restart the session with default permissions")
     return mode
 
 

@@ -104,7 +104,7 @@ def test_cmd_profile_and_payload_use_real_operand_only(tmp_path, command, suffix
     assert extract_relative_shell_paths(command, tmp_path, **args) == {expected: writing}
 
 
-@pytest.mark.parametrize("host", ["linux", "darwin"])
+@pytest.mark.parametrize("host", ["linux", "win32"])
 def test_recursive_directory_copy_inspects_children_independently_of_host(tmp_path, monkeypatch, host):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "example.txt").touch()

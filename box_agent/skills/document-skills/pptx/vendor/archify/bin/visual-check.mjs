@@ -111,12 +111,7 @@ export function findChrome({ env = process.env, platform = process.platform } = 
 
   const fixed = [];
   const commands = [];
-  if (platform === 'darwin') {
-    fixed.push(
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    );
-  } else if (platform === 'win32') {
+  if (platform === 'win32') {
     for (const root of [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean)) {
       fixed.push(
         path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),

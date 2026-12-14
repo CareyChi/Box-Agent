@@ -74,7 +74,7 @@ async def test_execute_code_blocks_parent_writes_and_allows_cwd_writes(
             encoding="utf-8"
         ) == "source"
 
-        if sys.platform in {"darwin", "linux"}:
+        if sys.platform == "linux":
             outside = tmp_path / "outside"
             outside.mkdir()
             (outside / "keep.txt").write_text("keep", encoding="utf-8")

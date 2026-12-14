@@ -7,13 +7,8 @@ const path = require("path");
 function officeRaccoonPrefix() {
   if (process.env.BOX_AGENT_NODE_PREFIX) return process.env.BOX_AGENT_NODE_PREFIX;
   if (process.env.BOX_AGENT_RUNTIME_PREFIX) return process.env.BOX_AGENT_RUNTIME_PREFIX;
-  // os.homedir() (HOME if set, else passwd lookup) — process.env.HOME is empty
-  // in GUI/launchd/spawn contexts. Platform-branch so Windows/Linux resolve the
-  // same managed prefix the export scripts use, instead of a macOS-only path.
+  // Use os.homedir() even when spawned without HOME.
   const home = os.homedir();
-  if (process.platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "office-raccoon");
-  }
   if (process.platform === "win32") {
     return path.join(process.env.APPDATA || home, "office-raccoon");
   }
@@ -157,7 +152,7 @@ function main() {
   const opts = parseArgs(process.argv.slice(2));
   const PNG = requireModule(
     "pngjs",
-    'Install in Office Raccoon with: ${BOX_AGENT_NPM:-npm} install --prefix "$HOME/Library/Application Support/office-raccoon" pngjs'
+    `Install in Office Raccoon with: "${process.env.BOX_AGENT_NPM || "npm"}" install --prefix "${officeRaccoonPrefix()}" pngjs`
   ).PNG;
   const expectedDir = path.resolve(opts.expectedDir);
   const actualDir = path.resolve(opts.actualDir);

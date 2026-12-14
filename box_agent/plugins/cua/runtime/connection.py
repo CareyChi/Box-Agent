@@ -11,7 +11,7 @@ from box_agent.plugins.cua.config import CuaRuntimeConfig
 
 HOST_RUNTIME_ENV = "BOX_AGENT_CUA_RUNTIME_CONFIG"
 DRIVER_ENV = "BOX_AGENT_CUA_DRIVER"
-DEFAULT_DRIVER = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
+DEFAULT_DRIVER = "cua-driver"
 
 
 def is_legacy_cua_mcp(config: dict) -> bool:

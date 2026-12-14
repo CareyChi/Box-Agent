@@ -13,10 +13,6 @@ import matplotlib.pyplot as plt
 import matplotlib.font_manager as fm
 
 _FONT_CANDIDATES = [
-    # macOS
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/STHeiti Light.ttc",
-    "/Library/Fonts/Arial Unicode.ttf",
     # Windows
     "C:/Windows/Fonts/msyh.ttc",
     "C:/Windows/Fonts/simhei.ttf",
@@ -31,7 +27,7 @@ for _font_path in _FONT_CANDIDATES:
         matplotlib.rcParams["font.family"] = fm.FontProperties(fname=_font_path).get_name()
         break
 else:
-    plt.rcParams["font.sans-serif"] = ["PingFang SC", "Microsoft YaHei", "SimHei", "WenQuanYi Zen Hei", "DejaVu Sans"]
+    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "WenQuanYi Zen Hei", "DejaVu Sans"]
 
 matplotlib.rcParams["axes.unicode_minus"] = False
 ```

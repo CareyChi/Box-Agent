@@ -124,7 +124,7 @@ def test_transport_failure_resets_references(service):
     assert len(service.drivers) == 2
 
 
-def test_paste_writes_clipboard_once_then_cmd_v(service):
+def test_paste_writes_clipboard_once_then_ctrl_v(service):
     ok(service, 'get_app', app='TextEdit')
     driver = service.drivers[0]
     driver.calls.clear()
@@ -132,7 +132,7 @@ def test_paste_writes_clipboard_once_then_cmd_v(service):
     actions = [(n, a) for n, a in driver.calls if n in {'bring_to_front', 'clipboard_write', 'hotkey', 'press_key'}]
     assert [n for n, _ in actions] == ['clipboard_write', 'hotkey']
     assert actions[0][1]['text'] == '/Users/me/报告.docx'
-    assert actions[-1][1] == {'pid': 42, 'window_id': 7, 'keys': ['cmd', 'v'],
+    assert actions[-1][1] == {'pid': 42, 'window_id': 7, 'keys': ['ctrl', 'v'],
                              'delivery_mode': 'background', 'session': service.adapter.session}
 
 

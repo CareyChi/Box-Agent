@@ -1608,8 +1608,8 @@ def test_posix_description_uses_injected_python_and_reserved_scratch_directory(m
     assert '"${BOX_AGENT_PYTHON:-python3}" -u -m http.server' not in description
 
 
-@pytest.mark.parametrize("system", ["Darwin", "Linux", "Windows"])
-def test_model_schemas_explain_strings_encoding_only_on_macos(monkeypatch, system):
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_model_schemas_report_host_shell(monkeypatch, system):
     monkeypatch.setattr(bash_tool_module.platform, "system", lambda: system)
     monkeypatch.setattr(bash_tool_module, "bundled_win_bash", lambda: None)
     monkeypatch.setattr(bash_tool_module, "_resolve_login_shell", lambda: "/bin/bash")
@@ -1619,33 +1619,7 @@ def test_model_schemas_explain_strings_encoding_only_on_macos(monkeypatch, syste
         tool.to_schema()["description"],
         tool.to_openai_schema()["function"]["description"],
     ):
-        if system == "Darwin":
-            assert "macOS system strings" in description
-            assert "-e, -el, -e l or --encoding" in description
-            assert "execute_code or application-managed Python" in description
-            assert "lose Unicode text" in description
-            assert "do not establish document structure or page order" in description
-        else:
-            assert "macOS system strings" not in description
         assert ("Execute PowerShell commands" in description) == (system == "Windows")
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="Checks the actual macOS strings implementation")
-@pytest.mark.asyncio
-async def test_macos_strings_failure_keeps_encoding_option_and_diagnostics(tmp_path):
-    source = tmp_path / "text.bin"
-    payload = "Unicode marker \u4e2d\u6587\u65e5\u672c\u8a9e".encode("utf-16le")
-    source.write_bytes(payload)
-
-    result = await BashTool(workspace_dir=str(tmp_path), non_interactive=True).execute(
-        command="/usr/bin/strings -a -e l text.bin | head -10"
-    )
-
-    assert result.success is False
-    assert result.exit_code == 1
-    assert "unknown flag: -e" in result.stderr
-    assert "unknown flag: -e" in result.error
-    assert source.read_bytes() == payload
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Exercises the POSIX converter denial path")

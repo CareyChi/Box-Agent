@@ -19,11 +19,18 @@ PR Head SHA:
 bash general_review/ci/preflight.sh
 ```
 
-For only the full test suite, use the same entry point as GitHub CI:
+For the unsharded test suite on Windows (Git Bash) or Linux, run:
 
 ```bash
 bash general_review/ci/test.sh
 ```
+
+GitHub Actions lists each shard separately. On Ubuntu, the Python 3.10 and 3.12
+suites each run `bash general_review/ci/test.sh --skip-pty 1` and
+`bash general_review/ci/test.sh --skip-pty 2` in parallel; only shard 2 runs the
+offline ACP suite. Windows and Ubuntu each have two terminal jobs, with
+`tests/test_cli_experience_process.py` in one job and the remaining terminal
+tests in the other. See [CI scope and triggers](../docs/dev-core.md#102-ci).
 
 The main suite uses pytest-xdist CPU autodetection with at most four workers.
 Tests in each main-suite file stay on one worker. Offline ACP capture tests run
@@ -51,6 +58,11 @@ state; FIFO and kernel failures report phases and stacks without extending the
 five-second write or 30-second kernel-setup deadlines. These changes do not
 alter product timeout policies or reduce partial-result and cleanup assertions.
 
+## Historical measurements
+
+The following timings predate the Windows and Linux support policy and the
+current CI sharding. They are not estimates for the current workflow.
+
 On the same macOS ARM64 checkout, the serial baseline was 576.17 seconds and the
 four-worker run was 180.83 seconds, both with 9,238 passed and 305 skipped. These
 are local measurements; platform/dependency skips and host load affect results.
@@ -67,6 +79,8 @@ and outcomes matched. Increasing the main-suite limit to six did not establish
 a stable gain: it took 258.52 seconds versus 281.58 and 261.41 seconds for the
 four-worker controls. Keep the four-worker main-suite limit. These main-suite
 runs all retained the same four baseline failures; they were not passing runs.
+
+## Deployment state
 
 Provider credentials, Agent prompts, scanner rules, SQLite data, logs, and
 other deployment state belong to the external `teamwork_review_agents`

@@ -1346,19 +1346,17 @@ async def test_cancellation_during_async_checkpoint_aborts_before_backup_or_comm
         receipts.reset_change_checkpoint(token)
 
 
-def test_is_case_insensitive_dir_probes_same_volume_ancestors_for_numeric_leaf(tmp_path, monkeypatch):
+def test_checkpoint_case_sensitivity_matches_platform_normalization(tmp_path, monkeypatch):
     from box_agent.tools import file_change_receipts as receipts
 
     numeric_leaf = tmp_path / 'workspace' / '12345'
     numeric_leaf.mkdir(parents=True)
 
     monkeypatch.setattr(receipts.os.path, 'normcase', lambda value: value)
-    monkeypatch.setattr(receipts.sys, 'platform', 'darwin')
-    monkeypatch.setattr(receipts.os.path, 'samefile', lambda a, b: False)
 
     assert receipts._is_case_insensitive_dir(numeric_leaf) is False
 
-    monkeypatch.setattr(receipts.os.path, 'samefile', lambda a, b: True)
+    monkeypatch.setattr(receipts.os.path, 'normcase', str.lower)
     assert receipts._is_case_insensitive_dir(numeric_leaf) is True
 
 

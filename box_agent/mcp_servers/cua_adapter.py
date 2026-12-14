@@ -1,13 +1,6 @@
-"""Native macOS App adapter for CuaDriver 0.38.
-
-Driver owns window enumeration and input delivery. The adapter retains PR225
-focus verification, attachment checks, pixel routing and foreground fallback.
-A bounded remote file-panel key helper supplements Driver delivery; unknown or
-partial effects are not replayed.
-"""
+"""Driver-only MCP compatibility adapter. Trust live Driver evidence, not host OS APIs."""
 from __future__ import annotations
 
-import ctypes
 import json
 import math
 import os
@@ -19,14 +12,6 @@ import threading
 import time
 import uuid
 
-from box_agent.mcp_servers.cua_panel_keyboard import (
-    PanelFocusSession,
-    deliver_panel_key,
-    focus_file_panel,
-    resolve_panel_geometry,
-    verify_file_panel_front,
-)
-
 
 PROTOCOL = '2024-11-05'
 DRIVER_TIMEOUT_SECONDS = 60
@@ -37,8 +22,7 @@ APP_LAUNCH_STABLE_SAMPLES = 2
 FLOATING_TOOLBAR_NOTICE = (
     'Floating toolbar controls are observation-only: their AX tokens belong to another window. '
     'Its Driver capture may contain a scaled document instead of the toolbar; pixel input is unavailable. '
-    'Use unaddressed press_key/type_text/paste with delivery_mode=foreground only while this exact '
-    'toolbar is focused (for example Escape to close it), then observe again.')
+    'Input is unavailable until the Driver can verify the target. Observe again after it closes.')
 # 0.32: Box-Agent re-encodes images above this long edge before the model sees
 # them. Ask the driver for at most this size so model pixels == driver pixels.
 MAX_IMAGE_DIMENSION = 1568
@@ -59,7 +43,7 @@ class McpClient:
         threading.Thread(target=self._read, daemon=True).start()
         try:
             self.request('initialize', {'protocolVersion': PROTOCOL, 'capabilities': {},
-                         'clientInfo': {'name': 'mac-cua-adapter', 'version': '1'}})
+                         'clientInfo': {'name': 'box-cua-adapter', 'version': '1'}})
             self.send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
             self.tools = {}
             cursor = None
@@ -239,60 +223,8 @@ def rectangle(value):
 
 
 def clear_image(state):
-    for name in ('image_frame', 'image_size', 'image_bounds', 'image_background_input', 'image_source_window'):
+    for name in ('image_frame', 'image_size', 'image_bounds', 'image_background_input'):
         state.pop(name, None)
-
-
-def native_focused_window_id(pid: int, *, require_nonminimized=False) -> int | None:
-    """Read application-local AX focus; never activate or raise the app."""
-    if sys.platform != 'darwin':
-        return None
-    cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-    ax = ctypes.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
-    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
-    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
-    cf.CFRelease.argtypes = [ctypes.c_void_p]
-    cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
-    cf.CFBooleanGetValue.restype = ctypes.c_bool
-    cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
-    cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
-    cf.CFGetTypeID.restype = ctypes.c_ulong
-    ax.AXUIElementGetTypeID.restype = ctypes.c_ulong
-    ax.AXUIElementCreateApplication.argtypes = [ctypes.c_int32]
-    ax.AXUIElementCreateApplication.restype = ctypes.c_void_p
-    ax.AXUIElementCopyAttributeValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
-                                               ctypes.POINTER(ctypes.c_void_p)]
-    ax.AXUIElementCopyAttributeValue.restype = ctypes.c_int32
-    ax._AXUIElementGetWindow.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-    ax._AXUIElementGetWindow.restype = ctypes.c_int32
-    app = ax.AXUIElementCreateApplication(pid)
-    key = cf.CFStringCreateWithCString(None, b'AXFocusedWindow', 0x08000100)
-    focused = ctypes.c_void_p()
-    try:
-        if (not app or not key or ax.AXUIElementCopyAttributeValue(app, key, ctypes.byref(focused)) != 0
-                or not focused.value or cf.CFGetTypeID(focused) != ax.AXUIElementGetTypeID()):
-            return None
-        if require_nonminimized:
-            minimized_key = cf.CFStringCreateWithCString(None, b'AXMinimized', 0x08000100)
-            minimized = ctypes.c_void_p()
-            try:
-                if (ax.AXUIElementCopyAttributeValue(focused, minimized_key, ctypes.byref(minimized)) != 0
-                        or not minimized.value
-                        or cf.CFGetTypeID(minimized) != cf.CFBooleanGetTypeID()
-                        or cf.CFBooleanGetValue(minimized)):
-                    return None
-            finally:
-                for value in (minimized.value, minimized_key):
-                    if value:
-                        cf.CFRelease(value)
-        window_id = ctypes.c_uint32()
-        if ax._AXUIElementGetWindow(focused, ctypes.byref(window_id)) == 0 and window_id.value:
-            return window_id.value
-        return None
-    finally:
-        for value in (focused.value, key, app):
-            if value:
-                cf.CFRelease(value)
 
 
 def app_elements(elements: list[dict]) -> list[dict]:
@@ -388,7 +320,6 @@ class Adapter:
 
     def __init__(self, driver, evidence=None):
         self.driver = driver
-        self.panel_focus = PanelFocusSession()
         # A cua-driver session belongs to this transport, not the REPL service.
         self.session = 'repl-' + uuid.uuid4().hex
         self.handles = {}
@@ -449,44 +380,6 @@ class Adapter:
             entry['error'] = str(error)
             self.record({'phase': 'error', **entry})
             raise
-        if failed(result) and name == 'bring_to_front':
-            report = data(result)
-            pid, wid = args.get('pid'), args.get('window_id')
-            if (type(pid) is int and type(wid) is int
-                    and report.get('pid') == pid and report.get('window_id') == wid
-                    and report.get('code') in {'bring_to_front_exact_window_unverified',
-                                               'bring_to_front_window_not_ordinary'}):
-                # Driver 0.38 excludes layer-8 file panels from its postcondition.
-                # Do not activate again or trust a stale success flag: independently
-                # prove the exact live panel. Failure preserves the original error.
-                try:
-                    proof = verify_file_panel_front(pid, wid, timeout=self.driver.timeout)
-                    self.record({'phase': 'file_panel_front_verification',
-                                 'pid': pid, 'window_id': wid, 'result': proof})
-                except Exception as error:
-                    self.record({'phase': 'file_panel_front_verification_failed',
-                                 'pid': pid, 'window_id': wid, 'reason': str(error)})
-                    proof = None
-                if (isinstance(proof, dict) and proof.get('effect') == 'confirmed'
-                        and proof.get('pid') == pid and proof.get('window_id') == wid
-                        and proof.get('code') == 'file_panel_front_verified'):
-                    corrected = {**report, 'status': 'activated', 'activated': True,
-                                 'code': 'bring_to_front_exact_window_verified',
-                                 'process_activated': True,
-                                 'exact_window_effect': {
-                                     **report.get('exact_window_effect', {}),
-                                     'focused': True, 'front_in_process_on_display': True,
-                                     'verified': True},
-                                 'observed': {**report.get('observed', {}),
-                                              'focused_window_id': wid,
-                                              'process_front_window_on_display': wid},
-                                 'verification_source': 'adaptor_file_panel',
-                                 'verification': proof, 'driver_result': report}
-                    result = {'content': [{'type': 'text', 'text':
-                              'Exact file panel verified in front by adaptor after Driver layer-filter refusal.'}],
-                              'structuredContent': corrected}
-                    self.record({'phase': 'file_panel_front_corrected', **entry,
-                                 'result': result})
         if failed(result):
             # Only this exact daemon rejection proves the action never ran.
             # Restore the reported identity: sessionless tools use the MCP id.
@@ -580,7 +473,7 @@ class Adapter:
         if self.action_app_inventory is not None:
             self.action_app_inventory.clear()
 
-    def visible_windows(self, state, *, focus_result=None):
+    def visible_windows(self, state):
         if state.get('bundle_id'):
             inventory = self.action_app_inventory
             if inventory is None or 'apps' not in inventory:
@@ -597,34 +490,10 @@ class Adapter:
         result = self.call('list_windows', {'pid': state['pid']})
         candidates = [w for w in data(result).get('windows', [])
                       if w.get('pid', state['pid']) == state['pid']]
-        # WindowServer visibility is not window existence. An occluded app can
-        # retain a live, non-minimized AX-focused window on the current Space.
-        offscreen = [w for w in candidates if w.get('is_on_screen') is not True
-                     and w.get('on_current_space') is True]
-        try:
-            focused = native_focused_window_id(state['pid'], require_nonminimized=True) if offscreen else None
-        except (OSError, AttributeError):
-            focused = None
-        if focused is not None and focus_result is not None:
-            focus_result['window_id'] = focused
-        return [w for w in candidates if w.get('is_on_screen') is True
-                or (w in offscreen and w['window_id'] == focused)]
-
+        return [w for w in candidates if w.get('is_on_screen') is True]
 
     def interaction_windows(self, state):
-        """Use Driver's all-layer, filtered inventory and read app-local focus."""
-        focus_result = {}
-        rows = self.visible_windows(state, focus_result=focus_result)
-        try:
-            # The visibility check may already have proved this exact AX focus
-            # and non-minimized state. No UI action occurred between the reads.
-            focused_id = (focus_result['window_id'] if 'window_id' in focus_result
-                          else native_focused_window_id(state['pid']))
-        except (OSError, AttributeError):
-            focused_id = None
-        if focused_id is not None and any(w['window_id'] == focused_id for w in rows):
-            rows = [{**w, 'is_focused': w['window_id'] == focused_id} for w in rows]
-        return rows
+        return self.visible_windows(state)
 
     def windows(self, state):
         return self.selected_window(state, self.interaction_windows(state))
@@ -673,29 +542,6 @@ class Adapter:
             self.record({'phase': 'attachment_rejected', 'window_id': active_window['window_id'],
                          'reason': str(error)})
             raise
-
-    def current_file_panel(self, state, window):
-        """Fresh, exact Driver AX root proof; never infer a panel from its title."""
-        properties = self.driver.tools.get('get_window_state', {}).get('inputSchema', {}).get('properties', {})
-        # This predicate consumes only depth-zero roots and their identifiers.
-        # Walking the file list cannot add evidence to this identity check.
-        root_options = {'max_depth': 1} if 'max_depth' in properties else {}
-        result = self.call('get_window_state', {
-            'pid': state['pid'], 'window_id': window['window_id'],
-            'include_accessibility_tree': True, 'include_screenshot': False, **root_options})
-        roots = [e for e in data(result).get('elements', [])
-                 if e.get('depth') == 0 and e.get('role') in {'AXWindow', 'AXSheet'}]
-        if len(roots) != 1:
-            return False
-        # Driver 0.38 omits AXIdentifier from structured elements but includes
-        # it in the AX root's textual representation. Match only that root.
-        for item in result.get('content', []):
-            if item.get('type') != 'text':
-                continue
-            for line in item.get('text', '').splitlines():
-                if re.match(r'^- \[0\] AX(?:Window|Sheet) ', line):
-                    return re.search(r'\[id=(?:open-panel|save-panel|GoToWindow)(?: |\])', line) is not None
-        return False
 
     def verified_nonordinary_window(self, state, window):
         """PR225 supplemental-window proof, using Driver 0.38's own inventory."""
@@ -871,37 +717,6 @@ class Adapter:
         return current
 
 
-    def refresh_focused_file_sheet(self, state, window, rows, chain):
-        """Refresh a known GoTo sheet through direct AX ancestry, not a file-tree walk.
-
-        The native reader accepts only AXFocusedWindow=GoToWindow under an
-        open/save panel and matches both AX frames and CGWindow ownership.
-        No element tokens or old AX nodes are retained as fresh evidence.
-        """
-        if (len(chain) < 2
-                or window['window_id'] in state.get('attachment_conflicts', set())):
-            return None
-        edges = state.get('attachments', {}).get(window['window_id'], [])
-        parent = next((row for row in rows if row['window_id'] == chain[1]), None)
-        if len(edges) != 1 or edges[0].get('role') != 'AXSheet' or parent is None:
-            return None
-        try:
-            report = self.verify_panel_geometry(state, window, parent, rows=rows)
-        except ValueError:
-            return None  # Ordinary AX validation remains the fallback; no input sent.
-        verified = self.verify_relationship_frames(state, rows)
-        self.verify_frame(state, window, rows=verified)
-        frames = {row['window_id']: self.frame(row) for row in verified}
-        state.update(attachments={child: [{
-            'surface': frames[child], 'source': frames[parent_id],
-            'role': 'AXSheet', 'proof': 'native_focused_ax_ancestry'}]
-            for child, parent_id in zip(chain, chain[1:])},
-            attachment_ax={}, attachment_tokens={}, attachment_conflicts=set(),
-            attachment_focus_reported=False, attachment_focus_count=0,
-            attachment_focused=set(), fresh=False)
-        self.record({'phase': 'focused_file_sheet_verified', 'chain': chain, 'report': report})
-        return verified
-
     def refresh_keyboard_focus(self, state, window):
         """Refresh evidence, tolerating one transient inventory change before input."""
         wid = window['window_id']
@@ -932,9 +747,6 @@ class Adapter:
         try:
             rows = self.verify_frame(state, window)
             previous_chain = self.attachment_chain(state, window['window_id'], rows)
-            direct_rows = self.refresh_focused_file_sheet(state, window, rows, previous_chain)
-            if direct_rows is not None:
-                return direct_rows
             depth = state.get('relationship_max_depth') if len(previous_chain) > 1 else None
             verified_rows = self.inspect_window_relationships(
                 state, window, rows, source_ids=previous_chain, max_depth=depth)
@@ -946,10 +758,10 @@ class Adapter:
                 explicit_focus = (state.get('attachment_focus_reported')
                                   and state.get('attachment_focus_count') == 1
                                   and state.get('attachment_focused') == {window['window_id']})
-                native_focus = (not state.get('attachment_focus_reported')
+                driver_focus = (not state.get('attachment_focus_reported')
                                 and any(row['window_id'] == window['window_id']
                                         and row.get('is_focused') is True for row in verified_rows))
-                if scoped_chain != previous_chain or not (explicit_focus or native_focus):
+                if scoped_chain != previous_chain or not (explicit_focus or driver_focus):
                     # Driver may omit AXFocused on controls entirely. The fresh
                     # app-local AXFocusedWindow is then sufficient surface proof;
                     # explicit conflicting control focus must never be overridden.
@@ -976,46 +788,6 @@ class Adapter:
             raise
 
 
-    def native_file_panel_front(self, state, window):
-        """Fresh CG order + exact AX focus, independent of Driver z_index."""
-        report = verify_file_panel_front(state['pid'], window['window_id'], timeout=self.driver.timeout)
-        self.record({'phase': 'file_panel_front_verification', 'result': report})
-        return (isinstance(report, dict) and report.get('effect') == 'confirmed'
-                and report.get('read_only') is True
-                and report.get('pid') == state['pid']
-                and report.get('window_id') == window['window_id']
-                and report.get('focused_window_id') == window['window_id']
-                and report.get('frontmost_pid') == state['pid']
-                and tuple(report.get('frame', [])) == rectangle(window.get('bounds')))
-
-    def verify_unresolved_foreground(self, state, window, rows):
-        """An empty AX tree is not a missing window: prove exact live focus.
-
-        Photoshop's New Layer dialog exposes an AXLayoutArea rather than an
-        AXWindow. Do not invent an attachment or permit background delivery.
-        Only explicit, untargeted foreground input may use Driver's exact-window
-        route after OS focus and the observed CG frame agree.
-        """
-        wid = window['window_id']
-        self.verify_frame(state, window, rows=rows)
-        if (wid in state.get('attachments', {})
-                or wid in state.get('attachment_conflicts', set())
-                or state.get('app_active') is not True
-                or native_focused_window_id(state['pid']) != wid):
-            raise ValueError('AttachmentUnverified: unresolved foreground target lacks exact OS focus; input not sent')
-        self.record({'phase': 'unresolved_foreground_verified', 'pid': state['pid'],
-                     'window_id': wid, 'frame': window.get('bounds')})
-
-    def focus_file_panel(self, state, window):
-        report = focus_file_panel(state['pid'], window['window_id'], timeout=self.driver.timeout)
-        self.record({'phase': 'file_panel_foreground_focus', 'report': report})
-        if (report.get('effect') != 'confirmed'
-                or report.get('pid') != state['pid']
-                or report.get('window_id') != window['window_id']
-                or report.get('focused_window_id') != window['window_id']
-                or report.get('frontmost_pid') != state['pid']):
-            raise ValueError('AttachmentUnverified: native panel focus not verified; input not sent')
-
     def _focus_window(self, state, active_window, allow_correction=False,
                       keyboard=False, observation_fresh=False, activate=False):
         wid = active_window['window_id']
@@ -1034,16 +806,8 @@ class Adapter:
             blocked = (len(front) == 1
                        and wid not in self.attachment_chain(state, front[0], rows))
             if activate and (state.get('app_active') is not True or blocked):
-                # Office sheets may be layer 0. Identify the exact native file
-                # panel from live AX evidence, never from layer or window title.
-                native_panel = self.refresh_focused_file_sheet(state, active_window, rows, chain) is not None
-                if not native_panel:
-                    native_panel = self.current_file_panel(state, active_window)
                 try:
-                    if native_panel:
-                        self.focus_file_panel(state, active_window)
-                    else:
-                        self.call('bring_to_front', {'pid': state['pid'], 'window_id': chain[-1]})
+                    self.call('bring_to_front', {'pid': state['pid'], 'window_id': chain[-1]})
                 except ActionError as error:
                     # A sheet may retain AX focus when its owning document is
                     # activated. Re-prove foreground ownership and the complete
@@ -1051,11 +815,7 @@ class Adapter:
                     if data(error.result).get('code') != 'bring_to_front_exact_window_unverified':
                         raise
                 rows = self.interaction_windows(state)
-                direct_rows = self.refresh_focused_file_sheet(state, active_window, rows, chain)
-                if direct_rows is None:
-                    self.inspect_window_relationships(state, active_window, rows)
-                else:
-                    rows = direct_rows
+                self.inspect_window_relationships(state, active_window, rows)
                 if (self.attachment_chain(state, wid, rows) != chain
                         or {row['window_id']: self.frame(row) for row in rows
                             if row['window_id'] in chain} != chain_frames):
@@ -1072,13 +832,7 @@ class Adapter:
                 raise ValueError('AttachmentUnverified: ambiguous frontmost surface')
             front_chain = self.attachment_chain(state, front[0], rows)
             if wid not in front_chain:
-                # Driver 0.38 can report an ancestor above its focused Office
-                # sheet even when fresh CGWindowList reports the sheet first.
-                # Accept only an independent exact file-panel focus/frame/order
-                # proof; arbitrary popovers and unknown blockers stay rejected.
-                if not self.native_file_panel_front(state, active_window):
-                    raise ValueError('AttachmentUnverified: another surface blocks the target')
-                front, front_chain = [wid], chain
+                raise ValueError('AttachmentUnverified: another surface blocks the target')
             focus_evidence = 'not_required'
             if keyboard:
                 if not observation_fresh:
@@ -1089,8 +843,7 @@ class Adapter:
                         raise ValueError('AttachmentUnverified: focused-control evidence conflicts with target; input not sent')
                     focus_evidence = 'explicit'
                 else:
-                    # Missing AX focus is unknown, not a negative report. Let macOS
-                    # deliver keys only when this verified surface is itself frontmost.
+                    # Without a focus report require this exact surface to be frontmost.
                     if front[0] != wid:
                         raise ValueError('AttachmentUnverified: keyboard target is not the frontmost surface')
                     focus_evidence = 'unreported_frontmost_surface'
@@ -1337,11 +1090,7 @@ class Adapter:
         updated = {}
         scope_notices = set()
         empty_sources = set()
-        parent_capture_needed = False
-        parent_capture_hint = (method == 'getAXStateAndScreenshot'
-                               and any(e.get('role') == 'AXSheet' and e.get('label') == 'GoToWindow'
-                                       for e in state.get('elements', {}).values()))
-        if (current is not None and (method == 'getAXState' or parent_capture_hint)
+        if (current is not None and method == 'getAXState'
                 and current['window_id'] in previous_unresolved
                 and state.get('relationship_max_depth') == self.observation_max_depth
                 and state.get('relationship_frames') == observation_frames):
@@ -1366,12 +1115,8 @@ class Adapter:
                     if parent_state.get('ax_unresolved'):
                         state['unresolved_windows'].add(parent_id)
                 role = edges[0]['role'].removeprefix('AX').lower()
-                goto_panel = any(e.get('role') == 'AXSheet' and e.get('label') == 'GoToWindow'
-                                 for e in parent_state['elements'].values())
-                if (parent_state['elements'] and (not parent_capture_hint or goto_panel)
-                        and attached_sheet_elements(
-                            parent_state.get('raw_elements', []), current.get('bounds'), role)):
-                    parent_capture_needed = parent_capture_hint
+                if (parent_state['elements'] and attached_sheet_elements(
+                        parent_state.get('raw_elements', []), current.get('bounds'), role)):
                     source, rendered = parent, observation['state']
                     updated[parent_id] = parent_state
                     state['unresolved_windows'].add(current['window_id'])
@@ -1471,36 +1216,13 @@ class Adapter:
             clear_image(state)
             image = None
             rendered += '\n' + FLOATING_TOOLBAR_NOTICE
-        if ((image or parent_capture_needed) and source is not None
-                and source['window_id'] != current['window_id']
+        if (image and source is not None and source['window_id'] != current['window_id']
                 and any(e.get('role') == 'AXSheet' and e.get('label') == 'GoToWindow'
                         for e in elements.values())):
-            # Driver 0.38's unresolved child capture can contain a scaled parent
-            # composite despite child bounds in metadata. Keep the proven parent
-            # image and its own transform; do not pretend it is a child crop.
-            chain = self.attachment_chain(state, current['window_id'], rows)
-            if source['window_id'] not in chain:
-                raise ValueError('AttachmentUnverified: screenshot source is outside attachment chain')
-            geometry = self.verify_panel_geometry(state, current, source)
-            parent_state = dict(updated[source['window_id']])
-            captured = self.observe_window(parent_state, 'getScreenshot', source)
-            exact = (parent_state.get('image_background_input') or {}).get('exact_window', {})
-            if (exact.get('pid') != state['pid'] or exact.get('window_id') != source['window_id']
-                    or exact.get('status') != 'matched'
-                    or parent_state.get('image_bounds') != rectangle(source.get('bounds'))):
-                clear_image(state)
-                raise ValueError('AttachmentUnverified: parent screenshot geometry is not proven')
-            self.verify_relationship_frames(state, rows)
-            self.verify_panel_geometry(state, current, source)
+            # Never present an unverified parent capture as a child screenshot.
             clear_image(state)
-            state.update({key: parent_state[key] for key in (
-                'image_size', 'image_bounds', 'image_background_input')})
-            state.update(image_frame=self.frame(current), image_source_window=self.frame(source))
-            image = captured['image']
-            rendered += '\nScreenshot includes the parent window; coordinate targets use this full image.'
-            if geometry.get('sheet_contained_in_parent') is False:
-                rendered += (' The attached sheet extends beyond the parent; its outer edges may be clipped. '
-                             'Use AX controls or keyboard for controls outside this image.')
+            image = None
+            rendered += '\nScreenshot omitted: attached surface geometry is not proven.'
         launch_window_timeout = state.pop('launch_window_timeout', None)
         if not elements:
             if (image and current is not None
@@ -1524,9 +1246,7 @@ class Adapter:
                         'App AX unavailable: no accessible elements in the current window.')
             if current is not None and current['window_id'] in state.get('unresolved_windows', set()):
                 rendered += (f" Window ID: {current['window_id']}, title: {current.get('title', '')!r}. "
-                             'Use screenshot coordinates or unaddressed keyboard input with '
-                             'delivery_mode=foreground only while this exact window is focused; '
-                             'background input remains unavailable.')
+                             'This window is observation-only until the Driver can verify its target.')
             if self.observation_max_depth is not None:
                 rendered += f' AX scope: max_depth={self.observation_max_depth}; deeper controls may be omitted.'
             if scope_notices:
@@ -1707,40 +1427,6 @@ class Adapter:
         return {'x': round(x, 2), 'y': round(y, 2)}
 
 
-    def verify_panel_geometry(self, state, window, parent, *, rows=None):
-        report = resolve_panel_geometry(state['pid'], window['window_id'], timeout=self.driver.timeout)
-        self.record({'phase': 'panel_geometry', 'report': report})
-        ancestry = report.get('ancestry')
-        if ancestry is not None:
-            # Office Save -> GoTo can sit below a document or Print window.
-            # Verify the entire fresh native chain, including the actual capture
-            # ancestor; the immediate file panel and AX source need not coincide.
-            rows = rows if rows is not None else self.interaction_windows(state)
-            chain = self.attachment_chain(state, window['window_id'], rows)
-            frames = {row['window_id']: rectangle(row.get('bounds')) for row in rows}
-            valid = (isinstance(ancestry, list) and len(ancestry) == len(chain)
-                     and all(isinstance(item, dict) and item.get('window_id') == wid
-                             and tuple(item.get('frame', [])) == frames.get(wid)
-                             for item, wid in zip(ancestry, chain))
-                     and parent['window_id'] in chain[1:]
-                     and report.get('parent_window_id') in chain[1:]
-                     and tuple(report.get('parent_frame', []))
-                         == frames.get(report.get('parent_window_id')))
-            parent_proven = valid
-        else:
-            # Older two-surface reports cannot authorize a deeper chain.
-            parent_proven = (report.get('parent_window_id') == parent['window_id']
-                             and tuple(report.get('parent_frame', [])) == rectangle(parent.get('bounds'))
-                             and not state.get('attachments', {}).get(parent['window_id']))
-        if (report.get('effect') != 'confirmed' or report.get('read_only') is not True
-                or report.get('pid') != state['pid'] or report.get('window_id') != window['window_id']
-                or not parent_proven
-                or tuple(report.get('sheet_frame', [])) != rectangle(window.get('bounds'))
-                ):
-            clear_image(state)
-            raise ValueError('AttachmentUnverified: native panel geometry is not proven')
-        return report
-
     def pixel_click_route(self, state, window, params, *, foreground=False):
         attached = window['window_id'] in state.get('attachments', {})
         if not attached and not self.verified_nonordinary_window(state, window):
@@ -1750,8 +1436,7 @@ class Adapter:
         exact = report.get('exact_window') or {}
         bounds = state.get('image_bounds')
         size = state.get('image_size')
-        source_frame = state.get('image_source_window')
-        expected_image_window = source_frame[0] if source_frame else window['window_id']
+        expected_image_window = window['window_id']
         if (exact.get('pid') != state['pid'] or exact.get('window_id') != expected_image_window
                 or exact.get('status') not in ({'matched', 'ax_unresolved'} if attached else {'matched'})
                 or not bounds or not isinstance(size, tuple) or len(size) != 2
@@ -1777,12 +1462,6 @@ class Adapter:
         """Upstream chain/occlusion checks using Box-Agent screenshot pixels."""
         chain = self.attachment_chain(state, window['window_id'], rows)
         bounds, size = state.get('image_bounds'), state.get('image_size')
-        source_frame = state.get('image_source_window')
-        if source_frame and (source_frame[0] not in chain
-                             or not any(self.frame(row) == source_frame for row in rows)):
-            raise ValueError('WindowChanged: screenshot source moved; observe again')
-        if source_frame:
-            self.verify_panel_geometry(state, window, next(row for row in rows if self.frame(row) == source_frame))
         if (state.get('image_frame') != self.frame(window) or not bounds or not size
                 or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                        for v in (*size, bounds[2], bounds[3]))):
@@ -1818,9 +1497,6 @@ class Adapter:
             'getApp', 'click', 'drag', 'scroll', 'setValue', 'typeText', 'paste', 'pressKey'} else None
         try:
             return self._control(method, handle, args)
-        except BaseException:
-            self.panel_focus.close()
-            raise
         finally:
             self.action_app_inventory = previous
 
@@ -1868,8 +1544,6 @@ class Adapter:
         state = self.handles[handle]
         if method == 'clickFloating':
             return self.click_floating(state, args)
-        if self.panel_focus.identity is not None and self.panel_focus.identity[0] != state['pid']:
-            self.panel_focus.close()
         if method == 'listWindows':
             rows = self.interaction_windows(state)
             if not rows:
@@ -1978,11 +1652,11 @@ class Adapter:
                     or opts.keys() - {'format'} or opts.get('format', 'text') != 'text'):
                 raise ValueError('paste requires a string and optional {format: "text"}; rich text is unsupported')
             self.validate('clipboard_write', {'text': args['text']})
-            name, params = 'hotkey', {'keys': ['cmd', 'v'], 'delivery_mode': 'background'}
+            name, params = 'hotkey', {'keys': ['ctrl', 'v'], 'delivery_mode': 'background'}
         elif method == 'pressKey':
             key = args.get('key')
             if not isinstance(key, str) or not key or any(not k for k in key.split('+')):
-                raise ValueError('pressKey requires a key string, e.g. super+s')
+                raise ValueError('pressKey requires a key string, e.g. ctrl+s')
             aliases = {'super': 'cmd', 'control': 'ctrl', 'alt': 'option', 'enter': 'return',
                        'backspace': 'delete', 'esc': 'escape', 'prior': 'pageup', 'next': 'pagedown'}
             keys = [aliases.get(k.lower(), k.lower()) for k in key.split('+')]
@@ -2002,13 +1676,13 @@ class Adapter:
             params['delivery_mode'] = mode
         # An explicitly addressed text editor requests editing keys, not the
         # document's similarly named menu command. Driver hotkey can translate
-        # background Cmd+A into Photoshop Select > All before delivering keys.
+        # background Ctrl+A into Photoshop Select > All before delivering keys.
         # press_key with modifiers preserves the exact field token and routes
         # through Driver's focus/identity checks without menu substitution.
-        editing_keys = ['cmd', 'v'] if method == 'paste' else keys if method == 'pressKey' else []
+        editing_keys = ['ctrl', 'v'] if method == 'paste' else keys if method == 'pressKey' else []
         if (method in {'pressKey', 'paste'} and targeted_input and len(editing_keys) > 1
                 and editing_keys[-1] in {'a', 'c', 'x', 'v', 'z'}
-                and editing_keys[:-1] in (['cmd'], ['cmd', 'shift'])
+                and editing_keys[:-1] in (['ctrl'], ['ctrl', 'shift'])
                 and state['elements'][args['target']].get('role') in {'AXTextField', 'AXTextArea'}
                 and target_window['window_id'] == active_window['window_id']
                 and state.get('element_surfaces', {}).get(args['target'], target_window)['window_id']
@@ -2016,12 +1690,6 @@ class Adapter:
             name = 'press_key'
             params.pop('keys', None)
             params.update(key=editing_keys[-1], modifiers=editing_keys[:-1])
-        panel_confirm_frame = None
-        if method == 'pressKey' and targeted_input and keys == ['return']:
-            element = state['elements'][args['target']]
-            surface = state.get('element_surfaces', {}).get(args['target'], target_window)
-            if element.get('role') == 'AXTextField' and surface['window_id'] == active_window['window_id']:
-                panel_confirm_frame = rectangle(element.get('frame'))
         # A token belongs to the AX snapshot's source window. Driver 0.38
         # derives keyboard delivery's window from that token, even if another
         # window_id is supplied. Never send parent-scoped keys to an attachment.
@@ -2079,7 +1747,7 @@ class Adapter:
                     and active_window['window_id'] not in state.get('attachments', {})):
                 if not unresolved_foreground:
                     raise ValueError('AttachmentUnverified: no proven AX parent; input not sent')
-                self.verify_unresolved_foreground(state, active_window, rows)
+                raise ValueError('AttachmentUnverified: unresolved foreground target lacks exact OS focus; input not sent')
             if indexed:
                 surface = state.get('element_surfaces', {}).get(args['target'], active_window)
                 if surface['window_id'] != active_window['window_id']:
@@ -2091,41 +1759,17 @@ class Adapter:
         self.invalidate()
         def foreground_delivery(reason):
             nonlocal active_window, target_window, identity, params
-            self.panel_focus.close()
             self.clear_action_app_inventory()
             self.record({'phase': 'foreground_delivery', 'tool': name, 'reason': reason,
                          'pid': state['pid'], 'window_id': target_window['window_id']})
-            if unresolved_foreground:
-                # Preserve exact PID/window targeting. Driver owns foreground
-                # delivery; never turn this into an unbound desktop key/click.
-                check_windows()
-                return self.call(name, {**identity, **params, 'delivery_mode': 'foreground'})
             # Retain the original adapter's verified focus and desktop-key route.
             focus_target = (state.get('element_surfaces', {}).get(args.get('target'), active_window)
                             if indexed and not pixel_fallback else active_window)
-            source_frame = state.get('image_source_window')
-            if method == 'click' and 'x' in params and source_frame:
-                rows = self.interaction_windows(state)
-                parent = next((row for row in rows if self.frame(row) == source_frame), None)
-                if parent is None:
-                    raise ValueError('WindowChanged: panel capture parent moved')
-                self.verify_panel_geometry(state, active_window, parent)
-                self.focus_file_panel(state, active_window)
-                if not self.native_file_panel_front(state, active_window):
-                    raise ValueError('AttachmentUnverified: panel is not foreground or is obscured')
-                # Driver can omit this sheet while refreshing parent AX ancestry.
-                # Re-prove exact native identity and foreground ownership instead
-                # of accepting its unverified result or relaxing the chain check.
-                report = self.verify_panel_geometry(state, active_window, parent)
-                if report.get('frontmost_pid') != state['pid']:
-                    raise ValueError('AttachmentUnverified: panel app is not foreground')
-                corrected = active_window
-            else:
-                corrected = self.focus_window(
-                    state, focus_target,
-                    not targeted_input and ((indexed and not pixel_fallback)
-                                            or method in {'pressKey', 'typeText', 'paste'}),
-                    keyboard=method in {'pressKey', 'typeText', 'paste'}, observation_fresh=True, activate=True)
+            corrected = self.focus_window(
+                state, focus_target,
+                not targeted_input and ((indexed and not pixel_fallback)
+                                        or method in {'pressKey', 'typeText', 'paste'}),
+                keyboard=method in {'pressKey', 'typeText', 'paste'}, observation_fresh=True, activate=True)
             if corrected['window_id'] != focus_target['window_id']:
                 active_window = corrected
                 if not indexed:
@@ -2147,7 +1791,7 @@ class Adapter:
             # Driver resolves/focuses that field and rejects stale identities.
             # Desktop keys are reserved for unaddressed keyboard input.
             if method in {'pressKey', 'paste'} and not targeted_input:
-                chord = ['cmd', 'v'] if method == 'paste' else keys
+                chord = ['ctrl', 'v'] if method == 'paste' else keys
                 return self.call('hotkey' if len(chord) > 1 else 'press_key', {
                     'scope': 'desktop', 'delivery_mode': 'foreground',
                     **({'keys': chord} if len(chord) > 1 else {'key': chord[0]})})
@@ -2160,40 +1804,6 @@ class Adapter:
         def deliver():
             if params.get('delivery_mode') == 'foreground':
                 return foreground_delivery('explicit_request')
-            if method == 'click' and 'x' in params and state.get('image_source_window'):
-                if args.get('deliveryMode') == 'background':
-                    raise ActionError({'isError': True, 'structuredContent': {
-                        'effect': 'not_sent', 'code': 'background_unavailable',
-                        'reason': 'panel_coordinate_click_requires_foreground'},
-                        'content': [{'type': 'text', 'text': 'Panel coordinate clicks require foreground delivery.'}]})
-                return foreground_delivery('panel_coordinate_click_requires_foreground')
-            # Remote AppKit panels receive keys in a separate system process.
-            # Driver 0.38 still posts these keys to the logical host PID. Resolve
-            # the live panel receiver before delivery; never retry an unknown post.
-            # Indexed Return is eligible only when the native helper can prove
-            # this exact frame is the currently focused GoToWindow PathTextField.
-            # Other indexed keys retain the Driver's element contract unchanged.
-            if method == 'pressKey' and (not targeted_input or panel_confirm_frame is not None):
-                report = deliver_panel_key(
-                    state['pid'], active_window['window_id'], keys[-1], keys[:-1],
-                    timeout=self.driver.timeout, session=self.panel_focus,
-                    field_frame=panel_confirm_frame)
-                if report is not None:
-                    self.record({'phase': 'panel_keyboard', 'tool': name, **report})
-                    if report['effect'] != 'not_sent':
-                        return {'structuredContent': report}
-                    if (not targeted_input and report.get('code') in {
-                            'panel_focus_unavailable', 'panel_lease_unavailable',
-                            'native_helper_permission_unavailable', 'native_helper_build_failed',
-                            'native_helper_unavailable', 'native_helper_launch_failed'}
-                            and self.current_file_panel(state, active_window)):
-                        check_windows()
-                        self.record({'phase': 'foreground_fallback', 'tool': name,
-                                     'reason': report['code'], 'source': 'panel_helper',
-                                     'pid': state['pid'], 'window_id': active_window['window_id']})
-                        return foreground_delivery(report['code'])
-            if method in {'pressKey', 'typeText', 'paste'}:
-                self.panel_focus.close()
             # Prefer Driver background delivery before the verified foreground route.
             try:
                 return self.call(name, {**identity, **params})
@@ -2287,7 +1897,6 @@ class Adapter:
 
 
     def close(self):
-        self.panel_focus.close()
         self.deadline = None
         self.driver.deadline = None
         if self.started and 'end_session' in self.driver.tools:

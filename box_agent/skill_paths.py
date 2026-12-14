@@ -9,7 +9,7 @@ from .resource_paths import bundled_resource_dir
 from .user_paths import configured_box_agent_home, state_path
 
 BUILTIN_SKILLS_ENV = "BOX_AGENT_BUILTIN_SKILLS_DIR"
-_BUNDLED_GUI_SKILLS = ("browser-use", "computer-use", "office-gui-basics")
+_BUNDLED_GUI_SKILLS = ("browser-use",)
 
 
 def host_plugin_skills_dir() -> Path | None:

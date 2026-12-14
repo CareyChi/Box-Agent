@@ -30,19 +30,9 @@ function expandHome(p) {
   return p;
 }
 
-// 各平台架构目录名（对应 render.py _scan_local_chromium 的 mac/linux 分支）
+// 各平台架构目录名（与 render.py 的 _browser_layouts 保持一致）
 function archNames() {
   const plat = process.platform;
-  const arch = process.arch;
-  if (plat === 'darwin') {
-    const mac = arch === 'arm64' ? 'mac-arm64' : 'mac-x64';
-    return {
-      shellArch: `chrome-headless-shell-${mac}`,
-      fullArchs: [`chrome-${mac}`],
-      shellExe: 'chrome-headless-shell',
-      fullExe: join('Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
-    };
-  }
   if (plat === 'win32') {
     return {
       shellArch: 'chrome-headless-shell-win64',

@@ -11,8 +11,8 @@ export async function selfTest() {
     const evaluate = code => new Promise((resolve, reject) =>
         r.eval(code, r.context, 'self-test', (e, v) => e ? reject(e) : resolve(v)));
     try {
-        await evaluate('let app = await Promise.resolve({name:"TextEdit"}); const text = "你好";');
-        if (await evaluate('app.name + text') !== 'TextEdit你好') throw Error('Persistent REPL failed');
+        await evaluate('let app = await Promise.resolve({name:"Demo"}); const text = "你好";');
+        if (await evaluate('app.name + text') !== 'Demo你好') throw Error('Persistent REPL failed');
     } finally { r.close(); }
 }
 
@@ -20,8 +20,7 @@ if (process.argv.includes('--self-test')) {
     await selfTest();
     process.stdout.write('CUA_REPL_OK\n');
 } else {
-    const capability = process.env.MAC_CUA_CAPABILITY || 'all';
-    const socket = new net.Socket({fd: Number(process.env.MAC_CUA_REPL_FD), readable: true, writable: true});
+    const socket = new net.Socket({fd: Number(process.env.BOX_BROWSER_REPL_FD), readable: true, writable: true});
     const send = value => socket.write(JSON.stringify(value) + '\n');
     const scope = new AsyncLocalStorage();
     let active = null;
@@ -99,7 +98,7 @@ if (process.argv.includes('--self-test')) {
     const parsePressKey = (args, receiver) => {
         const invalid = reason => new TypeError(`InvalidArguments: ${receiver}.pressKey: ${reason}.\n`
             + 'Expected: pressKey(key: string), with exactly one argument.\n'
-            + 'Example for Command+S: pressKey("super+s").\n'
+            + 'Example for Ctrl+S: pressKey("ctrl+s").\n'
             + 'This pressKey call was rejected before dispatch; no input was sent.');
         const [key] = args;
         if (args.length !== 1 || typeof key !== 'string' || key.length === 0) {
@@ -108,13 +107,13 @@ if (process.argv.includes('--self-test')) {
         const parts = key === '+' ? ['plus'] : key.split('+');
         const base = parts.pop();
         if (!base || parts.some(part => !Object.hasOwn(modifierAliases, part.toLowerCase()))) {
-            throw invalid('use modifiers followed by one key, e.g. super+s or super+plus');
+            throw invalid('use modifiers followed by one key, e.g. ctrl+s or ctrl+plus');
         }
         const modifiers = [...new Set(parts.map(part => modifierAliases[part.toLowerCase()]))];
         if (receiver === 'Tab' && modifiers.includes('fn')) {
             throw invalid('Fn is unsupported by browser input');
         }
-        // Match macOS driver canonical_key_name for named keys, preserving
+        // Match browser key aliases for named keys, preserving
         // literal Space and single-character physical keys such as "-".
         let lower = base === ' ' ? base : base.trim().toLowerCase();
         if (lower.length > 1) lower = lower.replace(/[ _-]/g, '');
@@ -139,7 +138,7 @@ if (process.argv.includes('--self-test')) {
             names = [physical, modifiers.includes('shift')
                 ? (shiftedKeys[physical] || physical.toUpperCase()) : physical];
         }
-        return {native: [...modifiers, names[0]].join('+'), key: names[1],
+        return {key: names[1],
             modifiers: modifiers.reduce((mask, name) => mask | (modifierBits[name] || 0), 0)};
     };
     let documentationShown = false;
@@ -156,45 +155,6 @@ if (process.argv.includes('--self-test')) {
         }
         await documentationPending;
     };
-    class App {
-        #handle;
-        constructor(handle) { this.#handle = handle; }
-        async listWindows(opts) {
-            opts = options(opts, ['emit']);
-            const windows = await call('listWindows', this.#handle);
-            if (opts.emit !== false) write(windows);
-            return windows;
-        }
-        async #observe(method, opts) {
-            opts = options(opts, method === 'getScreenshot' ? ['emit'] : ['emit', 'disableDiffing']);
-            const result = await call(method, this.#handle, {disableDiffing: opts.disableDiffing || false});
-            const screenshot = result.image ? Uint8Array.from(Buffer.from(result.image.data, 'base64')) : undefined;
-            if (opts.emit !== false) {
-                if (result.state !== undefined) write(result.state);
-                if (result.image) emit(result.image, result.image_dimensions);
-                else if (method === 'getAXStateAndScreenshot') write('Screenshot unavailable');
-            }
-            if (method === 'getScreenshot') return screenshot;
-            if (method === 'getAXState') return result.state;
-            return {state: result.state, ...(screenshot ? {screenshot} : {})};
-        }
-        getAXState(opts) { return this.#observe('getAXState', opts); }
-        getScreenshot(opts) { return this.#observe('getScreenshot', opts); }
-        getAXStateAndScreenshot(opts) { return this.#observe('getAXStateAndScreenshot', opts); }
-        async click(target, options = {}) {
-            const result = await call('click', this.#handle, {target, options});
-            if (result?.warning) write(result.warning);
-        }
-        async drag(from, to) { await call('drag', this.#handle, {from, to}); }
-        async pressKey(key) {
-            const parsed = parsePressKey(arguments, 'App');
-            await call('pressKey', this.#handle, {key: parsed.native});
-        }
-        async typeText(text) { await call('typeText', this.#handle, {text}); }
-        async setValue(elementIndex, value) { await call('setValue', this.#handle, {target: elementIndex, value}); }
-        async scroll(target, direction, pages = 1) { await call('scroll', this.#handle, {target, direction, pages}); }
-        async paste(text, options = {}) { await call('paste', this.#handle, {text, options}); }
-    }
     function writeBrowserState(state) {
         const {dom, ...page} = state;
         write(JSON.stringify(page) + '\n' +
@@ -316,19 +276,7 @@ if (process.argv.includes('--self-test')) {
             return this.#bindTab(result);
         }
     }
-    const axElementId = (state, description) => {
-        if (typeof state !== 'string' || typeof description !== 'string' || !description)
-            throw TypeError('axElementId expects an AX state string and a nonempty element description');
-        const matches = state.split(/\r?\n/).flatMap(line => {
-            const match = line.match(/^[+~]?[ \t]*(\d+)[ \t]+(.+)$/);
-            return match?.[2] === description ? [Number(match[1])] : [];
-        });
-        if (matches.length !== 1)
-            throw Error(`Expected exactly one AX element matching ${JSON.stringify(description)}; found ${matches.length}`);
-        return matches[0];
-    };
     const cua = {
-        axElementId,
         async rewriteDocumentation() { await writeDocumentation(true); },
         async getBrowser(browser) {
             await writeDocumentation();
@@ -336,31 +284,14 @@ if (process.argv.includes('--self-test')) {
             write(result.tabs);
             return exposeBrowserMethods(new Browser(result.tabMethods), result.browserMethods);
         },
-        async listApps(opts) {
-            opts = options(opts, ['emit']);
-            await writeDocumentation();
-            const apps = await call('listApps');
-            if (opts.emit !== false) write(apps);
-            return apps;
-        },
         async getState(opts) {
             opts = options(opts, ['emit']);
             await writeDocumentation();
-            const apps = capability === 'browser' ? [] : await call('listApps');
-            const browsers = capability === 'cua' ? [] : await call('browser.availability');
-            const state = capability === 'browser' ? {browsers} : capability === 'cua' ? {apps} : {apps, browsers};
+            const state = {browsers: await call('browser.availability')};
             if (opts.emit !== false) write(state);
             return state;
         },
-        async getApp(app) {
-            await writeDocumentation();
-            const result = await call('getApp', null, {app});
-            write(result.state);
-            return new App(result.handle);
-        },
     };
-    if (capability === 'cua') delete cua.getBrowser;
-    if (capability === 'browser') { delete cua.getApp; delete cua.listApps; }
     const finish = (error, cell = scope.getStore()) => {
         if (!cell || active !== cell || cell.closed) return false;
         cell.closed = true;

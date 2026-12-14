@@ -120,7 +120,7 @@ def quoted_case(case):
     return case
 
 
-@pytest.mark.parametrize("node_platform", ["darwin", "win32"])
+@pytest.mark.parametrize("node_platform", ["linux", "win32"])
 @pytest.mark.parametrize("shell", ["posix", "powershell"])
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("directory_prefix", [False, True])
@@ -146,7 +146,7 @@ def test_loaded_status_binds_in_each_shell_on_each_node_platform(
     assert list(case["workspace"].iterdir()) == []
 
 
-@pytest.mark.parametrize("node_platform", ["darwin", "win32"])
+@pytest.mark.parametrize("node_platform", ["linux", "win32"])
 @pytest.mark.parametrize("shell", ["posix", "powershell"])
 @pytest.mark.parametrize("defect", ["script_quotes", "directory_prefix", "call_operator", "extra_argument", "following_command"])
 def test_cross_shell_or_extended_status_commands_cannot_bind(quoted_case, node_platform, shell, defect):
@@ -189,7 +189,7 @@ def test_literal_node_commands_bind_with_valid_shell_invocation(quoted_case, she
     assert run(case, script=case["script"], node_platform="win32")["status"] == "present"
 
 
-@pytest.mark.parametrize("node_platform", ["darwin", "win32"])
+@pytest.mark.parametrize("node_platform", ["linux", "win32"])
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("directory_prefix", [False, True])
 def test_git_bash_double_quotes_preserve_single_backslash_paths(

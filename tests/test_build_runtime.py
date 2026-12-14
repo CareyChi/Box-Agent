@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import tarfile
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -12,16 +11,6 @@ import pytest
 
 from scripts import build_runtime
 from scripts.build_runtime import _relativize_node_manifest
-
-
-@pytest.mark.parametrize('external', [False, True])
-def test_runtime_collects_native_panel_source(external):
-    args = build_runtime.pyinstaller_collect_args(external_python_sandbox=external)
-    assert ('--collect-data', 'box_agent.mcp_servers') in set(zip(args[::2], args[1::2]))
-    files = pytest.importorskip('PyInstaller.utils.hooks').collect_data_files('box_agent.mcp_servers')
-    assert any(Path(source).name == 'panel_keyboard.swift'
-               and Path(destination) == Path('box_agent/mcp_servers/native')
-               for source, destination in files)
 
 
 def test_linux_runtime_pins_openai_to_utf8_header_compatible_version() -> None:
@@ -50,14 +39,14 @@ def test_ppt_skill_and_runtimes_install_the_same_pdf_backend() -> None:
 
 def test_relativize_node_manifest_rewrites_paths_under_node_root(tmp_path: Path) -> None:
     node_root = tmp_path / "box-agent-runtime" / "runtimes" / "node"
-    bin_dir = node_root / "versions" / "node-v24-test-darwin-arm64" / "bin"
+    bin_dir = node_root / "versions" / "node-v24-test-win-x64"
     bin_dir.mkdir(parents=True)
     manifest = {
         "active": {
             "version": "v24-test",
-            "node": str(bin_dir / "node"),
-            "npm": str(bin_dir / "npm"),
-            "npx": str(bin_dir / "npx"),
+            "node": str(bin_dir / "node.exe"),
+            "npm": str(bin_dir / "npm.cmd"),
+            "npx": str(bin_dir / "npx.cmd"),
             "node_modules": str(node_root / "sandbox" / "node_modules"),
         }
     }
@@ -66,86 +55,84 @@ def test_relativize_node_manifest_rewrites_paths_under_node_root(tmp_path: Path)
     _relativize_node_manifest(node_root)
 
     active = json.loads((node_root / "manifest.json").read_text(encoding="utf-8"))["active"]
-    assert Path(active["node"]) == Path("versions/node-v24-test-darwin-arm64/bin/node")
-    assert Path(active["npm"]) == Path("versions/node-v24-test-darwin-arm64/bin/npm")
-    assert Path(active["npx"]) == Path("versions/node-v24-test-darwin-arm64/bin/npx")
+    assert Path(active["node"]) == Path("versions/node-v24-test-win-x64/node.exe")
+    assert Path(active["npm"]) == Path("versions/node-v24-test-win-x64/npm.cmd")
+    assert Path(active["npx"]) == Path("versions/node-v24-test-win-x64/npx.cmd")
     assert Path(active["node_modules"]) == Path("sandbox/node_modules")
 
 
-def test_parse_target_accepts_darwin_x64() -> None:
-    assert build_runtime.parse_target("darwin-x64") == ("darwin", "x64")
+@pytest.mark.parametrize("system,machine,plat,arch", [
+    ("Linux", "aarch64", "linux", "arm64"),
+    ("Linux", "x86_64", "linux", "x64"),
+    ("Windows", "AMD64", "win32", "x64"),
+])
+def test_supported_build_targets(monkeypatch, system, machine, plat, arch):
+    monkeypatch.setattr(build_runtime.platform, "system", lambda: system)
+    monkeypatch.setattr(build_runtime.platform, "machine", lambda: machine)
+    assert build_runtime.parse_target(None) == (plat, arch)
+    assert build_runtime.parse_target(arch) == (plat, arch)
+    assert build_runtime.parse_target(f"{plat}-{arch}") == (plat, arch)
+    build_runtime.require_supported_build_process(plat, arch)
 
 
-def test_parse_target_accepts_arch_shortcut(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(build_runtime, "detect_platform", lambda: ("darwin", "arm64"))
-
-    assert build_runtime.parse_target("x64") == ("darwin", "x64")
-
-
-def test_parse_target_rejects_unsupported_target() -> None:
+@pytest.mark.parametrize("target", ["darwin-x64", "darwin-arm64", "linux-ppc", "win32-arm64"])
+def test_parse_target_rejects_unsupported_target(target):
     with pytest.raises(ValueError, match="Unsupported target"):
-        build_runtime.parse_target("darwin-ppc")
+        build_runtime.parse_target(target)
 
 
-def test_require_supported_build_process_allows_matching_process(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(build_runtime, "detect_platform", lambda: ("darwin", "x64"))
-
-    build_runtime.require_supported_build_process("darwin", "x64")
-
-
-def test_require_supported_build_process_allows_macos_arch_switch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(build_runtime, "detect_platform", lambda: ("darwin", "arm64"))
-
-    build_runtime.require_supported_build_process("darwin", "x64")
+@pytest.mark.parametrize("target", [None, "arm64", "linux-arm64"])
+def test_build_rejects_unsupported_host_before_packaging(monkeypatch, tmp_path, target):
+    monkeypatch.setattr(build_runtime.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(build_runtime.platform, "machine", lambda: "arm64")
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="Unsupported build host"):
+        build_runtime.build_runtime("1.0.0", output, target=target)
+    assert not output.exists()
 
 
-def test_require_supported_build_process_rejects_mismatched_platform(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(build_runtime, "detect_platform", lambda: ("darwin", "arm64"))
-
+@pytest.mark.parametrize("plat,arch", [("linux", "arm64"), ("win32", "x64")])
+def test_require_supported_build_process_rejects_mismatched_platform_or_arch(monkeypatch, plat, arch):
+    monkeypatch.setattr(build_runtime, "detect_platform", lambda: ("linux", "x64"))
     with pytest.raises(RuntimeError, match="matching target platform"):
-        build_runtime.require_supported_build_process("linux", "arm64")
+        build_runtime.require_supported_build_process(plat, arch)
 
 
-def test_pyinstaller_target_arch_args_maps_darwin_x64() -> None:
-    assert build_runtime.pyinstaller_target_arch_args(plat="darwin", arch="x64") == [
-        "--target-arch",
-        "x86_64",
-    ]
-
-
-def test_pyinstaller_target_arch_args_omits_non_macos() -> None:
-    assert build_runtime.pyinstaller_target_arch_args(plat="linux", arch="x64") == []
-
-
-def test_macos_runtime_includes_repl_modules_loaded_by_path() -> None:
-    root = build_runtime.PROJECT_ROOT
-    args = build_runtime.pyinstaller_vendor_args(root, plat="darwin")
-    files = set(zip(args[::2], args[1::2]))
-    for relative in (
-        Path("box_agent/_vendor/mac_cua/cua_images.py"),
-        Path("box_agent/_vendor/mac_cua/cua_adapter/cua_evidence.py"),
-    ):
-        assert (root / relative).is_file()
-        assert ("--add-data", f"{root / relative}{os.pathsep}{relative.parent}") in files
+def test_cli_keeps_existing_single_target_build_and_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output = tmp_path / "single"
+    archive = output / "runtime.tar.gz"
+    calls = []
+    monkeypatch.setattr(
+        build_runtime, "build_runtime",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or archive,
+    )
+    monkeypatch.setattr(build_runtime, "resolve_officev3_dir", lambda _: tmp_path / "officev3")
+    monkeypatch.setattr(
+        build_runtime, "install_runtime_into_officev3",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or tmp_path,
+    )
+    monkeypatch.setattr("sys.argv", [
+        "build_runtime", "--version", "0.9.13", "--target", "linux-arm64",
+        "--output", str(output), "--install-officev3",
+    ])
+    build_runtime.main()
+    assert calls[0][1]["target"] == "linux-arm64"
+    assert calls[1][0][0] == archive
 
 
 def test_bundled_stable_runtime_components_default_platforms() -> None:
     assert build_runtime.bundled_stable_runtime_components(
-        plat="darwin",
-        arch="arm64",
-    ) == ()
+        plat="win32",
+        arch="x64",
+    ) == ("portable_git", "python", "node")
 
 
 def test_bundled_stable_runtime_components_empty_for_external_python_mode() -> None:
     assert build_runtime.bundled_stable_runtime_components(
-        plat="darwin",
-        arch="arm64",
+        plat="win32",
+        arch="x64",
         external_python_sandbox=True,
     ) == ()
 
@@ -153,10 +140,10 @@ def test_bundled_stable_runtime_components_empty_for_external_python_mode() -> N
 def test_runtime_manifest_advertises_bundled_web_extract_mcp() -> None:
     manifest = build_runtime.build_runtime_manifest(
         version="0.9.7",
-        plat="darwin",
+        plat="linux",
         arch="arm64",
         entry_path="bin/box-agent-acp",
-        external_python_sandbox=False,
+        external_python_sandbox=True,
         bundled_components=(),
     )
 
@@ -214,10 +201,9 @@ def test_pyinstaller_args_keep_bundled_sandbox_by_default() -> None:
     assert "pandas" in hidden
     assert "pip._internal.cli.main" in hidden
     assert "box_agent.mcp_servers.web_extract_server" in hidden
-    assert "box_agent._vendor.mac_cua.cua_adapter.cua_adapter" in hidden
+    assert "box_agent.plugins.repl.runtime" in hidden
     assert "box_agent.mcp_servers.cua_server" not in hidden
     assert "box_agent.mcp_servers.cua_adapter" not in hidden
-    assert "box_agent.mcp_servers.cua_panel_keyboard" not in hidden
     assert ("--collect-all", "ipykernel") in collect_pairs
     assert ("--collect-submodules", "pandas") in collect_pairs
     assert ("--collect-submodules", "pip") in collect_pairs
@@ -237,10 +223,9 @@ def test_pyinstaller_args_drop_sandbox_stack_for_external_python_mode() -> None:
     assert "dateutil" in hidden
     assert "dateutil.parser" in hidden
     assert "box_agent.mcp_servers.web_extract_server" in hidden
-    assert "box_agent._vendor.mac_cua.cua_adapter.cua_adapter" in hidden
+    assert "box_agent.plugins.repl.runtime" in hidden
     assert "box_agent.mcp_servers.cua_server" not in hidden
     assert "box_agent.mcp_servers.cua_adapter" not in hidden
-    assert "box_agent.mcp_servers.cua_panel_keyboard" not in hidden
     assert "ipykernel" not in hidden
     assert "pandas" not in hidden
     assert "pip._internal.cli.main" not in hidden
@@ -306,7 +291,7 @@ def test_lab_install_replaces_stopped_runtime_and_preserves_running_runtime(
     manifest = {
         "name": "box-agent",
         "version": "0.9.11",
-        "platform": "darwin",
+        "platform": "linux",
         "arch": "arm64",
         "entry": "bin/box-agent-acp",
         "mode": "standalone",
@@ -328,7 +313,7 @@ def test_lab_install_replaces_stopped_runtime_and_preserves_running_runtime(
         return CompletedProcess(args=args[0], returncode=0, stdout=output, stderr="")
 
     monkeypatch.setattr(build_runtime.subprocess, "run", process_list)
-    monkeypatch.setattr(build_runtime, "detect_platform", lambda: ("darwin", "arm64"))
+    monkeypatch.setattr(build_runtime, "detect_platform", lambda: ("linux", "arm64"))
     if running_at_check is not None:
         with pytest.raises(RuntimeError, match="runtime is still running"):
             build_runtime.install_runtime_into_lab(archive, lab_dir, expected_version="0.9.11")
@@ -356,14 +341,14 @@ def test_lab_install_stops_if_running_processes_cannot_be_checked(tmp_path, monk
 
     monkeypatch.setattr(build_runtime.subprocess, "run", unavailable)
     with pytest.raises(RuntimeError, match="installation stopped"):
-        build_runtime.ensure_lab_runtime_stopped(target, platform_name="darwin")
+        build_runtime.ensure_lab_runtime_stopped(target, platform_name="linux")
 
 
 def test_install_runtime_into_officev3_runs_installer_and_checks_version(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    archive = tmp_path / "box-agent-runtime-v0.8.82-darwin-arm64.tar.gz"
+    archive = tmp_path / "box-agent-runtime-v0.8.82-linux-arm64.tar.gz"
     archive.write_bytes(b"runtime")
     officev3_dir = tmp_path / "officev3"
     installer = officev3_dir / "scripts" / "install-box-agent-runtime.js"

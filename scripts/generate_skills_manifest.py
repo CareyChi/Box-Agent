@@ -38,8 +38,6 @@ MANIFEST_PATH = SKILLS_DIR / "_manifest.json"
 BUILTIN_SKILL_NAMES: frozenset[str] = frozenset(
     {
         "browser-use",
-        "computer-use",
-        "office-gui-basics",
         "data-analysis-workflow",
         "data-dashboard",
         "docx",

@@ -244,26 +244,27 @@ async def test_gui_skill_opt_in_uses_runtime_guides_and_preserves_host_catalog(
     runtime, _, profile = release
     host = profile / "builtin-skills" / "test-service"
     bundled = runtime / "skills"
-    for name in ("browser-use", "computer-use", "office-gui-basics", "host-only"):
-        if name != "host-only":
-            write_method(bundled, name, "GUI Skill from current runtime")
-        if name != "office-gui-basics":
-            write_method(host, name, "Skill from desktop catalog")
-    # The host catalog hides its older desktop Skill from unfiltered model discovery.
-    cached = host / "computer-use/SKILL.md"
+    write_method(bundled, "browser-use", "GUI Skill from current runtime")
+    write_method(host, "browser-use", "Skill from desktop catalog")
+    write_method(host, "host-only")
+    # The host catalog hides its older browser guide from unfiltered discovery.
+    cached = host / "browser-use/SKILL.md"
     cached.write_text(
         cached.read_text(encoding="utf-8").replace(
-            "name: computer-use", "name: computer-use\nmetadata: {user_visible: false}"
+            "name: browser-use", "name: browser-use\nmetadata: {user_visible: false}"
         ),
         encoding="utf-8",
     )
     write_method(bundled, "unrelated-bundled-method")
-    write_method(host, "mac-cua", "Retired desktop method")
+    retired = ("mac-cua", "computer-use", "office-gui-basics")
+    for name in retired:
+        write_method(host, name, "Retired desktop method")
+        write_method(bundled, name, "Stale runtime method")
     (host / "_manifest.json").write_text(json.dumps({
         "desktopManaged": True,
         "skills": [
             {"name": name, "path": f"{name}/SKILL.md"}
-            for name in ("browser-use", "computer-use", "host-only", "mac-cua")
+            for name in ("browser-use", "host-only", *retired)
         ],
     }), encoding="utf-8")
     monkeypatch.setenv(BUILTIN_SKILLS_ENV, str(host))
@@ -278,20 +279,16 @@ async def test_gui_skill_opt_in_uses_runtime_guides_and_preserves_host_catalog(
     listed = await ListSkillsTool(loader).execute()
     assert listed.success, listed.error
     names = {item["name"] for item in listed.raw_output["skills"]}
-    assert ("computer-use" in names) is prefer_bundled
+    assert ("browser-use" in names) is prefer_bundled
     assert "host-only" in names
-    assert "mac-cua" not in names
-    assert loader.get_skill("mac-cua") is None
+    assert names.isdisjoint(retired)
+    for name in retired:
+        assert loader.get_skill(name) is None
     tool = GetSkillTool(loader)
     root = bundled if prefer_bundled else host
-    for name in ("browser-use", "computer-use"):
-        result = await tool.execute(skill_name=name)
-        assert result.success, result.error
-        assert result.raw_output["skill_reference"]["path"] == str(root / name / "SKILL.md")
-    office = await tool.execute(skill_name="office-gui-basics")
-    assert office.success is prefer_bundled
-    if prefer_bundled:
-        assert office.raw_output["skill_reference"]["path"] == str(bundled / "office-gui-basics/SKILL.md")
+    result = await tool.execute(skill_name="browser-use")
+    assert result.success, result.error
+    assert result.raw_output["skill_reference"]["path"] == str(root / "browser-use/SKILL.md")
     assert loader.get_skill("host-only").skill_path == host / "host-only/SKILL.md"
     assert loader.get_skill("unrelated-bundled-method") is None
 
@@ -459,15 +456,16 @@ def test_cjk_watermark_font_is_loaded_from_release_skills(release):
     assert name == font.name
 
 
-def test_retired_desktop_skill_name_remains_available_from_user_source(tmp_path):
+@pytest.mark.parametrize("name", ["mac-cua", "computer-use", "office-gui-basics"])
+def test_retired_desktop_skill_name_remains_available_from_user_source(tmp_path, name):
     from box_agent.tools.skill_loader import SkillLoader
 
     user, host = tmp_path / "user", tmp_path / "host"
-    write_method(host, "mac-cua")
-    write_method(user, "mac-cua", "User-authored method")
+    write_method(host, name)
+    write_method(user, name, "User-authored method")
     (host / "_manifest.json").write_text(json.dumps({
-        "desktopManaged": True, "skills": ["mac-cua"],
+        "desktopManaged": True, "skills": [name],
     }))
     loader = SkillLoader(sources=[(user, "user"), (host, "builtin")])
     loader.discover_skills()
-    assert loader.get_skill("mac-cua").skill_path == user / "mac-cua/SKILL.md"
+    assert loader.get_skill(name).skill_path == user / name / "SKILL.md"

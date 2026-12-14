@@ -258,7 +258,7 @@ async def test_stalled_import_can_be_cancelled_without_stopping_another_acp_sess
             await probe.stop()
 
 
-@pytest.mark.skipif(sys.platform not in {"darwin", "win32"}, reason="Desktop parent-death guard")
+@pytest.mark.skipif(sys.platform != "win32", reason="Desktop parent-death guard")
 @pytest.mark.asyncio
 async def test_import_worker_exits_when_its_acp_parent_is_killed(tmp_path, history_snapshot):
     token = history_snapshot.parent.name

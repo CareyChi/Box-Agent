@@ -160,14 +160,16 @@ def test_diagnostics_are_limited_to_windows_baseline_and_terminal():
     assert [step["with"]["ref"] for step in checkouts] == [
         "${{ github.sha }}", "${{ inputs.baseline_ref || github.sha }}"]
     assert diagnostics.HEARTBEAT_SECONDS == 120
-    terminal = jobs["terminal"]
-    assert terminal["timeout-minutes"] == 30
-    assert terminal["env"]["PYTHONPATH"] == "${{ matrix.os == 'windows-latest' && github.workspace || '' }}"
-    assert terminal["env"]["PYTEST_ADDOPTS"] == (
-        "${{ matrix.os == 'windows-latest' && '-ra -p general_review.ci.windows_baseline_diagnostics "
-        "-o faulthandler_timeout=120' || '-ra' }}")
+    windows = {name for name, other in jobs.items()
+               if name.startswith("terminal-") and other["runs-on"] == "windows-latest"}
+    assert len(windows) == 2
     for name, other in jobs.items():
-        if name not in {"windows-baseline", "terminal"}:
+        if name in windows:
+            assert other["timeout-minutes"] == 30
+            assert other["env"]["PYTHONPATH"] == "${{ github.workspace }}"
+            assert other["env"]["PYTEST_ADDOPTS"] == (
+                "-ra -p general_review.ci.windows_baseline_diagnostics -o faulthandler_timeout=120")
+        elif name != "windows-baseline":
             assert "windows_baseline_diagnostics" not in json.dumps(other)
     step = next(step for step in job["steps"] if step.get("id") == "baseline")
     assert "set -o pipefail" in step["run"]

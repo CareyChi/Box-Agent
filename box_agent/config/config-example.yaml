@@ -32,20 +32,13 @@ auth_file: '%USERPROFILE%\.office-raccoon\agent\config\auth.json'
 # leave them unset or null to use request-size-only retention.
 
 # ===== Browser and Computer Use (Optional) =====
-# Native macOS CUA REPL requires a matching pinned Driver.
-# Without a usable REPL, macOS CLI/ACP/Python SDK keep fixed App tools for authorized Drivers;
-# this does not enable local JS or bypass CUA/MCP disable settings and OS permissions.
-# plugins.cua.tool_interface: driver keeps the raw Driver MCP interface on any platform.
-# macOS ACP: browser and native CUA are available in all three session permission modes.
-# Standard and extended modes run the GUI JS worker in the macOS sandbox.
+# Windows and Linux use the Driver MCP interface. This requires an authorized Driver
+# and does not override CUA/MCP disable settings or operating system permissions.
 # Ordinary sessions can chat without GUI access. No CUA mcp.json entry is needed.
 # plugins:
-#   repl:
-#     trusted_local_code: true
-#     # Remove the obsolete enabled key. To keep local JS disabled, set trusted_local_code: false.
-#     node_path: /absolute/path/to/node # Optional; no automatic runtime download.
 #   cua:
 #     server_name: computer-use
+#     tool_interface: driver
 #     feed_screenshots: true
 #     persist_images: true
 #     runtime:

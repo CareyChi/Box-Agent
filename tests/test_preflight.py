@@ -25,10 +25,6 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="Bash CI entry points ru
 def fake_uv(tmp_path, monkeypatch):
     if not shutil.which("bash"):
         pytest.skip("Bash is required for the CI entry points")
-    # Exercise the Darwin-only gate explicitly, independently of the test host.
-    uname = tmp_path / "uname"
-    uname.write_text('#!/bin/sh\necho "${PREFLIGHT_TEST_OS:-Linux}"\n')
-    uname.chmod(0o755)
     calls = tmp_path / "calls.jsonl"
     executable = tmp_path / "uv"
     code = (
@@ -37,11 +33,9 @@ def fake_uv(tmp_path, monkeypatch):
         "args = sys.argv[1:]\n"
         "with Path(os.environ['PREFLIGHT_TEST_CALLS']).open('a') as f:\n"
         "    f.write(json.dumps({'args': args, 'workers': os.environ.get('PYTEST_XDIST_AUTO_NUM_WORKERS'), "
-        "'repl_node': os.environ.get('BOX_AGENT_TEST_REPL_NODE'), "
         "'pythonpath': os.environ.get('PYTHONPATH')}) + '\\n')\n"
         "if args[:2] == ['run', 'python'] and Path(args[2]).name == 'command_supervisor.py':\n"
         "    os.execv(sys.executable, [sys.executable, *args[2:]])\n"
-        "if 'general_review.ci.prepare_repl_node' in args: print('/fixture/managed node/bin/node')\n"
         "sys.exit(23 if os.environ.get('PREFLIGHT_FAIL_COMMAND') in args else 0)\n"
     )
     executable.write_text(
@@ -51,10 +45,36 @@ def fake_uv(tmp_path, monkeypatch):
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.setenv("PREFLIGHT_TEST_CALLS", str(calls))
-    monkeypatch.delenv("PREFLIGHT_TEST_OS", raising=False)
     monkeypatch.delenv("PREFLIGHT_FAIL_COMMAND", raising=False)
     monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
     return calls
+
+
+def _gate_jobs(jobs, prefix):
+    group = [job for name, job in jobs.items() if name == prefix or name.startswith(prefix + "-")]
+    assert group, prefix
+    return group
+
+
+def test_ci_lists_each_platform_and_shard_as_an_independent_job():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    assert len({job.get("name", key) for key, job in jobs.items()}) == len(jobs)
+    for job in jobs.values():
+        assert "matrix" not in job.get("strategy", {})
+    for prefix in ("test", "terminal", "code-search", "ppt-render"):
+        group = _gate_jobs(jobs, prefix)
+        assert all(job["steps"] == group[0]["steps"] for job in group)
+        assert all("concurrency" not in job and not job.get("continue-on-error") for job in group)
+        if prefix == "test":
+            assert sorted((job["runs-on"], job["env"]["CI_PYTHON"], job["env"]["CI_SHARD"]) for job in group) == [
+                ("ubuntu-latest", version, shard) for version in ("3.10", "3.12") for shard in ("1", "2")
+            ]
+        elif prefix == "terminal":
+            assert sorted((job["runs-on"], job["env"]["CI_SHARD"]) for job in group) == [
+                (runner, shard) for runner in ("ubuntu-latest", "windows-latest") for shard in ("1", "2")
+            ]
+        else:
+            assert sorted(job["runs-on"] for job in group) == ["ubuntu-latest", "windows-2022"]
 
 
 def _run(script, *args):
@@ -65,9 +85,11 @@ def _run(script, *args):
 def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake_uv, entry):
     if entry == "github":
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-        commands = [step.get("run", "").strip() for step in jobs["test"]["steps"]]
+        checks = _gate_jobs(jobs, "test")
+        commands = [step.get("run", "").strip() for step in checks[0]["steps"]]
+        assert "uv python install ${{ env.CI_PYTHON }}" in commands
         assert [cmd for cmd in commands if "general_review/ci/test.sh" in cmd] == [
-            'bash general_review/ci/test.sh --skip-pty "${{ matrix.shard }}"'
+            'bash general_review/ci/test.sh --skip-pty "${{ env.CI_SHARD }}"'
         ]
         result = _run(TEST_SCRIPT, "--skip-pty")
         assert result.returncode == 0, result.stderr
@@ -100,7 +122,7 @@ def test_full_suite_entries_share_bounded_parallelism_and_original_coverage(fake
             "--ignore=tests/test_terminal_startup_mcp.py",
         ]
         assert github_acp == acp_call
-        for shard in jobs["test"]["strategy"]["matrix"]["shard"]:
+        for shard in sorted({int(job["env"]["CI_SHARD"]) for job in checks}):
             fake_uv.write_text("")
             result = _run(TEST_SCRIPT, "--skip-pty", str(shard))
             assert result.returncode == 0, result.stderr
@@ -124,12 +146,11 @@ def test_ci_shards_cover_each_file_once_and_preserve_order(suite):
     from general_review.ci.pytest_shard import pytest_collection_modifyitems
 
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    job = jobs["test" if suite == "main" else "terminal"]
-    assert job["strategy"]["fail-fast"] is False
-    assert job["strategy"]["matrix"]["shard"] == [1, 2]
+    group = _gate_jobs(jobs, "test" if suite == "main" else "terminal")
+    assert {job["env"]["CI_SHARD"] for job in group} == {"1", "2"}
     if suite == "terminal":
-        upload = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
-        assert "${{ matrix.shard }}" in upload["with"]["name"]
+        upload = next(step for step in group[0]["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
+        assert "${{ env.CI_SHARD }}" in upload["with"]["name"]
     files = ("tests/test_cli_experience_process.py", "tests/test_cli_commands.py",
              "tests/new/test_example.py", "box_agent/skills/example/tests/test_example.py")
     original = [SimpleNamespace(nodeid=f"{path}::test_example[{i}]") for path in files for i in range(2)]
@@ -193,10 +214,10 @@ def test_windows_baseline_is_additional_to_normal_ci(event, message, requested, 
         return eval(expression.replace("&&", " and ").replace("||", " or "),
                     {"__builtins__": {}}, context)
 
-    for name in ("changes", "test"):
-        assert "if" not in jobs[name]
-        assert "needs" not in jobs[name]
-    assert jobs["test"]["strategy"]["matrix"]["python-version"] == ["3.10", "3.12"]
+    unconditional = [jobs["changes"], *_gate_jobs(jobs, "test")]
+    for job in unconditional:
+        assert "if" not in job
+        assert "needs" not in job
     assert bool(evaluate(jobs["windows-baseline"]["if"])) is baseline
     group = re.sub(r"\$\{\{(.*?)\}\}", lambda match: str(evaluate(match[1])),
                    workflow["concurrency"]["group"])
@@ -205,8 +226,9 @@ def test_windows_baseline_is_additional_to_normal_ci(event, message, requested, 
     for name, scope in {"terminal": "terminal", "native-suite": "terminal",
                         "windows-acp": "windows_acp", "code-search": "code_search",
                         "ppt-render": "ppt_platform", "ppt-design-windows": "ppt_design"}.items():
-        assert jobs[name]["needs"] == "changes"
-        assert jobs[name]["if"] == f"needs.changes.outputs.{scope} == 'true'"
+        for job in _gate_jobs(jobs, name):
+            assert job["needs"] == "changes"
+            assert job["if"] == f"needs.changes.outputs.{scope} == 'true'"
     checkouts = [step for step in jobs["windows-baseline"]["steps"]
                  if step.get("uses", "").startswith("actions/checkout@")]
     expected_ref = "b" * 40 if event == "workflow_dispatch" else "a" * 40
@@ -215,8 +237,8 @@ def test_windows_baseline_is_additional_to_normal_ci(event, message, requested, 
     assert [evaluate(step["with"]["ref"]) for step in checkouts] == ["a" * 40, "a" * 40]
     assert "baseline_ref" not in json.dumps({name: job for name, job in jobs.items()
                                             if name != "windows-baseline"})
-    for name in ("changes", "test"):
-        for step in jobs[name]["steps"]:
+    for job in unconditional:
+        for step in job["steps"]:
             if step.get("uses", "").startswith("actions/checkout@"):
                 assert "ref" not in step.get("with", {})
 
@@ -224,7 +246,7 @@ def test_windows_baseline_is_additional_to_normal_ci(event, message, requested, 
 @pytest.mark.parametrize("outcome,upload", [("failure", True), ("cancelled", True), ("success", False), ("skipped", False)])
 def test_windows_supervision_keeps_original_commands_limits_and_failed_artifacts(outcome, upload):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    full, terminal = jobs["windows-baseline"], jobs["terminal"]
+    full, terminal = jobs["windows-baseline"], jobs["terminal-windows-1"]
     assert (full["timeout-minutes"], terminal["timeout-minutes"]) == (60, 30)
     baseline = next(step for step in full["steps"] if step.get("id") == "baseline")
     terminal_test = next(step for step in terminal["steps"] if step.get("id") == "terminal_tests")
@@ -258,9 +280,8 @@ def test_windows_supervision_keeps_original_commands_limits_and_failed_artifacts
 
     assert artifact_runs(baseline_upload) is upload
     assert artifact_runs(terminal_upload) is upload
-    for runner_os in ("Linux", "macOS"):
-        context["runner"].os = runner_os
-        assert not artifact_runs(terminal_upload)
+    context["runner"].os = "Linux"
+    assert not artifact_runs(terminal_upload)
     assert baseline_upload["with"]["path"].splitlines() == [
         "${{ runner.temp }}/windows-baseline-command.log",
         "${{ runner.temp }}/windows-baseline-suite.log"]
@@ -270,16 +291,18 @@ def test_windows_supervision_keeps_original_commands_limits_and_failed_artifacts
     for step in (baseline, terminal_test, baseline_upload, terminal_upload):
         assert "continue-on-error" not in step
     for name, job in jobs.items():
-        if name not in {"windows-baseline", "terminal"}:
+        if name != "windows-baseline" and not name.startswith("terminal-"):
             assert "command_supervisor" not in json.dumps(job)
 
 
-@pytest.mark.parametrize("runner_os", ["Windows", "Linux", "macOS"])
+@pytest.mark.parametrize("runner_os", ["Windows", "Linux"])
 @pytest.mark.parametrize("fails", [False, True], ids=["pass", "fail"])
 def test_windows_terminal_supervision_preserves_original_result_and_does_not_recurse(
     tmp_path, fake_uv, monkeypatch, runner_os, fails,
 ):
-    terminal = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["terminal"]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    platform = {"Linux": "ubuntu", "Windows": "windows"}[runner_os]
+    terminal = jobs[f"terminal-{platform}-2"]
     test_step = next(step for step in terminal["steps"] if step.get("id") == "terminal_tests")
     runner_temp = tmp_path / "runner 中文 temp"
     runner_temp.mkdir()
@@ -293,7 +316,7 @@ def test_windows_terminal_supervision_preserves_original_result_and_does_not_rec
         monkeypatch.setenv("PREFLIGHT_FAIL_COMMAND", "pytest")
 
     def run_step(step):
-        script.write_bytes(step["run"].replace("${{ matrix.shard }}", "2").encode("utf-8"))
+        script.write_bytes(step["run"].replace("${{ env.CI_SHARD }}", terminal["env"]["CI_SHARD"]).encode("utf-8"))
         return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
                               cwd=ROOT, capture_output=True, text=True, timeout=15)
 
@@ -329,13 +352,14 @@ def test_windows_terminal_supervision_preserves_original_result_and_does_not_rec
 
 
 @pytest.mark.parametrize("path", ["tests/test_settings_store.py", "tests/test_settings_cli_process.py"])
-def test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path):
+def test_settings_tests_trigger_and_run_in_the_terminal_gate(path):
     from general_review.ci.changed_scopes import SCOPES, matches
 
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    terminal = jobs["terminal"]
-    assert terminal["if"] == "needs.changes.outputs.terminal == 'true'"
-    assert set(terminal["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest", "macos-latest"}
+    terminals = _gate_jobs(jobs, "terminal")
+    assert all(job["if"] == "needs.changes.outputs.terminal == 'true'" for job in terminals)
+    assert {job["runs-on"] for job in terminals} == {"ubuntu-latest", "windows-latest"}
+    terminal = terminals[0]
     assert any(matches(pattern, path) for pattern in SCOPES["terminal"])
     command = next(step["run"] for step in terminal["steps"] if step.get("name") == "Verify terminal and native compatibility")
     arguments = shlex.split(command.split("\nfi\n", 1)[1].replace("\\\n", ""))
@@ -366,7 +390,7 @@ def test_windows_console_gate_collects_terminal_platform_modules(source_path, te
                    for argument in arguments)
     for path in (source_path, test_path):
         assert any(matches(pattern, path) for pattern in SCOPES["windows_acp"])
-    test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(test_path)
+    test_settings_tests_trigger_and_run_in_the_terminal_gate(test_path)
 
 
 def test_windows_console_gate_collects_gate_fix_regressions_once():
@@ -467,8 +491,8 @@ def test_windows_console_gate_scopes_each_changed_path(path, expected, monkeypat
     "tests/test_mcp_app_followup.py", "tests/test_acp_mcp_app_followup.py",
     "tests/test_ci_command_supervisor.py",
 ])
-def test_project_configuration_tests_run_in_three_platform_terminal_gate(path):
-    test_settings_tests_trigger_and_run_in_the_three_platform_terminal_gate(path)
+def test_project_configuration_tests_run_in_terminal_gate(path):
+    test_settings_tests_trigger_and_run_in_the_terminal_gate(path)
 
 
 @pytest.mark.parametrize("failed_gate,count", [
@@ -482,24 +506,6 @@ def test_preflight_stops_before_later_gates_when_a_command_fails(fake_uv, monkey
     calls = [json.loads(line)["args"] for line in fake_uv.read_text().splitlines()]
     assert len(calls) == count
     assert failed_gate in calls[-1]
-
-
-@pytest.mark.parametrize("fail_setup", [False, True])
-def test_macos_preflight_requires_managed_repl_node_before_pytest(fake_uv, monkeypatch, fail_setup):
-    monkeypatch.setenv("PREFLIGHT_TEST_OS", "Darwin")
-    gate = ["run", "python", "-m", "general_review.ci.prepare_repl_node"]
-    if fail_setup:
-        monkeypatch.setenv("PREFLIGHT_FAIL_COMMAND", gate[-1])
-    result = _run(PREFLIGHT)
-    calls = [json.loads(line) for line in fake_uv.read_text().splitlines()]
-    assert calls[2]["args"] == gate
-    if fail_setup:
-        assert result.returncode == 23
-        assert len(calls) == 3
-    else:
-        assert result.returncode == 0, result.stderr
-        assert calls[3]["args"][:3] == ["run", "pytest", "tests/"]
-        assert calls[3]["repl_node"] == "/fixture/managed node/bin/node"
 
 
 def test_full_suite_preserves_standard_serial_worker_override(fake_uv, monkeypatch):

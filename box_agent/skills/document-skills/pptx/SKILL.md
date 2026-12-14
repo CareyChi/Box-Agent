@@ -550,7 +550,7 @@ loader-expanded absolute path shown for
 installation root. Quote that native path because any platform's installation
 directory may contain spaces.
 
-- macOS/Linux POSIX shells and the bundled Git Bash on Windows:
+- Linux POSIX shells and the bundled Git Bash on Windows:
   `cd '<PRESENTATION_DIR>' && "$BOX_AGENT_NODE" '<LOADER_EXPANDED_SYNC_SCRIPT>' assets/generated/manifest.json`
 - Windows PowerShell fallback when the Bash tool identifies itself as
   PowerShell:
@@ -570,7 +570,7 @@ the synchronizer runs. Do not use typographic quotation marks in these commands.
 
 The manifest argument above is the same literal presentation-directory-relative path on every
 platform. The loader-expanded script path is native—normally `/...` on
-macOS/Linux and a drive-qualified path such as `C:\\...` on Windows—and must be
+Linux and a drive-qualified path such as `C:\\...` on Windows—and must be
 copied exactly from the loaded skill. The synchronization invocation must be
 the only command apart from the exact platform-specific directory prefix: do not add
 `2>&1`, `echo`, another `;` or `&&`, pipes, redirects, command substitutions,
@@ -941,7 +941,7 @@ machine. Missing preview alone does not make the deck incomplete.
 
 Use only current full-slide PNGs in a dedicated directory; check that their
 count and numeric order match the final deck. Never use generated asset images,
-stale screenshots, or a single Quick Look thumbnail as an all-slide overview.
+stale screenshots, or a single thumbnail as an all-slide overview.
 If any slide is missing, omit the overview. Combine a complete set with:
 
 ```bash

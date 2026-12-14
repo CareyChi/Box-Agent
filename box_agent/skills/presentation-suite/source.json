@@ -257,7 +257,7 @@
       "source_sha256": "c3a114fe33726648ec4f09c2308c2c78401e1b72f43f53d74d5c0f5ed21b1464"
     },
     "skills/sn-ppt-dazzle/scripts/render_deck.py": {
-      "sha256": "a49fe283b43839979eca02d672de815c6efb62bed69da006125dca1c0c91c767",
+      "sha256": "b0a724adac10b75eb7c523245b1f0999d6df6c5f272fb687f216d466871c1c2b",
       "source_path": "skills/sn-ppt-dazzle/scripts/render_deck.py",
       "source_sha256": "a9da9f17d15dc067724b64677ace0f9cd7bf0073954a820735c31b99667cea60"
     },
@@ -421,7 +421,7 @@
       "source_sha256": "9b9b77355a12c6134be4950f90553da3e2a6bbba54fb204237756ff2faf7d880"
     },
     "skills/sn-ppt-standard/scripts/export_pptx/lib/browser_picker.mjs": {
-      "sha256": "e986e7a717a6df820be43b8e75ca93684926379b17fe093bda5db923a98689f9",
+      "sha256": "6ffc9d9439f91fd99b896317e0a31266254ef96d94c3c477da6f977267ca51e9",
       "source_path": "skills/sn-ppt-standard/scripts/export_pptx/lib/browser_picker.mjs",
       "source_sha256": "59107279a2029d8d5551043d9213e8168c1eb523cc6bf5bad59c4d3a35184845"
     },
@@ -557,7 +557,7 @@
       "source_sha256": "0841090b40eab67ee3c6084f83f933554838b952ed9c1d5ed800806e2ac25db9"
     },
     "skills/sn-ppt-standard/scripts/render.py": {
-      "sha256": "c0c5949d9c866051b23ee9e724819d2a8bfdcb1fbb1dcdba7bd4bba2d7c5c1bd",
+      "sha256": "6771978622afae206e1520e99bc80362e6963c69c99aafdf053cf8c9d019f7fd",
       "source_path": "skills/sn-ppt-standard/scripts/render.py",
       "source_sha256": "1dca91cee3dbe594be5bfd8e56de295d24eae6c24b0cc2195962169d4accc596"
     },

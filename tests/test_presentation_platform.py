@@ -146,14 +146,13 @@ def test_dazzle_uses_host_browser_and_rejects_missing_override(key, tmp_path, mo
 @pytest.mark.parametrize("relative", [
     "chromium-1200/chrome-win64/chrome.exe",
     "chromium_headless_shell-1200/chrome-win/headless_shell.exe",
-    "chromium-1200/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    "chromium-1200/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+    "chromium-1200/chrome-linux64/chrome",
+    "chromium_headless_shell-1200/chrome-headless-shell-linux64/chrome-headless-shell",
 ])
 def test_dazzle_discovers_configured_platform_cache(relative, tmp_path, monkeypatch, clean_browser_env):
     target = browser_file(tmp_path, relative)
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
-    monkeypatch.setattr(platform, "system", lambda: "Windows" if ".exe" in relative else "Darwin")
-    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(platform, "system", lambda: "Windows" if ".exe" in relative else "Linux")
     picker = functions_from(DAZZLE, {"chromium_executable_path"})["chromium_executable_path"]
     assert picker() == str(target)
 

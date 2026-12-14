@@ -22,9 +22,9 @@ def published_images(root):
     return {e.filename for e in events if e.kind == "image"}
 
 
-@pytest.mark.parametrize("backend,fmt", [("poppler", "png"), ("poppler", "jpeg"), ("quicklook", "png")])
+@pytest.mark.parametrize("fmt", ["png", "jpeg"])
 @pytest.mark.parametrize("fails", [False, True])
-def test_external_renderer_marks_successful_and_partial_images(tmp_path, monkeypatch, backend, fmt, fails):
+def test_external_renderer_marks_successful_and_partial_images(tmp_path, monkeypatch, fmt, fails):
     main = runpy.run_path(str(SCRIPTS / "render_pptx.py"))["main"]
     state = main.__globals__
     pptx = tmp_path / "社区方案.pptx"
@@ -34,13 +34,11 @@ def test_external_renderer_marks_successful_and_partial_images(tmp_path, monkeyp
     (out / "unrelated.png").write_bytes(b"keep")
     (out / "slide-99.png").write_bytes(b"pre-existing standalone image")
     (tmp_path / "deck-overview.png").write_bytes(b"overview")
-    name = f"{pptx.name}.png" if backend == "quicklook" else f"slide-01.{'png' if fmt == 'png' else 'jpg'}"
+    name = f"slide-01.{'png' if fmt == 'png' else 'jpg'}"
     # Exercise overwriting an existing image as well as new files.
     (out / name).write_bytes(b"old")
-    binaries = iter([None, None] if backend == "quicklook" else ["soffice", "pdftoppm"])
+    binaries = iter(["soffice", "pdftoppm"])
     monkeypatch.setitem(state, "find_binary", lambda _: next(binaries))
-    monkeypatch.setattr(state["platform"], "system", lambda: "Darwin")
-    monkeypatch.setattr(state["shutil"], "which", lambda _: "qlmanage")
     monkeypatch.setitem(state, "render_pdf_with_node", lambda *args: False)
 
     def run(cmd):
@@ -55,6 +53,22 @@ def test_external_renderer_marks_successful_and_partial_images(tmp_path, monkeyp
     assert main() == (1 if fails else 0)
     assert (out / name).read_bytes() == b"new rendered page"
     assert published_images(tmp_path) == {"unrelated.png", "slide-99.png", "deck-overview.png"}
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_missing_office_does_not_publish_a_thumbnail(tmp_path, monkeypatch, capsys, system):
+    main = runpy.run_path(str(SCRIPTS / "render_pptx.py"))["main"]
+    state = main.__globals__
+    pptx = tmp_path / "deck.pptx"
+    pptx.write_bytes(b"fixture")
+    out = tmp_path / "renders"
+    monkeypatch.setattr(state["platform"], "system", lambda: system)
+    monkeypatch.setitem(state, "find_binary", lambda _: None)
+    monkeypatch.setitem(state, "run", lambda cmd: pytest.fail(f"Unexpected renderer: {cmd}"))
+    monkeypatch.setattr(sys, "argv", ["render_pptx.py", str(pptx), "--out", str(out)])
+    assert main() == 1
+    assert "LibreOffice" in capsys.readouterr().err
+    assert not list(out.iterdir())
 
 
 def test_renderer_exception_still_marks_partial_output(tmp_path, monkeypatch):

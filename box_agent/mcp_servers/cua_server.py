@@ -31,7 +31,7 @@ from box_agent.mcp_servers.cua_adapter import (
 EVIDENCE_ENV = "BOX_AGENT_CUA_EVIDENCE_DIR"
 CALL_TIMEOUT_SECONDS = 120
 
-INSTRUCTIONS = """Native macOS App control. Start with get_app("Microsoft Word") (name, bundle ID or
+INSTRUCTIONS = """Driver App control. Start with get_app("Microsoft Word") (name, bundle ID or
 .app path); it binds to a running app or launches it once, and returns the current AX state.
 Pass that same app string to every other tool. The adapter resolves the current window, an
 open app menu, or an attached Save/Open sheet automatically; there is no window-selection API.
@@ -76,7 +76,7 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
 
 
 TOOLS = [
-    _tool("list_apps", "List installed and running macOS apps.", {}, []),
+    _tool("list_apps", "List installed and running apps.", {}, []),
     _tool(
         "get_app",
         "Bind to a running app or launch it once in the background, wait for its first window, "
@@ -160,15 +160,15 @@ TOOLS = [
     ),
     _tool(
         "paste",
-        "Paste plain text into the focused control via the clipboard (Cmd+V). The text stays on "
+        "Paste plain text into the focused control via the clipboard (Ctrl+V). The text stays on "
         "the clipboard. After an error, observe before continuing; do not replay.",
         {"app": _APP, "text": {"type": "string"}, "element": {"type": "integer", "minimum": 0}},
         ["app", "text"],
     ),
     _tool(
         "press_key",
-        "Press a key or combination, e.g. Return, Escape, cmd+s, cmd+shift+g. "
-        "For text-field editing shortcuts such as Cmd+A, pass the current field element ID "
+        "Press a key or combination, e.g. Return, Escape, ctrl+s, ctrl+shift+g. "
+        "For text-field editing shortcuts such as Ctrl+A, pass the current field element ID "
         "so the shortcut targets that editor rather than an application menu command.",
         {"app": _APP, "key": {"type": "string"}, "element": {"type": "integer", "minimum": 0}},
         ["app", "key"],

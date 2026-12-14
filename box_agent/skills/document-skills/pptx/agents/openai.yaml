@@ -46,9 +46,8 @@ optional_dependencies:
     - pngjs for source-vs-render slide image comparison
     - playwright optional browser host for CLI HTML editable export
   system:
-    - LibreOffice soffice or libreoffice on macOS/Linux/Windows
-    - Poppler pdftoppm on macOS/Linux/Windows
-    - macOS qlmanage as lightweight render fallback
+    - LibreOffice soffice or libreoffice on Linux/Windows
+    - Poppler pdftoppm on Linux/Windows
     - Microsoft PowerPoint export automation only with explicit user approval
 api_wrapping:
   suggested_tools:

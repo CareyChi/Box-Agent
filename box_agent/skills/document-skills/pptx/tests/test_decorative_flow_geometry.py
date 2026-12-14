@@ -123,8 +123,6 @@ def test_nonflow_and_authored_hidden_decoration_do_not_add_spacing(exported, num
 def test_native_cover_title_stays_below_eyebrow(exported):
     root, pptx, _ = exported
     soffice = os.environ.get("BOX_AGENT_TEST_SOFFICE") or shutil.which("soffice")
-    if not soffice and Path("/Applications/LibreOffice.app/Contents/MacOS/soffice").is_file():
-        soffice = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
     pdftohtml = shutil.which("pdftohtml")
     if not soffice or not pdftohtml:
         pytest.skip("LibreOffice and pdftohtml are required for native rendering")

@@ -18,10 +18,14 @@ PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGP4jwMwDC0JALoev
 
 @pytest.fixture(autouse=True)
 def no_native_input_in_fake_driver_tests(monkeypatch):
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda pid: None)
-    monkeypatch.setattr(adapter, 'focus_file_panel', lambda *a, **k: {'effect': 'not_sent'})
-    monkeypatch.setattr(adapter, 'deliver_panel_key', lambda *args, **kwargs: None)
-    monkeypatch.setattr(adapter, 'verify_file_panel_front', lambda *args, **kwargs: None)
+    client = adapter.McpClient
+
+    def fixture_client(command, *args, **kwargs):
+        if command[0] != sys.executable:
+            pytest.fail("Unit tests must not launch a desktop driver")
+        return client(command, *args, **kwargs)
+
+    monkeypatch.setattr(adapter, "McpClient", fixture_client)
 
 
 def result(**state):
@@ -522,7 +526,7 @@ def test_background_actions_keep_exact_target_without_activation(method, args, t
     if method == 'pressKey':
         assert params['keys'] == ['cmd', 'shift', 'g']
     if method == 'paste':
-        assert params['keys'] == ['cmd', 'v']
+        assert params['keys'] == ['ctrl', 'v']
 
 
 @pytest.mark.parametrize('code', ['background_unavailable', 'same_pid_keyboard_ambiguity', 'off_space_or_ax_unresolved'])
@@ -692,7 +696,7 @@ def test_drag_retains_pr225_foreground_default():
 @pytest.mark.parametrize('method,args,expected_tool,expected', [
     ('pressKey', {'key': 'return'}, 'press_key', {'key': 'return'}),
     ('pressKey', {'key': 'cmd+o'}, 'hotkey', {'keys': ['cmd', 'o']}),
-    ('paste', {'text': 'hello'}, 'hotkey', {'keys': ['cmd', 'v']}),
+    ('paste', {'text': 'hello'}, 'hotkey', {'keys': ['ctrl', 'v']}),
 ])
 def test_keyboard_refusal_verifies_window_before_desktop_foreground_route(monkeypatch, method, args, expected_tool, expected):
     driver = FakeDriver()
@@ -779,22 +783,20 @@ def test_background_document_focus_wins_over_unchanged_stacking_order(monkeypatc
     first.update(title='proof.txt', z_index=2)
     second = {**first, 'window_id': 8, 'title': 'second.txt', 'z_index': 3}
     driver.responses['list_windows'] = result(windows=[first, second])
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda pid: 7)
+    first['is_focused'] = True
     api = adapter.Adapter(driver)
     assert api.windows({'pid': 42})['window_id'] == 7
     assert not any(n == 'bring_to_front' for n, _ in driver.calls)
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda pid: 999)
+    first['is_focused'] = False
     assert api.windows({'pid': 42})['window_id'] == 8
 
-@pytest.mark.parametrize('focused,current_space,expected', [(7, True, True), (None, True, False), (8, True, False), (7, False, False)])
-def test_live_ax_focused_window_survives_offscreen_flag(monkeypatch, focused, current_space, expected):
+def test_offscreen_window_cannot_be_picked_without_driver_visibility():
     driver = FakeDriver()
     row = driver.responses['list_windows']['structuredContent']['windows'][0]
-    row.update(is_on_screen=False, on_current_space=current_space)
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda pid, **kwargs: focused)
+    row.update(is_on_screen=False, is_focused=True)
     api = adapter.Adapter(driver)
     rows = api.visible_windows({'pid': 42})
-    assert bool(rows) is expected
+    assert not rows
     assert not any(name == 'bring_to_front' for name, _ in driver.calls)
 
 

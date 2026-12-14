@@ -21,13 +21,12 @@ import zipfile
 
 VERSION = "0.38.0"
 HASHES = {
-    "darwin-universal": "121cf20cafd2cfa69dd720e8967350c6406b22e558be6889de7a1ae3343b6d4b",
     "linux-arm64": "80c9ae66bc7322052dd426c6133c96086b33894bf06c972bca8215384400b33d",
     "linux-x86_64": "31ab9709dd91ce73677e49b9f3e75c6f0d3e4d9625c286c9e58262bfbea698dd",
     "windows-arm64": "d25c8ebfffb34e4c095ea170baf47b87c35dc0d1116f42e46b39df2bcbff8700",
     "windows-x86_64": "5edaa74d0afa1b55a9668dbc4f32736507bd2bd4d75b18ca1dc8881bb12402b5",
 }
-DIRECTORY = re.compile(rf"^{re.escape(VERSION)}-(darwin|linux|win32)-(arm64|x64)-[a-f0-9-]+$")
+DIRECTORY = re.compile(rf"^{re.escape(VERSION)}-(linux|win32)-(arm64|x64)-[a-f0-9-]+$")
 
 
 def shared_root() -> Path:
@@ -42,8 +41,6 @@ def shared_root() -> Path:
 
 
 def executable(directory: Path) -> Path:
-    if sys.platform == "darwin":
-        return directory / "CuaDriver.app" / "Contents" / "MacOS" / "cua-driver"
     return directory / ("cua-driver.exe" if sys.platform == "win32" else "cua-driver")
 
 
@@ -63,11 +60,11 @@ def shared_driver() -> Path | None:
 
 def release(base: str | None = None) -> tuple[str, str]:
     arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}.get(platform.machine().lower())
-    system = {"darwin": "darwin", "win32": "windows", "linux": "linux"}.get(sys.platform)
+    system = {"win32": "windows", "linux": "linux"}.get(sys.platform)
     if not arch or not system:
         raise ValueError("Unsupported CUA platform")
-    target = "darwin-universal" if system == "darwin" else f"{system}-{arch}"
-    suffix = ".tar.gz" if system == "darwin" else "-binary." + ("zip" if system == "windows" else "tar.gz")
+    target = f"{system}-{arch}"
+    suffix = "-binary." + ("zip" if system == "windows" else "tar.gz")
     root = (base or "").strip() or "https://github.com/trycua/cua/releases/download/"
     parsed = urlsplit(root)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
@@ -124,35 +121,12 @@ def verify(driver: Path) -> None:
     output = subprocess.run([str(driver), "--version"], check=True, capture_output=True, text=True, timeout=20).stdout
     if not re.search(rf"(?<![\w.]){re.escape(VERSION)}(?![\w.])", output):
         raise ValueError(f"CUA driver must be version {VERSION}")
-    if sys.platform == "darwin":
-        bundle = driver.parents[2]
-        for args in (["/usr/bin/codesign", "--verify", "--deep", "--strict", str(bundle)], ["/usr/sbin/spctl", "--assess", "--type", "execute", str(bundle)]):
-            subprocess.run(args, check=True, capture_output=True, timeout=20)
 
 
-def supports_pinned_release() -> bool:
-    return sys.platform == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}
-
-
-def install_cua(*, archive: Path | None = None, manifest: Path | None = None,
-                allow_development: bool = False) -> Path:
-    """Install an explicit receipted package or reuse/download the official release."""
-    from box_agent.plugins.cua import pinned_release
-
-    if archive is not None or manifest is not None or allow_development:
-        if archive is None or manifest is None:
-            raise ValueError("Supply both --archive and --manifest for a local Driver release")
-        return pinned_release.install_release(archive, manifest, allow_development=allow_development)
-
+def install_cua() -> Path:
+    """Reuse a verified local Driver or install the official release."""
     url, expected = release(os.environ.get("RACCOON_CUA_DOWNLOAD_BASE_URL"))
-    # The macOS ARM64 REPL shares verified installation receipts. Other platforms
-    # retain their existing standalone Driver installation contract.
-    mac_repl = supports_pinned_release()
-    if mac_repl:
-        installed = pinned_release.installed_pinned_driver()
-        existing = Path(installed) if installed else None
-    else:
-        existing = shared_driver()
+    existing = shared_driver()
     if existing:
         try:
             verify(existing)
@@ -193,14 +167,6 @@ def install_cua(*, archive: Path | None = None, manifest: Path | None = None,
         if sys.platform != "win32":
             driver.chmod(0o755)
         verify(driver)
-        if mac_repl:
-            receipt = {
-                "schema_version": 1, "platform": "darwin-arm64", "version": VERSION,
-                "size_bytes": downloaded,
-                "archive_sha256": expected, "executable_sha256": pinned_release.digest(driver),
-                "signing": "official",
-            }
-            return pinned_release.publish_verified_release(payload, receipt, Path(task))
         arch = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x64"
         directory = f"{VERSION}-{sys.platform}-{arch}-{uuid4()}"
         destination = root / directory

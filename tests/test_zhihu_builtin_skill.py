@@ -31,7 +31,6 @@ def test_zhihu_skill_is_a_marketplace_source_not_builtin() -> None:
     assert skill.source == "user"
     assert skill.skill_path == SKILLS_ROOT / "zhihu" / "SKILL.md"
     assert (SKILLS_ROOT / "zhihu" / "scripts" / "run.ps1").is_file()
-    assert (SKILLS_ROOT / "zhihu" / "scripts" / "run.sh").is_file()
 
 
 def test_zhihu_skill_uses_the_officev3_managed_cli_and_credentials() -> None:
@@ -43,6 +42,7 @@ def test_zhihu_skill_uses_the_officev3_managed_cli_and_credentials() -> None:
         "mode": "host-bundled",
         "host": "officev3",
     }
+    assert package_manifest["cli"]["platforms"] == ["windows-amd64"]
     assert "update_manifest_url" not in package_manifest["cli"]
     assert "Officev3 卡片配置" in skill_text
     assert "Agent 通过标准输入交给 CLI" in skill_text
@@ -55,30 +55,26 @@ def test_zhihu_skill_uses_the_officev3_managed_cli_and_credentials() -> None:
     assert "auth set --secret-stdin" in all_docs
     assert "模型上下文之外" not in all_docs
 
-    for script_name in ("setup.ps1", "setup.sh"):
-        setup_text = (skill_root / "scripts" / script_name).read_text(encoding="utf-8")
-        assert "HOST_MANAGED_INSTALL" in setup_text
-        assert "developer-cdn.zhihu.com" not in setup_text
+    setup_text = (skill_root / "scripts" / "setup.ps1").read_text(encoding="utf-8")
+    assert "HOST_MANAGED_INSTALL" in setup_text
+    assert "developer-cdn.zhihu.com" not in setup_text
 
     for script_name in ("run.ps1", "setup.ps1"):
         script_text = (skill_root / "scripts" / script_name).read_text(encoding="utf-8")
         assert script_text.isascii(), "Windows PowerShell 5 requires BOM-less scripts to be ASCII"
 
 
-def test_zhihu_posix_scripts_are_syntax_valid_and_report_host_repair(tmp_path: Path) -> None:
-    shell = shutil.which("sh")
+def test_zhihu_windows_script_reports_host_repair(tmp_path: Path) -> None:
+    shell = shutil.which("powershell") or shutil.which("pwsh")
     if shell is None:
         return
 
-    scripts_dir = SKILLS_ROOT / "zhihu" / "scripts"
-    for script_name in ("run.sh", "setup.sh"):
-        subprocess.run([shell, "-n", str(scripts_dir / script_name)], check=True)
-
+    script = SKILLS_ROOT / "zhihu" / "scripts" / "run.ps1"
     env = os.environ.copy()
     env.pop("ZHIHU_CLI_HOME", None)
-    env["HOME"] = str(tmp_path)
+    env["LOCALAPPDATA"] = str(tmp_path)
     result = subprocess.run(
-        [shell, str(scripts_dir / "run.sh"), "status"],
+        [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "status"],
         check=True,
         capture_output=True,
         env=env,

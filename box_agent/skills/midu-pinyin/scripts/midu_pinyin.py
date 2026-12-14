@@ -159,7 +159,7 @@ def annotate_text(text: str) -> PinyinResult:
 # 预览页样式：每个 <ruby> 包成 inline-block 并居中，相邻字之间留白，
 # 避免拼音比汉字宽时挤成一片（这是 ruby 默认排版最常见的“糊在一起”问题）。
 _PREVIEW_CSS = """
- body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;
+ body{font-family:system-ui,'Microsoft YaHei',sans-serif;
       max-width:900px;margin:40px auto;padding:0 24px;color:#222;background:#fff}
  h2{color:#444;font-size:18px;border-left:4px solid #c0392b;padding-left:10px;margin:34px 0 14px}
  .meta{color:#999;font-size:13px;margin-bottom:8px}
@@ -228,9 +228,6 @@ def render_preview_html(result: PinyinResult) -> str:
 
 
 def _default_temp_dir() -> Path:
-    """默认临时目录：mac 用 /tmp，其它系统（Windows 无 /tmp）用 tempfile.gettempdir()。"""
-    if sys.platform == "darwin":
-        return Path("/tmp")
     return Path(tempfile.gettempdir())
 
 
@@ -257,7 +254,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--html-out",
         dest="html_out",
         default=None,
-        help="注音预览页输出路径；默认写入系统临时目录（mac/Windows 通用），文件名带 transactionId",
+        help="注音预览页输出路径；默认写入系统临时目录，文件名带 transactionId",
     )
     p.add_argument("--no-html", dest="no_html", action="store_true", help="不生成预览页")
     return p

@@ -525,14 +525,11 @@ async def test_composite_agent_repl_rejection_preserves_every_active_choice(tmp_
     from box_agent.context_control import configure_context
     from box_agent.plugins.repl.runtime import ReplRuntime
     from box_agent.plugins.repl.tools import ReplTool
-    from box_agent.plugins.repl.worker_sandbox import sandbox_available
     from box_agent.session_control import SessionService
     from box_agent.session_log import SessionLog
     from box_agent.terminal_models import set_effort
     from tests.test_terminal_models import make_session
 
-    if sandbox_available():
-        pytest.skip("This native rejection requires an unavailable REPL sandbox")
     monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
     controller, _ = _controller(tmp_path)
     session, raw = make_session(tmp_path)

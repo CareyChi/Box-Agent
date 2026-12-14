@@ -28,8 +28,6 @@ def test_default_resource_directory_does_not_follow_profile(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("system,machine,target,suffix", [
-    ("darwin", "arm64", "darwin-universal", ".tar.gz"),
-    ("darwin", "x86_64", "darwin-universal", ".tar.gz"),
     ("linux", "aarch64", "linux-arm64", "-binary.tar.gz"),
     ("linux", "x86_64", "linux-x86_64", "-binary.tar.gz"),
     ("win32", "AMD64", "windows-x86_64", "-binary.zip"),

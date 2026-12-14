@@ -133,8 +133,8 @@ async def test_loader_excludes_retired_cua_sources_on_load_and_refresh(tmp_path,
     config = {"command": "/host/cua-driver", "args": ["mcp", "--embedded"], "disabled": disabled}
     file.write_text(json.dumps({"mcpServers": {"computer-use": config, "custom-desktop": config,
                                               "other": {"command": "other-mcp", "disabled": True}}}))
-    service = CuaService(CuaConfig(server_name="custom-desktop", tool_interface="app",
-                                   runtime=CuaRuntimeConfig(enabled=True)))
+    service = SimpleNamespace(name="custom-desktop", uses_driver_tools=False, mcp_disabled=False,
+                              close=AsyncMock())
     monkeypatch.setattr(loader, "_cua_service", service)
     service.prepare = AsyncMock()
     try:
@@ -226,11 +226,13 @@ async def test_legacy_disable_wins_over_host_at_registration_and_refresh(tmp_pat
     }))
     monkeypatch.setattr(loader, "_cua_service", None)
     service = create_cua_service(SimpleNamespace(plugins={"cua": {
-        "server_name": "custom-desktop", "tool_interface": "app"}}))
+        "server_name": "custom-desktop", "tool_interface": "driver"}}))
     runtime = ReplRuntime(node="unused", workspace=tmp_path, cua_service=service)
     runtime.agent = SimpleNamespace()
     tool = ReplTool(runtime, "cua")
     probe = AsyncMock()
+    reconnect = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(loader, "reconnect_mcp_server", reconnect)
     monkeypatch.setattr(service.manager, "ensure_ready", probe)
     monkeypatch.setattr(runtime, "_service", lambda *_: pytest.fail("worker started while disabled"))
 
@@ -249,23 +251,10 @@ async def test_legacy_disable_wins_over_host_at_registration_and_refresh(tmp_pat
         user.write_text('{"mcpServers": {}}')
         assert (await loader.reconcile_mcp_sources("user"))["success"]
         assert loader.get_cua_service() is service
+        reconnect.assert_awaited_with(service.name)
         user.write_text(json.dumps({"mcpServers": {name: {"disabled": True}}}))
         assert (await loader.reconcile_mcp_sources("user"))["success"]
         await assert_denied()  # A previously issued REPL reference is also denied.
     finally:
         await runtime.close()
         await loader.cleanup_mcp_connections()
-
-
-def test_sessions_cannot_silently_share_conflicting_native_interfaces(monkeypatch):
-    runtime = CuaRuntimeConfig(enabled=True, mode='external',
-                               driver_path='/host/driver', endpoint='/host/socket')
-    first = CuaService(CuaConfig(tool_interface="driver", runtime=runtime))
-    second = CuaService(CuaConfig(tool_interface='app', runtime=runtime))
-    monkeypatch.setattr(loader, '_cua_service', first)
-    try:
-        with pytest.raises(RuntimeError, match="CUA runtime is already registered"):
-            loader.register_cua_service(second)
-    finally:
-        first.adapter.cleanup()
-        second.adapter.cleanup()

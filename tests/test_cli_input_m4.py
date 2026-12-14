@@ -607,7 +607,7 @@ def test_menu_and_selector_keys_are_unchanged_in_vim_mode(tmp_path, monkeypatch)
 # ---------------------------------------------------------------------------
 
 
-def test_ctrl_z_suspends_only_on_macos_and_linux(tmp_path, monkeypatch):
+def test_ctrl_z_suspends_only_on_linux(tmp_path, monkeypatch):
     suspended: list[bool] = []
     monkeypatch.setattr(Application, "suspend_to_background", lambda self: suspended.append(True))
 

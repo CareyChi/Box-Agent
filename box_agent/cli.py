@@ -704,9 +704,7 @@ def _open_directory_in_file_manager(directory: Path) -> None:
     system = platform.system()
 
     try:
-        if system == "Darwin":
-            subprocess.run(["open", str(directory)], check=False)
-        elif system == "Windows":
+        if system == "Windows":
             subprocess.run(["explorer", str(directory)], check=False)
         elif system == "Linux":
             subprocess.run(["xdg-open", str(directory)], check=False)
@@ -1448,16 +1446,12 @@ Examples:
         help="Open the offline developer viewer for session trace JSONL files",
     )
 
-    cua_install = subparsers.add_parser("install-cua", help="Install the CuaDriver runtime for desktop control")
-    cua_install.add_argument("--archive", type=Path, help="Local verified macOS ARM64 Driver archive")
-    cua_install.add_argument("--manifest", type=Path, help="Matching Driver build receipt (driver-release.json)")
-    cua_install.add_argument("--allow-development-signature", action="store_true",
-                             help="Allow an explicitly supplied ad-hoc development release")
+    subparsers.add_parser("install-cua", help="Install the CuaDriver runtime for desktop control")
 
     # install-node subcommand
     node_parser = subparsers.add_parser(
         "install-node",
-        help="Install Box-Agent managed Node.js runtime for skills (macOS, Windows, Linux)",
+        help="Install Box-Agent managed Node.js runtime for skills (Windows, Linux)",
     )
     node_parser.add_argument(
         "--version",
@@ -1509,7 +1503,7 @@ def cmd_config(
 
         editor = os.environ.get("EDITOR")
         if not editor:
-            editor = "open" if platform.system() == "Darwin" else "vi"
+            editor = "vi"
         if not json_output:
             print(f"{Colors.BOLD}Config file:{Colors.RESET} {config_path}")
             print(f"{Colors.DIM}Opening with {editor}...{Colors.RESET}")
@@ -3447,7 +3441,7 @@ async def run_agent(
                                 pass
                             return
 
-                        # Unix/macOS
+                        # Linux
                         try:
                             import select
                             import termios
@@ -4672,23 +4666,15 @@ def main() -> int:
         from tarfile import TarError
         from zipfile import BadZipFile
 
-        from box_agent.tools.cua_install import install_cua, supports_pinned_release
+        from box_agent.tools.cua_install import install_cua
         try:
             print("Preparing CuaDriver (reuse verified installation or download)...", flush=True)
-            driver = install_cua(archive=args.archive, manifest=args.manifest,
-                                 allow_development=args.allow_development_signature)
+            driver = install_cua()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TarError, BadZipFile) as error:
             print(f"CUA installation failed: {error}")
-            if isinstance(error, RuntimeError) and not args.archive:
-                print("For a verified local package, use install-cua --archive <package> --manifest <receipt>.")
             return 1
         print(f"CuaDriver ready: {driver}")
-        if sys.platform == "darwin":
-            print(f'Grant system permissions before use: "{driver}" permissions grant')
-        if supports_pinned_release():
-            print("Restart Box-Agent to discover the installed driver.")
-        else:
-            print("Installed the standalone Driver. Restart Box-Agent to use it.")
+        print("Installed the standalone Driver. Restart Box-Agent to use it.")
         return 0
 
     workspace_dir = _workspace_from_args(args)

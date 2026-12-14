@@ -131,8 +131,9 @@ function loadBrowser() {
   const host = require("./playwright_host.js");
   host.ensurePlaywrightBrowsersPath();
   const prefix = process.env.BOX_AGENT_NODE_PREFIX || process.env.BOX_AGENT_RUNTIME_PREFIX
-    || (process.platform === "darwin" ? path.join(os.homedir(), "Library/Application Support/office-raccoon")
-      : process.platform === "win32" ? path.join(process.env.APPDATA || os.homedir(), "office-raccoon") : path.join(os.homedir(), ".config/office-raccoon"));
+    || (process.platform === "win32"
+      ? path.join(process.env.APPDATA || os.homedir(), "office-raccoon")
+      : path.join(os.homedir(), ".config/office-raccoon"));
   process.env.NODE_PATH = [path.join(prefix, "node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
   Module._initPaths();
   const { chromium } = host.loadPlaywright();

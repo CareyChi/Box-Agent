@@ -79,9 +79,6 @@ class DriverSteps:
 async def test_raw_driver_choice_keeps_lazy_readiness_discovery_and_revocation(
     tmp_path, monkeypatch, isolated_connector_runtime,
 ):
-    from box_agent.plugins.builtins import SessionCleanup
-    from box_agent.plugins.cua.tools import prepare_native_tools
-    from box_agent.plugins.repl import prepare_repl
     from box_agent.plugins.repl.policy import model_tool_filter
 
     file = tmp_path / "mcp.json"
@@ -112,9 +109,6 @@ async def test_raw_driver_choice_keeps_lazy_readiness_discovery_and_revocation(
     llm = DriverSteps(attempts)
     session = await AgentSession.open(config=config, host=HostBindings(llm_client=llm),
                                       options=SessionOptions(workspace_dir=tmp_path))
-    resources = SimpleNamespace(tools=[], cleanup=SessionCleanup(), context=SimpleNamespace(
-        config=SimpleNamespace(plugins={"repl": {"trusted_local_code": True, "node_path": sys.executable}}),
-        workspace=tmp_path))
     try:
         session.agent.add_user_message("用原始 Driver 接口观察 PID 42")
         events = [event async for event in session.run_events()]
@@ -130,13 +124,7 @@ async def test_raw_driver_choice_keeps_lazy_readiness_discovery_and_revocation(
         raw = mcp_loader._mcp_connections[0].tools[0]
         allowed = model_tool_filter([])
         assert allowed(ready) and allowed(raw)
-        monkeypatch.setattr("box_agent.plugins.repl.sys", SimpleNamespace(platform="darwin"))
-        monkeypatch.setattr("box_agent.plugins.cua.tools.sys", SimpleNamespace(platform="darwin"))
-        monkeypatch.setattr("box_agent.plugins.repl.worker_sandbox.sandbox_available", lambda: True)
-        prepare_repl(resources, permission_mode="default", cua_service=service)
-        prepare_native_tools(resources, cua_service=service)
-        assert {tool.name for tool in resources.tools} == {"browser_repl_js", "browser_repl_reset"}
-        assert resources.tools[0].runtime.cua_service is None
+        assert "cua_repl_js" not in session.agent.tools
         file.write_text(json.dumps({"mcpServers": {service.name: {"disabled": True}}}))
         assert (await mcp_loader.reconcile_mcp_sources("user"))["success"]
         assert not (await ready.execute()).success
@@ -148,26 +136,5 @@ async def test_raw_driver_choice_keeps_lazy_readiness_discovery_and_revocation(
         current = mcp_loader._mcp_connections[0].tools[0]
         assert (await current.invoke({"pid": 42})).success
     finally:
-        await resources.cleanup.aclose()
         await session.aclose()
         await mcp_loader.cleanup_mcp_connections()
-
-
-@pytest.mark.asyncio
-async def test_native_and_repl_share_readiness_and_honor_mcp_disable():
-    service = CuaService(CuaConfig(tool_interface="app", runtime=CuaRuntimeConfig(
-        enabled=True, mode="external", driver_path="/host/old-driver", endpoint="/host/private.sock")))
-    ready = EnsureCuaReadyTool(service)
-    service.adapter.ready = AsyncMock(return_value=True)
-    service.manager._start = AsyncMock()
-    try:
-        assert (await ready.execute()).success
-        await service.prepare()
-        service.mcp_disabled = True
-        assert not (await ready.execute()).success
-        with pytest.raises(ValueError, match="disabled by MCP configuration"):
-            await service.prepare()
-        assert service.adapter.ready.await_count == 2
-        service.manager._start.assert_not_awaited()
-    finally:
-        await service.close()

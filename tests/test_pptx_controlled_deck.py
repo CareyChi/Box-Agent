@@ -15631,8 +15631,7 @@ const {ensurePlaywrightBrowsersPath, chromiumLaunchOptions} = require(path.join(
 const {injectCaptureStyles, markDecorationNodes} = require(path.join(scripts, 'bg_capture.js'));
 const home = os.homedir();
 const prefix = process.env.BOX_AGENT_NODE_PREFIX || process.env.BOX_AGENT_RUNTIME_PREFIX ||
-  (process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'office-raccoon') :
-    process.platform === 'win32' ? path.join(process.env.APPDATA || home, 'office-raccoon') : path.join(home, '.config', 'office-raccoon'));
+  (process.platform === 'win32' ? path.join(process.env.APPDATA || home, 'office-raccoon') : path.join(home, '.config', 'office-raccoon'));
 process.env.NODE_PATH = [path.join(prefix, 'node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
 Module._initPaths();
 ensurePlaywrightBrowsersPath();
@@ -15928,7 +15927,7 @@ const {pathToFileURL}=require('url');
 const scripts=process.argv[2];
 const {ensurePlaywrightBrowsersPath,chromiumLaunchOptions}=require(path.join(scripts,'playwright_host.js'));
 const home=os.homedir();
-const prefix=process.env.BOX_AGENT_NODE_PREFIX || process.env.BOX_AGENT_RUNTIME_PREFIX || (process.platform==='darwin' ? path.join(home,'Library','Application Support','office-raccoon') : process.platform==='win32' ? path.join(process.env.APPDATA || home,'office-raccoon') : path.join(home,'.config','office-raccoon'));
+const prefix=process.env.BOX_AGENT_NODE_PREFIX || process.env.BOX_AGENT_RUNTIME_PREFIX || (process.platform==='win32' ? path.join(process.env.APPDATA || home,'office-raccoon') : path.join(home,'.config','office-raccoon'));
 process.env.NODE_PATH=[path.join(prefix,'node_modules'),process.env.NODE_PATH].filter(Boolean).join(path.delimiter);Module._initPaths();ensurePlaywrightBrowsersPath();
 const {chromium}=require('playwright');
 (async()=>{
@@ -16076,7 +16075,7 @@ def test_display_text_fitting_survives_editing_thumbnails_and_saved_html(tmp_pat
     probe.write_text(r'''
 const fs=require('fs'),path=require('path'),os=require('os'),Module=require('module'),{pathToFileURL}=require('url');
 const scripts=process.argv[2],host=require(path.join(scripts,'playwright_host.js'));host.ensurePlaywrightBrowsersPath();
-const prefix=process.env.BOX_AGENT_NODE_PREFIX || process.env.BOX_AGENT_RUNTIME_PREFIX || (process.platform==='darwin' ? path.join(os.homedir(),'Library/Application Support/office-raccoon') : process.platform==='win32' ? path.join(process.env.APPDATA || os.homedir(),'office-raccoon') : path.join(os.homedir(),'.config/office-raccoon'));
+const prefix=process.env.BOX_AGENT_NODE_PREFIX || process.env.BOX_AGENT_RUNTIME_PREFIX || (process.platform==='win32' ? path.join(process.env.APPDATA || os.homedir(),'office-raccoon') : path.join(os.homedir(),'.config/office-raccoon'));
 process.env.NODE_PATH=[path.join(prefix,'node_modules'),process.env.NODE_PATH].filter(Boolean).join(path.delimiter);Module._initPaths();const{chromium}=require('playwright');
 (async()=>{const browser=await chromium.launch(host.chromiumLaunchOptions(chromium,{headless:true}).options);try{
  const page=await browser.newPage({viewport:{width:1440,height:900}});
@@ -16264,7 +16263,7 @@ def test_open_composition_editor_refits_new_copy_and_preserves_saved_layout(tmp_
     probe.write_text(r'''
 const fs=require('fs'),path=require('path'),os=require('os'),Module=require('module'),{pathToFileURL}=require('url');
 const host=require(path.join(process.argv[2],'playwright_host.js'));host.ensurePlaywrightBrowsersPath();
-const prefix=process.env.BOX_AGENT_NODE_PREFIX||process.env.BOX_AGENT_RUNTIME_PREFIX||(process.platform==='darwin'?path.join(os.homedir(),'Library/Application Support/office-raccoon'):process.platform==='win32'?path.join(process.env.APPDATA||os.homedir(),'office-raccoon'):path.join(os.homedir(),'.config/office-raccoon'));
+const prefix=process.env.BOX_AGENT_NODE_PREFIX||process.env.BOX_AGENT_RUNTIME_PREFIX||(process.platform==='win32'?path.join(process.env.APPDATA||os.homedir(),'office-raccoon'):path.join(os.homedir(),'.config/office-raccoon'));
 process.env.NODE_PATH=[path.join(prefix,'node_modules'),process.env.NODE_PATH].filter(Boolean).join(path.delimiter);Module._initPaths();const{chromium}=require('playwright');
 (async()=>{const b=await chromium.launch(host.chromiumLaunchOptions(chromium,{headless:true}).options);try{const p=await b.newPage({viewport:{width:1440,height:900}});await p.addInitScript(()=>Object.defineProperty(navigator,'webdriver',{configurable:true,get:()=>false}));await p.goto(pathToFileURL(process.argv[3]).href);await p.evaluate(()=>window.__deckTextReady);
 await p.locator('[data-action="edit"]').click();const detail=p.locator('#deck-root [data-prop-path="actions.0.detail"]');await detail.fill('明确复盘需要的材料。');await detail.press('Tab');

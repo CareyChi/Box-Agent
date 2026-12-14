@@ -1,11 +1,9 @@
-"""Check the built-in files against the release and the client ZIP against its npm lock."""
+"""Check the built-in files against the release and its npm lock."""
 
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
-
-from scripts import package_ppt_design_preview as preview
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -20,7 +18,7 @@ def test_bundled_files_match_the_release_except_for_declared_changes():
     release = json.loads(manifest)
     assert release["version"] == source.get("upstream_version", source["version"])
     aliases = source["skill_names"]
-    assert preview.NAMES == {builtin: upstream for upstream, builtin in aliases.items()}
+    assert len(set(aliases.values())) == len(aliases)
     omitted = set(source["omitted_upstream_files"])
     assert omitted <= release["files"].keys()
 
@@ -49,17 +47,9 @@ def test_bundled_files_match_the_release_except_for_declared_changes():
     assert bundled == expected
 
 
-def test_mac_preview_ships_all_locked_renderer_dependencies():
+def test_renderer_dependencies_are_locked():
     manifest = json.loads((DSL / "package.json").read_bytes())
     packages = json.loads((DSL / "package-lock.json").read_bytes())["packages"]
-    native = set(preview.NATIVE)
     assert manifest["dependencies"] == packages[""]["dependencies"]
-    assert manifest["dependencies"].keys() <= set(preview.JS) | native
-    for name in native:
-        package = packages[f"node_modules/{name}"]
-        needed = set(package.get("dependencies", {}))
-        for optional in package.get("optionalDependencies", {}):
-            target = packages[f"node_modules/{optional}"]
-            if "darwin" in target.get("os", ["darwin"]) and "arm64" in target.get("cpu", ["arm64"]):
-                needed.add(optional)
-        assert needed <= native, (name, needed - native)
+    for name in manifest["dependencies"]:
+        assert f"node_modules/{name}" in packages

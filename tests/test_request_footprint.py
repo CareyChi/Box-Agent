@@ -126,8 +126,8 @@ def test_footprint_does_not_depend_on_installed_managed_runtimes(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX footprint baseline")
-@pytest.mark.parametrize("system", ["Darwin", "Linux"])
-def test_footprint_matches_snapshot_across_posix_hosts(monkeypatch, system):
+def test_footprint_matches_linux_snapshot(monkeypatch):
+    system = "Linux"
     import asyncio
     from types import SimpleNamespace
 

@@ -268,7 +268,7 @@ The script:
 - Recalculates all formulas in all sheets
 - Scans ALL cells for Excel errors (#REF!, #DIV/0!, etc.)
 - Returns JSON with detailed error locations and counts
-- Works on both Linux and macOS
+- Works on Linux
 
 **When to skip recalculation entirely**: If the spreadsheet only contains data (no formulas), or if the user doesn't need computed values baked in, skip `recalc.py` and deliver the file directly.
 

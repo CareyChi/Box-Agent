@@ -186,9 +186,6 @@ def preview_pptx(path: Path, output: Path, batch_size: int = 4) -> dict:
                     recovered = refresh_text_verification(path, output, recovered)
                     return preview_result(path, output, recovered, reused=True)
     office = executable("soffice")
-    if not office:
-        app = Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")
-        office = str(app) if app.exists() else None
     raster = executable("pdftoppm")
     if not office or not raster:
         raise ValueError("本地预览需要 LibreOffice（soffice）和 Poppler（pdftoppm），PPTX 本身无需它们即可生成")

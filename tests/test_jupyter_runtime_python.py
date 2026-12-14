@@ -189,7 +189,7 @@ def test_sandbox_env_accepts_host_python_on_non_windows(
     python_path = tmp_path / "runtime" / "python" / "bin" / "python"
     _make_executable(python_path)
     monkeypatch.setenv("BOX_AGENT_SANDBOX_PYTHON", str(python_path))
-    monkeypatch.setattr(jupyter_tool.sys, "platform", "darwin")
+    monkeypatch.setattr(jupyter_tool.sys, "platform", "linux")
 
     env = SandboxEnvironment(base_dir=tmp_path / "sandbox")
 

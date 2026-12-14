@@ -1148,7 +1148,7 @@ class TestStdioEnvBuild:
         return {**default, **server_env} if server_env is not None else default
 
     def test_non_windows_returns_server_env_untouched(self, monkeypatch):
-        """macOS/Linux path must not diverge from the pre-fix baseline."""
+        """Linux path must not diverge from the pre-fix baseline."""
         monkeypatch.setattr("box_agent.tools.mcp_loader.sys.platform", "linux")
 
         conn = MCPServerConnection(name="ssh", command="ssh", env={"FOO": "bar"})

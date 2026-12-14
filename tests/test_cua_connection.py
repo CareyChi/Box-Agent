@@ -9,13 +9,11 @@ from box_agent.plugins.cua.config import CuaConfig, CuaRuntimeConfig
 from box_agent.plugins.cua.ready_tool import CuaService
 
 
-@pytest.mark.parametrize('platform,expected', [('darwin', 'app'), ('linux', 'driver'), ('win32', 'driver')])
-def test_default_interface_selects_app_on_macos(monkeypatch, platform, expected):
-    from box_agent.plugins.cua import config
-
-    monkeypatch.setattr(config.sys, 'platform', platform)
-    assert CuaConfig().tool_interface == expected
+def test_driver_is_the_only_supported_session_interface():
+    assert CuaConfig().tool_interface == 'driver'
     assert CuaConfig(tool_interface='driver').tool_interface == 'driver'
+    with pytest.raises(ValueError):
+        CuaConfig(tool_interface='app')
 
 
 @pytest.mark.parametrize('mode', ['standalone', 'external'])

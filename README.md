@@ -12,7 +12,7 @@
 
 ## 安装与运行
 
-需要 [uv](https://docs.astral.sh/uv/) 与本机已安装的 Python 3.10–3.14。以下命令在 PowerShell、bash 与 zsh 中通用。
+支持 Windows 和 Linux。需要 [uv](https://docs.astral.sh/uv/) 与本机已安装的 Python 3.10–3.14。以下命令可在 Windows 的 PowerShell 或 Linux 的 Bash 中运行。
 
 安装（已安装时执行同一命令即升级到 `main` 最新提交）：
 

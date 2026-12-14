@@ -11,7 +11,6 @@ import os
 import shutil
 import socket
 import struct
-import sys
 import tempfile
 import threading
 import time
@@ -26,15 +25,6 @@ from box_agent.tools.browser_runtime_scope import (
 )
 from box_agent.tools.engine.execution import invoke_tool_once
 from .browser import BrowserBackend, active_tab_url, managed_screenshot
-
-
-def native_window_command() -> list[str]:
-    """Use the dedicated entry in frozen builds, preserving bounded subprocess IO."""
-    from box_agent.acp.runtime_entry import CUA_NATIVE_ARG
-
-    if getattr(sys, "frozen", False):
-        return [sys.executable, CUA_NATIVE_ARG]
-    return [sys.executable, "-m", "box_agent.acp.runtime_entry", CUA_NATIVE_ARG]
 
 
 @dataclass
@@ -149,10 +139,15 @@ class ReplRuntime:
             return result, generation
 
     def _service(self, capability, mode, realm):
-        from box_agent._vendor.mac_cua.cua_adapter import cua_adapter as native
-        from box_agent._vendor.mac_cua.cua_adapter.cua_service import ReplService
+        from .browser_worker import ReplService
         from .documentation import manual
-        from .worker_sandbox import sandbox_command
+
+        if capability != "browser":
+            raise ValueError("Native JavaScript tools are unavailable. Use Driver MCP instead.")
+        if self.sandboxed:
+            raise RuntimeError("The REPL sandbox is unavailable")
+        if os.name != "posix":
+            raise RuntimeError("Browser REPL requires POSIX socket inheritance")
 
         def invoke(name, args, deadline, expected, *, expected_page=None):
             cell = realm.cell
@@ -170,39 +165,17 @@ class ReplRuntime:
                 future.cancel()
                 raise ValueError("ActionOutcomeUnknown: backend timed out; observe before retrying")
 
-        def driver(timeout):
-            if self.cua_service is None:
-                raise ValueError("CUA runtime is not configured")
-            deadline = realm.cell["deadline"]
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("JS timed out before Driver setup; session reset; do not replay.")
-            client = native.McpClient(self.cua_service.driver_command(), timeout=min(timeout, remaining))
-            # Handshake and Adapter construction share the owning cell budget.
-            client.deadline = deadline
-            return client
-
         def check(method, handle, args):
             cell = realm.cell
             if cell is None or cell["cancelled"].is_set() or self.agent is None:
                 raise ValueError("CellEnded: operation was not dispatched")
-            if capability == "cua":
-                self.cua_service.check_mcp_policy()
             try:
                 check_tool_cancellation()
             except RuntimeError as exc:
                 raise ValueError(str(exc)) from exc
 
-        # The host can opt into the upstream per-cell Driver trace for this
-        # launch. Keep raw AX and screenshot evidence in the owning session.
-        evidence_dir = None
-        if capability == "cua" and os.environ.get("BOX_AGENT_CUA_TRACE") == "1":
-            log_path = getattr(getattr(self.agent, "session_log", None), "path", None)
-            if log_path is not None:
-                evidence_dir = Path(log_path).parent / "cua-evidence"
-
-        script = Path(native.__file__).with_name("cua_repl.mjs")
-        env_keys = ("LANG",) if self.sandboxed else ("PATH", "LANG", "TMPDIR")
+        script = Path(__file__).with_name("browser_worker.mjs")
+        env_keys = ("PATH", "LANG", "TMPDIR")
 
         class BoundedReplService(ReplService):
             def send(self, value):
@@ -230,20 +203,12 @@ class ReplRuntime:
                     pending = pending[sent:]
 
         return BoundedReplService(
-            driver, self.node, script,
-            worker_command=sandbox_command(self.node, script) if self.sandboxed else None,
-            evidence_dir=evidence_dir,
-            capability=capability, documentation=manual(capability, mode),
+            self.node, script, documentation=manual(capability, mode),
             browser_backend_factory=(lambda: BrowserBackend(
                 mode, invoke, workspace=self.workspace, stage_upload=self._stage_upload,
-            )) if mode else None,
-            dispatch_check=check, worker_cwd="/" if self.sandboxed else str(self.workspace),
+            )),
+            dispatch_check=check, worker_cwd=str(self.workspace),
             worker_env={key: os.environ[key] for key in env_keys if key in os.environ},
-            adapter_factory=lambda *args, **kwargs: native.Adapter(
-                *args, native_command=native_window_command(), **kwargs),
-            action_error=native.ActionError, result_data=native.data,
-            evidence_contract=native.evidence_contract, mcp_client=native.McpClient,
-            driver_timeout_seconds=native.DRIVER_TIMEOUT_SECONDS,
         )
 
     async def execute(self, capability, mode, code, title, timeout_ms, context):

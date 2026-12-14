@@ -26,13 +26,10 @@ function officeRaccoonPrefix() {
   if (process.env.BOX_AGENT_NODE_PREFIX) return process.env.BOX_AGENT_NODE_PREFIX;
   if (process.env.BOX_AGENT_RUNTIME_PREFIX) return process.env.BOX_AGENT_RUNTIME_PREFIX;
   // Use os.homedir() (HOME if set, else passwd lookup) — NOT process.env.HOME,
-  // which is empty in GUI/launchd/spawn contexts where HOME is unset. Must match
+  // which is empty in GUI or spawned processes where HOME is unset. Must match
   // check_html_export_env.js exactly, or the env preflight resolves playwright
   // while the real launch (different prefix) fails with "no playwright".
   const home = os.homedir();
-  if (process.platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "office-raccoon");
-  }
   if (process.platform === "win32") {
     return path.join(process.env.APPDATA || home, "office-raccoon");
   }

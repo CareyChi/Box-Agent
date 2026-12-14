@@ -51,33 +51,6 @@ def test_pdf_figure_index_and_page_use_same_encoding(gbk):
     assert CAPTION not in str(error.value)
 
 
-def test_cua_config_manual_and_receipt(gbk, monkeypatch):
-    from box_agent._vendor.mac_cua.cua_adapter import cua_adapter
-
-    config = gbk / "browser.json"
-    config.write_text(json.dumps({"name": CAPTION}, ensure_ascii=False), encoding="utf-8")
-    (gbk / "cua_api.md").write_text(CAPTION, encoding="utf-8")
-    sent = []
-
-    def serve(service):
-        assert service.browser_config == {"name": CAPTION}
-        service.start = lambda: None
-        service.send = sent.append
-        service.inbox = Queue()
-        service.inbox.put({"kind": "call", "cell": 1, "id": 1, "method": "documentation"})
-        service.inbox.put({"kind": "done", "cell": 1})
-        assert not service.execute(CAPTION)["isError"]
-
-    monkeypatch.setattr(cua_adapter, "serve", serve)
-    monkeypatch.setattr(cua_adapter.signal, "signal", lambda *_: None)
-    monkeypatch.setattr(sys, "argv", ["adapter", "--driver", "fixture", "--script", str(gbk / "worker.mjs"),
-                                      "--browser-config", str(config), "--evidence-dir", str(gbk)])
-    cua_adapter.main()
-    assert sent[-1] == {"kind": "reply", "id": 1, "value": CAPTION}
-    receipt, = gbk.glob("*.jsonl")
-    assert json.loads(receipt.read_bytes().splitlines()[0])["code"] == CAPTION
-
-
 @pytest.mark.parametrize("script", ["create_validation_image", "fill_pdf_form_with_annotations"])
 def test_pdf_field_scripts_read_utf8(gbk, script):
     from PIL import Image

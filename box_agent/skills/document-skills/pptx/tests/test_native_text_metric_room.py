@@ -112,8 +112,6 @@ def exported(tmp_path_factory):
 def native(exported):
     root, pptx, _ = exported
     soffice = os.environ.get("BOX_AGENT_TEST_SOFFICE") or shutil.which("soffice")
-    if not soffice and Path("/Applications/LibreOffice.app/Contents/MacOS/soffice").is_file():
-        soffice = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
     pdftohtml = shutil.which("pdftohtml")
     if not soffice or not pdftohtml:
         pytest.skip("LibreOffice and pdftohtml are required for native-render checks")

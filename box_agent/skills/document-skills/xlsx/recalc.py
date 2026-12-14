@@ -21,10 +21,7 @@ def _soffice_available() -> bool:
 
 def setup_libreoffice_macro():
     """Setup LibreOffice macro for recalculation if not already configured"""
-    if platform.system() == 'Darwin':
-        macro_dir = os.path.expanduser('~/Library/Application Support/LibreOffice/4/user/basic/Standard')
-    else:
-        macro_dir = os.path.expanduser('~/.config/libreoffice/4/user/basic/Standard')
+    macro_dir = os.path.expanduser('~/.config/libreoffice/4/user/basic/Standard')
     
     macro_file = os.path.join(macro_dir, 'Module1.xba')
     
@@ -106,19 +103,8 @@ def recalc(filename, timeout=30):
         abs_path
     ]
     
-    # Handle timeout command differences between Linux and macOS
-    if platform.system() != 'Windows':
-        timeout_cmd = 'timeout' if platform.system() == 'Linux' else None
-        if platform.system() == 'Darwin':
-            # Check if gtimeout is available on macOS
-            try:
-                subprocess.run(['gtimeout', '--version'], capture_output=True, timeout=1, check=False)
-                timeout_cmd = 'gtimeout'
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                pass
-        
-        if timeout_cmd:
-            cmd = [timeout_cmd, str(timeout)] + cmd
+    if platform.system() == 'Linux':
+        cmd = ['timeout', str(timeout)] + cmd
     
     result = subprocess.run(cmd, capture_output=True, text=True)
     

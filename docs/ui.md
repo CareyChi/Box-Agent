@@ -62,7 +62,7 @@
 | Ctrl+G、Ctrl+X Ctrl+E | 用外部编辑器编辑当前输入（§5.7） |
 | Alt+V、Ctrl+V | 粘贴剪贴板图片（§5.7） |
 | Ctrl+_ | 撤销上一次编辑 |
-| Ctrl+Z | macOS、Linux 上挂起进程，`fg` 恢复 |
+| Ctrl+Z | Linux 上挂起进程，`fg` 恢复 |
 
 - 选择器（模型、effort、主 Agent、会话等）与面板不画四周边框，替换输入框与其下方一行、贴屏幕底部显示，顶部一条占满宽度的 `▔` 线（`suggestion` 色）；标题一行，选项前缀 `❯ ` 表示选中，选中项为 `suggestion` 色；支持 ↑/↓、数字键直选、输入筛选、Enter 确认、Esc 取消。模型选择器中 ←/→ 调节 effort，Enter 保存为用户默认，`s` 只用于本会话。
 - 选择器的选项可分组：组名单独占一行（次要文字样式），不可选中、不参与编号，编号跨组连续；组内选项全部被筛掉时组名不显示。
@@ -305,7 +305,7 @@
 - 外部编辑器（Ctrl+G 或 Ctrl+X Ctrl+E）：编辑当前输入，编辑器选择同 §5.6 `/memory` 的 `Edit`；编辑器以 0 退出后输入框替换为文件内容（去掉末尾换行），不自动提交；非 0 退出时保留原输入并提示一行。临时文件用后删除。
 - vim 模式：用户设置 `editorMode`（默认 `normal`，可为 `vim`），在设置面板 `Config` 标签的 `Editor mode` 项切换，立即生效。`vim` 下输入框使用 vi 键位（NORMAL、INSERT、VISUAL），初始为 INSERT，INSERT 时底部提示行左侧显示 `-- INSERT --`。INSERT 中 Esc 只回到 NORMAL，NORMAL 中的 Esc、Esc Esc 按 §3.1 处理；Enter 在两种模式都提交。
 - 图片粘贴（Alt+V；终端把 Ctrl+V 交给程序时同样生效。vim 模式下 Ctrl+V 只在 INSERT 且补全菜单未打开时粘贴，其他状态保留 vi 原生行为）：读取系统剪贴板图片，在光标处插入 `[Image #N]`，提交时图片随该消息发送；删除占位文本即移除该图片；每条消息最多 20 张。内置斜杠命令（`/steer` 除外）后面只跟图片占位时按不带参数执行；命令没有用到图片时，占位与图片放回输入框。剪贴板没有图片时显示 `No image found in clipboard`。用现有依赖 Pillow 读取（Linux 需系统有 `wl-paste` 或 `xclip`，缺少时提示）。
-- 通知：用户设置 `preferredNotifChannel`（默认 `auto`，可为 `terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled`），在 `Config` 标签的 `Local notifications` 项选择。回合结束或出现权限对话时，距最后一次按键超过 6 秒则通知一次。`auto` 在 iTerm2、Kitty、Ghostty 发该终端的桌面通知序列，Apple Terminal 发响铃，其他终端不通知。
+- 通知：用户设置 `preferredNotifChannel`（默认 `auto`，可为 `terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled`），在 `Config` 标签的 `Local notifications` 项选择。回合结束或出现权限对话时，距最后一次按键超过 6 秒则通知一次。`auto` 根据连接到宿主的终端选择通知方式：iTerm2、Kitty、Ghostty 使用各自的桌面通知序列，Apple Terminal 使用响铃，其他终端不通知。这里判断的是终端客户端，不是 Box-Agent 的运行平台。
 - 终端标题：标题为 `✳ <名称>`，名称取会话名称，未命名时取首条提示首行（最多 40 列），还没有提示时为 `Box Agent`；不为生成标题请求模型；退出时清空。
 - 首次信任对话：交互启动时工作区未被信任则先显示对话。版式为一条占满终端宽度的 `─` 横线，其下内容缩进一格、无外框、段落之间空一行，依次为 `Accessing workspace:`、工作区路径、`Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.`、`Box Agent'll be able to read, edit, and execute files here.`，选项依次为 `No, exit`（初始选中，Esc 等同）、`Yes, I trust this folder`（选项不编号，选中前缀 `❯ `），按键提示 `enter to confirm · esc to cancel`。信任按 [data-model.md](data-model.md) §3.6 记录，子目录继承；在用户主目录启动时只对本次会话有效。对话只决定是否进入会话，不改变项目 Hook、权限规则与项目 MCP 的逐项批准。会话内经 `/workspace`、`/resume` 切换到未信任的工作区时，在读取目标目录的项目设置与项目代理之前显示同一对话，拒绝则保持原工作区。无头模式、管道输入与非交互终端不显示。
 
@@ -319,7 +319,7 @@
 | 命令 | 行为 |
 | --- | --- |
 | `/mcp status\|list\|get NAME\|add NAME JSON\|remove NAME\|enable NAME\|disable NAME\|reconnect NAME`，`--scope user\|project` | scope默认user；项目配置为.mcp.json，enable批准当前指纹，disable撤销；连接仅作用于所属会话。离线mcp add/list/get/remove只保存/读取配置，不启动模型或服务器。JSON支持对象文本或@FILE |
-| `/computer-use status\|enable\|disable\|start\|probe`（别名 `/cua`） | `status` 区分 disabled、not_probed、ready、unavailable；其余做真实准备或探测 |
+| `/computer-use status\|enable\|disable\|start\|probe`（别名 `/cua`） | `plugins.cua.tool_interface` 仅支持 `driver`；`status` 区分 disabled、not_probed、ready、unavailable；其余做真实准备或探测 |
 | `/skills list\|show\|reload\|install DIR\|uninstall NAME\|use NAME [TASK]`，`--scope user\|project` | 读取原生 Skill 目录；安装校验后复制，遵守内置名保留；`/NAME TASK` 等同 `use` |
 | `/hooks list\|add MODULE.CLASS\|remove MODULE.CLASS\|reload` | 保留 Python Hook 管理：变更在当前运行结束后处理，保存失败时保留原会话；成功后关闭旧会话并同 ID 重开装配 |
 | `/hooks commands list\|reload\|approve ID\|revoke ID` | 管理共享设置中的命令 Hook；项目及本机来源须批准当前指纹，变更只在空闲执行；不改变旧 Python Hook 命令 |

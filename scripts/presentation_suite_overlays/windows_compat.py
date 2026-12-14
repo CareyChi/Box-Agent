@@ -1,6 +1,7 @@
 """Checked platform adaptations of the pinned presentation suite."""
 
 import ast
+from hashlib import sha256
 
 
 def _replace(text: str, old: str, new: str) -> str:
@@ -27,13 +28,6 @@ def _browser_layouts():
             ["chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win/headless_shell.exe"],
             ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"],
         )
-    if system == "Darwin":
-        arch = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x64"
-        return (
-            [f"chrome-headless-shell-mac-{arch}/chrome-headless-shell"],
-            [f"chrome-mac-{arch}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-             "chrome-mac/Chromium.app/Contents/MacOS/Chromium"],
-        )
     return (
         ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell"],
         ["chrome-linux64/chrome", "chrome-linux/chrome"],
@@ -54,8 +48,6 @@ def _browser_cache_roots(p):
         return roots
     if platform.system() == "Windows":
         roots.append(Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "ms-playwright")
-    elif platform.system() == "Darwin":
-        roots.append(Path.home() / "Library/Caches/ms-playwright")
     roots.extend([Path.home() / ".cache/ms-playwright", Path.home() / ".box-agent/browsers"])
     return list(dict.fromkeys(roots))
 
@@ -183,6 +175,7 @@ DOCTOR_PROBE = '''\
 def apply(relative: str, data: bytes) -> bytes:
     if relative not in {
         "skills/sn-ppt-standard/scripts/render.py",
+        "skills/sn-ppt-standard/scripts/export_pptx/lib/browser_picker.mjs",
         "skills/sn-ppt-standard/scripts/image_cutout.py",
         "skills/sn-ppt-standard/scripts/install.sh",
         "skills/sn-ppt-dazzle/scripts/render_deck.py",
@@ -190,7 +183,17 @@ def apply(relative: str, data: bytes) -> bytes:
     }:
         return data
     text = data.decode("utf-8")
-    if relative.endswith("/render.py"):
+    if relative.endswith("/browser_picker.mjs"):
+        start = text.index("// 各平台架构目录名")
+        end = text.index("  if (plat === 'win32') {", start)
+        header = text[start:end]
+        if sha256(header.encode()).hexdigest() != "00f502f6acd36d74928aa9128b9e7108192ef50f6c7d85da701005290173a3dd":
+            raise ValueError("Presentation platform overlay needs review: archNames")
+        text = _replace(text, header, """// 各平台架构目录名（与 render.py 的 _browser_layouts 保持一致）
+function archNames() {
+  const plat = process.platform;
+""")
+    elif relative.endswith("/render.py"):
         text = _replace(text, "import fcntl as _fcntl\n", "from pathlib import Path\nfrom file_lock import lock_file, unlock_file\n")
         text = _replace(text, '_fcntl.flock(lock.fileno(), _fcntl.LOCK_EX)', 'lock_file(lock)')
         text = _replace(text, '_fcntl.flock(lock.fileno(), _fcntl.LOCK_UN)', 'unlock_file(lock)')

@@ -8,7 +8,7 @@
 | ACP 服务 | `box-agent-acp`（`box_agent.acp.server:main`） | stdio 上的 ACP JSON-RPC，供桌面宿主嵌入（[interfaces.md](interfaces.md) §2） |
 | Python SDK | `box_agent` 包：`AgentService`、`RunRequest`、`AgentRunHandle`、`AgentSession` | 程序内调用（[interfaces.md](interfaces.md) §4） |
 | 独立运行时 | `scripts/build_runtime.py` 等；运行入口 `box_agent/acp/runtime_entry.py` | PyInstaller 打包的免 Python ACP 运行时 |
-| 内置 MCP 服务 | `box-agent-web-extract-mcp`、`box-agent-cua-mcp` | 网页抽取与 Computer Use 驱动 |
+| 内置 MCP 服务 | `box-agent-web-extract-mcp`、`box-agent-cua-mcp` | 网页抽取与 Computer Use 驱动。后者和独立 ACP 运行时的 `--cua-mcp` 为兼容入口。 |
 | 运行时构建命令 | `box-agent-build-runtime` | 供宿主在安装环境中构建运行时 |
 | 追踪查看器 | `box_agent/trace_viewer/` | 本机网页查看会话追踪 |
 
@@ -103,7 +103,7 @@ general_review/ci/              CI 门禁脚本
 
 ## 8. 支持平台
 
-- Windows、macOS、Linux；功能实现同时考虑三端的路径、换行、编码、进程与信号、终端能力。
-- 实机验证只在 Windows x64 上进行。macOS 与 Linux 以 CI 的测试矩阵为准（[dev-core.md](dev-core.md) §10）。
-- 独立运行时按平台分别构建：`scripts/build_win_runtime.py`、`scripts/build_macos_runtimes.py`、`scripts/build_linux_runtime_docker.sh`，公共逻辑在 `scripts/build_runtime.py`。
+- 仅支持 Windows 和 Linux。功能实现同时考虑两种系统的路径、换行、编码、进程与信号、终端能力。
+- 实机验证只在 Windows x64 上进行。CI 在 Windows 和 Ubuntu 上分别运行终端及平台专项测试，通用测试在 Ubuntu 上运行（[dev-core.md](dev-core.md) §10.2）。
+- 独立运行时按平台分别构建：Windows 使用 `scripts/build_win_runtime.py`，Linux 使用 `scripts/build_linux_runtime_docker.sh`，公共逻辑在 `scripts/build_runtime.py`。
 - 系统依赖不自动安装：ripgrep（代码搜索工具，宿主可用 `BOX_AGENT_RG` 指定）、LibreOffice（文档重算）、Node.js（部分 MCP 与 Skill）、ffmpeg（视频读取）。缺失时相关能力不可用并给出原错误。

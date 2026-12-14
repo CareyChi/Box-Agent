@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 import yaml
 
 from .agent_session import AgentSession
-from .agent_profiles import sync_profile_mcp_tools, sync_profile_native_tools
+from .agent_profiles import sync_profile_mcp_tools
 from .config import Config
 from .session_log import SessionLogInUseError, _acquire_writer_lock, _release_writer_lock
 from .terminal_auth import _write_private, _yaml
@@ -131,17 +131,6 @@ def _sync(config: Config, session: AgentSession | None) -> None:
         return
     if not config.tools.mcp.deferred_loading_enabled:
         sync_profile_mcp_tools(session, loader.get_all_mcp_tools())
-    if session.plugin_session is not None:
-        from .plugins.cua.tools import NativeCuaTool
-
-        service = loader._cua_service
-        host = _cua_host_runtime()
-        enabled = (config.tools.enable_mcp and service is not None and service.config.enabled
-                   and not service.mcp_disabled and not service.uses_driver_tools
-                   and (host is None or host.enabled))
-        native_tools = [tool for tool in session.plugin_session.resources.tools
-                        if isinstance(tool, NativeCuaTool)] if enabled else []
-        sync_profile_native_tools(session, native_tools, managed_type=NativeCuaTool)
 
 
 async def _ensure_loaded(config: Config, session: AgentSession | None) -> None:
@@ -255,7 +244,6 @@ def _cua_host_runtime():
 def _cua_status(config: Config, service) -> dict[str, Any]:
     from .plugins.cua.driver import installed_driver
     from .plugins.cua.config import CuaConfig
-    from .plugins.cua.pinned_release import installed_pinned_driver
     settings = CuaConfig.model_validate(config.plugins.get("cua") or {}) if service is None else service.settings
     host = _cua_host_runtime()
     host_allowed = host is None or host.enabled
@@ -263,10 +251,9 @@ def _cua_status(config: Config, service) -> dict[str, Any]:
     if service is not None:
         enabled = service.config.enabled and not service.mcp_disabled
     enabled = enabled and host_allowed
-    driver = service.config.driver_path if service is not None else (settings.runtime.driver_path if settings.runtime else None) or installed_pinned_driver() or installed_driver()
+    driver = service.config.driver_path if service is not None else (settings.runtime.driver_path if settings.runtime else None) or installed_driver()
     driver_installed = bool(driver and (Path(driver).is_file() or shutil.which(driver)))
     health = getattr(service, "_terminal_readiness", None)
-    platform_supported = settings.tool_interface == "driver" or sys.platform == "darwin"
     reason = None
     if not host_allowed:
         reason = "Computer use is disabled by its host; enable it in the host settings first"
@@ -274,8 +261,6 @@ def _cua_status(config: Config, service) -> dict[str, Any]:
         reason = "MCP is disabled in configuration"
     elif not enabled:
         reason = "Computer use is disabled"
-    elif not platform_supported:
-        reason = "The native app interface requires macOS; use the driver interface on this platform"
     elif not driver_installed:
         reason = "Install a trusted CuaDriver with box-agent install-cua, then probe readiness"
     state = "disabled" if not enabled or not config.tools.enable_mcp else "unavailable" if reason else "not_probed"
@@ -340,29 +325,20 @@ async def computer_use(
             # Source resolution applies administrator disable aliases before any readiness call.
             loader._resolve_registered_sources(str(_primary_path(config)))
         current = _cua_status(config, service)
-        if (not current["enabled"] or not service.config.driver_path
-                or (not service.uses_driver_tools and sys.platform != "darwin")):
+        if not current["enabled"] or not service.config.driver_path:
             return {**current, "success": False}
         try:
             if action == "probe":
                 ready = await service.adapter.ready(service.adapter.endpoint)
                 result = {"success": ready, "error": None if ready else "The driver endpoint is not ready"}
-            elif service.uses_driver_tools:
-                result = await loader.reconnect_mcp_server(service.name)
             else:
-                await service.prepare(require_pinned=False)
-                result = {"success": True}
-                if session is not None and session.plugin_session is not None:
-                    from .plugins.cua.tools import NativeCuaTool, prepare_native_tools
-                    resources = session.plugin_session.resources
-                    if not any(isinstance(tool, NativeCuaTool) for tool in resources.tools):
-                        prepare_native_tools(resources, cua_service=service)
+                result = await loader.reconnect_mcp_server(service.name)
         except (OSError, RuntimeError, ValueError) as error:
             result = {"success": False, "error": str(error)}
         service._terminal_readiness = {
             "state": "ready" if result.get("success") else "unavailable",
             "reason": result.get("error"),
-            "os_permissions": "verified" if result.get("success") and sys.platform == "darwin" else "not_checked",
+            "os_permissions": "not_checked",
         }
         _sync(config, session)
         return {**_cua_status(config, service), "success": bool(result.get("success"))}

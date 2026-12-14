@@ -1,6 +1,5 @@
 """Task tools cannot rewrite the bundled code they use to validate output."""
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -176,10 +175,6 @@ async def test_bash_literal_wildcard_outputs_remain_writable(tmp_path, bundled, 
         "touch": f'touch "{literal}"',
         "install": f'install payload "{literal}"',
     }
-    if form == "long-target" and sys.platform == "darwin":
-        pytest.skip("macOS cp does not support --target-directory")
-    if form == "attached-target" and sys.platform == "darwin":
-        pytest.skip("macOS cp does not support -t")
     allowed = await tool.execute(command=commands[form])
     assert allowed.success, allowed.error
     if form in {"attached-target", "long-target"}:

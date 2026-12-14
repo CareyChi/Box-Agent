@@ -156,7 +156,7 @@ For page code containing newline escapes or regex backslashes, use a
 `String.raw` template as in the managed manual's price example.
 
 Managed actions also include `tab.scroll({deltaY: 450})`,
-`tab.pressKey('super+a')` (Command+A on Mac), `tab.hover(ref)`, and
+`tab.pressKey('ctrl+a')`, `tab.hover(ref)`, and
 `tab.evaluate('() => document.title')`. Use `tab.back()` for history,
 `tab.waitForText(text)` for a page condition, and `tab.selectOption(ref, value)`
 for a native dropdown. Managed clicks accept options such as
@@ -181,9 +181,8 @@ is available only in managed mode.
 Write top-level `await` statements without a top-level `return`. If using an
 async IIFE, await the IIFE itself.
 User mode has no screenshots, tab management, or managed-only actions above.
-CUA App methods are unavailable here. Native App tasks use `computer-use` and
-`cua_repl_js`. Await all operations; after timeout/cancellation reobserve rather
-than replaying the code. Reset leaves user tabs open.
+Await all operations; after timeout/cancellation reobserve rather than replaying
+the code. Reset leaves user tabs open.
 
 ## Switch the managed browser window
 

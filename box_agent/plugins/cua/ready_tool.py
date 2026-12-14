@@ -22,8 +22,7 @@ class CuaService:
         self.mcp_disabled = False
         runtime = settings.runtime
         assert runtime is not None
-        from .pinned_release import installed_pinned_driver
-        driver = runtime.driver_path or installed_pinned_driver() or installed_driver()
+        driver = runtime.driver_path or installed_driver()
         self.adapter = DriverAdapter(driver or "cua-driver", runtime.endpoint)
         self.config = runtime.model_copy(update={"driver_path": driver})
         self.manager = CuaRuntimeManager(self.config, probe=self.adapter.ready, start=self.adapter.start)
@@ -50,8 +49,7 @@ class CuaService:
         if self.mcp_disabled:
             raise CuaDisabledByMcp("Desktop control is disabled by MCP configuration")
 
-    async def prepare(self, *, require_pinned: bool = True):
-        # Keep the legacy keyword; every interface now uses ordinary readiness.
+    async def prepare(self):
         self.check_mcp_policy()
         result = await self.manager.ensure_ready(probe=self.adapter.ready)
         if result.state != "ready":
@@ -82,16 +80,12 @@ class EnsureCuaReadyTool(Tool):
             return ToolResult(success=False, error="ensure_cua_ready accepts no arguments")
         try:
             self.service.check_mcp_policy()
-            if self.service.uses_driver_tools:
-                from box_agent.tools.mcp_loader import reconnect_mcp_server
-                from box_agent.tools.mcp_tool_catalog import get_mcp_tool_catalog
+            from box_agent.tools.mcp_loader import reconnect_mcp_server
+            from box_agent.tools.mcp_tool_catalog import get_mcp_tool_catalog
 
-                if not await get_mcp_tool_catalog().wait_until_ready(timeout=30):
-                    return ToolResult(success=False, error="MCP discovery is still loading; retry after readiness")
-                result = await reconnect_mcp_server(self.service.name)
-            else:
-                await self.service.prepare(require_pinned=False)
-                result = {"success": True}
+            if not await get_mcp_tool_catalog().wait_until_ready(timeout=30):
+                return ToolResult(success=False, error="MCP discovery is still loading; retry after readiness")
+            result = await reconnect_mcp_server(self.service.name)
         except (OSError, RuntimeError, ValueError) as error:
             result = {"success": False, "error": str(error)}
         if (not result.get("success") and not self.service.mcp_disabled
@@ -107,9 +101,7 @@ class EnsureCuaReadyTool(Tool):
         if result.get("success"):
             instructions = (
                 "CUA ready. Discover Driver actions and use only window_id, snapshot_id and element_token "
-                "values from current observations.\n" if self.service.uses_driver_tools else
-                "CUA ready. Use get_app to bind the application and get_state to observe it. "
-                "Observe again after each action.\n"
+                "values from current observations.\n"
             )
         return ToolResult(success=result.get("success", False),
                           content=instructions + json.dumps(result), error=result.get("error"))

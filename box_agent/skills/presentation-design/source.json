@@ -15,6 +15,7 @@
     "skills/sn-ppt-design-tools/scripts/image_search.py",
     "skills/sn-ppt-design-tools/scripts/web_search.py",
     "skills/sn-ppt-dsl/SKILL.md",
+    "skills/sn-ppt-dsl/assets/fonts/fonts.conf",
     "skills/sn-ppt-dsl/references/design.md",
     "skills/sn-ppt-dsl/references/qa.md",
     "skills/sn-ppt-dsl/references/xml-local.md",
@@ -45,7 +46,7 @@
     "modules/ppt068-entry/scripts/timing_helper.py"
   ],
   "omitted": [
-    "standalone client entry and macOS dependencies (the built-in entry and target-specific packages are supplied by the runtime)",
+    "standalone client entry and standalone dependencies (the built-in entry and target-specific packages are supplied by the runtime)",
     "standalone license copies (npm packages include their license files)"
   ],
   "base_version": "0.6.10",

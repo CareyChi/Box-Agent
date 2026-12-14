@@ -1238,9 +1238,10 @@ class SkillLoader:
             )
         else:
             if data.get("desktopManaged") is True:
-                # Old desktop catalogs may still advertise the retired direct-MCP guide.
+                # 老宿主的清单可能仍含已移除的桌面指南，不影响用户自行安装的同名技能。
+                retired = ("mac-cua", "computer-use", "office-gui-basics")
                 raw_skills = [item for item in raw_skills
-                              if (item.get("name") if isinstance(item, dict) else item) != "mac-cua"]
+                              if (item.get("name") if isinstance(item, dict) else item) not in retired]
             entry.manifest_entries = tuple(raw_skills)
 
         names: Set[str] = set()

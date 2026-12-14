@@ -21,7 +21,6 @@ PYTHON_MODULES = ["pptx", "PIL", "lxml"]
 ADVANCED_PYTHON_MODULES = ["defusedxml"]
 BINARIES = ["pdftoppm", "node", "npm"]
 FALLBACK_BINARIES_BY_SYSTEM = {
-    "Darwin": ["qlmanage"],
     "Linux": [],
     "Windows": ["powershell"],
 }
@@ -40,8 +39,6 @@ def managed_node_prefix() -> Path:
         return Path(os.environ["BOX_AGENT_NODE_PREFIX"])
     if os.environ.get("BOX_AGENT_RUNTIME_PREFIX"):
         return Path(os.environ["BOX_AGENT_RUNTIME_PREFIX"])
-    if platform.system() == "Darwin":
-        return Path.home() / "Library" / "Application Support" / "office-raccoon"
     if platform.system() == "Windows":
         return Path(os.environ.get("APPDATA", str(Path.home()))) / "office-raccoon"
     return Path.home() / ".config" / "office-raccoon"
@@ -107,11 +104,6 @@ def browser_revision(path: Path) -> int:
 def executable_candidates(browser_dir: Path, headless: bool) -> list[Path]:
     system = platform.system()
     if headless:
-        if system == "Darwin":
-            return [
-                browser_dir / "chrome-headless-shell-mac-arm64" / "chrome-headless-shell",
-                browser_dir / "chrome-headless-shell-mac" / "chrome-headless-shell",
-            ]
         if system == "Windows":
             return [
                 browser_dir / "chrome-headless-shell-win64" / "chrome-headless-shell.exe",
@@ -122,23 +114,6 @@ def executable_candidates(browser_dir: Path, headless: bool) -> list[Path]:
             browser_dir / "chrome-headless-shell-linux" / "chrome-headless-shell",
         ]
 
-    if system == "Darwin":
-        return [
-            browser_dir
-            / "chrome-mac-arm64"
-            / "Google Chrome for Testing.app"
-            / "Contents"
-            / "MacOS"
-            / "Google Chrome for Testing",
-            browser_dir
-            / "chrome-mac"
-            / "Google Chrome for Testing.app"
-            / "Contents"
-            / "MacOS"
-            / "Google Chrome for Testing",
-            browser_dir / "chrome-mac-arm64" / "Chromium.app" / "Contents" / "MacOS" / "Chromium",
-            browser_dir / "chrome-mac" / "Chromium.app" / "Contents" / "MacOS" / "Chromium",
-        ]
     if system == "Windows":
         return [
             browser_dir / "chrome-win64" / "chrome.exe",
@@ -226,13 +201,7 @@ def soffice_candidates() -> list[str]:
         "soffice",
         "libreoffice",
     ]
-    system = platform.system()
-    if system == "Darwin":
-        candidates.append("/Applications/LibreOffice.app/Contents/MacOS/soffice")
-        root = os.environ.get("BOX_AGENT_RENDER_RUNTIME")
-        if root:
-            candidates.append(str(Path(root) / "LibreOffice.app" / "Contents" / "MacOS" / "soffice"))
-    elif system == "Windows":
+    if platform.system() == "Windows":
         for root in [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")]:
             if root:
                 candidates.append(str(Path(root) / "LibreOffice" / "program" / "soffice.exe"))

@@ -17,9 +17,6 @@ function officeRaccoonPrefix() {
   if (process.env.BOX_AGENT_RUNTIME_PREFIX) return process.env.BOX_AGENT_RUNTIME_PREFIX;
 
   const home = os.homedir();
-  if (process.platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "office-raccoon");
-  }
   if (process.platform === "win32") {
     return path.join(process.env.APPDATA || home, "office-raccoon");
   }

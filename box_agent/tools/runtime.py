@@ -238,8 +238,8 @@ def _build_python_runtime(
         )
 
     if getattr(sys, "frozen", False):
-        # Windows still ships a portable Python in legacy/fat runtimes. macOS
-        # and Linux frozen ACP runtimes receive Python from their host.
+        # Windows still ships a portable Python in legacy/fat runtimes.
+        # Linux frozen ACP runtimes receive Python from their host.
         if sys.platform == "win32":
             bundled = bundled_win_python()
             if bundled is not None:
@@ -324,95 +324,6 @@ class NodeRuntimeManager:
         self.sandbox_dir = state_root / "sandbox"
         self.node_modules_dir = self.sandbox_dir / "node_modules"
 
-    def install_macos(
-        self,
-        *,
-        version: str = DEFAULT_NODE_VERSION,
-        platform_id: str | None = None,
-        downloader: Any | None = None,
-        base_url: str = NODE_DIST_BASE_URL,
-    ) -> SkillRuntime:
-        """Install the pinned official Node.js macOS runtime.
-
-        This only supports Darwin arm64/x64. It downloads the official Node
-        archive and SHASUMS256.txt, verifies the archive, extracts into this
-        manager's ``versions`` directory, then atomically updates manifest.json.
-        """
-        target = platform_id or _detect_node_macos_platform()
-        if target not in {"darwin-arm64", "darwin-x64"}:
-            raise NodeRuntimeInstallError(f"Unsupported macOS Node platform: {target}")
-        if not version.startswith("v"):
-            raise NodeRuntimeInstallError("Node version must include the leading 'v'.")
-
-        archive_name = f"node-{version}-{target}.tar.gz"
-        version_dir = self.versions_dir / archive_name.removesuffix(".tar.gz")
-        node = version_dir / "bin" / "node"
-        npm = version_dir / "bin" / "npm"
-        npx = version_dir / "bin" / "npx"
-
-        if all(_is_executable_file(str(path)) for path in (node, npm, npx)):
-            self._write_manifest(
-                version=version,
-                platform_id=target,
-                node=node,
-                npm=npm,
-                npx=npx,
-                node_modules=self.node_modules_dir,
-            )
-            return self.discover()
-
-        self.downloads_dir.mkdir(parents=True, exist_ok=True)
-        archive_path = self.downloads_dir / archive_name
-        shasums_path = self.downloads_dir / f"SHASUMS256-{version}.txt"
-        version_url = f"{base_url.rstrip('/')}/{version}"
-        fetch = downloader or _download_url
-        fetch(f"{version_url}/{archive_name}", archive_path)
-        fetch(f"{version_url}/SHASUMS256.txt", shasums_path)
-
-        expected = _checksum_for_archive(shasums_path.read_text(encoding="utf-8"), archive_name)
-        actual = _sha256_file(archive_path)
-        if actual != expected:
-            raise NodeRuntimeInstallError(
-                f"Checksum mismatch for {archive_name}: expected {expected}, got {actual}"
-            )
-
-        temp_dir = self.versions_dir / f".{version_dir.name}.tmp"
-        if temp_dir.exists():
-            shutil.rmtree(temp_dir)
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            _safe_extract_tar(archive_path, temp_dir)
-            extracted = temp_dir / version_dir.name
-            if not extracted.is_dir():
-                raise NodeRuntimeInstallError(f"Node archive did not contain {version_dir.name}")
-            if version_dir.exists():
-                shutil.rmtree(version_dir)
-            version_dir.parent.mkdir(parents=True, exist_ok=True)
-            _publish_extracted_directory(extracted, version_dir)
-        except Exception as exc:
-            if version_dir.exists() and not all(_is_executable_file(str(path)) for path in (node, npm, npx)):
-                shutil.rmtree(version_dir)
-            if isinstance(exc, NodeRuntimeInstallError):
-                raise
-            raise NodeRuntimeInstallError(f"Failed to extract Node runtime archive: {exc}") from exc
-        finally:
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir)
-
-        missing = [name for name, path in (("node", node), ("npm", npm), ("npx", npx)) if not _is_executable_file(str(path))]
-        if missing:
-            raise NodeRuntimeInstallError(f"Installed Node runtime is incomplete: missing {', '.join(missing)}")
-
-        self._write_manifest(
-            version=version,
-            platform_id=target,
-            node=node,
-            npm=npm,
-            npx=npx,
-            node_modules=self.node_modules_dir,
-        )
-        return self.discover()
-
     def install_win(
         self,
         *,
@@ -423,7 +334,7 @@ class NodeRuntimeManager:
     ) -> SkillRuntime:
         """Install the pinned official Node.js Windows runtime.
 
-        Mirrors :meth:`install_macos` but for ``win-x64``/``win-arm64``: pulls
+        For ``win-x64`` and ``win-arm64``, this downloads
         the official Node ``.zip`` archive plus ``SHASUMS256.txt``, verifies
         SHA-256, extracts into ``versions/``, then atomically writes
         ``manifest.json``.
@@ -615,8 +526,6 @@ class NodeRuntimeManager:
         self, *, version: str = DEFAULT_NODE_VERSION
     ) -> SkillRuntime:
         """Install the managed Node build matching the current desktop platform."""
-        if sys.platform == "darwin":
-            return self.install_macos(version=version)
         if sys.platform == "win32":
             return self.install_win(version=version)
         if sys.platform.startswith("linux"):
@@ -1019,17 +928,6 @@ def _detect_node_linux_platform() -> str:
 
 def _path_exists(path: Path) -> bool:
     return path.is_file()
-
-
-def _detect_node_macos_platform() -> str:
-    if sys.platform != "darwin":
-        raise NodeRuntimeInstallError(f"Node auto-install currently supports macOS only, got {sys.platform}.")
-    machine = platform.machine().lower()
-    if machine in {"arm64", "aarch64"}:
-        return "darwin-arm64"
-    if machine in {"x86_64", "amd64"}:
-        return "darwin-x64"
-    raise NodeRuntimeInstallError(f"Unsupported macOS CPU architecture for Node runtime: {machine}")
 
 
 def _download_url(url: str, dest: Path) -> None:

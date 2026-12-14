@@ -2,11 +2,6 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 const OPENERS = {
-  darwin: {
-    command: 'open',
-    method: 'open',
-    args: (target) => [target],
-  },
   linux: {
     command: 'xdg-open',
     method: 'xdg-open',

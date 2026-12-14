@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import platform
 import re
 from pathlib import Path
 from typing import Any
@@ -184,21 +183,9 @@ async def _run_process(args: list[str], timeout: int = 60) -> tuple[int, str, st
 
 async def _launch_obsidian(config: dict[str, Any]) -> tuple[bool, str]:
     app_path = _clean_optional_str(config.get("app_path"))
-    system = platform.system()
-    if system == "Darwin":
-        if app_path:
-            args = ["open", app_path]
-        else:
-            args = ["open", "-a", "Obsidian"]
-    elif app_path:
-        args = [app_path]
-    else:
-        args = ["obsidian"]
+    args = [app_path or "obsidian"]
 
     try:
-        if system == "Darwin":
-            code, _out, err = await _run_process(args, timeout=20)
-            return code == 0, err
         proc = await asyncio.create_subprocess_exec(
             *args,
             stdin=asyncio.subprocess.DEVNULL,

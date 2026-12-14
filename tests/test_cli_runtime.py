@@ -774,7 +774,7 @@ def test_cli_workspace_tools_receive_self_managed_node_runtime(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     node_root = tmp_path / ".box-agent" / "runtimes" / "node"
-    node_bin = node_root / "versions" / "node-v22-test-darwin-arm64" / "bin"
+    node_bin = node_root / "versions" / "node-v22-test-linux-arm64" / "bin"
     node = node_bin / "node"
     npm = node_bin / "npm"
     npx = node_bin / "npx"

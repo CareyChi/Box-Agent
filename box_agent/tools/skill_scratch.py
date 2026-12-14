@@ -399,16 +399,13 @@ class _CleanupLease:
 
 
 def _rename_directory_no_replace(source: Path, target: Path) -> None:
-    """Use the native exclusive rename when restoring a POSIX directory."""
+    """Use the native exclusive rename when restoring a Linux directory."""
     import ctypes
 
-    if sys.platform == "darwin":
-        symbol, at_fdcwd, flags = "renameatx_np", -2, 0x4  # RENAME_EXCL
-    elif sys.platform.startswith("linux"):
-        symbol, at_fdcwd, flags = "renameat2", -100, 1  # RENAME_NOREPLACE
-    else:
+    if not sys.platform.startswith("linux"):
         raise OSError(errno.ENOTSUP, "Exclusive directory rename unavailable", str(target))
-    rename = getattr(ctypes.CDLL(None, use_errno=True), symbol, None)
+    at_fdcwd, flags = -100, 1  # AT_FDCWD, RENAME_NOREPLACE
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     if rename is None:
         raise OSError(errno.ENOTSUP, "Exclusive directory rename unavailable", str(target))
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)

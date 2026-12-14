@@ -98,7 +98,6 @@ def test_host_browser_is_authoritative(tmp_path, monkeypatch, renderer, missing)
 
 
 @pytest.mark.parametrize("platform,entry,separator", [
-    ("darwin", "/Applications/Host App/browser-tools/node_modules/playwright/index.js", ":"),
     ("win32", r"C:\Host App\browser-tools\node_modules\playwright\index.js", ";"),
     ("linux", "/opt/host/browser-tools/node_modules/playwright/index.js", ":"),
 ])
@@ -125,7 +124,6 @@ def _managed_sdk(root: Path, platform: str) -> Path:
 
 
 @pytest.mark.parametrize("platform", [
-    pytest.param("darwin", marks=pytest.mark.skipif(os.name == "nt", reason="macOS NODE_PATH uses colon separators, which conflict with Windows drive letters")),
     "win32",
     pytest.param("linux", marks=pytest.mark.skipif(os.name == "nt", reason="Linux NODE_PATH uses colon separators, which conflict with Windows drive letters")),
 ])

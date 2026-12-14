@@ -4,8 +4,7 @@
 Usage:
     box-agent-build-runtime [--version 0.3.2] [--output dist/runtime]
     box-agent-build-runtime --version 0.9.11 --install-lab
-    box-agent-build-runtime --mac-all --version 0.9.13 [--dry-run]
-    arch -x86_64 uv run box-agent-build-runtime --version 0.8.51 --arch x64
+    box-agent-build-runtime --version 0.8.51 --target linux-x64
 
 Produces:
     dist/runtime/box-agent-runtime-v{version}-{platform}-{arch}.tar.gz
@@ -36,7 +35,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from box_agent.tools.runtime import DEFAULT_NODE_VERSION, NodeRuntimeManager
-from scripts.mac_build_preflight import check_node_environment, check_disk_space, assert_ppt_native_packages
 from box_agent.tools.jupyter_tool import SANDBOX_DEFAULT_PACKAGES
 from box_agent.tools.mcp_bootstrap import MANAGED_MCP_CONFIG_VERSION
 
@@ -115,14 +113,11 @@ def install_ppt_design_dependencies(runtime_dir: Path, plat: str, arch: str) -> 
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if not npm:
         raise RuntimeError("Building the PPT design renderer requires npm on the build host")
-    options = {"env": {**os.environ, "npm_config_engine_strict": "true"}} if plat == "darwin" else {}
     subprocess.run(
         [npm, "ci", "--omit=dev", "--include=optional", "--ignore-scripts", "--no-bin-links",
          "--no-audit", "--no-fund", "--os=" + plat, "--cpu=" + arch],
-        check=True, cwd=module, **options,
+        check=True, cwd=module,
     )
-    if plat == "darwin":
-        assert_ppt_native_packages(module, arch)
     if plat == "win32":
         # npm may exit successfully even when the optional native package was skipped.
         native = f"sharp-win32-{arch}"
@@ -147,8 +142,6 @@ ARCH_ALIASES = {
 }
 
 SUPPORTED_TARGETS = {
-    "darwin-arm64",
-    "darwin-x64",
     "linux-arm64",
     "linux-x64",
     "win32-x64",
@@ -237,25 +230,6 @@ def env_flag(name: str) -> bool:
     return value is not None and value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def pyinstaller_vendor_args(project_root: Path, *, plat: str) -> list[str]:
-    """Include the macOS REPL resources that are loaded from filesystem paths."""
-    if plat != "darwin":
-        return []
-    package = Path("box_agent/_vendor/mac_cua")
-    assets = (
-        "manifest.json",
-        "cua_api.md",
-        "cua_images.py",
-        "cua_adapter/cua_evidence.py",
-        "cua_adapter/cua_repl.mjs",
-    )
-    args = []
-    for asset in assets:
-        relative = package / asset
-        args.extend(["--add-data", f"{project_root / relative}{os.pathsep}{relative.parent}"])
-    return args
-
-
 def pyinstaller_hidden_imports(*, external_python_sandbox: bool = False) -> list[str]:
     """Return PyInstaller hidden imports for the ACP runtime build."""
     hidden_imports = [
@@ -279,7 +253,6 @@ def pyinstaller_hidden_imports(*, external_python_sandbox: bool = False) -> list
         "box_agent.plugins.repl",
         "box_agent.plugins.repl.runtime",
         "box_agent.plugins.repl.tools",
-        "box_agent._vendor.mac_cua.cua_adapter.cua_adapter",
         "box_agent.retry",
         "box_agent.schema",
         "box_agent.tools",
@@ -362,9 +335,6 @@ def pyinstaller_hidden_imports(*, external_python_sandbox: bool = False) -> list
 def pyinstaller_collect_args(*, external_python_sandbox: bool = False) -> list[str]:
     """Return flattened PyInstaller collect args for the ACP runtime build."""
     collect_groups = [
-        # The bounded panel helper compiles this package's native Swift source
-        # at runtime; Python module discovery alone does not bundle that file.
-        ("--collect-data", "box_agent.mcp_servers"),
         ("--collect-all", "tiktoken"),
         ("--collect-all", "tiktoken_ext"),
         ("--collect-all", "jupyter_client"),
@@ -402,22 +372,15 @@ def detect_platform() -> tuple[str, str]:
     system = platform.system().lower()
     machine = platform.machine().lower()
 
-    if system == "darwin":
-        plat = "darwin"
-    elif system == "linux":
-        plat = "linux"
-    elif system == "windows":
-        plat = "win32"
-    else:
-        plat = system
-
+    plat = "win32" if system == "windows" else system
     arch = ARCH_ALIASES.get(machine, machine)
-
+    if f"{plat}-{arch}" not in SUPPORTED_TARGETS:
+        raise ValueError(f"Unsupported build host: {system}-{machine}")
     return plat, arch
 
 
 def parse_target(value: str | None) -> tuple[str, str]:
-    """Parse and validate a target platform id such as ``darwin-x64``."""
+    """Parse and validate a target platform id such as ``linux-x64``."""
     if not value:
         return detect_platform()
 
@@ -436,9 +399,7 @@ def parse_target(value: str | None) -> tuple[str, str]:
 def require_supported_build_process(target_plat: str, target_arch: str) -> None:
     """Avoid producing metadata for a platform this process cannot build."""
     current_plat, current_arch = detect_platform()
-    if target_plat == current_plat and (
-        target_plat == "darwin" or target_arch == current_arch
-    ):
+    if (target_plat, target_arch) == (current_plat, current_arch):
         return
 
     target = f"{target_plat}-{target_arch}"
@@ -451,15 +412,13 @@ def require_supported_build_process(target_plat: str, target_arch: str) -> None:
 
 def verify_entry_binary_arch(entry_bin: Path, *, plat: str, arch: str) -> None:
     """Verify the packaged launcher has the requested CPU architecture."""
-    if plat not in {"darwin", "linux"}:
+    if plat != "linux":
         return
 
     expected_tokens = {
-        ("darwin", "x64"): ("x86_64",),
-        ("darwin", "arm64"): ("arm64",),
-        ("linux", "x64"): ("x86-64", "x86_64"),
-        ("linux", "arm64"): ("aarch64", "arm64"),
-    }.get((plat, arch))
+        "x64": ("x86-64", "x86_64"),
+        "arm64": ("aarch64", "arm64"),
+    }.get(arch)
     if expected_tokens is None:
         raise RuntimeError(f"Unsupported binary architecture check: {plat}-{arch}")
     try:
@@ -469,14 +428,8 @@ def verify_entry_binary_arch(entry_bin: Path, *, plat: str, arch: str) -> None:
             capture_output=True,
             text=True,
         )
-    except FileNotFoundError:
-        if plat == "linux":
-            raise RuntimeError("`file` command is required for Linux runtime builds")
-        print(
-            "Warning: `file` command not found; skipping binary arch verification",
-            file=sys.stderr,
-        )
-        return
+    except FileNotFoundError as exc:
+        raise RuntimeError("`file` command is required for Linux runtime builds") from exc
 
     output = f"{result.stdout}\n{result.stderr}".lower()
     if result.returncode != 0:
@@ -486,14 +439,6 @@ def verify_entry_binary_arch(entry_bin: Path, *, plat: str, arch: str) -> None:
             f"Packaged binary architecture mismatch for {entry_bin}: "
             f"expected one of {expected_tokens}, got {output.strip()}"
         )
-
-
-def pyinstaller_target_arch_args(*, plat: str, arch: str) -> list[str]:
-    """Return PyInstaller architecture args for macOS builds."""
-    if plat != "darwin":
-        return []
-    target_arch = "x86_64" if arch == "x64" else arch
-    return ["--target-arch", target_arch]
 
 
 def bundled_stable_runtime_components(
@@ -670,10 +615,9 @@ def ensure_lab_runtime_stopped(target_dir: Path, *, platform_name: str) -> None:
     if not target_dir.exists() or platform_name == "win32":
         # Windows denies replacing an executable in use; installation rolls back.
         return
-    column = "comm" if platform_name == "darwin" else "args"
     try:
         result = subprocess.run(
-            ["ps", "-axo", f"pid=,{column}="],
+            ["ps", "-axo", "pid=,args="],
             capture_output=True, text=True, check=True, timeout=10,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -797,10 +741,7 @@ def build_runtime(
     """Build the runtime artifact and return the archive path."""
     plat, arch = parse_target(target)
     require_supported_build_process(plat, arch)
-    if plat == "darwin":
-        print("[mac-preflight] " + json.dumps(check_node_environment(PROJECT_ROOT)), flush=True)
-        check_disk_space(output_dir)
-    if plat in {"darwin", "linux"}:
+    if plat == "linux":
         external_python_sandbox = True
     project_root = PROJECT_ROOT
 
@@ -854,11 +795,9 @@ def build_runtime(
         "--distpath", str(dist_dir),
         "--workpath", str(output_dir / "pyinstaller_build"),
         "--specpath", str(output_dir),
-        *pyinstaller_vendor_args(project_root, plat=plat),
         *hidden_args,
         *collect_args,
         *exclude_args,
-        *pyinstaller_target_arch_args(plat=plat, arch=arch),
         str(entry_point),
     ]
 
@@ -928,9 +867,7 @@ def build_runtime(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
 
-    if bundled_components and plat == "darwin" and arch in {"arm64", "x64"}:
-        _install_bundled_node_runtime(runtime_dir, plat=plat, arch=arch)
-    elif bundled_components and plat == "win32" and arch == "x64":
+    if bundled_components:
         _install_bundled_win_runtimes(runtime_dir)
     elif external_python_sandbox:
         print("\nSkipping bundled stable runtimes (host-managed Node/Python/Git mode).")
@@ -968,24 +905,10 @@ def build_runtime(
     return archive_path
 
 
-def _install_bundled_node_runtime(runtime_dir: Path, *, plat: str, arch: str) -> None:
-    """Install a relocatable macOS Node runtime into the runtime artifact."""
-    node_root = runtime_dir / "runtimes" / "node"
-    platform_id = f"{plat}-{arch}"
-    print(f"\nInstalling bundled Node.js runtime {DEFAULT_NODE_VERSION} for {platform_id}...")
-    manager = NodeRuntimeManager(root=node_root)
-    manager.install_macos(version=DEFAULT_NODE_VERSION, platform_id=platform_id)
-    shutil.rmtree(node_root / "downloads", ignore_errors=True)
-    _relativize_node_manifest(node_root)
-    print(f"Bundled Node runtime: {node_root}")
-
-
 def _install_bundled_win_runtimes(runtime_dir: Path) -> None:
     """Bundle PortableGit (bash/coreutils) + standalone Python + Node into the Win runtime.
 
-    box-agent on Windows can't rely on system bash/python/node — Mac users have
-    them by default, Win users almost never. This drops self-contained copies
-    into the runtime tar so the artifact is install-and-go.
+    Windows 主机不一定预装 bash、Python 或 Node，随包提供独立副本。
     """
     print("\n[win] Installing bundled PortableGit + Python + Node runtimes...")
     BUILD_TOOLS_CACHE.mkdir(parents=True, exist_ok=True)
@@ -1225,47 +1148,18 @@ def main():
     parser.add_argument(
         "--output",
         default=os.environ.get("BOX_AGENT_RUNTIME_OUTPUT"),
-        help="Output directory (default: BOX_AGENT_RUNTIME_OUTPUT, Lab dist/runtime for --mac-all-lab, otherwise dist/runtime)",
+        help="Output directory (default: BOX_AGENT_RUNTIME_OUTPUT or dist/runtime)",
     )
     parser.add_argument(
         "--target",
         default=os.environ.get("BOX_AGENT_RUNTIME_TARGET"),
-        help="Target platform-arch, e.g. darwin-arm64 or darwin-x64. Arch-only values like x64 are allowed.",
+        help="Target platform-arch, e.g. linux-arm64 or win32-x64. Arch-only values like x64 are allowed.",
     )
     parser.add_argument(
         "--arch",
         choices=sorted(set(ARCH_ALIASES.values())),
         default=None,
         help="Shortcut for --target <current-platform>-<arch>, e.g. --arch x64",
-    )
-    mac_modes = parser.add_mutually_exclusive_group()
-    mac_modes.add_argument(
-        "--mac-all",
-        action="store_true",
-        help="Build both macOS architectures from one source snapshot; requires separate ARM/Intel Python environments.",
-    )
-    mac_modes.add_argument(
-        "--mac-all-lab",
-        nargs="?",
-        const="",
-        default=None,
-        metavar="DIR",
-        help=(
-            "Build both macOS runtime archives into raccoon-lab/apps/office-desktop/dist/runtime. "
-            "Omit DIR to use BOX_AGENT_LAB_DIR or auto-detect the checkout."
-        ),
-    )
-    parser.add_argument(
-        "--arm-python", metavar="PATH",
-        help="Dual macOS build only: ARM Python (default: .venv/bin/python).",
-    )
-    parser.add_argument(
-        "--intel-python", metavar="PATH",
-        help="Dual macOS build only: Intel Python (default: .venv-x64/bin/python).",
-    )
-    parser.add_argument(
-        "--dry-run", action="store_true",
-        help="Dual macOS build only: check both Python environments and print the plan without building.",
     )
     parser.add_argument(
         "--external-python-sandbox",
@@ -1301,29 +1195,6 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.mac_all or args.mac_all_lab is not None:
-        mode = "--mac-all-lab" if args.mac_all_lab is not None else "--mac-all"
-        if args.target or args.arch or args.install_officev3 is not None or args.install_lab is not None:
-            parser.error(f"{mode} cannot be combined with --target/--arch or host installation options")
-        if not args.version:
-            parser.error(f"{mode} requires --version X.Y.Z (or BOX_AGENT_RUNTIME_VERSION)")
-        from scripts.build_macos_runtimes import build_macos_runtimes
-        try:
-            default_output = Path("dist/runtime")
-            if args.mac_all_lab is not None:
-                lab_dir = resolve_lab_dir(args.mac_all_lab or None)
-                default_output = lab_dir / "apps/office-desktop/dist/runtime"
-            build_macos_runtimes(
-                PROJECT_ROOT, args.version, Path(args.output) if args.output else default_output,
-                arm_python=args.arm_python, intel_python=args.intel_python, dry_run=args.dry_run,
-            )
-        except (OSError, RuntimeError, ValueError, tarfile.TarError, subprocess.SubprocessError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            sys.exit(1)
-        return
-    if args.arm_python or args.intel_python or args.dry_run:
-        parser.error("--arm-python/--intel-python/--dry-run require --mac-all or --mac-all-lab")
-
     if args.target and args.arch:
         print("Error: use either --target or --arch, not both", file=sys.stderr)
         sys.exit(1)
@@ -1342,18 +1213,12 @@ def main():
         version = __version__
 
     output_dir = Path(args.output or "dist/runtime").resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    target = args.target
-    if args.arch:
-        plat, _arch = detect_platform()
-        target = f"{plat}-{args.arch}"
 
     try:
         archive = build_runtime(
             version,
             output_dir,
-            target=target,
+            target=args.target or args.arch,
             external_python_sandbox=args.external_python_sandbox,
         )
         installed_dir = None

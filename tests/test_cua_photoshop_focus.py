@@ -12,7 +12,7 @@ from tests.test_cua_adapter_port import (
 def setup(monkeypatch, active=True):
     driver = FakeDriver()
     driver.responses['list_apps']['structuredContent']['apps'][0]['active'] = active
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda *a, **k: 7)
+    driver.responses['list_windows']['structuredContent']['windows'][0]['is_focused'] = True
     api = adapter.Adapter(driver)
     state = {'pid': 42, 'bundle_id': 'com.apple.TextEdit'}
     api.handles['app'] = state
@@ -80,13 +80,13 @@ def test_addressed_editing_shortcut_preserves_field_semantics(monkeypatch, role,
     )
     api.observe(state, 'getAXState')
     driver.calls.clear()
-    api.control('pressKey', 'app', {'target': 0, 'key': 'cmd+a'})
+    api.control('pressKey', 'app', {'target': 0, 'key': 'ctrl+a'})
     inputs = [(n, a) for n, a in driver.calls if n in {'press_key', 'hotkey'}]
     assert len(inputs) == 1 and inputs[0][0] == tool
     assert inputs[0][1]['element_token'] == 's1:1'
     if tool == 'press_key':
         assert inputs[0][1]['key'] == 'a'
-        assert inputs[0][1]['modifiers'] == ['cmd']
+        assert inputs[0][1]['modifiers'] == ['ctrl']
 
 
 def test_addressed_paste_writes_clipboard_once_and_sends_field_key(monkeypatch):
@@ -104,7 +104,7 @@ def test_addressed_paste_writes_clipboard_once_and_sends_field_key(monkeypatch):
     ]
     assert [n for n, _ in inputs] == ['clipboard_write', 'press_key']
     assert inputs[1][1]['element_token'] == 's1:1'
-    assert inputs[1][1]['modifiers'] == ['cmd']
+    assert inputs[1][1]['modifiers'] == ['ctrl']
     assert inputs[1][1]['key'] == 'v'
 
 
@@ -125,7 +125,7 @@ def test_foreground_keyboard_only_preserves_fresh_exact_focus(
         ]
     }
     driver.responses['list_apps']['structuredContent']['apps'][0]['active'] = active
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda *a, **k: focused)
+    driver.responses['list_windows']['structuredContent']['windows'][0]['is_focused'] = focused == 7
     api.focus_window(state, state['window'], keyboard=True, activate=True)
     assert any(n == 'list_apps' for n, _ in driver.calls)
     assert any(n == 'bring_to_front' for n, _ in driver.calls) == (
@@ -272,13 +272,13 @@ def test_floating_click_uses_own_pixels_and_rejects_unsafe_targets(
     'method,args,expected',
     [
         ('pressKey', {'key': 'escape'}, 'press_key'),
-        ('pressKey', {'key': 'cmd+a'}, 'hotkey'),
+        ('pressKey', {'key': 'ctrl+a'}, 'hotkey'),
         ('paste', {'text': 'DIALOG VERIFIED'}, 'hotkey'),
         ('typeText', {'text': 'DIALOG VERIFIED'}, 'type_text'),
         ('click', {'target': [100, 50]}, 'click'),
     ],
 )
-def test_empty_ax_dialog_foreground_input_keeps_exact_window(
+def test_empty_dialog_does_not_send_unverified_foreground_input(
     monkeypatch, method, args, expected
 ):
     api, state, driver = setup(monkeypatch)
@@ -286,18 +286,9 @@ def test_empty_ax_dialog_foreground_input_keeps_exact_window(
     state.update(unresolved_windows={7}, elements={}, attachment_ax={7: []})
     state.update(image_frame=api.frame(state['window']), image_size=(800, 600))
     driver.responses['clipboard_write'] = result(supported=True, written_type='text')
-    api.control(method, 'app', {**args, 'deliveryMode': 'foreground'})
-    sent = [
-        (n, a)
-        for n, a in driver.calls
-        if n in {'hotkey', 'press_key', 'click', 'type_text'}
-    ]
-    assert len(sent) == 1
-    name, params = sent[0]
-    assert name == expected
-    assert params['pid'] == 42 and params['window_id'] == 7
-    assert params['delivery_mode'] == 'foreground' and 'scope' not in params
-    assert not any(n == 'bring_to_front' for n, _ in driver.calls)
+    with pytest.raises(ValueError, match="unresolved foreground target"):
+        api.control(method, 'app', {**args, 'deliveryMode': 'foreground'})
+    assert not any(n in {expected, 'bring_to_front', 'clipboard_write'} for n, _ in driver.calls)
 
 
 @pytest.mark.parametrize(
@@ -309,7 +300,6 @@ def test_empty_ax_dialog_foreground_input_keeps_exact_window(
         'moved',
         'conflict',
         'background',
-        'focus_changes_after_clipboard',
     ],
 )
 def test_empty_ax_dialog_rejects_unproven_or_background_input(monkeypatch, failure):
@@ -319,9 +309,9 @@ def test_empty_ax_dialog_rejects_unproven_or_background_input(monkeypatch, failu
     if failure == 'inactive':
         driver.responses['list_apps']['structuredContent']['apps'][0]['active'] = False
     elif failure == 'wrong_focus':
-        monkeypatch.setattr(adapter, 'native_focused_window_id', lambda *a, **k: 99)
+        driver.responses['list_windows']['structuredContent']['windows'][0]['is_focused'] = False
     elif failure == 'missing_focus':
-        monkeypatch.setattr(adapter, 'native_focused_window_id', lambda *a, **k: None)
+        driver.responses['list_windows']['structuredContent']['windows'][0]['is_focused'] = None
     elif failure == 'moved':
         driver.responses['list_windows']['structuredContent']['windows'][0]['bounds'][
             'x'
@@ -331,25 +321,12 @@ def test_empty_ax_dialog_rejects_unproven_or_background_input(monkeypatch, failu
     elif failure == 'background':
         mode = 'background'
         driver.responses['get_window_state']['structuredContent']['elements'] = []
-    elif failure == 'focus_changes_after_clipboard':
-        original = driver.call
-
-        def call(name, args):
-            response = original(name, args)
-            if name == 'clipboard_write':
-                monkeypatch.setattr(
-                    adapter, 'native_focused_window_id', lambda *a, **k: 99
-                )
-            return response
-
-        monkeypatch.setattr(driver, 'call', call)
     with pytest.raises(ValueError):
         api.control('paste', 'app', {'text': 'NOT SENT', 'deliveryMode': mode})
     assert not any(
         n in {'hotkey', 'press_key', 'click', 'type_text'} for n, _ in driver.calls
     )
-    if failure != 'focus_changes_after_clipboard':
-        assert not any(n == 'clipboard_write' for n, _ in driver.calls)
+    assert not any(n == 'clipboard_write' for n, _ in driver.calls)
 
 
 @pytest.mark.parametrize('geometry_valid', [True, False])
@@ -379,14 +356,14 @@ def test_empty_ax_dialog_returns_capture_only_frame_for_pixel_input(
     monkeypatch.setattr(driver, 'call', call)
     observation = api.observe(state, 'getAXStateAndScreenshot')
     assert observation['image']['data'] == 'capture-only-frame'
-    assert 'delivery_mode=foreground' in observation['state']
+    assert 'observation-only' in observation['state']
     assert (
         7 in state['unresolved_windows']
     )  # capture-only must not fabricate AX evidence
     if geometry_valid:
-        api.control('click', 'app', {'target': [100, 50], 'deliveryMode': 'foreground'})
-        click = next(args for name, args in driver.calls if name == 'click')
-        assert click['pid'] == 42 and click['window_id'] == 7
+        with pytest.raises(ValueError, match="unresolved foreground target"):
+            api.control('click', 'app', {'target': [100, 50], 'deliveryMode': 'foreground'})
+        assert not any(name == 'click' for name, _ in driver.calls)
     else:
         assert 'observation-only' in observation['state']
         with pytest.raises(ValueError, match='current screenshot'):

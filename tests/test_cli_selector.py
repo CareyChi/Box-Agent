@@ -334,7 +334,7 @@ def test_effort_selector_is_one_row_with_current_mark_and_save_modes(tmp_path, m
 
         # 一行水平档位：选中当前值、当前值标 ✔、底部提示
         pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="low"))
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "❯ low ✔" in frame)
         frame = frames[-1]
         lines = inner_lines(frame)
         assert lines[0].rstrip() == "Reasoning effort"
@@ -343,23 +343,23 @@ def test_effort_selector_is_one_row_with_current_mark_and_save_modes(tmp_path, m
 
         # → 移动选中项，Enter 保存为默认
         pipe.send_text("\x1b[C")
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "❯ high" in frame)
         assert "❯ high" in frames[-1]
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == ModelSelection(value="high", save_default=True)
 
         # s 只用于本会话
         pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="high"))
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "❯ high ✔" in frame)
         pipe.send_text("\x1b[D")
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "❯ low" in frame)
         assert "❯ low" in frames[-1]
         pipe.send_text("s")
         assert await asyncio.wait_for(pending, 2) == ModelSelection(value="low", save_default=False)
 
         # Esc 取消
         pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="default"))
-        await asyncio.sleep(0.1)
+        await wait_for_frame(frames, lambda frame: "❯ Provider default ✔" in frame)
         pipe.send_text("\x1b")
         assert await asyncio.wait_for(pending, 2) is None
 

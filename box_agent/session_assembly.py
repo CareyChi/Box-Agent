@@ -361,25 +361,6 @@ async def prepare_tools(resources: SessionResources) -> None:
         ) if options.profile == "acp" else {}),
     )
     resources.tools.extend(host.extra_tools)
-    from .plugins.repl import prepare_repl
-
-    from .tools.mcp_loader import get_cua_service
-
-    if options.profile in {"acp", "cli"} or allow_full_access:
-        # Older ACP hosts omit the mode. Their GUI capabilities use the standard tier.
-        mode = (options.permission_mode if options.profile == "acp"
-                else "full_access" if allow_full_access else "default")
-        prepare_repl(
-            resources, permission_mode=mode,
-            cua_service=get_cua_service() if config.tools.enable_mcp else None,
-            require_browser_repl=(options.profile == "acp"
-                                  and os.environ.get("BOX_AGENT_REQUIRE_CONFIGURED_BROWSER_REPL") == "1"),
-        )
-    from .plugins.cua.tools import prepare_native_tools
-
-    prepare_native_tools(
-        resources, cua_service=get_cua_service() if config.tools.enable_mcp else None,
-    )
     if options.disallowed_tool_rules:
         resources.tools[:] = [
             tool for tool in resources.tools if not tool_is_hidden(tool, options.disallowed_tool_rules)

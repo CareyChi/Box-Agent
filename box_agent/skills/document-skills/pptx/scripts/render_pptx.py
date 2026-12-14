@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Render a PPTX for visual QA.
 
-Preferred path on macOS, Linux, and Windows: LibreOffice converts PPTX to PDF,
+Preferred path on Linux and Windows: LibreOffice converts PPTX to PDF,
 then Poppler renders each slide as an image. If Poppler is unavailable, the
 script falls back to a Node pdf.js renderer and may install its npm packages
-inside the managed Office Raccoon Node environment. On macOS, if no PDF image
-renderer is available, Quick Look can produce a lightweight preview thumbnail.
+inside the managed Office Raccoon Node environment.
 """
 
 from __future__ import annotations
@@ -81,13 +80,7 @@ def soffice_candidates() -> list[str]:
         "soffice",
         "libreoffice",
     ]
-    system = platform.system()
-    if system == "Darwin":
-        candidates.append("/Applications/LibreOffice.app/Contents/MacOS/soffice")
-        root = os.environ.get("BOX_AGENT_RENDER_RUNTIME")
-        if root:
-            candidates.append(str(Path(root) / "LibreOffice.app" / "Contents" / "MacOS" / "soffice"))
-    elif system == "Windows":
+    if platform.system() == "Windows":
         for root in [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")]:
             if root:
                 candidates.append(str(Path(root) / "LibreOffice" / "program" / "soffice.exe"))
@@ -118,8 +111,6 @@ def office_raccoon_prefix() -> Path:
 
     home = Path.home()
     system = platform.system()
-    if system == "Darwin":
-        return home / "Library" / "Application Support" / "office-raccoon"
     if system == "Windows":
         appdata = os.environ.get("APPDATA")
         if appdata:
@@ -225,32 +216,6 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
 
     if not soffice:
-        qlmanage = shutil.which("qlmanage") if platform.system() == "Darwin" else None
-        if qlmanage:
-            result = run_image_renderer(
-                [
-                    qlmanage,
-                    "-t",
-                    "-s",
-                    str(max(256, args.dpi * 10)),
-                    "-o",
-                    str(args.out),
-                    str(args.pptx),
-                ], args.out, f"{args.pptx.name}*.png",
-            )
-            if result.returncode == 0:
-                previews = sorted(args.out.glob(f"{args.pptx.name}*.png"))
-                print("Quick Look fallback: full per-slide rendering is unavailable.")
-                print("Missing: LibreOffice 'soffice' or 'libreoffice'")
-                print(f"Install LibreOffice for full PPTX rendering: {LIBREOFFICE_DOWNLOAD_URL}")
-                print("Node pdf.js only handles PDF-to-PNG after LibreOffice or another tool creates a PDF.")
-                print(f"Preview thumbnails: {len(previews)}")
-                for path in previews:
-                    print(path)
-                return 0
-            print(result.stdout, end="")
-            print(result.stderr, end="", file=sys.stderr)
-
         print("Error: LibreOffice 'soffice' or 'libreoffice' is required for PPTX to PDF conversion.", file=sys.stderr)
         print(f"Install LibreOffice from: {LIBREOFFICE_DOWNLOAD_URL}", file=sys.stderr)
         print(

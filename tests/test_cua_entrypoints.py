@@ -40,11 +40,6 @@ BOOTSTRAP = textwrap.dedent("""
         record({'command': command, 'timeout': timeout})
         return Driver()
     adapter.McpClient = factory
-    adapter.native_focused_window_id = lambda pid: None
-    adapter.focus_file_panel = lambda *a, **k: {'effect': 'not_sent'}
-    adapter.deliver_panel_key = lambda *a, **k: None
-    adapter.verify_file_panel_front = lambda *a, **k: None
-
     if entry == 'module':
         runpy.run_module('box_agent.mcp_servers.cua_server', run_name='__main__')
     elif entry == 'console':

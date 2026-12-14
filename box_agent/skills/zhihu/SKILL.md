@@ -3,7 +3,7 @@ name: zhihu
 description: >-
   使用知乎开放平台搜索知乎和全网内容、获取热榜、调用知乎直答，或读取当前用户自己的知乎创作、关注与收藏。用户提到知乎搜索、社区观点、真实经验、热点、热榜、知乎直答、我的知乎内容、我的关注、我的收藏、开放平台、API、MCP、Access Secret，或要求查看、安装和配置知乎 Skill 时使用。深度研究优先返回搜索原始来源；本人数据只读取完成任务所需的最小范围。
 builtin_availability:
-  platforms: [darwin, win32]
+  platforms: [win32]
   required_env_paths: [ZHIHU_CLI_HOME]
 ---
 
@@ -19,15 +19,11 @@ builtin_availability:
 
 若 Officev3 提供内置 CLI，优先使用宿主注入的绝对路径；只有宿主没有提供可用 CLI 时，才回退到本 Skill 的官方安装流程。
 
-```bash
-# macOS
-bash <skill-dir>/scripts/run.sh status
-
-# Windows PowerShell
+```powershell
 powershell -ExecutionPolicy Bypass -File <skill-dir>/scripts/run.ps1 status
 ```
 
-Officev3 在 Windows 和 macOS 随应用打包兼容版本的官方 CLI，并通过 `ZHIHU_CLI_HOME` 注入绝对目录。脚本优先使用该目录，不调用 PATH 中来源不明的 `zhihu-cli`。宿主未注入可用 CLI 时，脚本只回退到官方默认用户目录中已经存在的兼容 CLI；此 Skill 不自行下载二进制。
+Officev3 在 Windows 随应用打包兼容版本的官方 CLI，并通过 `ZHIHU_CLI_HOME` 注入绝对目录。脚本优先使用该目录，不调用 PATH 中来源不明的 `zhihu-cli`。宿主未注入可用 CLI 时，脚本只回退到官方默认用户目录中已经存在的兼容 CLI；此 Skill 不自行下载二进制。
 
 根据返回 JSON 处理：
 
@@ -36,7 +32,7 @@ Officev3 在 Windows 和 macOS 随应用打包兼容版本的官方 CLI，并通
 3. `auth.configured=false` 或业务命令返回 `AUTH_REQUIRED`：引导用户跳转知乎开放平台获取 Access Secret。用户可以在 Officev3「第三方数据 → 其他 → 知乎」卡片中完成连接，也可以在对话中提供 Secret，由 Agent 通过标准输入执行 `auth set --secret-stdin`。不要在回复、日志或命令参数中回显 Secret。
 4. 已安装并完成授权时，直接处理当前任务；同一 Session 不重复状态检查。
 
-下文 `<CLI>` 代表 `scripts/run.sh` / `scripts/run.ps1` 解析出的内置或回退 CLI 绝对路径，不要求 PATH 中存在裸命令。Access Secret 可以通过 Officev3 卡片配置，也可以由 Agent 通过标准输入交给 CLI；两种方式最终都保存到操作系统凭证库，不写入 Skill 或项目目录。安装与认证边界见 [CLI 使用文档](references/cli.md)。
+下文 `<CLI>` 代表 `scripts/run.ps1` 解析出的内置或回退 CLI 绝对路径，不要求 PATH 中存在裸命令。Access Secret 可以通过 Officev3 卡片配置，也可以由 Agent 通过标准输入交给 CLI；两种方式最终都保存到操作系统凭证库，不写入 Skill 或项目目录。安装与认证边界见 [CLI 使用文档](references/cli.md)。
 
 ## 选择能力
 

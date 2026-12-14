@@ -2419,7 +2419,7 @@ class MCPServerConnection:
     def _build_stdio_env(self) -> dict[str, str] | None:
         """Build the ``env`` argument passed to ``StdioServerParameters``.
 
-        Windows-only fix. On macOS and Linux the behavior is unchanged: we
+        Windows-only fix. On Linux the behavior is unchanged: we
         return the server's own ``env`` (or ``None`` so the SDK applies its
         default inherited-env allowlist).
 
@@ -3982,7 +3982,7 @@ async def _reconnect_mcp_server_locked(name: str) -> dict:
     if (_cua_service is not None and _cua_service.uses_driver_tools
             and name == _cua_service.name):
         try:
-            await _cua_service.prepare(require_pinned=False)
+            await _cua_service.prepare()
         except (OSError, RuntimeError, ValueError) as error:
             if obsolete():
                 return superseded

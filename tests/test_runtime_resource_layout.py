@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from subprocess import CompletedProcess
 import sys
@@ -87,7 +86,7 @@ def test_windows_packaging_rejects_npm_success_without_the_native_renderer(tmp_p
         build_runtime.install_ppt_design_dependencies(tmp_path, "win32", "x64")
 
 
-@pytest.mark.parametrize("target", ["linux-x64", "darwin-arm64"])
+@pytest.mark.parametrize("target", ["linux-x64", "linux-arm64"])
 def test_runtime_assembly_keeps_config_and_skills_beside_bin(tmp_path, monkeypatch, target):
     project = source_tree(tmp_path / "source")
     captured = []
@@ -99,35 +98,19 @@ def test_runtime_assembly_keeps_config_and_skills_beside_bin(tmp_path, monkeypat
         output = Path(command[command.index("--distpath") + 1]) / "box-agent-acp"
         output.mkdir(parents=True)
         (output / "box-agent-acp").write_bytes(b"frozen program")
-        native = output / "_internal/box_agent/mcp_servers/native/panel_keyboard.swift"
-        native.parent.mkdir(parents=True)
-        native.write_text("native source")
         return CompletedProcess(command, 0)
 
     monkeypatch.setattr(build_runtime, "PROJECT_ROOT", project)
     monkeypatch.setattr(build_runtime, "require_supported_build_process", lambda *args: None)
-    monkeypatch.setattr(build_runtime, "check_node_environment", lambda root: {})
-    monkeypatch.setattr(build_runtime, "check_disk_space", lambda output: None)
     monkeypatch.setattr(build_runtime, "verify_entry_binary_arch", lambda *args, **kwargs: None)
     monkeypatch.setattr(build_runtime, "install_ppt_design_dependencies", lambda *args: renderer_installs.append(args))
     monkeypatch.setattr(build_runtime.subprocess, "run", fake_run)
     archive = build_runtime.build_runtime("test-version", tmp_path / "output", target=target)
 
     assets = [value for flag, value in zip(captured, captured[1:]) if flag == "--add-data"]
-    if target.startswith("darwin"):
-        vendor = Path("box_agent/_vendor/mac_cua")
-        expected = [
-            vendor / "manifest.json",
-            vendor / "cua_api.md",
-            vendor / "cua_images.py",
-            vendor / "cua_adapter/cua_evidence.py",
-            vendor / "cua_adapter/cua_repl.mjs",
-        ]
-        assert assets == [f"{project / path}{os.pathsep}{path.parent}" for path in expected]
-    else:
-        assert assets == []
-    pairs = list(zip(captured, captured[1:]))
-    assert ("--collect-data", "box_agent.mcp_servers") in pairs
+    assert assets == []
+    assert "--target-arch" not in captured
+    assert ("--collect-data", "box_agent.mcp_servers") not in zip(captured, captured[1:])
     runtime = archive.parent / "box-agent-runtime"
     assert renderer_installs == [(runtime, *target.split("-", 1))]
     assert (runtime / "bin/box-agent-acp").read_bytes() == b"frozen program"
@@ -136,7 +119,6 @@ def test_runtime_assembly_keeps_config_and_skills_beside_bin(tmp_path, monkeypat
         names = handle.getnames()
     assert "box-agent-runtime/skills/example/scripts/helper.py" in names
     assert "box-agent-runtime/config/system_prompt.md" in names
-    assert "box-agent-runtime/bin/_internal/box_agent/mcp_servers/native/panel_keyboard.swift" in names
     assert not any("node_modules" in name or "__pycache__" in name for name in names)
     assert not any("bin/_internal/box_agent/skills" in name or "bin/_internal/box_agent/config" in name for name in names)
 

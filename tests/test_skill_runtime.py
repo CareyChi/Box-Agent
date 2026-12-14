@@ -11,6 +11,8 @@ import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from box_agent.acp.env_context import EnvContext
 from box_agent.tools.jupyter_tool import SandboxEnvironment
 from box_agent.tools.runtime import (
@@ -54,7 +56,7 @@ def _write_node_manifest(root: Path, *, node: Path, npm: Path, npx: Path, node_m
     (root / "manifest.json").write_text(json.dumps({"active": active}), encoding="utf-8")
 
 
-def _make_node_archive(tmp_path: Path, *, version: str = DEFAULT_NODE_VERSION, platform_id: str = "darwin-arm64") -> tuple[Path, str]:
+def _make_node_archive(tmp_path: Path, *, platform_id: str, version: str = DEFAULT_NODE_VERSION) -> tuple[Path, str]:
     archive_root = tmp_path / f"node-{version}-{platform_id}"
     for name in ("node", "npm", "npx"):
         _make_executable(archive_root / "bin" / name)
@@ -376,7 +378,7 @@ def test_default_node_runtime_root_is_separate_from_python_dirs() -> None:
 
 def test_self_managed_node_runtime_from_manifest(tmp_path: Path) -> None:
     root = tmp_path / ".box-agent" / "runtimes" / "node"
-    version_dir = root / "versions" / "node-v22.99.0-test-darwin-arm64" / "bin"
+    version_dir = root / "versions" / "node-v22.99.0-test-linux-arm64" / "bin"
     node = version_dir / "node"
     npm = version_dir / "npm"
     npx = version_dir / "npx"
@@ -408,7 +410,7 @@ def test_self_managed_node_runtime_from_manifest(tmp_path: Path) -> None:
 
 def test_self_managed_node_runtime_accepts_relative_manifest_paths(tmp_path: Path) -> None:
     root = tmp_path / "node-runtime"
-    version_dir = root / "versions" / "node-v22-test-darwin-arm64" / "bin"
+    version_dir = root / "versions" / "node-v22-test-linux-arm64" / "bin"
     for name in ("node", "npm", "npx"):
         _make_executable(version_dir / name)
     (root / "manifest.json").write_text(
@@ -416,9 +418,9 @@ def test_self_managed_node_runtime_accepts_relative_manifest_paths(tmp_path: Pat
             {
                 "active": {
                     "version": "v22-test",
-                    "node": "versions/node-v22-test-darwin-arm64/bin/node",
-                    "npm": "versions/node-v22-test-darwin-arm64/bin/npm",
-                    "npx": "versions/node-v22-test-darwin-arm64/bin/npx",
+                    "node": "versions/node-v22-test-linux-arm64/bin/node",
+                    "npm": "versions/node-v22-test-linux-arm64/bin/npm",
+                    "npx": "versions/node-v22-test-linux-arm64/bin/npx",
                     "node_modules": "sandbox/node_modules",
                 }
             }
@@ -462,7 +464,7 @@ def test_frozen_runtime_discovers_bundled_node_and_uses_user_state_dirs(tmp_path
     exe = runtime_dir / "bin" / "box-agent-acp"
     _make_executable(exe)
     node_root = runtime_dir / "runtimes" / "node"
-    version_dir = node_root / "versions" / "node-v22-test-darwin-arm64" / "bin"
+    version_dir = node_root / "versions" / "node-v22-test-linux-arm64" / "bin"
     for name in ("node", "npm", "npx"):
         _make_executable(version_dir / name)
     (node_root / "manifest.json").write_text(
@@ -470,9 +472,9 @@ def test_frozen_runtime_discovers_bundled_node_and_uses_user_state_dirs(tmp_path
             {
                 "active": {
                     "version": "v22-test",
-                    "node": "versions/node-v22-test-darwin-arm64/bin/node",
-                    "npm": "versions/node-v22-test-darwin-arm64/bin/npm",
-                    "npx": "versions/node-v22-test-darwin-arm64/bin/npx",
+                    "node": "versions/node-v22-test-linux-arm64/bin/node",
+                    "npm": "versions/node-v22-test-linux-arm64/bin/npm",
+                    "npx": "versions/node-v22-test-linux-arm64/bin/npx",
                 }
             }
         ),
@@ -499,13 +501,16 @@ def test_frozen_runtime_discovers_bundled_node_and_uses_user_state_dirs(tmp_path
     )
 
 
-def test_install_macos_downloads_verifies_extracts_and_writes_manifest(tmp_path: Path) -> None:
+@pytest.mark.parametrize("platform_id", ["linux-x64", "linux-arm64"])
+def test_install_linux_downloads_verifies_extracts_and_writes_manifest(
+    tmp_path: Path, platform_id: str
+) -> None:
     root = tmp_path / ".box-agent" / "runtimes" / "node"
-    archive_name = f"node-{DEFAULT_NODE_VERSION}-darwin-arm64.tar.gz"
-    archive, checksum = _make_node_archive(tmp_path, platform_id="darwin-arm64")
+    archive_name = f"node-{DEFAULT_NODE_VERSION}-{platform_id}.tar.gz"
+    archive, checksum = _make_node_archive(tmp_path, platform_id=platform_id)
 
-    runtime = NodeRuntimeManager(root=root).install_macos(
-        platform_id="darwin-arm64",
+    runtime = NodeRuntimeManager(root=root).install_linux(
+        platform_id=platform_id,
         downloader=_fake_node_downloader(archive=archive, checksum=checksum, archive_name=archive_name),
     )
 
@@ -514,7 +519,8 @@ def test_install_macos_downloads_verifies_extracts_and_writes_manifest(tmp_path:
     assert runtime.status == "available"
     assert runtime.provider == "box_agent"
     assert active["version"] == DEFAULT_NODE_VERSION
-    assert active["platform"] == "darwin-arm64"
+    assert active["platform"] == platform_id
+    assert Path(active["node"]).is_file()
     assert active["node"] == str(version_dir / "bin" / "node")
     assert active["npm"] == str(version_dir / "bin" / "npm")
     assert active["npx"] == str(version_dir / "bin" / "npx")
@@ -523,14 +529,14 @@ def test_install_macos_downloads_verifies_extracts_and_writes_manifest(tmp_path:
     assert not (tmp_path / ".box-agent" / "runtime-packages").exists()
 
 
-def test_install_macos_checksum_mismatch_does_not_write_manifest(tmp_path: Path) -> None:
+def test_install_linux_checksum_mismatch_does_not_write_manifest(tmp_path: Path) -> None:
     root = tmp_path / "node-runtime"
-    archive_name = f"node-{DEFAULT_NODE_VERSION}-darwin-arm64.tar.gz"
-    archive, _checksum = _make_node_archive(tmp_path, platform_id="darwin-arm64")
+    archive_name = f"node-{DEFAULT_NODE_VERSION}-linux-arm64.tar.gz"
+    archive, _checksum = _make_node_archive(tmp_path, platform_id="linux-arm64")
 
     try:
-        NodeRuntimeManager(root=root).install_macos(
-            platform_id="darwin-arm64",
+        NodeRuntimeManager(root=root).install_linux(
+            platform_id="linux-arm64",
             downloader=_fake_node_downloader(
                 archive=archive,
                 checksum="0" * 64,
@@ -578,27 +584,7 @@ def test_install_for_current_platform_dispatches_to_linux(monkeypatch, tmp_path:
     assert calls == ["v24.1.0"]
 
 
-def test_install_linux_downloads_verifies_extracts_and_writes_manifest(tmp_path: Path) -> None:
-    root = tmp_path / ".box-agent" / "runtimes" / "node"
-    archive_name = f"node-{DEFAULT_NODE_VERSION}-linux-arm64.tar.gz"
-    archive, checksum = _make_node_archive(tmp_path, platform_id="linux-arm64")
-
-    runtime = NodeRuntimeManager(root=root).install_linux(
-        platform_id="linux-arm64",
-        downloader=_fake_node_downloader(
-            archive=archive,
-            checksum=checksum,
-            archive_name=archive_name,
-        ),
-    )
-
-    active = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["active"]
-    assert runtime.status == "available"
-    assert active["platform"] == "linux-arm64"
-    assert Path(active["node"]).is_file()
-
-
-def test_install_macos_failure_preserves_existing_manifest(tmp_path: Path) -> None:
+def test_install_linux_failure_preserves_existing_manifest(tmp_path: Path) -> None:
     root = tmp_path / "node-runtime"
     old_bin = root / "versions" / "old-node" / "bin"
     old_node = old_bin / "node"
@@ -609,7 +595,7 @@ def test_install_macos_failure_preserves_existing_manifest(tmp_path: Path) -> No
     _write_node_manifest(root, node=old_node, npm=old_npm, npx=old_npx)
     old_manifest = (root / "manifest.json").read_text(encoding="utf-8")
 
-    archive_name = f"node-{DEFAULT_NODE_VERSION}-darwin-arm64.tar.gz"
+    archive_name = f"node-{DEFAULT_NODE_VERSION}-linux-arm64.tar.gz"
 
     def broken_downloader(url: str, dest: Path) -> None:
         if url.endswith(archive_name):
@@ -618,8 +604,8 @@ def test_install_macos_failure_preserves_existing_manifest(tmp_path: Path) -> No
         dest.write_text(f"{hashlib.sha256(b'not a tarball').hexdigest()}  {archive_name}\n", encoding="utf-8")
 
     try:
-        NodeRuntimeManager(root=root).install_macos(
-            platform_id="darwin-arm64",
+        NodeRuntimeManager(root=root).install_linux(
+            platform_id="linux-arm64",
             downloader=broken_downloader,
         )
     except NodeRuntimeInstallError:
@@ -631,16 +617,16 @@ def test_install_macos_failure_preserves_existing_manifest(tmp_path: Path) -> No
     assert NodeRuntimeManager(root=root).discover().env_vars["BOX_AGENT_NODE"] == str(old_node)
 
 
-def test_install_macos_skips_download_when_version_already_installed(tmp_path: Path) -> None:
+def test_install_linux_skips_download_when_version_already_installed(tmp_path: Path) -> None:
     root = tmp_path / "node-runtime"
-    archive_name = f"node-{DEFAULT_NODE_VERSION}-darwin-arm64.tar.gz"
+    archive_name = f"node-{DEFAULT_NODE_VERSION}-linux-arm64.tar.gz"
     version_dir = root / "versions" / archive_name.removesuffix(".tar.gz")
     for name in ("node", "npm", "npx"):
         _make_executable(version_dir / "bin" / name)
     calls: list[str] = []
 
-    runtime = NodeRuntimeManager(root=root).install_macos(
-        platform_id="darwin-arm64",
+    runtime = NodeRuntimeManager(root=root).install_linux(
+        platform_id="linux-arm64",
         downloader=lambda url, dest: calls.append(url),
     )
 
@@ -649,18 +635,22 @@ def test_install_macos_skips_download_when_version_already_installed(tmp_path: P
     assert (root / "manifest.json").exists()
 
 
-def test_install_macos_rejects_unsupported_platform(tmp_path: Path) -> None:
-    try:
-        NodeRuntimeManager(root=tmp_path / "node-runtime").install_macos(platform_id="linux-x64")
-    except NodeRuntimeInstallError as exc:
-        assert "Unsupported macOS Node platform" in str(exc)
-    else:
-        raise AssertionError("unsupported platform should fail")
+def test_install_linux_rejects_unsupported_platform(tmp_path: Path) -> None:
+    with pytest.raises(NodeRuntimeInstallError, match="Unsupported Linux Node platform"):
+        NodeRuntimeManager(root=tmp_path / "node-runtime").install_linux(platform_id="win-x64")
 
 
-def test_install_macos_rejects_tar_path_traversal(tmp_path: Path) -> None:
+def test_node_auto_install_rejects_unsupported_host(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("box_agent.tools.runtime.sys.platform", "darwin")
+    manager = NodeRuntimeManager(root=tmp_path / "node-runtime")
+    with pytest.raises(NodeRuntimeInstallError, match="does not support"):
+        manager.install_for_current_platform()
+    assert not manager.root.exists()
+
+
+def test_install_linux_rejects_tar_path_traversal(tmp_path: Path) -> None:
     root = tmp_path / "node-runtime"
-    archive_name = f"node-{DEFAULT_NODE_VERSION}-darwin-arm64.tar.gz"
+    archive_name = f"node-{DEFAULT_NODE_VERSION}-linux-arm64.tar.gz"
     archive_path = tmp_path / archive_name
     evil_file = tmp_path / "evil"
     evil_file.write_text("boom", encoding="utf-8")
@@ -669,8 +659,8 @@ def test_install_macos_rejects_tar_path_traversal(tmp_path: Path) -> None:
     checksum = hashlib.sha256(archive_path.read_bytes()).hexdigest()
 
     try:
-        NodeRuntimeManager(root=root).install_macos(
-            platform_id="darwin-arm64",
+        NodeRuntimeManager(root=root).install_linux(
+            platform_id="linux-arm64",
             downloader=_fake_node_downloader(archive=archive_path, checksum=checksum, archive_name=archive_name),
         )
     except NodeRuntimeInstallError as exc:
@@ -943,15 +933,7 @@ def test_skill_execution_env_prefers_managed_tools_and_shared_browser(tmp_path: 
     for executable in (node, npm, npx, python):
         _make_executable(executable)
     browser_root = tmp_path / ".box-agent" / "browsers"
-    chromium = (
-        browser_root
-        / "chromium-1234"
-        / "chrome-mac-arm64"
-        / "Google Chrome for Testing.app"
-        / "Contents"
-        / "MacOS"
-        / "Google Chrome for Testing"
-    )
+    chromium = browser_root / "chromium-1234" / "chrome-linux" / "chrome"
     _make_executable(chromium)
     ctx = build_skill_runtime_context(
         sandbox_mode=True,
@@ -975,7 +957,7 @@ def test_skill_execution_env_prefers_managed_tools_and_shared_browser(tmp_path: 
             "PATH": "/user/node/bin:/usr/bin",
             "BOX_AGENT_OUTPUT_DIR": "/legacy/output",
         },
-        platform_name="darwin",
+        platform_name="linux",
         home_dir=tmp_path,
     )
     skill_tools = tmp_path / ".box-agent" / "skill-tools"

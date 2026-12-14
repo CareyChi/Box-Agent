@@ -89,23 +89,3 @@ def image_content(image: dict, dimensions: object = None) -> list[dict]:
             if valid_dimensions(dimensions) else
             'Image dimensions unavailable: the image header could not be read.')
     return [{'type': 'text', 'text': text}, image]
-
-
-def annotate_result(result: dict) -> dict:
-    """Enrich MCP image parts, preserving other result and content fields."""
-    content = result.get('content')
-    if not isinstance(content, list):
-        return result
-    images = [part for part in content if isinstance(part, dict) and part.get('type') == 'image']
-    if not images:
-        return result
-    metadata = result.get('structuredContent')
-    dimensions = ([metadata.get('screenshot_width'), metadata.get('screenshot_height')]
-                  if len(images) == 1 and isinstance(metadata, dict) else None)
-    output = []
-    for part in content:
-        if isinstance(part, dict) and part.get('type') == 'image':
-            output.extend(image_content(part, dimensions))
-        else:
-            output.append(part)
-    return {**result, 'content': output}

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import select
 import sys
 import threading
 import time
@@ -13,18 +12,7 @@ def _watch_parent(parent: int) -> None:
     """Arm parent-death detection before accepting any write authority."""
     if os.getppid() != parent:
         raise RuntimeError("Import parent changed before startup")
-    if sys.platform == "darwin":
-        queue = select.kqueue()
-        queue.control([select.kevent(parent, filter=select.KQ_FILTER_PROC,
-                                     flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                                     fflags=select.KQ_NOTE_EXIT)], 0, 0)
-
-        def watch():
-            queue.control(None, 1, None)
-            os._exit(1)
-
-        threading.Thread(target=watch, daemon=True, name="import-parent").start()
-    elif sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux"):
         import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(1, 9, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG, SIGKILL

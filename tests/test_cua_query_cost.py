@@ -704,41 +704,6 @@ def test_missing_known_parent_is_not_read_twice_during_same_discovery(monkeypatc
     assert not any(n in {'click', 'hotkey', 'type_text'} for n, _ in driver.calls)
 
 
-@pytest.mark.parametrize('supports_depth', [False, True])
-@pytest.mark.parametrize(
-    'identifier,expected',
-    [
-        ('open-panel', True),
-        ('save-panel', True),
-        ('GoToWindow', True),
-        ('document', False),
-    ],
-)
-def test_file_panel_identity_reads_only_root_when_supported(
-    supports_depth, identifier, expected
-):
-    driver = FakeDriver()
-    if supports_depth:
-        driver.tools['get_window_state']['inputSchema']['properties']['max_depth'] = {}
-    driver.responses['get_window_state'] = {
-        'structuredContent': {'elements': [{'depth': 0, 'role': 'AXWindow'}]},
-        'content': [
-            {
-                'type': 'text',
-                'text': f'- [0] AXWindow "Title" [id={identifier} actions=[raise]]',
-            }
-        ],
-    }
-    api = adapter.Adapter(driver)
-    assert api.current_file_panel({'pid': 42}, {'window_id': 7}) is expected
-    reads = [args for name, args in driver.calls if name == 'get_window_state']
-    assert len(reads) == 1
-    assert reads[0].get('max_depth') == (1 if supports_depth else None)
-    assert reads[0]['full_output'] is True
-    assert reads[0]['include_screenshot'] is False
-    assert api.observation_max_depth is None
-
-
 @pytest.mark.parametrize('next_depth', [None, 4])
 def test_changing_depth_rechecks_parent_ambiguity_before_input(monkeypatch, next_depth):
     api, state, driver, reads = setup_panel(monkeypatch)
@@ -986,35 +951,10 @@ def test_attachment_geometry_is_only_parsed_for_surfaces(monkeypatch):
     assert all(owners == {2} for owners in state['attachment_tokens'].values())
 
 
-@pytest.mark.parametrize('first_focus', [7, None])
-def test_occluded_window_reuses_only_successful_focus_proof(monkeypatch, first_focus):
-    driver = FakeDriver()
-    row = driver.responses['list_windows']['structuredContent']['windows'][0]
-    row.update(is_on_screen=False, on_current_space=True)
-    reads = []
-
-    def focus(pid, **kwargs):
-        reads.append((pid, kwargs))
-        return first_focus if kwargs.get('require_nonminimized') else 7
-
-    monkeypatch.setattr(adapter, 'native_focused_window_id', focus)
-    api = adapter.Adapter(driver)
-    rows = api.interaction_windows({'pid': 42})
-    if first_focus is not None:
-        assert len(reads) == 1
-        assert rows[0]['window_id'] == 7 and rows[0]['is_focused'] is True
-    else:
-        assert len(reads) == 2
-        assert rows == []  # Unknown/minimized focus never admits an offscreen window.
-    before = len(reads)
-    api.interaction_windows({'pid': 42})
-    assert len(reads) == before * 2  # No cache crosses window enumerations.
-
-
 @pytest.mark.parametrize('focused', [True, False, None])
-@pytest.mark.parametrize('native_focus', [False, True])
+@pytest.mark.parametrize('driver_focus', [False, True])
 def test_keyboard_refresh_reuses_explicit_depth_only_with_live_focus(
-    monkeypatch, focused, native_focus
+    monkeypatch, focused, driver_focus
 ):
     api, state, driver, _ = setup_panel(monkeypatch)
     driver.tools['get_window_state']['inputSchema']['properties']['max_depth'] = {}
@@ -1030,8 +970,8 @@ def test_keyboard_refresh_reuses_explicit_depth_only_with_live_focus(
         return response
 
     monkeypatch.setattr(driver, 'call', call)
-    if native_focus:
-        monkeypatch.setattr(adapter, 'native_focused_window_id', lambda pid, **kw: 9)
+    if driver_focus:
+        driver.responses['list_windows']['structuredContent']['windows'][-1]['is_focused'] = True
     api.observe(state, 'getAXState', max_depth=3)
     driver.calls.clear()
     if focused is False:
@@ -1042,7 +982,7 @@ def test_keyboard_refresh_reuses_explicit_depth_only_with_live_focus(
     reads = [a for n, a in driver.calls if n == 'get_window_state']
     assert [a.get('max_depth') for a in reads] == (
         [3, 3]
-        if focused is True or (focused is None and native_focus)
+        if focused is True or (focused is None and driver_focus)
         else [3, 3, None, None]
     )
     assert not any(
@@ -1050,10 +990,10 @@ def test_keyboard_refresh_reuses_explicit_depth_only_with_live_focus(
     )
 
 
-def test_scoped_keyboard_refresh_accepts_fresh_native_surface_focus(monkeypatch):
+def test_scoped_keyboard_refresh_accepts_fresh_driver_surface_focus(monkeypatch):
     api, state, driver, _ = setup_panel(monkeypatch)
     driver.tools['get_window_state']['inputSchema']['properties']['max_depth'] = {}
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda pid, **kw: 9)
+    driver.responses['list_windows']['structuredContent']['windows'][-1]['is_focused'] = True
     api.observe(state, 'getAXState', max_depth=3)
     driver.calls.clear()
     api.refresh_keyboard_focus(state, state['window'])
@@ -1068,7 +1008,7 @@ def test_keyboard_refresh_reads_newly_resolved_child_before_input(monkeypatch):
     driver.tools['get_window_state']['inputSchema']['properties']['max_depth'] = {}
     api.observe(state, 'getAXState', max_depth=3)
     state['unresolved_windows'] = {9}
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda pid, **kw: 9)
+    driver.responses['list_windows']['structuredContent']['windows'][-1]['is_focused'] = True
     original = driver.call
 
     def resolved_child(name, args):

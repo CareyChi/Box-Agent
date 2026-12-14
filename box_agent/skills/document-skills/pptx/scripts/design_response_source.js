@@ -10,7 +10,7 @@ const sha = value => createHash("sha256").update(value).digest("hex");
 function normalizedPath(value) {
   let resolved = path.resolve(value);
   // Session cwd and artifact paths can use different aliases of the same
-  // existing directory (for example /tmp and /private/tmp on macOS).
+  // existing directory.
   try { resolved = fs.realpathSync.native(resolved); } catch (_error) { /* Keep lexical comparison for missing paths. */ }
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }

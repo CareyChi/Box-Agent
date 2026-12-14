@@ -16,7 +16,6 @@ def model_tool_filter(
     tools: Iterable[Tool], *, require_browser_repl: bool = False, cua_server: str | None = None,
 ) -> Callable[[Tool], bool]:
     from .tools import ReplTool
-    from box_agent.plugins.cua.tools import NativeCuaTool
     from box_agent.tools.mcp_loader import get_retired_cua_server_names
 
     tools = tuple(tools)
@@ -34,8 +33,6 @@ def model_tool_filter(
     servers = {cua_server} if cua_server else set()
 
     def allowed(tool: Tool) -> bool:
-        if isinstance(tool, NativeCuaTool):
-            return not native_repl_available
         server = getattr(tool, "server_name", "") or getattr(tool, "_server_name", "")
         return not (
             server in servers or server in get_retired_cua_server_names()

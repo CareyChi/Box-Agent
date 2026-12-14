@@ -54,7 +54,6 @@ def toolbar(monkeypatch):
         return r
 
     monkeypatch.setattr(driver, 'call', call)
-    monkeypatch.setattr(adapter, 'native_focused_window_id', lambda *a, **k: 39)
     return api, state, driver
 
 
@@ -62,20 +61,14 @@ def test_toolbar_exposes_recovery_without_misleading_capture(toolbar):
     api, state, driver = toolbar
     r = api.observe(state, 'getAXStateAndScreenshot')
     assert r['image'] is None and 'observation-only' in r['state']
-    assert 'Escape' in r['state']
+    assert 'Input is unavailable' in r['state']
     assert state['elements'][1]['element_token'] == 'doc:1'
     assert not state['attachments'] and 'image_frame' not in state
     assert api.observe(state, 'getScreenshot')['image'] is None
     driver.calls.clear()
-    api.control('pressKey', 'app', {'key': 'escape', 'deliveryMode': 'foreground'})
-    inputs = [(n, p) for n, p in driver.calls if n in {'press_key', 'bring_to_front'}]
-    assert len(inputs) == 1
-    assert {k: v for k, v in inputs[0][1].items() if k != 'session'} == {
-        'pid': 42,
-        'window_id': 39,
-        'key': 'escape',
-        'delivery_mode': 'foreground',
-    }
+    with pytest.raises(ValueError, match="unresolved foreground target"):
+        api.control('pressKey', 'app', {'key': 'escape', 'deliveryMode': 'foreground'})
+    assert not any(n in {'press_key', 'bring_to_front'} for n, _ in driver.calls)
 
 
 @pytest.mark.parametrize(
@@ -87,11 +80,9 @@ def test_toolbar_recovery_requires_exact_live_foreground(toolbar, monkeypatch, f
     if failure == 'inactive':
         driver.responses['list_apps']['structuredContent']['apps'][0]['active'] = False
     elif failure in {'wrong_focus', 'missing_focus'}:
-        monkeypatch.setattr(
-            adapter,
-            'native_focused_window_id',
-            lambda *a, **k: 7 if failure == 'wrong_focus' else None,
-        )
+        rows = driver.responses['list_windows']['structuredContent']['windows']
+        rows[0]['is_focused'] = failure == 'wrong_focus'
+        rows[1]['is_focused'] = False
     elif failure == 'moved':
         driver.responses['list_windows']['structuredContent']['windows'][1]['bounds'][
             'x'

@@ -74,8 +74,6 @@ def _clipboard_command(
 ) -> _ClipboardCommand:
     if platform == "win32":
         candidates = [("clip.exe", (), "utf-16-le")]
-    elif platform == "darwin":
-        candidates = [("pbcopy", (), "utf-8")]
     else:
         candidates = []
         if environment.get("WAYLAND_DISPLAY"):
@@ -203,9 +201,8 @@ async def copy_text(text: str) -> dict[str, Any]:
     payload = text.encode(command.encoding)
     if command.encoding == "utf-16-le":
         payload = b"\xff\xfe" + payload
-    process_environment = {**os.environ, "LC_ALL": "en_US.UTF-8"} if command.name == "pbcopy" else None
     try:
-        process = await _start_clipboard_process(command, process_environment)
+        process = await _start_clipboard_process(command, None)
     except OSError as error:
         raise RuntimeError(f"Could not start clipboard provider {command.name}: {error}") from error
     succeeded = False

@@ -229,10 +229,7 @@ if not getattr(_box_guard_sys, "_box_agent_write_guard_installed", False):
             return path
         if _box_guard_os.path.isabs(raw):
             return raw
-        if _box_guard_sys.platform == "darwin":
-            import fcntl as _box_guard_fcntl
-            base = _box_guard_os.fsdecode(_box_guard_fcntl.fcntl(directory, 50, b"\\0" * 1024).split(b"\\0", 1)[0])
-        elif _box_guard_sys.platform.startswith("linux"):
+        if _box_guard_sys.platform.startswith("linux"):
             base = _box_guard_os.readlink("/proc/self/fd/" + str(directory))
         else:
             raise PermissionError("EXECUTE_CODE_WRITE_OUTSIDE_WORKSPACE: cannot resolve dir_fd")
@@ -485,7 +482,7 @@ class SandboxEnvironment:
             # hung probe blocks ensure_ready forever and execute_code never
             # returns. The host runtime (provisioned/bundled) already carries
             # the required packages, and the kernel itself is one long-lived
-            # subprocess that starts fine. macOS keeps the full verify path.
+            # subprocess that starts fine. Linux keeps the full verify path.
             if sys.platform == "win32":
                 self._ready = True
                 return
@@ -1135,27 +1132,6 @@ def _poll_kernel_leader(process: Any) -> int | None:
     options = os.WEXITED | os.WNOHANG | os.WNOWAIT
     if callable(waitid):
         status = waitid(os.P_PID, process.pid, options)
-    elif sys.platform == "darwin":
-        # CPython exposes WNOWAIT on macOS but not os.waitid. Use Darwin's
-        # siginfo_t layout from sys/signal.h; both supported macOS ABIs are 64-bit.
-        import ctypes
-
-        class SigInfo(ctypes.Structure):
-            _fields_ = [
-                ("si_signo", ctypes.c_int), ("si_errno", ctypes.c_int),
-                ("si_code", ctypes.c_int), ("si_pid", ctypes.c_int),
-                ("si_uid", ctypes.c_uint), ("si_status", ctypes.c_int),
-                ("si_addr", ctypes.c_void_p), ("si_value", ctypes.c_void_p),
-                ("si_band", ctypes.c_long), ("padding", ctypes.c_ulong * 7),
-            ]
-
-        status = SigInfo()
-        native = ctypes.CDLL(None, use_errno=True).waitid
-        native.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.POINTER(SigInfo), ctypes.c_int]
-        native.restype = ctypes.c_int
-        if native(os.P_PID, process.pid, ctypes.byref(status), options) != 0:
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error))
     else:
         raise RuntimeError("Non-reaping kernel liveness probe is unavailable")
     if status is None or status.si_pid == 0:
@@ -1494,8 +1470,7 @@ except ImportError:
             except ProcessLookupError:
                 return False
             except PermissionError:
-                # macOS can report EPERM for an unreaped zombie leader. Reap
-                # it before checking again; EPERM is not an exit confirmation.
+                # EPERM does not confirm exit. Reap the leader before retrying.
                 return None
             return True
 
@@ -2522,8 +2497,6 @@ If the user forbids installation, do not install packages or trigger environment
         lines = error.split("\n")
         relevant_lines = []
         skip_patterns = [
-            "/Library/Developer/CommandLineTools",
-            "/System/Library/Frameworks",
             "site-packages/jupyter",
             "site-packages/ipykernel",
         ]

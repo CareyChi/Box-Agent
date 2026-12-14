@@ -16,7 +16,6 @@ from box_agent.acp import stdio_compat
     ("win32", io.BytesIO(), True),
     ("win32", None, True),
     ("win32", SimpleNamespace(isatty=lambda: True), False),
-    ("darwin", io.BytesIO(), False),
 ])
 def test_only_pipe_hosted_windows_acp_ignores_console_interrupts(monkeypatch, platform, stdin, ignored):
     from unittest.mock import Mock

@@ -9146,7 +9146,7 @@ async def test_acp_prompt_includes_skill_runtime_context(tmp_path, monkeypatch):
 async def test_acp_prompt_and_bash_env_include_self_managed_node_runtime(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     node_root = tmp_path / ".box-agent" / "runtimes" / "node"
-    node_bin = node_root / "versions" / "node-v22-test-darwin-arm64" / "bin"
+    node_bin = node_root / "versions" / "node-v22-test-linux-arm64" / "bin"
     node = node_bin / "node"
     npm = node_bin / "npm"
     npx = node_bin / "npx"
@@ -9215,7 +9215,7 @@ async def test_acp_frozen_mode_still_discovers_self_managed_node_runtime(tmp_pat
     )
     (runtime / "skills").mkdir()
     node_root = tmp_path / "node-runtime"
-    node_bin = node_root / "versions" / "node-v22-test-darwin-arm64" / "bin"
+    node_bin = node_root / "versions" / "node-v22-test-linux-arm64" / "bin"
     node = node_bin / "node"
     npm = node_bin / "npm"
     npx = node_bin / "npx"

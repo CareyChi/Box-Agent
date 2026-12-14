@@ -32,7 +32,7 @@ class ReplTool(Tool):
             action = "Reset native App JS bindings and observations. Supply {}. Open apps and edits survive."
         else:
             self.call_example_arguments = {"code": "await cua.listApps()", "title": "List apps"}
-            action = ("Run persistent native App JS as directed by computer-use. Standalone HTML page checks use the browser. Bind the requested app with "
+            action = ("Run persistent native App JS through a host-provided adapter. Standalone HTML page checks use the browser. Bind the requested app with "
                       "cua.getApp(name), or first list candidates with await cua.listApps(). Await every action. "
                       "For call_tool, put optional title alongside code inside arguments_json.")
         self.description = route + action

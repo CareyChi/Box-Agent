@@ -66,12 +66,10 @@ def read_clipboard_image() -> bytes | None:
 
 
 def _system_name() -> str:
-    """当前系统：windows、macos 或 linux。"""
+    """当前系统：Windows 或 Linux。"""
 
     if sys.platform == "win32":
         return "windows"
-    if sys.platform == "darwin":
-        return "macos"
     return "linux"
 
 

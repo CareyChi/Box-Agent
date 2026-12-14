@@ -113,7 +113,7 @@ def test_editor_command_defaults_to_notepad_on_windows():
 
 def test_editor_command_defaults_to_vi_on_other_systems():
     assert editor_command(environment={}, platform="linux") == ["vi"]
-    assert editor_command(environment={}, platform="darwin") == ["vi"]
+    assert editor_command(environment={}, platform="linux") == ["vi"]
 
 
 def test_editor_command_splits_a_windows_path_with_spaces_and_arguments():
@@ -238,7 +238,7 @@ def test_read_clipboard_image_reads_an_image_file_from_the_clipboard(monkeypatch
 
 
 def test_read_clipboard_image_returns_none_without_an_image(monkeypatch):
-    monkeypatch.setattr(cli_clipboard, "_system_name", lambda: "macos")
+    monkeypatch.setattr(cli_clipboard, "_system_name", lambda: "windows")
     monkeypatch.setattr(cli_clipboard.ImageGrab, "grabclipboard", lambda: None)
 
     assert read_clipboard_image() is None

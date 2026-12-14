@@ -41,28 +41,6 @@ function configuredExecutablePath() {
 }
 
 function chromiumExecutableCandidates(browserDir) {
-  if (process.platform === "darwin") {
-    return [
-      path.join(
-        browserDir,
-        "chrome-mac-arm64",
-        "Google Chrome for Testing.app",
-        "Contents",
-        "MacOS",
-        "Google Chrome for Testing"
-      ),
-      path.join(
-        browserDir,
-        "chrome-mac",
-        "Google Chrome for Testing.app",
-        "Contents",
-        "MacOS",
-        "Google Chrome for Testing"
-      ),
-      path.join(browserDir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
-      path.join(browserDir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
-    ];
-  }
   if (process.platform === "win32") {
     return [
       path.join(browserDir, "chrome-win64", "chrome.exe"),
@@ -76,12 +54,6 @@ function chromiumExecutableCandidates(browserDir) {
 }
 
 function headlessShellExecutableCandidates(browserDir) {
-  if (process.platform === "darwin") {
-    return [
-      path.join(browserDir, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
-      path.join(browserDir, "chrome-headless-shell-mac", "chrome-headless-shell"),
-    ];
-  }
   if (process.platform === "win32") {
     return [
       path.join(browserDir, "chrome-headless-shell-win64", "chrome-headless-shell.exe"),

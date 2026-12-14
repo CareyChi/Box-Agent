@@ -86,13 +86,12 @@ previews alone are not enough.
 
 4. Render:
    - Run `"$BOX_AGENT_PYTHON" scripts/render_pptx.py output.pptx --out rendered`.
-   - Do not pre-check `soffice` and skip this command. The render script owns renderer discovery, Quick Look fallback, and missing-LibreOffice messaging.
+   - Do not pre-check `soffice` and skip this command. The render script owns renderer discovery and missing-LibreOffice messaging.
    - If this command fails due to dependency/runtime missing, treat render as blocked and continue: `Rendering: BLOCKED`.
    - If rendering is blocked by permissions or missing runtime after the deck changed, previous render images are stale. Do not use old renders as final proof for the new deck.
    - Do not pass `--format png` unless a PNG is explicitly required; the default JPG output is intentionally compressed to reduce file size.
    - The preferred path is `soffice` PPTX-to-PDF plus `pdftoppm` PDF-to-PNG.
    - If Poppler is unavailable, the script may use Node pdf.js with `pdfjs-dist` and `@napi-rs/canvas`.
-   - On macOS, Quick Look is only a lightweight fallback.
 
 ## Blocked Rendering
 
@@ -111,10 +110,6 @@ PPTX-to-PDF conversion and provide this official download page:
 `https://www.libreoffice.org/download/download-libreoffice/`.
 Do not imply that Node pdf.js can replace LibreOffice; Node pdf.js only handles
 PDF-to-PNG after a PDF already exists.
-This requirement also applies when macOS Quick Look succeeds, because Quick
-Look is only a lightweight fallback and does not provide full per-slide QA.
-On Windows/Linux, Quick Look is not available for this role. If `soffice` is
-missing, emit `Rendering: BLOCKED`.
 
 ## Office Raccoon Command Safety
 
@@ -131,8 +126,6 @@ The permission engine may block common shell habits. Avoid them.
   `execFileSync("unzip -l deck.pptx")`; Node treats the whole string as the
   executable name. Use `execFileSync("unzip", ["-l", "deck.pptx"])` or the
   provided Python helper scripts.
-- Do not manually probe Quick Look with `qlmanage -h >/dev/null`; run
-  `scripts/render_pptx.py` and let it decide whether Quick Look is available.
 - Prefer the provided helper scripts. If custom logic is needed, create a short
   `.py` or `.js` helper file inside the workspace, run it, and let that helper
   write outputs to paths such as `qa/package_check.txt`,

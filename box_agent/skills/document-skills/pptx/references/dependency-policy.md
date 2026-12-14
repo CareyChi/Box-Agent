@@ -7,7 +7,7 @@
 
 ## 2. Hard constraints
 
-1. No Homebrew/system package installation unless explicitly requested.
+1. No system package installation unless explicitly requested.
 2. No global npm/pip/package-manager install for this workflow by default.
 3. No per-session `mnt/<session-id>` dependency installs unless temporary execution explicitly requires it.
 4. Keep all installs inside Office Raccoon managed prefixes.
@@ -22,7 +22,7 @@
 ## 4. Fallback behavior
 
 1. If `soffice` is missing, still run package and text checks.
-2. Report Quick Look limitations explicitly when rendering is partial.
+2. Report limitations explicitly when rendering is partial.
 3. For HTML export blockers, do not fallback to weaker generators; use route confirmation.
 
 ## 5. QA implications

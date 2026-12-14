@@ -2485,7 +2485,7 @@ class TerminalInput:
 
         @bindings.add("c-z", filter=~is_searching)
         def suspend(event):
-            # macOS、Linux 挂起进程；Windows 不做事（ui.md §3.1）
+            # Linux 挂起进程；Windows 不做事（ui.md §3.1）
             if sys.platform != "win32":
                 if self.display.mode != "fullscreen":
                     event.app.suspend_to_background()

@@ -77,7 +77,7 @@ X10 本轮核对：参考仓库已按登记提交浅检出到被忽略的 `refer
 | U19 | 自定义状态行 | [ui.md](ui.md) §5.6、[interfaces.md](interfaces.md) 状态行契约；新建 `cli_statusline.py` | 回环单测：stdin 字段、合并与取消、超时与非 0 清空、只读用户层、padding、非交互不运行 | ✔ 完成 |
 | U20 | Esc Esc 回退菜单 | [ui.md](ui.md) §5.7；新建 `cli_rewind.py`，只用现有 rewind 与 checkpoints 接口 | 提示列表与回合对应、含代码项的出现条件、输入框回填、冲突显示、空态、非交互不变 | ✔ 完成 |
 | U21 | 后台任务面板 | [ui.md](ui.md) §5.7；新建 `cli_tasks_panel.py`，只读现有后台 shell 管理器并可停止 | 各状态、详情输出、停止、空态、只列本会话、`/todos` 与带子命令的 `/tasks` 不变 | ✔ 完成 |
-| U22 | 外部编辑器、vim 模式、图片粘贴与其余按键 | [ui.md](ui.md) §3.1、§5.7；新建 `cli_editor.py`、`cli_clipboard.py`，`/memory` 面板复用编辑器模块 | 编辑器非 0 退出、vim 切换与模式提示、占位与图片对应、删除占位移除图片、剪贴板无图、三平台读取分支 | ✔ 完成 |
+| U22 | 外部编辑器、vim 模式、图片粘贴与其余按键 | [ui.md](ui.md) §3.1、§5.7；新建 `cli_editor.py`、`cli_clipboard.py`，`/memory` 面板复用编辑器模块 | 编辑器非 0 退出、vim 切换与模式提示、占位与图片对应、删除占位移除图片、剪贴板无图、Windows 与 Linux 的读取分支 | ✔ 完成 |
 | U23 | 通知、终端标题与首次信任对话 | [ui.md](ui.md) §5.7、[data-model.md](data-model.md) §3.6；新建 `cli_notify.py`、`cli_trust.py` | 各通道序列、6 秒判定、标题与清空、信任记录读写与继承、拒绝即退出、无头不显示 | ✔ 完成 |
 | U25 | 按对照结果修正 M3 面板文案 | [ui.md](ui.md) §5.6；对照 Claude Code 2.1.346 的 `/hooks`、`/memory`、`/permissions` 首屏，只改文案与版式 | 与抓取原文逐行核对，非交互输出不变 | ✔ 完成 |
 | U26 | 输入区、底栏与信任对话对齐 | [ui.md](ui.md) §3.1、§4.2 输入框与上方区域、§4.3、§5.7 信任对话；`cli_input.py`、`cli_commands.py`、`cli_trust.py` | pipe-input 测试：横线版式、各模式与运行中底栏、临时提示、快捷键面板、暂存、再次粘贴展开、排队显示与立即注入、信任对话版式 | ✔ 完成 |

@@ -1,7 +1,7 @@
 """CUA-specific lifecycle ownership, independent of MCP and Agent assembly.
 
 Platform launch adapters must return a handle only for a verified owned
-instance. LaunchServices PIDs and shared standalone services are not handles.
+instance. Shared standalone services are not handles.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ class CuaReadiness:
 class CuaRuntimeManager:
     """One runtime owner, reused across runs, with serialized transitions.
 
-    The probe verifies permissions as well as endpoint liveness. Connection
+    The probe verifies endpoint liveness. Connection
     and task control leases remain separate from owning the daemon.
     """
 

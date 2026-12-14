@@ -104,10 +104,7 @@ def get_field_info(reader: PdfReader):
                             "page": page_index + 1,
                             "radio_options": [],
                         }
-                    # Note: at least on macOS 15.7, Preview.app doesn't show selected
-                    # radio buttons correctly. (It does if you remove the leading slash
-                    # from the value, but that causes them not to appear correctly in
-                    # Chrome/Firefox/Acrobat/etc).
+                    # Preserve the leading slash for Chrome, Firefox and Acrobat.
                     radio_fields_by_id[field_id]["radio_options"].append({
                         "value": on_values[0],
                         "rect": rect,

@@ -61,10 +61,8 @@ output budget also has `truncated: true`; if metadata alone exceeds the budget,
 the helper returns an explicit error instead. Missing text in a bounded scan does
 not prove it is absent.
 
-Do not use GNU `strings` encoding flags (`-el`, `-e l`, `--encoding`) on macOS;
-the system `strings` does not support them. Do not substitute plain `strings`
-and claim it covers Unicode text. The Python helper requires no `strings`,
-LibreOffice, `olefile`, or package installation.
+Do not substitute plain `strings` and claim it covers Unicode text. The Python
+helper requires no `strings`, LibreOffice, `olefile`, or package installation.
 
 Candidates can include metadata, master placeholders, stale edits and binary
 noise. **Neither candidate order nor byte offsets establish slide order or the
