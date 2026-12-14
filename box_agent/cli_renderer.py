@@ -12,6 +12,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol, TextIO
 
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
@@ -925,25 +926,39 @@ class TerminalRenderer:
         screen = self._screen()
         normalized = text.replace("\r\n", "\n").replace("\r", "\n")
 
+        def row(segment: str, width: int, *, first: bool, hovered: bool = False) -> str:
+            if not self.modern_interactive:
+                return self._style(("> " if first else "  ") + segment, "inactive")
+            prefix = "❯ " if first else "  "
+            if self.color:
+                token = "userMessageHoverBackground" if hovered else "userMessageBackground"
+                prefix = self.theme.code(token, background=True) + self._style(prefix, "inactive")
+                segment = self._style(pad_to_width(segment, width), token, background=True)
+            return prefix + segment
+
         def message(columns: int) -> str:
             lines: list[str] = []
             width = max(1, columns - 2)
             for raw_line in normalized.split("\n"):
                 for segment in _wrap_ansi_text(raw_line, width):
-                    if not self.modern_interactive:
-                        lines.append(self._style(("  " if lines else "> ") + segment, "inactive"))
-                        continue
-                    prefix = "  " if lines else "❯ "
-                    if self.color:
-                        background = self.theme.code("userMessageBackground", background=True)
-                        prefix = background + self._style(prefix, "inactive")
-                        segment = self._style(pad_to_width(segment, width), "userMessageBackground", background=True)
-                    lines.append(prefix + segment)
+                    lines.append(row(segment, width, first=not lines))
             return "\n".join(lines)
 
         if screen is not None:
+            @lru_cache(maxsize=1)
+            def excerpt(width: int) -> str:
+                # 大段粘贴只在首次置顶或宽度改变时压成一行，悬停不重复扫描。
+                plain = strip_terminal_controls(normalized).replace("\n", " ").replace("\t", " ")
+                if width <= 3 and calculate_display_width(plain) > width:
+                    return "." * width
+                return truncate_with_ellipsis(plain, width, "...")
+
+            def pinned(columns: int, hovered: bool) -> str:
+                width = max(0, columns - 2)
+                return row(excerpt(width), width, first=True, hovered=hovered)
+
             screen.begin_message()
-            screen.add_user_message(message, source_chars=len(normalized))
+            screen.add_user_message(message, source_chars=len(normalized), pinned=pinned)
         else:
             self._print(message(self._terminal_width()))
 

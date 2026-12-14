@@ -130,6 +130,11 @@ def _split_cells(text: str) -> tuple[list[tuple[str, str]], str]:
     return cells, seqs
 
 
+class _Prompt(NamedTuple):
+    seq: int
+    render: Callable[[int, bool], str]
+
+
 class ScreenTranscript:
     """会话缓冲区：类文件对象，保留 SGR 样式，线程安全。
 
@@ -148,6 +153,7 @@ class ScreenTranscript:
         self.on_change: Callable[[], None] | None = None
         self._lock = threading.Lock()
         self._entries: tuple[_Entry, ...] = ()
+        self._prompts: tuple[_Prompt, ...] = ()
         self._next_seq = 0
         self._message_count = 0
         self._block_seq: dict[int, int] = {}
@@ -183,13 +189,21 @@ class ScreenTranscript:
 
     # ---- 内容块 ----
 
-    def add_user_message(self, render: Callable[[int], str], *, source_chars: int | None = None) -> int:
-        """用户行的底色填充依赖当前宽度，窗口改变时由视口重排。"""
+    def add_user_message(
+        self,
+        render: Callable[[int], str],
+        *,
+        source_chars: int | None = None,
+        pinned: Callable[[int, bool], str] | None = None,
+    ) -> int:
+        """重排依赖宽度的条目；只有真实用户消息提供置顶行，欢迎区不参与轮次定位。"""
         if source_chars is None:
             source_chars = len(render(80))
         with self._lock:
             self._close_open()
             seq = self._new_seq()
+            if pinned is not None:
+                self._prompts += (_Prompt(seq, pinned),)
             self._append(_Entry(seq, "", render=render, source_chars=source_chars))
         self._notify()
         return seq
@@ -272,6 +286,7 @@ class ScreenTranscript:
     def clear(self) -> None:
         with self._lock:
             self._entries = ()
+            self._prompts = ()
             self._chars = 0
             self._block_seq.clear()
             self._message_count = 0
@@ -313,6 +328,9 @@ class ScreenTranscript:
                 self._block_seq.pop(entry.block.id, None)
             dropped += 1
         if dropped:
+            last = self._entries[dropped - 1].seq
+            prompts = self._prompts
+            self._prompts = prompts[bisect_right(prompts, last, key=lambda p: p.seq):]
             self._entries = self._entries[dropped:]
 
     def _find_block(self, block_id: int) -> tuple[int, _Entry] | None:
@@ -563,6 +581,8 @@ class TranscriptControl(UIControl):
         self._rows: list[StyleAndTextTuples] = []
         self._row_carets: list[_Caret | None] = []
         self._columns: list[list[int]] = []
+        self._pinned_seq: int | None = None
+        self._prompt_hovered = False
 
     @property
     def following(self) -> bool:
@@ -631,6 +651,7 @@ class TranscriptControl(UIControl):
         if self._cache_first != first:
             self._wrap_cache.clear()
             self._cache_first = first
+        self._pinned_seq = None
         if entries:
             if self._following:
                 self._seen_messages = self.transcript._message_count
@@ -638,6 +659,14 @@ class TranscriptControl(UIControl):
                 collected = self._collect(entries, top, self._height)
             else:
                 collected = self._collect(entries, self._anchor, self._height - 1)
+            prompt = self._prompt_above(collected)
+            if prompt is not None:
+                # 覆盖视口首行，不改变文档高度、跟随判定或回底提示的位置。
+                self._pinned_seq = prompt.seq
+                rows.append(_wrap_text(prompt.render(width, self._prompt_hovered), width)[0].fragments)
+                carets.append(None)
+                columns.append([])
+                collected = collected[1:]
             for position, line in collected:
                 fragments = line.fragments
                 if self._selection is not None:
@@ -653,6 +682,8 @@ class TranscriptControl(UIControl):
                 # 只为视口建立显示列到字符的映射，末尾哨兵为选区右端（不含）。
                 indices = [i for i, ch in enumerate(line.text) for _ in range(get_cwidth(ch))]
                 columns.append([*indices, len(line.text)])
+        if self._pinned_seq is None:
+            self._prompt_hovered = False
         if not self._following:
             while len(rows) < self._height - 1:
                 rows.append([])
@@ -675,6 +706,24 @@ class TranscriptControl(UIControl):
     def mouse_handler(self, mouse_event: MouseEvent) -> NotImplementedOrNone:
         event_type = mouse_event.event_type
         x, y = mouse_event.position.x, mouse_event.position.y
+        if y != 0:
+            self.clear_prompt_hover()
+        elif self._pinned_seq is not None:
+            if event_type is MouseEventType.MOUSE_MOVE and mouse_event.button is MouseButton.NONE:
+                if not self._prompt_hovered:
+                    self._prompt_hovered = True
+                    return None
+                return NotImplemented
+            if event_type is MouseEventType.MOUSE_DOWN and mouse_event.button is MouseButton.LEFT:
+                self._selection = self._drag_origin = None
+                seq, self._pinned_seq = self._pinned_seq, None
+                self._prompt_hovered = False
+                entries = self.transcript._entries
+                if entries and entries[0].seq <= seq:
+                    # 即使窗口刚拉高、剩余内容不足一屏，也应按原消息定位而非自动贴底。
+                    self._anchor = (seq, 0)
+                    self._following = False
+                return None
         if event_type is MouseEventType.SCROLL_UP:
             self.scroll_lines(-WHEEL_LINES)
             return None
@@ -720,7 +769,29 @@ class TranscriptControl(UIControl):
             return None
         return NotImplemented
 
+    def clear_prompt_hover(self) -> None:
+        if self._prompt_hovered:
+            self._prompt_hovered = False
+            self.transcript._notify()
+
     # ---- 内部 ----
+
+    def _prompt_above(
+        self, rows: list[tuple[tuple[int, int], _DisplayLine]]
+    ) -> _Prompt | None:
+        """只为首行下方仍可见的正文找所属轮次，不能遮住还在视口内的原消息。"""
+
+        prompts = self.transcript._prompts
+        if not prompts or len(rows) < 2:
+            return None
+        (top_seq, _), _ = rows[0]
+        for (seq, _), line in rows[1:]:
+            if line.text.strip():
+                index = bisect_right(prompts, seq, key=lambda p: p.seq) - 1
+                if index >= 0 and prompts[index].seq < top_seq:
+                    return prompts[index]
+                break
+        return None
 
     def _lines(self, entry: _Entry) -> list[_DisplayLine]:
         cached = self._wrap_cache.get(entry.seq)
