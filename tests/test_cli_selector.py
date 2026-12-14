@@ -353,7 +353,11 @@ def test_effort_palette_glint_pause_and_rainbow():
             (f"class:effort-{palette[(frame + i) % 5]}", char) for i, char in enumerate("max")]
     assert label("max") == label("max", frame=0)
     light = cli_theme.resolve_theme("light", color=True)
-    assert light.style().get_attrs_for_style_str("class:effort-glint").bgcolor == light.hex("effort-xhigh")[1:]
+    dark = cli_theme.resolve_theme("dark", color=True)
+    assert dark.style().get_attrs_for_style_str("class:effort-glint").color == "d3acff"
+    light_glint = light.style().get_attrs_for_style_str("class:effort-glint")
+    assert light_glint.color == "dec6ff"
+    assert light_glint.bgcolor == light.hex("effort-xhigh")[1:]
 
 
 def test_effort_track_narrow_labels_and_click_targets():
