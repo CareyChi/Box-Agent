@@ -321,6 +321,22 @@ def _apply_current_window(session: AgentSession) -> None:
 
     if session.session_llm is not None:
         activate_terminal_window(session, current_window(session))
+        if uses_model_catalog(session):
+            client = _client(session)
+            # 记住本次实际采用的目录归属，含离线回退；不持有认证数据。
+            session._terminal_window_scope = (
+                client._client._terminal_catalog_scope
+                if getattr(client._client, "_terminal_model_catalog", None) is not None
+                else _catalog_scope(client)
+            )
+
+
+async def ensure_turn_context_window(session: AgentSession) -> None:
+    """只在登录或组织变化时重查能力；首轮与重绘不重复请求，离线也不沿用旧账号的上限。"""
+    if getattr(session, "_terminal_window", None) is None or not uses_model_catalog(session):
+        return
+    if _catalog_scope(_client(session)) != getattr(session, "_terminal_window_scope", None):
+        await ensure_context_window(session)
 
 
 async def ensure_context_window(session: AgentSession, *, fetch: bool = True) -> None:

@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from box_agent import cli, terminal_context_window, terminal_models as models
-from box_agent.config import derive_context_token_limit
+from box_agent.config import LLMConfig, derive_context_token_limit
 from box_agent.context_control import (
     autocompact_options, configure_context, context_breakdown, context_status, set_autocompact_window,
 )
@@ -19,7 +19,7 @@ from box_agent.session_control import SessionConfigurationBusyError, SessionServ
 from box_agent.terminal_auth import RACCOON_API_BASE, terminal_model_profile_path
 from tests.test_cli_office_effort import completion, full_catalog, office_cli, office_login
 from tests.test_cli_startup_attach import start_terminal
-from tests.test_terminal_models import make_session
+from tests.test_terminal_models import make_session, raccoon_profile
 
 
 def _office(tmp_path, auth, catalog, *, model="fixture-chat-a"):
@@ -231,3 +231,95 @@ def test_saved_selection_reaches_first_request_in_new_cli_session(
     with closing(SessionService().open("new-context")) as log:
         limits = [entry["data"]["tokenLimit"] for entry in log.events if entry["type"] == "request/context"]
     assert limits == [derive_context_token_limit(300_000, 2048)]
+
+
+@pytest.mark.asyncio
+async def test_unknown_model_never_inherits_same_provider_base_model_capacity(tmp_path):
+    session, raw = make_session(tmp_path, model="fixture-a")
+    raw.context_window = 1_000_000
+    session._terminal_base_client = raw
+    try:
+        await models.ensure_context_window(session)
+        assert autocompact_options(session)["maximum"] == 1_000_000
+        models.set_model(session, "fixture-b")
+        unknown = autocompact_options(session)
+        assert unknown["source"] == "fallback"
+        assert unknown["window"] == unknown["maximum"] == LLMConfig().context_window
+        assert session.agent.token_limit == derive_context_token_limit(unknown["window"], raw.max_output_tokens)
+        models.set_model(session, "fixture-a")
+        assert autocompact_options(session)["maximum"] == 1_000_000
+    finally:
+        await raw.aclose()
+
+
+@pytest.mark.parametrize("changed,offline", [
+    ({"access_token": "second"}, False), ({"office_identity": "second"}, False),
+    ({"office_identity": "second"}, True),
+])
+def test_normal_prompt_rebinds_window_after_login_change(
+        office_cli, office_login, monkeypatch, capsys, changed, offline):
+    calls = []
+    original = cli._run_session_turn
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if request.method == "GET":
+            payload = full_catalog()
+            if len(calls) > 1:
+                if offline:
+                    raise httpx.ReadTimeout("offline", request=request)
+                payload["data"]["categories"][1]["models"][0]["params"]["context_window"] = 200_000
+            return httpx.Response(200, json=payload, request=request)
+        return completion(request)
+
+    async def after_switch(session, **kwargs):
+        assert context_status(session)["context_window"] == 400_000
+        office_login.write_text(json.dumps({"access_token": "fixture-office", **changed}), encoding="utf-8")
+        # 欢迎区读取模型名时可能已清除旧目录；不打开上下文面板，直接发起正常轮次。
+        assert models.cached_model_catalog(models._client(session)) is None
+        assert calls == ["GET"]
+        result = await original(session, **kwargs)
+        assert context_status(session)["context_window"] == (32768 if offline else 200_000)
+        await models.ensure_turn_context_window(session)
+        return result
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(cli, "_run_session_turn", after_switch)
+    monkeypatch.setattr(sys, "argv", [*office_cli, "--session-id", "switch-context"])
+    code = cli.main()
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    assert calls == ["GET", "GET", "POST"]
+    with closing(SessionService().open("switch-context")) as log:
+        limits = [entry["data"]["tokenLimit"] for entry in log.events if entry["type"] == "request/context"]
+    assert limits == [derive_context_token_limit(32768 if offline else 200_000, 2048)]
+
+
+def test_stale_profile_with_unsupported_effort_still_resolves_live_window(
+        office_cli, office_login, tmp_path, monkeypatch, capsys):
+    home = tmp_path / "state"
+    profile = raccoon_profile("stale", office_login)
+    profile.update(defaultModel="fixture-chat-a",
+                   raccoonThinkingModels={"fixture-chat-a": profile["raccoonThinkingModels"]["catalog-model"]})
+    registry = terminal_model_profile_path()
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(json.dumps({"version": 1, "profiles": {"stale": profile}}), encoding="utf-8")
+    (home / "settings.json").write_text('{"effort":"xhigh"}', encoding="utf-8")
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=full_catalog(), request=request)
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(sys, "argv", [*office_cli, "--session-id", "default-context"])
+    code = cli.main()
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    assert calls == ["GET", "POST"]
+    assert "using provider default" in captured.err
+    with closing(SessionService().open("default-context")) as log:
+        limits = [entry["data"]["tokenLimit"] for entry in log.events if entry["type"] == "request/context"]
+    assert limits == [derive_context_token_limit(400_000, 2048)]

@@ -76,9 +76,10 @@ def resolve_terminal_window(
     else:
         # for_model 在跨模型时清空声明；不能从上一个模型当前生效的会话配置反推上限。
         base = getattr(session, "_terminal_base_client", None)
-        same_route = base and (base.provider, base.api_base) == (client.provider, client.api_base)
-        maximum = (base.context_window if same_route else None) or LLMConfig().context_window
-        source = "config" if same_route and base.model == model else "fallback"
+        same_model = base and (base.provider, base.api_base, base.model) == (client.provider, client.api_base, model)
+        declared = base.context_window if same_model else None
+        maximum = declared or LLMConfig().context_window
+        source = "config" if declared else "fallback"
     # 输出能力独立于总窗口，只收紧已配置的输出上限，不把网关的最大输出额外扣作预留。
     output = getattr(client, "_terminal_configured_output", client.max_output_tokens)
     if entry.get("max_tokens"):

@@ -2171,6 +2171,9 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     terminal_enabled = getattr(session, "_terminal_settings", None) is not None
     plan_response = getattr(session, "_terminal_plan_response", None)
     if terminal_enabled:
+        from box_agent.terminal_models import ensure_turn_context_window
+
+        await ensure_turn_context_window(session)
         overrides.setdefault("require_plan_approval", session.require_plan_approval)
         overrides.setdefault("plan_approval", plan_response)
         if plan_response is not None and plan_response.get("decision") == "approved":
@@ -2735,6 +2738,7 @@ async def run_agent(
                 saved_effort = terminal_settings.effort
                 effort_applied = False
                 effort_fallback = False
+                catalog_failed = False
                 if terminal_settings.model is not None or terminal_settings.model_profile_revision is not None:
                     prepared = await prepare_model_selection(
                         agent_session, None if profile_selector and not model_selector else terminal_settings.model,
@@ -2763,6 +2767,7 @@ async def run_agent(
                             await ensure_effort_catalog(agent_session)
                     except ModelCatalogUnavailable:
                         print("Model catalog unavailable; using provider default for the saved effort.")
+                        catalog_failed = True
                         effort_fallback = True
                     else:
                         effort_fallback = not _apply_startup_effort(agent_session, saved_effort)
@@ -2783,7 +2788,8 @@ async def run_agent(
                 agent_session._profile_additional_instructions = terminal_options.get("append_system_prompt") or ""
                 await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
                 set_execution_profile(agent_session, terminal_settings.execution_profile)
-                await ensure_context_window(agent_session, fetch=not effort_fallback)
+                # 仅目录请求已失败时跳过重试；本地不支持已存档位，不代表目录不可用。
+                await ensure_context_window(agent_session, fetch=not catalog_failed)
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
                                   compact_threshold=terminal_settings.compact_threshold,
                                   token_budget=terminal_settings.token_budget)
