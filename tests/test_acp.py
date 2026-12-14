@@ -5073,7 +5073,7 @@ async def test_acp_prompt_keeps_runtime_http_service_reachable_after_turn_end(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell command quoting")
+@pytest.mark.usefixtures("posix_shell")
 @pytest.mark.parametrize("failed_rebind", [None, "error", "cancelled", "workspace"])
 async def test_rebound_product_session_can_manage_original_runtime_service(
     tmp_path, monkeypatch, failed_rebind,
@@ -5166,9 +5166,22 @@ async def test_rebound_product_session_can_manage_original_runtime_service(
             denied = await peer_tools[name].execute(bash_id=service.bash_id)
             assert not denied.success
         assert shell.process.returncode is None
+        # T05：手动停止保留本会话的记录和未读输出，生命周期清理才释放记录。
+        shell.add_output("pending before stop")
         stopped = await tools["bash_kill"].execute(bash_id=service.bash_id)
         assert stopped.success
         assert shell.process.returncode is not None
+        assert shell.status == "terminated"
+        assert BackgroundShellManager.get(service.bash_id, tools["bash"].process_owner_id) is shell
+        assert "pending before stop" in stopped.stdout
+        for name in ("bash_output", "bash_kill"):
+            denied = await peer_tools[name].execute(bash_id=service.bash_id)
+            assert not denied.success
+        final = await tools["bash_output"].execute(bash_id=service.bash_id)
+        assert final.success and final.lifetime == "runtime"
+        assert final.exit_code == shell.process.returncode
+        assert "pending before stop" in final.stdout
+        await tools["bash"].cleanup_background_processes(lifetime="runtime")
         assert BackgroundShellManager.get(service.bash_id) is None
     finally:
         await original_tools["bash"].cleanup_background_processes()

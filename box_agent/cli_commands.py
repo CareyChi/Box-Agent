@@ -97,6 +97,7 @@ class PendingTerminalState:
     draft: str
     last_prompt: str | None
     last_attachments: tuple[str, ...]
+    reopen_notice: str | None = None
 
 
 @dataclass
@@ -446,10 +447,12 @@ def initialize_project(workspace: Path) -> dict[str, Any]:
 class CommandController:
     # 切换工作区前的信任确认回调；未接入时直接读取目标目录的项目设置（ui.md §5.7）。
     confirm_workspace_trust: Callable[[Path], Any] | None = None
+    _reopen_notice: str | None = None
 
     def __init__(self, *, session, workspace: Path, settings, terminal,
                  renderer, config_path: Path, session_id: str,
                  pending_input: PendingTerminalState | None = None,
+                 notify_pending: Callable[[str], None] = print,
                  confirm_workspace_trust: Callable[[Path], Any] | None = None) -> None:
         from box_agent.agent_profiles import AgentRegistry
         from box_agent.session_control import SessionService
@@ -482,19 +485,32 @@ class CommandController:
                 self.last_prompt = pending_input.last_prompt
                 self.last_attachments = pending_input.last_attachments
                 terminal.restore_draft(pending_input.draft)
+                if pending_input.reopen_notice:
+                    notify_pending(pending_input.reopen_notice)
             elif (pending_input.queued or pending_input.attachments
                   or pending_input.draft or pending_input.last_prompt is not None):
-                print("Opened a different session or workspace; cleared "
-                      f"{len(pending_input.queued)} queued messages, "
-                      f"{len(pending_input.attachments)} pending attachments, and draft/retry state.")
+                notify_pending("Opened a different session or workspace; cleared "
+                               f"{len(pending_input.queued)} queued messages, "
+                               f"{len(pending_input.attachments)} pending attachments, and draft/retry state.")
+
+    @staticmethod
+    def _report_reopen(text: str) -> str | None:
+        """重开前没有下一次重绘；全屏回执只移交给同一会话的新屏。"""
+        from .cli_screen import ScreenTranscript
+
+        if isinstance(sys.stdout, ScreenTranscript):
+            return text
+        print(text)
+        return None
 
     def take_pending_input(self) -> PendingTerminalState:
         state = PendingTerminalState(
             session_id=self.session_id, workspace=self.workspace.resolve(),
             queued=tuple(self.queued), attachments=tuple(self.attachments),
             draft=self.terminal.take_draft(), last_prompt=self.last_prompt,
-            last_attachments=self.last_attachments,
+            last_attachments=self.last_attachments, reopen_notice=self._reopen_notice,
         )
+        self._reopen_notice = None
         self.queued.clear()
         self.attachments.clear()
         self.last_prompt = None
@@ -910,8 +926,10 @@ class CommandController:
                 activation, self.session_id, self.workspace, self.sessions,
                 {key: previous.get(key) for key in SettingsReopen._keys},
             )
-            print(f"Saved {path}; reopening the session with inherited model settings")
+            # 直出失败仍走设置事务回滚；全屏只在元数据写入成功后移交回执。
+            notice = self._report_reopen(f"Saved {path}; reopening the session with inherited model settings")
             reopening.record_metadata(self.log, {**values, "model_reset_pending": True})
+        self._reopen_notice = notice
         return CommandOutcome(resume=self.session_id, settings_reopen=reopening)
 
     async def apply_setting(self, key: str, value: Any, *,
@@ -1679,7 +1697,8 @@ class CommandController:
                 module_name = class_path.rsplit(".", 1)[0]
                 if module_name in sys.modules:
                     importlib.reload(sys.modules[module_name])
-        print(f"Saved {len(hooks)} configured lifecycle hooks; reopening the session to activate them")
+        self._reopen_notice = self._report_reopen(
+            f"Saved {len(hooks)} configured lifecycle hooks; reopening the session to activate them")
         return CommandOutcome(resume=self.session_id)
 
     async def _project_rules(self, namespace, args):
@@ -1756,9 +1775,10 @@ class CommandController:
             return CommandOutcome(resume=self.session_id)
         else:
             result = await manage_extension(self.workspace, "plugins", args, session=self.session)
-            print_value(result)
             if result.get("restart_required"):
+                self._reopen_notice = self._report_reopen(json.dumps(result, ensure_ascii=False, indent=2, default=str))
                 return CommandOutcome(resume=self.session_id)
+            print_value(result)
         return CommandOutcome()
 
 

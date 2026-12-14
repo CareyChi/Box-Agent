@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,7 +30,7 @@ def terminal(case, evidence, *arguments):
     import pexpect
 
     child = pexpect.spawn(case["base"][0], [*case["base"][1:], *arguments],
-        cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=30, dimensions=(44, 160))
+        cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=30, dimensions=(44, 240))
     with (evidence / "pty.txt").open("w") as transcript:
         child.logfile_read = transcript
         try:
@@ -44,6 +44,18 @@ def terminal(case, evidence, *arguments):
 def prompt(child):
     child.expect("Box Agent")
     child.expect_exact("? for shortcuts")
+
+
+def queue_inputs(child, messages):
+    # 忙时输入出现在队列栏，确切的位置与完整内容由 /queue 提供。
+    for text in messages:
+        child.send(text + "\r")
+        child.expect_exact("❯ " + text)
+        child.expect_exact("Queued · ctrl+x ctrl+s to send now")
+    child.send("/queue\r")
+    for position, text in enumerate(messages, start=1):
+        child.expect_exact(f'"position": {position},')
+        child.expect_exact('"text": ' + json.dumps(text, ensure_ascii=False))
 
 
 def latest_session_id(case):
@@ -118,6 +130,36 @@ def test_pending_state_is_bound_to_the_logical_session_and_workspace(tmp_path, m
         with pytest.raises(ValueError, match="No previous user request"):
             asyncio.run(controller.dispatch("/retry"))
         assert "cleared 2 queued messages, 1 pending attachments, and draft/retry state" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("target", ["same", "other_session", "other_workspace"])
+def test_fullscreen_hook_receipt_reaches_only_the_reopened_screen(tmp_path, monkeypatch, target):
+    from box_agent.cli_screen import ScreenTranscript
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    config = tmp_path / "config.yaml"
+    config.write_text("hooks: []\n")
+    notices = []
+    session = SimpleNamespace(config=SimpleNamespace(hooks=SimpleNamespace(hooks=[])),
+                              turn_active=False, run_handle=SimpleNamespace(is_active=False))
+
+    def open_controller(workspace, session_id, pending=None):
+        return CommandController(
+            session=session, workspace=workspace, settings=CLISettings(), renderer=None,
+            terminal=SimpleNamespace(take_draft=lambda: "", restore_draft=lambda text: None),
+            config_path=config, session_id=session_id, pending_input=pending, notify_pending=notices.append,
+        )
+
+    old = open_controller(tmp_path, "same-id")
+    with redirect_stdout(ScreenTranscript()):
+        assert asyncio.run(old.dispatch("/hooks reload")).resume == "same-id"
+    workspace = tmp_path / "other" if target == "other_workspace" else tmp_path
+    workspace.mkdir(exist_ok=True)
+    session_id = "other-id" if target == "other_session" else "same-id"
+    reopened = open_controller(workspace, session_id, old.take_pending_input())
+    open_controller(workspace, session_id, reopened.take_pending_input())
+    expected = "Saved 0 configured lifecycle hooks; reopening the session to activate them"
+    assert notices == ([expected] if target == "same" else [])
 
 
 def test_session_switch_keeps_the_current_permission_mode(start_terminal, monkeypatch):
@@ -262,13 +304,7 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
             child.send(first + "\r")
             child.expect("Preparing tool request")
             command = "/hooks " + action + (" queue_hook.QueueHook" if action in {"add", "remove"} else "")
-            child.send(command + "\r")
-            child.expect("Queued message 1")
-            for position, text in enumerate(queued, start=2):
-                child.send(text + "\r")
-                child.expect("Queued message " + str(position))
-            child.send("/queue\r")
-            child.expect_exact('"text": "' + queued[-1] + '"')
+            queue_inputs(child, [command, *queued])
             child.send(draft)
             child.expect_exact(draft)
             assert len(case["requests"]) == 1
@@ -277,21 +313,22 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
             log_path, = (case["home"] / "sessions").glob("*/session.jsonl")
             assert all(text not in log_path.read_text() for text in [*queued, draft])
             case["behavior"].pop("tool_gate")
+            case["behavior"]["number_replies"] = True
             gate.set()
-            child.expect("Saved [0-9]+ configured lifecycle hooks")
             child.expect("Box Agent")
+            child.expect("Saved [0-9]+ configured lifecycle hooks")
             assert latest_session_id(case) == session_id
-            child.expect("Hello from fixture")
-            child.expect("Hello from fixture")
+            child.expect_exact("Hello from fixture #3")
+            child.expect_exact("Hello from fixture #4")
             child.send(" submitted\r")
-            child.expect("Hello from fixture")
+            child.expect_exact("Hello from fixture #5")
             child.send("/queue\r")
             child.expect_exact("[]")
             child.expect_exact("bypass permissions on")
             case["behavior"]["tool"] = {"name": "extension_echo", "id": action + "-after",
                                         "arguments": {"text": action + "-after"}}
             child.send("Native plugin check after " + action + "\r")
-            child.expect("Hello from fixture")
+            child.expect_exact("Hello from fixture #7")
             exit_terminal(child)
     finally:
         gate.set()
@@ -380,6 +417,9 @@ def test_real_explicit_target_change_clears_old_pending_input_with_notice(termin
     case = terminal_process
     target = tmp_path / "other-workspace"
     target.mkdir()
+    if switch == "workspace":
+        from box_agent.cli_trust import record_trust
+        record_trust(case["home"], target)
     attachment = case["workspace"] / "old-workspace-reference.txt"
     attachment.write_text("Old workspace only")
     gate = threading.Event()
@@ -397,17 +437,15 @@ def test_real_explicit_target_change_clears_old_pending_input_with_notice(termin
             commands = ["/attach " + attachment.name,
                         "/session new" if switch == "session" else "/workspace " + str(target),
                         "Accepted only for the original session"]
-            for position, command in enumerate(commands, start=1):
-                child.send(command + "\r")
-                child.expect("Queued message " + str(position))
+            queue_inputs(child, commands)
             child.send("Old unsubmitted draft")
             child.expect_exact("Old unsubmitted draft")
             case["behavior"].pop("tool_gate")
             gate.set()
             child.expect("Box Agent")
+            child.expect("cleared 1 queued messages, 1 pending attachments, and draft/retry state")
             new_id = latest_session_id(case)
             assert new_id != old_id
-            child.expect("cleared 1 queued messages, 1 pending attachments, and draft/retry state")
             child.expect_exact("? for shortcuts")
             assert len(case["requests"]) == 2
             child.send("/files\r")

@@ -4109,9 +4109,11 @@ async def _run_interactive_terminal(
             return True
         return await _confirm_trust(terminal, destination)
 
+    startup_notices: list[str] = []
     controller = CommandController(session=session, workspace=workspace_dir, settings=settings,
                                    terminal=terminal, renderer=renderer, config_path=config_path,
                                    session_id=session_id, pending_input=pending_input,
+                                   notify_pending=startup_notices.append,
                                    confirm_workspace_trust=_confirm_workspace_trust)
     terminal.set_editor_mode(settings.editor_mode)
     notifier = cli_notify.Notifier(lambda: controller.settings.notification_channel,
@@ -4212,6 +4214,8 @@ async def _run_interactive_terminal(
                 print(f"Error: {exc}")
         if settings_reopen is not None:
             settings_reopen.commit()
+        for notice in startup_notices:
+            print(notice)
         while True:
             try:
                 if controller.queued:
@@ -4987,6 +4991,10 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
         from box_agent.settings_store import SettingsConflictError
 
         failed_reopen, settings_reopen = settings_reopen, None
+        if failed_reopen.pending_input is not None and failed_reopen.pending_input.reopen_notice:
+            # 恢复原会话时保留输入，但不能宣告已回滚的设置生效。
+            from dataclasses import replace
+            failed_reopen.pending_input = replace(failed_reopen.pending_input, reopen_notice=None)
         pending_input = failed_reopen.pending_input
         try:
             asyncio.run(failed_reopen.arollback(failure))

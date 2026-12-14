@@ -144,8 +144,9 @@ raise SystemExit(main())
         environment = case["env"]
         arguments = [*case["base"][1:], "--agent", "original"]
         diagnostic = "plugin cleanup failed: fixture session disposer unavailable"
+    # 全屏显示按视口裁剪；同时容纳新会话页眉和完整的插件诊断。
     child = pexpect.spawn(sys.executable, arguments,
-                          cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(40, 160))
+                          cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(80, 240))
     try:
         child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
@@ -157,12 +158,12 @@ raise SystemExit(main())
         before_requests = len(case["requests"])
         marker.touch()
         child.send(f"/plugins {action} example.echo\r")
+        child.expect("Box Agent")
         child.expect('"committed": true')
         child.expect('"cleanup_errors":')
         if failure == "disposer":
             child.expect('"stage": "session_close"')
         child.expect(diagnostic)
-        child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         saved_plugins = json.loads(registry.read_text())["plugins"]
         assert [row["version"] for row in saved_plugins] == (["2.0.0"] if action == "update" else [])
@@ -176,9 +177,10 @@ raise SystemExit(main())
         if action == "update":
             assert Path(saved_plugins[0]["path"]).is_dir() and Path(saved_plugins[0]["path"]) != old_path
             case["behavior"]["tool"] = {"name": "extension_echo", "arguments": {"text": "pty-after-cleanup"}}
+        case["behavior"]["number_replies"] = True
         for number, task in enumerate(("Continue after the committed plugin change", "A second task after cleanup failure"), 2):
             child.send(task + "\r")
-            child.expect("Hello from fixture")
+            child.expect_exact(f"Hello from fixture #{number + int(action == 'update')}")
             child.expect_exact("? for shortcuts")
             finished_history(history, number)
         assert len(case["requests"]) - before_requests == (3 if action == "update" else 2)
