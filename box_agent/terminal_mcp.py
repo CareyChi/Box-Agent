@@ -15,11 +15,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-import yaml
-
 from .agent_session import AgentSession
 from .agent_profiles import sync_profile_mcp_tools
-from .config import Config
+from .config import Config, dump_terminal_config
 from .session_log import SessionLogInUseError, _acquire_writer_lock, _release_writer_lock
 from .terminal_auth import _write_private, _yaml
 from .tools import mcp_loader as loader
@@ -75,7 +73,7 @@ def _config_transaction(
     try:
         data = _yaml(path) if yaml_format else _read(path)
         result = mutate(data)
-        contents = (yaml.safe_dump(data, allow_unicode=True, sort_keys=False) if yaml_format
+        contents = (dump_terminal_config(data) if yaml_format
                     else json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         _write_private(path, contents)
         return result

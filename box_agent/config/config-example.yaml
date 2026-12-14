@@ -169,6 +169,7 @@ memory_extraction_step_interval: 10 # Extract every N agent steps
 
 # ===== Tools Configuration =====
 tools:
+  permission_mode: default # 终端默认权限：default（常规审批）、acceptEdits（自动批准工作区编辑）、plan（先批准计划）、full（绕过审批，仅用户配置）
   # Safety: restrict tools to workspace directory only
   allow_full_access: false # true: tools can access full system; false: restricted to workspace
 

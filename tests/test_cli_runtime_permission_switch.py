@@ -126,6 +126,71 @@ def interactive_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         log.close()
 
 
+def test_shift_tab_confirms_full_once_for_this_session_only(interactive_runtime):
+    from box_agent.cli_commands import CommandController
+    from box_agent.cli_settings import load_settings
+
+    session, workspace, writer, config_path = interactive_runtime
+    apps = []
+
+    class PipeTerminal(cli_input.TerminalInput):
+        def _track_activity(self, app):
+            apps.append(app)
+            return super()._track_activity(app)
+
+    async def exercise(pipe):
+        terminal = PipeTerminal(workspace=workspace, history_path=workspace / "history", commands={},
+                                input=pipe, output=FixedSizeOutput(96), theme="plain",
+                                todo_panel_formatter=lambda items: [])
+        controller = CommandController(session=session, workspace=workspace, settings=CLISettings(),
+                                       terminal=terminal, renderer=session.agent._cli_renderer,
+                                       config_path=config_path, session_id="w1-session")
+        terminal.configure_host(permission_mode=lambda: controller.settings.permission_mode,
+                                cycle_permission_mode=controller.cycle_permission_mode)
+        pending = asyncio.create_task(terminal.read())
+
+        async def shift_to(mode):
+            pipe.send_text("\x1b[Z")
+            await _wait_for_condition(lambda: controller.settings.permission_mode == mode)
+            assert session.permission_mode == mode
+            assert writer.allow_full_access is (mode == "full")
+
+        async def answer(keys):
+            count = len(apps)
+            pipe.send_text("\x1b[Z")
+            await _wait_for_condition(lambda: len(apps) > count and apps[-1].is_running)
+            assert session.permission_mode == "plan" and not writer.allow_full_access
+            pipe.send_text(keys)
+            await _wait_for_condition(lambda: terminal.session.app.is_running)
+
+        try:
+            await _wait_for_condition(lambda: terminal.session.app.is_running)
+            pipe.send_text("draft")
+            await shift_to("acceptEdits")
+            await shift_to("plan")
+            await answer("\x03")
+            assert session.permission_mode == "plan" and not writer.allow_full_access
+            await answer("\r")
+            await _wait_for_condition(lambda: session.permission_mode == "default")
+            await shift_to("acceptEdits")
+            await shift_to("plan")
+            await answer("\x1b[B\r")
+            await _wait_for_condition(lambda: controller.settings.permission_mode == "full")
+            assert writer.allow_full_access
+            assert "bypass permissions on" in _fragments_text(terminal._footer_fragments())
+            assert load_settings(workspace).permission_mode == "default"
+            for mode in ("default", "acceptEdits", "plan", "full", "default"):
+                await shift_to(mode)
+            pipe.send_text("\r")
+            assert await asyncio.wait_for(pending, 2) == "draft"
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
     interactive_runtime, monkeypatch: pytest.MonkeyPatch
 ):

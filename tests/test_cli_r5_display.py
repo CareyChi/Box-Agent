@@ -87,6 +87,37 @@ async def test_retry_with_live_indicator_does_not_duplicate_warning(startup, mon
     assert "retry reason" not in captured.out + captured.err
 
 
+async def test_yaml_mode_is_a_default_not_a_resume_or_cli_override(startup, monkeypatch):
+    from box_agent.cli_settings import save_settings
+
+    path = startup["config_file"]
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    path = path.parent / "config" / "config.yaml"
+    path.parent.mkdir()
+    startup["config_file"] = path
+    seen = []
+
+    async def inspect(session, **kwargs):
+        seen.append((session.permission_mode, session.config.tools.allow_full_access,
+                     "full" in cyclable_permission_modes(session)))
+        return 0
+
+    monkeypatch.setattr(cli, "_run_interactive_terminal", inspect)
+    for index, (mode, options) in enumerate([
+        ("plan", {"agent": "original"}), ("full", {}), ("full", {"permission_mode": "acceptEdits"}),
+        ("full", {"agent": "original"}), ("full", {"agent": "original"}),
+    ]):
+        if index >= 3:
+            startup["session_id"] = f"fresh-{index}"
+        if index == 4:
+            save_settings({"permission_mode": "default"}, workspace=startup["workspace_dir"])
+        config["tools"]["permission_mode"] = mode
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        assert await cli.run_agent(**startup, cli_options=options) == 0
+    assert seen == [("plan", False, False), ("plan", False, False), ("acceptEdits", False, False),
+                    ("full", True, True), ("default", False, False)]
+
+
 async def test_resume_full_mode_is_cyclable_unless_explicitly_overridden(startup, monkeypatch):
     seen = []
 

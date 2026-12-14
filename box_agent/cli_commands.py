@@ -390,10 +390,12 @@ async def manage_extension(workspace: Path, kind: str, args: list[str], *, sessi
 
 
 def _write_yaml_value(path: Path, key: str, value: Any) -> None:
+    from box_agent.config import dump_terminal_config
+
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     data[key] = value
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    temporary.write_text(dump_terminal_config(data), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -576,6 +578,21 @@ class CommandController:
             except ValueError:
                 next_index = 0
             next_mode = modes[next_index]
+            if current == "plan" and getattr(self.terminal, "input_mode", None) == "modern":
+                if self.session.turn_active or self.session.run_handle.is_active:
+                    # 运行中仅能在三个受限模式间切换，不能弹出提权选择器或进入 full。
+                    next_mode = "default"
+                elif "full" not in modes:
+                    selected = await self.terminal.choose(
+                        "Bypass permissions?",
+                        [("default", "No, switch to default permissions"),
+                         ("full", "Yes, bypass permissions for this session")],
+                        current="default", numbered=False, filterable=False, border_style="class:error",
+                        description=("Full access allows unrestricted local files and commands without approval.",),
+                    )
+                    if selected is None:
+                        return current
+                    next_mode = selected
             await self.apply_setting("permission_mode", next_mode)
             return next_mode
 
@@ -962,6 +979,8 @@ class CommandController:
             def committed(permission: dict) -> None:
                 if activation is not None:
                     activation.commit()
+                if permission[key] == "full":
+                    self.session._terminal_confirmed_full_permissions = True
                 self.settings = validate_settings({key: permission[key]}, current=self.settings)
 
             await switch_permission_mode(self.session, value, _on_committed=committed)

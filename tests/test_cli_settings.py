@@ -17,6 +17,17 @@ def test_settings_precedence_and_explicit_false(tmp_path):
     assert settings.verbose is False
 
 
+def test_development_yaml_cannot_enable_full_access(tmp_path):
+    home = tmp_path / "user"
+    workspace = tmp_path / "project"
+    config_file = workspace / "box_agent" / "config" / "config.yaml"
+    with pytest.raises(ValueError, match="user config"):
+        load_settings(workspace, home=home, yaml_permission=(config_file, "full"))
+    settings = load_settings(workspace, home=home, yaml_permission=(config_file, "full"),
+                             overrides={"permission_mode": "default"})
+    assert settings.permission_mode == "default"
+
+
 def test_default_hybrid_has_no_model_or_effort_override(tmp_path):
     assert load_settings(tmp_path, home=tmp_path / "home") == CLISettings()
     assert load_settings(tmp_path, home=tmp_path / "home").agent == "hybrid"

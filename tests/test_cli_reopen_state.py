@@ -188,7 +188,8 @@ def test_session_switch_keeps_the_current_permission_mode(start_terminal, monkey
     assert calls[1]["permission_mode"] == "acceptEdits"
 
 
-def test_resume_to_another_session_keeps_the_current_permission_mode(start_terminal, monkeypatch):
+@pytest.mark.parametrize(("mode", "override"), [("acceptEdits", "acceptEdits"), ("full", None)])
+def test_resume_to_another_session_keeps_only_restricted_permission_modes(start_terminal, monkeypatch, mode, override):
     from box_agent import cli
 
     workspace, run = start_terminal
@@ -204,10 +205,10 @@ def test_resume_to_another_session_keeps_the_current_permission_mode(start_termi
     monkeypatch.setattr(CommandController, "take_pending_input", lambda self: PendingTerminalState(
         self.session_id, self.workspace.resolve(), (), (), "", None, ()))
     _create_session(workspace, RESUME_TARGET_ID)
-    run([], ["/permissions acceptEdits", f"/resume {RESUME_TARGET_ID}"])
-    # 启动时没有权限模式参数；切到另一个会话后沿用会话内切换到的模式
+    run([], [f"/permissions {mode}", f"/resume {RESUME_TARGET_ID}"])
+    # 受限模式继续沿用，当前会话临时授予的 full 不覆盖目标会话。
     assert calls[0]["permission_mode"] is None
-    assert calls[1]["permission_mode"] == "acceptEdits"
+    assert calls[1]["permission_mode"] == override
 
 
 def test_session_usage_accumulator_survives_a_same_session_reopen(start_terminal, monkeypatch):

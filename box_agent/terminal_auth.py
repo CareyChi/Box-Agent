@@ -24,7 +24,10 @@ from .auth import (
     refresh_hosted_auth_token_if_needed,
     should_attach_auth_header,
 )
-from .config import AgentConfig, Config, DEFAULT_MODEL, HOSTED_GATEWAY_API_KEY_PLACEHOLDER, LLMConfig, ToolsConfig
+from .config import (
+    AgentConfig, Config, DEFAULT_MODEL, HOSTED_GATEWAY_API_KEY_PLACEHOLDER, LLMConfig,
+    ToolsConfig, dump_terminal_config,
+)
 from .llm.model_profiles import _validate_model_profile
 from .user_paths import state_path
 
@@ -64,10 +67,11 @@ def default_raccoon_config(config_path: str | Path) -> Config:
     path = Path(config_path)
     if not path.exists():
         model, _ = _office_model(office_auth_path())
-        _write_private(path, yaml.safe_dump({
+        _write_private(path, dump_terminal_config({
             "api_base": RACCOON_API_BASE, "provider": "openai",
             "auth_file": str(office_auth_path()), "model": model,
-        }, allow_unicode=True, sort_keys=False))
+            "tools": {"permission_mode": "default"},
+        }))
     return Config.from_yaml(path)
 
 
@@ -190,7 +194,7 @@ def _persist_auth_config(config: Config, config_path: str | Path, source: Path |
         settings = data.get(section)
         if isinstance(settings, dict) and settings.get("auth_file") and source is not None and resolve_auth_file_path(settings["auth_file"]).resolve() == source.resolve():
             settings["auth_file"] = config.llm.auth_file
-    _write_private(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+    _write_private(path, dump_terminal_config(data))
     return path
 
 

@@ -10,6 +10,7 @@ enable_memory_extraction: false
 memory_maintainer_enabled: false
 hooks: []
 tools:
+  permission_mode: default # 终端默认权限：default、acceptEdits、plan、full（绕过审批，仅用户配置）
   enable_file_tools: false
   enable_bash: false
   enable_todo: false

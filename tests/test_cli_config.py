@@ -30,6 +30,27 @@ def _write_config(path: Path, api_key: str = "sk-test-key") -> None:
     )
 
 
+def test_permission_config_comment_and_offline_settings(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    path = home / "config" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    _write_config(path)
+    key = "tools.permission_mode"
+    assert cli.cmd_config(set_pair=(key, "plan"), config_file=path) == 0
+    capsys.readouterr()
+    before = path.read_text(encoding="utf-8")
+    line = next(line for line in before.splitlines() if "permission_mode:" in line)
+    assert all(mode in line.partition("#")[2] for mode in ("default", "acceptEdits", "plan", "full"))
+    assert cli.cmd_config(get_key=key, config_file=path) == 0
+    assert capsys.readouterr().out.strip() == "plan"
+    args = SimpleNamespace(command="settings", arguments=["get", "permission_mode"])
+    assert cli._local_terminal_command(args, tmp_path, path) == 0
+    assert json.loads(capsys.readouterr().out) == "plan"
+    assert cli.cmd_config(set_pair=(key, "unsupported"), config_file=path) == 1
+    assert path.read_text(encoding="utf-8") == before
+
+
 def test_parse_args_rejects_removed_no_completion_gate(monkeypatch) -> None:
     monkeypatch.setattr(
         "sys.argv",

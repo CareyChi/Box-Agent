@@ -57,7 +57,7 @@
 | Ctrl+L | 重绘屏幕，保留输入与对话 |
 | Ctrl+O | 打开完整记录视图（§4.10）；视图内再按关闭 |
 | Ctrl+T | 在输入框上方显示或隐藏任务列表 |
-| Shift+Tab | 按 `default → acceptEdits → plan` 循环切换权限模式；当前会话允许 `full` 时（以 `--permission-mode full` 启动或用户默认为 `full`）循环中加入 `full`；切换立即生效并更新输入框下方的模式标签（§4.3） |
+| Shift+Tab | 空闲时按 `default → acceptEdits → plan → full → default` 循环，切换后更新输入框下方的模式标签（§4.3）。当前会话没有明确授权 `full` 时，从 `plan` 再按一次会先询问是否绕过审批，默认选回到 `default`，Esc 保留 `plan`。选择绕过审批只授权当前会话，不改写用户默认。运行中不进入或退出 `full`。 |
 | Alt+P | 打开模型选择器 |
 | Ctrl+G、Ctrl+X Ctrl+E | 用外部编辑器编辑当前输入（§5.7） |
 | Alt+V、Ctrl+V | 粘贴剪贴板图片（§5.7） |

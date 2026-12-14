@@ -393,6 +393,7 @@ class ToolsConfig(BaseModel):
 
     # Safety
     allow_full_access: bool = False  # When False, tools are restricted to workspace
+    permission_mode: Literal["default", "acceptEdits", "plan", "full"] | None = None
 
     # Skills
     enable_skills: bool = True
@@ -902,7 +903,8 @@ class Config(BaseModel):
                 'api_base: "https://xiaohuanxiong.com/api/web/llm/v2"\n'
                 'model: ""\n'
                 'provider: "openai"\n'
-                "auth_file: '%USERPROFILE%\\.office-raccoon\\agent\\config\\auth.json'\n",
+                "auth_file: '%USERPROFILE%\\.office-raccoon\\agent\\config\\auth.json'\n"
+                f"tools:\n  permission_mode: default  # {PERMISSION_MODE_HINT}\n",
                 encoding="utf-8",
             )
 
@@ -913,6 +915,19 @@ class Config(BaseModel):
             target.write_text(re.sub(r'^model: ""$', lambda _: "model: " + json.dumps(model), contents, count=1, flags=re.MULTILINE), encoding="utf-8")
 
         return target
+
+
+PERMISSION_MODE_HINT = "终端默认权限：default（常规审批）、acceptEdits（自动批准工作区编辑）、plan（先批准计划）、full（绕过审批，仅用户配置）"
+
+
+def dump_terminal_config(data: dict[str, Any]) -> str:
+    """终端重写 YAML 时保留默认权限的取值提示。"""
+    tools = data.get("tools")
+    if isinstance(tools, dict) and "permission_mode" in tools:
+        data = {**data, "tools": {"permission_mode": tools["permission_mode"], **tools}}
+    text = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+    return re.sub(r"(?m)^tools:\n  permission_mode: (?:default|acceptEdits|plan|full|null)$",
+                  lambda m: f"{m[0]}  # {PERMISSION_MODE_HINT}", text, count=1)
 
 
 # Prompt templates a user may override in ~/.box-agent/config (or BOX_AGENT_HOME).

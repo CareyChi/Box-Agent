@@ -57,6 +57,7 @@
 - 配置模型定义在 `box_agent/config.py`（Pydantic），样例在 `box_agent/config/config-example.yaml`。新增、改名或删除配置键按 AGENTS.md「契约变更同步」处理，并同步样例文件。
 - 读取未知键不报错；已有用户配置中的键不得因升级而失效。
 - 模型服务字段 `provider` 取 `anthropic` 或 `openai`，决定使用的客户端；`api_base` 原样使用，不自动补路径。
+- 终端的 YAML 默认权限为 `tools.permission_mode`，取 `default`（常规审批）、`acceptEdits`（自动批准工作区内编辑）、`plan`（先批准计划）或 `full`（绕过审批）。启动优先级从低到高：YAML → Agent 声明 → §3.1 各层设置 → 恢复的会话 → `--permission-mode`。未指定时为 `default`。YAML 仅在用户目录 `<home>/config/` 下能启用 `full`，项目文件不能授权。会话内用 `/resume` 或 `/workspace` 切换时沿用当前受限模式；临时授权的 `full` 不跨会话传递，同一会话重开保留当前模式。该键不改变 ACP、SDK 的权限策略。
 
 ### 3.1 共享设置文件与终端键
 

@@ -67,7 +67,7 @@ from box_agent.agent import (
     goal_state_from_payload,
     should_continue_goal_autopilot,
 )
-from box_agent.config import AgentConfig, Config
+from box_agent.config import AgentConfig, Config, dump_terminal_config
 from box_agent.memory import memory_user_turn, uses_local_memory
 from box_agent.events import ContentEvent, DoneEvent, StopReason
 from box_agent.runtime import invoke_tool_with_permissions
@@ -231,7 +231,7 @@ def run_setup_wizard(config_path: Path) -> Path | None:
     data["model"] = model
 
     with open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+        f.write(dump_terminal_config(data))
 
     print(f"\n{Colors.GREEN}✅ Configuration saved to: {config_path}{Colors.RESET}")
     print(f"{Colors.DIM}   provider: {provider}, api_base: {api_base}{Colors.RESET}")
@@ -453,6 +453,7 @@ def _config_summary(config: Config, config_path: Path, show_secrets: bool = Fals
             "bash_default_timeout_seconds": config.tools.bash_default_timeout_seconds,
             "bash_max_timeout_seconds": config.tools.bash_max_timeout_seconds,
             "allow_full_access": config.tools.allow_full_access,
+            "permission_mode": config.tools.permission_mode or "default",
             "enable_skills": config.tools.enable_skills,
             "skills_dir": config.tools.skills_dir,
             "enable_mcp": config.tools.enable_mcp,
@@ -530,6 +531,7 @@ def _print_config_summary(summary: dict[str, Any]) -> None:
     print(f"  skills            : {tools['enable_skills']} ({tools['skills_dir']})")
     print(f"  mcp               : {tools['enable_mcp']} ({tools['mcp_config_path']})")
     print(f"  allow_full_access : {tools['allow_full_access']}")
+    print(f"  permission_mode   : {tools['permission_mode']}")
 
     lite = summary["lite_llm"]
     image = summary["image_generation"]
@@ -1519,10 +1521,7 @@ def cmd_config(
             value = _parse_config_value(raw_value)
             old_text = config_path.read_text(encoding="utf-8")
             _set_nested(data, yaml_parts, value)
-            config_path.write_text(
-                yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
+            config_path.write_text(dump_terminal_config(data), encoding="utf-8")
             Config.from_yaml(config_path)
         except Exception as e:
             if old_text is not None:
@@ -2369,7 +2368,7 @@ async def run_agent(
         terminal_options = {}
         if "agent" not in metadata:
             terminal_options["agent"] = "original"
-        if "permission_mode" not in metadata:
+        if "permission_mode" not in metadata and config.tools.permission_mode is None:
             terminal_options["permission_mode"] = "full" if config.tools.allow_full_access else "default"
     if terminal_options is not None:
         from dataclasses import replace
@@ -2392,7 +2391,8 @@ async def run_agent(
                             if saved_profile is not None and not terminal_options.get("agent")
                             else AgentRegistry(workspace_dir).get(terminal_settings.agent))
         terminal_settings = load_settings(workspace_dir, session=metadata, overrides=terminal_options,
-                                          profile=terminal_profile.to_dict())
+                                          profile=terminal_profile.to_dict(),
+                                          yaml_permission=(config_path, config.tools.permission_mode))
         terminal_settings = replace(terminal_settings, agent=terminal_profile.name)
         inherited = load_settings(workspace_dir, session=metadata, profile=terminal_profile.to_dict(),
                                   overrides={key: value for key, value in terminal_options.items()
@@ -2713,6 +2713,7 @@ async def run_agent(
                 agent_session._terminal_started_with_full_permissions = (
                     terminal_settings.permission_mode == "full"
                     and (terminal_options.get("permission_mode") == "full"
+                         or config.tools.permission_mode == "full"
                          or metadata.get("permission_mode") == "full")
                 )
                 agent_session._terminal_output = output
@@ -4478,7 +4479,9 @@ async def _run_interactive_terminal(
                         await switch.settings_reopen.arollback(error, log=controller.log)
                     raise
                 switch.pending_input = controller.take_pending_input()
-                switch.permission_mode = controller.settings.permission_mode
+                # 受限模式沿用既有切换规则，临时 full 授权只随同一会话重开。
+                if switch.session_id == session_id or controller.settings.permission_mode != "full":
+                    switch.permission_mode = controller.settings.permission_mode
                 if switch.settings_reopen is not None:
                     switch.settings_reopen.pending_input = switch.pending_input
                 raise
@@ -4548,12 +4551,16 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
         else:
             raise ValueError("agents: list | show NAME | default NAME | create NAME FILE | import FILE | export NAME FILE")
     elif args.command == "settings":
+        if action in {"list", "show", "get"}:
+            selected = load_settings(workspace)
+            tools = _load_config_yaml(config_path).get("tools") if config_path.is_file() else None
+            if tools is not None and not isinstance(tools, dict):
+                raise ValueError("tools must be a YAML mapping")
+            settings = load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict(),
+                                     yaml_permission=(config_path, tools.get("permission_mode") if tools else None))
         if action in {"list", "show"} and not values:
-            selected = load_settings(workspace)
-            print_value(declared_values(load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict())))
+            print_value(declared_values(settings))
         elif action == "get" and len(values) == 1:
-            selected = load_settings(workspace)
-            settings = load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict())
             # get 接受与 set 相同的键写法：声明键名与 CLISettings 属性名都可以。
             key = setting_key(values[0])
             declared = declared_values(settings)
@@ -4994,7 +5001,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                        "disallowed_tool_rules": args.disallowed_tool_rules,
                        "max_turns": args.max_turns,
                        "append_system_prompt": args.append_system_prompt,
-                       "permission_mode": switch.permission_mode}
+                       "permission_mode": switch.permission_mode or getattr(args, "permission_mode", None)}
             initial_goal = None
             force_plan_start = False
             attachments = ()

@@ -129,7 +129,8 @@ def _terminal_values(raw: Mapping[str, Any], *, scope: str) -> dict[str, Any]:
 
 
 def cyclable_permission_modes(session: Any, *, home: Path | None = None) -> list[str]:
-    if getattr(session, "_terminal_started_with_full_permissions", False):
+    if (getattr(session, "_terminal_started_with_full_permissions", False)
+            or getattr(session, "_terminal_confirmed_full_permissions", False)):
         return list(PERMISSION_MODES)
     user = {}
     for path in (legacy_settings_path(home=home), settings_path(session.agent.workspace_dir, home=home)):
@@ -152,6 +153,7 @@ def load_settings(
     profile: Mapping[str, Any] | None = None,
     session: Mapping[str, Any] | None = None,
     overrides: Mapping[str, Any] | None = None,
+    yaml_permission: tuple[Path, str | None] | None = None,
     _layer_updates: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> CLISettings:
     values = {key: value for key, value in (profile or {}).items() if key in SETTING_KEYS and value is not None}
@@ -172,6 +174,15 @@ def load_settings(
     if (origins.get("agent") in {"project", "local"} and values.get("permission_mode") == "full"
             and origins.get("permission_mode") == "profile"):
         raise ValueError("Project Agent selection cannot enable full access; select the Agent explicitly or save user permissions")
+    if "permission_mode" not in values and yaml_permission is not None:
+        path, mode = yaml_permission
+        if mode == "full":
+            # 开发态自动发现的工作区 YAML 不是用户授权，解析链接后也必须仍在用户配置目录。
+            if path.resolve().parent != settings_path(workspace, home=home).parent.resolve() / "config":
+                raise ValueError("tools.permission_mode: full requires a user config under "
+                                 "<home>/config/ or an explicit --permission-mode full")
+        if mode is not None:
+            values["permission_mode"] = mode
     return CLISettings(**values)
 
 
