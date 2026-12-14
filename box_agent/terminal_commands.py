@@ -103,6 +103,20 @@ COMMANDS = {
     for spec in COMMAND_SPECS for name in (spec.name, *spec.aliases)
 }
 
+# 这只是空查询的快捷入口，不影响命令注册、别名、帮助和按名称查找。
+CONTEXT_COMMANDS = frozenset({
+    "/plan", "/approve", "/deny", "/files", "/detach", "/copy", "/queue", "/retry",
+})
+QUICK_COMMANDS = CONTEXT_COMMANDS | frozenset({
+    "/help", "/status", "/model", "/effort", "/agent", "/agents", "/settings", "/permissions",
+    "/compact", "/context", "/cost", "/resume", "/session", "/rewind", "/export",
+    "/mcp", "/skills", "/tasks", "/theme", "/add-dir", "/clear", "/memory", "/exit", "/review",
+})
+RUN_COMMANDS = ("/queue", "/steer", "/stop")
+REQUIRES_ARGUMENT = frozenset({
+    "/rename", "/attach", "/image", "/steer", "/teleport", "/budget", "/output-style",
+})
+
 
 def canonical_command(command: str) -> str:
     name = command.lower()

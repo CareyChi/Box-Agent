@@ -51,7 +51,10 @@ from box_agent.cli_permissions import (
 )
 from box_agent.cli_renderer import PLAN_APPROVAL_OPTIONS, PLAN_APPROVAL_QUESTION
 from box_agent.cli_screen import ClickControl, TerminalDisplay, prepare_dialog, suspend_screen
-from box_agent.terminal_commands import canonical_command, command_entries
+from box_agent.terminal_commands import (
+    COMMANDS, CONTEXT_COMMANDS, QUICK_COMMANDS, REQUIRES_ARGUMENT, RUN_COMMANDS,
+    canonical_command, command_entries,
+)
 from box_agent.tools.permissions import PermissionDecision
 from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 
@@ -381,14 +384,14 @@ class TerminalCompleter(Completer):
     def __init__(self, workspace: Path, commands: dict[str, str],
                  choices: Callable[[str], Iterable[str]] | None = None) -> None:
         self.workspace = workspace
-        self.commands = commands
+        self.menu = SlashMenu(commands)
         self.choices = choices or (lambda command: ())
 
     def get_completions(self, document: Document, complete_event):
         before = document.text_before_cursor
         if before.startswith("/") and " " not in before:
-            for entry in sorted(command_entries(self.commands), key=lambda value: value.name):
-                if any(name.startswith(before) for name in (entry.name, *entry.aliases)):
+            for entry in sorted(self.menu.candidates(before[1:]), key=lambda value: value.name):
+                if any(name.startswith(before) for name in entry.keys):
                     yield Completion(entry.name, start_position=-len(before), display_meta=entry.description)
             return
         if before.startswith("/"):
@@ -462,7 +465,9 @@ class SlashMenu:
     """斜杠命令联想菜单：筛选、选中与两列渲染。"""
 
     def __init__(self, commands: dict[str, str]) -> None:
-        self._items = _slash_menu_items(commands)
+        self._items = {item.name: item for item in _slash_menu_items(commands)}
+        self.busy = False
+        self.unavailable: Callable[[bool], set[str]] | None = None
         self.query = ""
         self.matches: list[SlashMenuItem] = []
         self.index = 0
@@ -488,7 +493,7 @@ class SlashMenu:
             self.query = query
             self.matches = self._filter(query)
             self.open = bool(self.matches)
-            if query != previous[1] or not self.matches:
+            if query != previous[1] or [item.name for item in self.matches] != previous[2]:
                 self.index = next((index for index, item in enumerate(self.matches)
                                    if any(key.lstrip("/").casefold() == query.casefold() for key in item.keys)), 0)
         current = (self.open, self.query, [item.name for item in self.matches])
@@ -505,13 +510,24 @@ class SlashMenu:
             return None
         return body
 
+    def candidates(self, query: str) -> list[SlashMenuItem]:
+        """现代菜单与旧版补全共用候选；不可用的完整命令不能被补成其他命令。"""
+
+        if not query and self.busy:
+            return [self._items[name] for name in RUN_COMMANDS if name in self._items]
+        hidden = self.unavailable(self.busy) if self.unavailable else (() if query else CONTEXT_COMMANDS)
+        if canonical_command("/" + query) in hidden:
+            return []
+        return [item for name, item in self._items.items() if name not in hidden
+                and (query or name in QUICK_COMMANDS or name not in COMMANDS)]
+
     def _filter(self, query: str) -> list[SlashMenuItem]:
         """前缀匹配优先，其次包含匹配。"""
 
         normalized = _normalize_command(query)
         prefix: list[SlashMenuItem] = []
         contains: list[SlashMenuItem] = []
-        for item in self._items:
+        for item in self.candidates(query):
             rank: int | None = None
             for key in item.keys:
                 candidate = _normalize_command(key.lstrip("/"))
@@ -1402,7 +1418,8 @@ class TerminalInput:
             if isinstance(theme, cli_theme.Theme)
             else cli_theme.resolve_theme(theme, stream=output)
         )
-        self._menu = SlashMenu(commands)
+        completer = TerminalCompleter(workspace, commands, choices)
+        self._menu = completer.menu
         self._file_menu = FileMenu(workspace)
         self._chat_history = FileHistory(str(history_path))
         self._shell_history = FileHistory(str(history_path.with_name(f"{history_path.name}.shell")))
@@ -1411,7 +1428,7 @@ class TerminalInput:
             history=self._chat_history,
             auto_suggest=AutoSuggestFromHistory(),
             completer=_SlashAwareCompleter(
-                TerminalCompleter(workspace, commands, choices),
+                completer,
                 self._menu,
                 self._file_menu,
                 shell_mode=lambda: self._shell_mode,
@@ -1433,6 +1450,7 @@ class TerminalInput:
     def configure_host(
         self,
         *,
+        unavailable_commands: Callable[[bool], set[str]] | None = None,
         permission_mode: Callable[[], str] | None = None,
         set_permission_mode: Callable[[str], Any] | None = None,
         cycle_permission_mode: Callable[[], Any] | None = None,
@@ -1449,6 +1467,8 @@ class TerminalInput:
     ) -> None:
         """接线终端宿主服务与渲染器数据源；只覆盖显式传入的回调。"""
 
+        if unavailable_commands is not None:
+            self._menu.unavailable = unavailable_commands
         if permission_mode is not None:
             self._permission_mode = permission_mode
         if set_permission_mode is not None:
@@ -2076,12 +2096,14 @@ class TerminalInput:
             self.session.app.invalidate()
 
     def _requires_argument(self, command: str) -> bool:
-        """所有补全项都还需要参数时，Enter 只补全命令名。
+        """命令本身必填参数，或所有补全项都还需要参数时，Enter 只补全命令名。
 
         `/queue` 这类命令既有完整子命令（`clear`）又有带参数的子命令
         （`remove `），裸命令本身可用，回车应直接执行而不是停在补全状态。
         """
 
+        if command in REQUIRES_ARGUMENT:
+            return True
         choices = [str(choice) for choice in self.session.completer.choices(command)]
         return bool(choices) and all(choice.endswith(" ") for choice in choices)
 
@@ -2555,6 +2577,9 @@ class TerminalInput:
         """Change turn state without restarting the active input prompt."""
         was_busy = self._busy
         self._busy = busy
+        self._menu.busy = busy
+        if busy != was_busy and self._menu.open:
+            self._menu.update(self.session.default_buffer.document.text_before_cursor)
         if busy:
             self._set_shell_mode(False)
             if not was_busy:

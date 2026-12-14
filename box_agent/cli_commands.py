@@ -536,6 +536,66 @@ class CommandController:
     def remember_model(self, result: dict[str, Any]) -> None:
         self.remember(**self.model_settings(result))
 
+    async def command_filter(self, *, legacy: bool = False) -> Callable[[bool], set[str]]:
+        """会话打开时检查本地依赖；补全每次只读取内存中的会话状态。"""
+
+        from shutil import which
+
+        from .custom_commands import load_command_catalog
+        from .terminal_utilities import _clipboard_command
+        from .tools.ripgrep_tool import resolve_ripgrep_executable
+
+        def local_exclusions() -> set[str]:
+            hidden = set()
+            if not which("git"):
+                hidden.update(("/git", "/diff"))
+            if resolve_ripgrep_executable() is None:
+                hidden.add("/teleport")
+            try:
+                _clipboard_command(sys.platform, os.environ)
+            except RuntimeError:
+                hidden.add("/copy")
+            # 例如自定义的 /st 不能在按回车时被联想成 /status；实际提交仍按最新定义解析。
+            catalog = load_command_catalog(self.workspace)
+            hidden.update("/" + entry.name for entry in catalog.definitions)
+            return hidden
+
+        excluded = await asyncio.to_thread(local_exclusions)
+        if self.session.skill_loader is not None:
+            excluded.update("/" + name.casefold() for name in self.session.skill_loader.list_skills()
+                            if "/" + name.casefold() not in COMMANDS)
+        if legacy:
+            excluded.add("/tui")
+
+        def unavailable(busy: bool) -> set[str]:
+            hidden = excluded.copy()
+            if not busy:
+                hidden.update(("/stop", "/steer"))
+                if not self.queued:
+                    hidden.add("/queue")
+            if self.session.pending_plan_approval is None:
+                hidden.update(("/approve", "/deny"))
+            if self.last_prompt is None:
+                hidden.add("/retry")
+            if not self.attachments:
+                hidden.update(("/files", "/detach"))
+            agent = self.session.agent
+            if "sandbox_status" not in agent.tools:
+                hidden.update(("/sandbox", "/clear_all"))
+            if "plan_read" not in agent.tools:
+                hidden.add("/plan")
+            if legacy and "todo_read" not in agent.tools:
+                hidden.add("/tasks")
+            if not any(message.tool_calls for message in reversed(agent.messages)):
+                hidden.add("/debug-tool-call")
+            if not any(message.role == "assistant" and message.source != "runtime"
+                       and message.runtime_kind is None and message.compaction_node is None and message.content
+                       for message in reversed(agent.messages)):
+                hidden.add("/copy")
+            return hidden
+
+        return unavailable
+
     def choices(self, command: str):
         command = canonical_command(command)
         if command in {"/agent", "/agents"}:
@@ -556,6 +616,7 @@ class CommandController:
             "/hooks": ["list", "add ", "remove ", "reload"],
             "/plugins": ["list", "show ", "configure ", "install ", "enable ", "disable ", "update ", "uninstall "],
             "/tui": list(TUI_MODES),
+            "/output-style": ["compact", "verbose"],
             "/plan": ["on", "off"], "/theme": ["auto", "dark", "light", "plain"],
             "/auth": ["status", "refresh"], "/queue": ["clear", "remove "],
         }.get(command, ())

@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from box_agent import cli_theme
-from box_agent.cli_commands import COMMANDS
-from box_agent.cli_input import TerminalInput
+from box_agent.cli_commands import COMMANDS, CommandController
+from box_agent.cli_input import TerminalCompleter, TerminalInput
+from box_agent.cli_settings import CLISettings
 
 
 async def test_legacy_adapter_hands_off_actual_unsubmitted_draft_once():
@@ -38,8 +41,7 @@ async def test_legacy_adapter_hands_off_actual_unsubmitted_draft_once():
 
 
 def test_aliases_use_explicit_metadata_in_menu_and_completion(tmp_path):
-    from prompt_toolkit.document import Document
-    from box_agent.cli_input import SlashMenu, TerminalCompleter
+    from box_agent.cli_input import SlashMenu
 
     commands = {"/tasks": "Current work", "/todos": "Translated description",
                 "/pretend": "Description containing (alias for /tasks)"}
@@ -97,6 +99,115 @@ def make_terminal(tmp_path, pipe, *, commands=None, choices=None, columns: int =
                          commands=COMMANDS if commands is None else commands,
                          choices=choices, input=pipe, output=FixedSizeOutput(columns),
                          todo_panel_formatter=lambda items: [])
+
+
+@pytest.fixture
+def command_controller(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "home"))
+    return CommandController(
+        session=SimpleNamespace(agent=SimpleNamespace(tools={}, messages=[]),
+                                skill_loader=None, pending_plan_approval=None),
+        workspace=tmp_path, settings=CLISettings(), terminal=None, renderer=None,
+        config_path=tmp_path / "config.yaml", session_id="test-slash",
+    )
+
+
+async def test_quick_menu_tracks_the_live_session_and_preserves_advanced_commands(
+        tmp_path, command_controller, monkeypatch):
+    controller = command_controller
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.delenv("BOX_AGENT_RG", raising=False)
+    with create_pipe_input() as pipe:
+        terminal = make_terminal(tmp_path, pipe)
+        terminal.configure_host(unavailable_commands=await controller.command_filter())
+        menu = terminal._menu
+        pending = asyncio.create_task(terminal.read())
+        await wait_until(lambda: terminal.session.app.is_running)
+        pipe.send_text("/")
+        await wait_until(lambda: menu.open)
+        idle = {item.name for item in menu.matches}
+        assert {"/help", "/model", "/effort", "/settings", "/permissions", "/tasks"} <= idle
+        assert idle.isdisjoint({"/approve", "/deny", "/plan", "/retry", "/files", "/detach",
+                                "/stop", "/steer", "/queue", "/copy", "/debug-tool-call",
+                                "/terminal-setup", "/build", "/budget", "/todos"})
+        terminal.set_busy(True)
+        assert [item.name for item in menu.matches] == ["/queue", "/steer", "/stop"]
+        controller.session.pending_plan_approval = {"plan_id": "pending"}
+        controller.attachments.append("file.txt")
+        controller.last_prompt = "hello"
+        controller.session.agent.tools["plan_read"] = object()
+        terminal.set_busy(False)
+        assert {"/approve", "/deny", "/files", "/detach", "/retry", "/plan"} <= {
+            item.name for item in menu.matches}
+        pipe.send_text("buil\r")
+        assert await asyncio.wait_for(pending, 2) == "/build"
+    assert (await controller.dispatch("/build")).prompt
+
+
+async def test_completion_omits_missing_dependencies_and_keeps_explicit_names(
+        tmp_path, command_controller, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.delenv("BOX_AGENT_RG", raising=False)
+    completer = TerminalCompleter(tmp_path, COMMANDS)
+    completer.menu.unavailable = await command_controller.command_filter(legacy=True)
+
+    def matches(text):
+        return [item.text for item in completer.get_completions(Document(text), None)]
+
+    assert "/model" in matches("/")
+    assert "/terminal-setup" not in matches("/")
+    assert matches("/terminal") == ["/terminal-setup"]
+    assert matches("/summary") == ["/compact"]
+    for name in ("/stop", "/steer", "/queue", "/approve", "/deny", "/files", "/detach",
+                 "/retry", "/sandbox_status", "/git", "/diff", "/teleport", "/debug-tool-call", "/tui"):
+        assert not matches(name)
+    command_controller.session.agent.tools["sandbox_status"] = object()
+    assert matches("/sandbox_status") == ["/sandbox"]
+    assert matches("/clear_all") == ["/clear_all"]
+
+
+async def test_custom_command_prefix_is_not_replaced_by_a_builtin(tmp_path, command_controller):
+    directory = tmp_path / ".box-agent" / "commands"
+    directory.mkdir(parents=True)
+    (directory / "st.md").write_text("Task with a short name.", encoding="utf-8")
+    with create_pipe_input() as pipe:
+        terminal = make_terminal(tmp_path, pipe)
+        terminal.configure_host(unavailable_commands=await command_controller.command_filter())
+        pending = asyncio.create_task(terminal.read())
+        await wait_until(lambda: terminal.session.app.is_running)
+        pipe.send_text("/st\r")
+        assert await asyncio.wait_for(pending, 2) == "/st"
+
+
+async def test_response_and_tool_actions_follow_visible_history(command_controller, monkeypatch):
+    from box_agent.schema import Message
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    hidden = await command_controller.command_filter()
+    history = command_controller.session.agent.messages
+    history.append(Message(role="assistant", source="runtime", content="internal"))
+    assert {"/copy", "/debug-tool-call"} <= hidden(False)
+    history.append(Message(role="assistant", content="answer", tool_calls=[{
+        "id": "call", "type": "function", "function": {"name": "read", "arguments": {}},
+    }]))
+    assert hidden(False).isdisjoint({"/copy", "/debug-tool-call"})
+    history.clear()
+    assert {"/copy", "/debug-tool-call"} <= hidden(False)
+
+
+@pytest.mark.parametrize("command", ["/attach", "/image", "/rename", "/teleport",
+                                     "/steer", "/budget", "/output-style"])
+async def test_enter_waits_for_missing_required_input(tmp_path, command):
+    with create_pipe_input() as pipe:
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.read(busy=command == "/steer"))
+        await wait_until(lambda: terminal.session.app.is_running)
+        pipe.send_text(command + "\r")
+        await wait_until(lambda: terminal.session.default_buffer.text == command + " ")
+        assert not pending.done()
+        pipe.send_text("value\r")
+        assert await asyncio.wait_for(pending, 2) == command + " value"
 
 
 def expected_prefix_matches(query: str) -> list[str]:

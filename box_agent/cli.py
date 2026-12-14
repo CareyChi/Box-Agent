@@ -3222,6 +3222,7 @@ async def run_agent(
                 config_path=config_path, session_id=logical_session_id, pending_input=pending_input,
             )
             command_completer.choices = command_controller.choices
+            command_completer.menu.unavailable = await command_controller.command_filter(legacy=True)
             for path in attachments:
                 await command_controller.dispatch(f"/attach {shlex.quote(path)}")
             if settings_reopen is not None:
@@ -4198,6 +4199,7 @@ async def _run_interactive_terminal(
         return mode
 
     terminal.configure_host(
+        unavailable_commands=await controller.command_filter(),
         permission_mode=lambda: controller.settings.permission_mode,
         set_permission_mode=_set_permission_mode,
         cycle_permission_mode=_cycle_permission_mode,
