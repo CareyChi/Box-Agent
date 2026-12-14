@@ -15,7 +15,7 @@ def update(version: str) -> None:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("A semantic Skill version is required")
     target = DESIGN / "source.json"
-    source = json.loads(target.read_text())
+    source = json.loads(target.read_text(encoding="utf-8"))
     upstream = source.get("upstream_version", source["version"])
     fixture = ROOT / "tests/fixtures" / ("ppt_design_" + upstream.replace(".", "_") + "_release.json")
     data = fixture.read_bytes()
@@ -40,7 +40,7 @@ def update(version: str) -> None:
         source["base_version"] = source["version"]
         source["base_release_manifest_sha256"] = source["release_manifest_sha256"]
     source.update(version=version, upstream_version=upstream, integration_overrides=sorted(changed))
-    target.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n")
+    target.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

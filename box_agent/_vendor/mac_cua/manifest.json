@@ -7,7 +7,7 @@
       "source_sha256": "e356d53bc3392240a39c9135d9ca613d87d2f7b01ec57f37c612a344ef5f7c9f"
     },
     "cua_adapter/cua_adapter.py": {
-      "sha256": "6599d2a92133bc96d6fa08e959a079aabb3e49beca53b44a636dafeb9316d689",
+      "sha256": "10d033ccde8220e3bc5a39ba1e65786f6d35f6978ca539dc6a5a6f423b895aa9",
       "source_sha256": "2cf39eaeff004bd4981f5e3c0b8603aee8389beef449a15151002dce68e4abbf"
     },
     "cua_adapter/cua_driver.py": {
@@ -35,7 +35,7 @@
       "source_sha256": "2b741784ffe7ec633906f6b46454273d87b578af46bb4a7d862f6829aeb2a947"
     },
     "cua_adapter/cua_service.py": {
-      "sha256": "57705f5fab59cb8e425033e9698092b5af4e73ee1a9f02245d6aadd4b70c3984",
+      "sha256": "2ef9e1f152289e48577cae03aff220498ec8cd6b42ea0b0bc221cb451db7e11d",
       "source_sha256": "5c53f38a72cd54ae0031a1e6eaad371b96e285008fa3a8b982e0a4a3d5829dc8"
     },
     "cua_adapter/cua_windows.py": {
@@ -127,6 +127,10 @@
     {
       "file": "0019-host-confined-worker-command.patch",
       "sha256": "e08aaa70e18706f01a68f88ed104458634acd868fbb3dccb58c81bd3888f9181"
+    },
+    {
+      "file": "0020-utf8-config-evidence-and-manual.patch",
+      "sha256": "0fcf3cf77d1c2d2094862edd5e14feae76678270a9f6d7451873619e9cdfdaea"
     }
   ],
   "source_branch": "dev/codex_v2.0",

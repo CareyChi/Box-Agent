@@ -1,0 +1,31 @@
+--- a/cua_adapter/cua_adapter.py
++++ b/cua_adapter/cua_adapter.py
+@@ -485,7 +485,7 @@
+     def stop(signum, frame):
+         raise SystemExit(0)
+     signal.signal(signal.SIGTERM, stop)
+-    browser_config = json.loads(Path(args.browser_config).read_text()) if args.browser_config else None
++    browser_config = json.loads(Path(args.browser_config).read_text(encoding='utf-8')) if args.browser_config else None
+     service = ReplService(lambda timeout: McpClient([args.driver, 'mcp'], timeout=timeout),
+                           args.node, args.script, args.evidence_dir, browser_config=browser_config)
+     try:
+--- a/cua_adapter/cua_service.py
++++ b/cua_adapter/cua_service.py
+@@ -138,7 +138,7 @@
+         if self.log:
+             self.log.close()
+         self.evidence_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+-        self.log = (self.evidence_dir / (uuid.uuid4().hex + '.jsonl')).open('x')
++        self.log = (self.evidence_dir / (uuid.uuid4().hex + '.jsonl')).open('x', encoding='utf-8')
+         self.log_cell = self.serial
+         self._cell_receipt({'phase': 'cell_start',
+                             'format_version': self.evidence_contract.FORMAT_VERSION, 'code': code})
+@@ -220,7 +220,7 @@
+                             else:
+                                 sibling = Path(self.script).with_name('cua_api.md')
+                                 source_layout = sibling.parent.parent / 'cua_api.md'
+-                                value = (sibling if sibling.is_file() else source_layout).read_text()
++                                value = (sibling if sibling.is_file() else source_layout).read_text(encoding='utf-8')
+                             if not isinstance(value, str) or not value.strip():
+                                 raise ValueError('CUA operation manual must be nonempty text')
+                         elif message['method'].startswith('browser.'):

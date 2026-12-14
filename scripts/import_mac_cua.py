@@ -35,6 +35,10 @@ def generate(repo: Path, commit: str, patches: Path) -> dict[str, bytes]:
     git(repo, "merge-base", "--is-ancestor", commit, BRANCH)
     original = {name: git(repo, "show", f"{commit}:{SOURCE}/{name}") for name in FILES}
     driver = git(repo, "ls-tree", commit, "third_party/cua-driver").decode().split()[2]
+    return apply_patches(original, commit, driver, patches)
+
+
+def apply_patches(original: dict[str, bytes], commit: str, driver: str, patches: Path) -> dict[str, bytes]:
     patch_records = []
     with tempfile.TemporaryDirectory(prefix="box-mac-cua-") as directory:
         stage = Path(directory)
@@ -43,9 +47,12 @@ def generate(repo: Path, commit: str, patches: Path) -> dict[str, bytes]:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         for patch in sorted(patches.glob("*.patch")):
-            subprocess.run(["git", "apply", "--check", str(patch.resolve())], cwd=stage, check=True)
-            subprocess.run(["git", "apply", str(patch.resolve())], cwd=stage, check=True)
-            patch_records.append({"file": patch.name, "sha256": digest(patch.read_bytes())})
+            # Git 对象和清单基于 LF，不受本机检出的 CRLF 影响。
+            data = patch.read_bytes().replace(b"\r\n", b"\n")
+            apply = ["git", "-c", "core.autocrlf=false", "apply"]
+            subprocess.run([*apply, "--check"], input=data, cwd=stage, check=True)
+            subprocess.run(apply, input=data, cwd=stage, check=True)
+            patch_records.append({"file": patch.name, "sha256": digest(data)})
         result = {name: (stage / name).read_bytes() for name in FILES}
     manifest = {
         "source_branch": BRANCH, "source_commit": commit, "source_root": SOURCE,
@@ -66,10 +73,10 @@ def main() -> None:
     target = ROOT / "box_agent/_vendor/mac_cua"
     result = generate(args.repo, args.commit, ROOT / "scripts/mac_cua_patches")
     old_manifest = target / "manifest.json"
-    previous = json.loads(old_manifest.read_text())["files"] if old_manifest.exists() else {}
+    previous = json.loads(old_manifest.read_text(encoding="utf-8"))["files"] if old_manifest.exists() else {}
     if args.check:
         mismatches = [name for name, data in result.items()
-                      if not (target / name).exists() or (target / name).read_bytes() != data]
+                      if not (target / name).exists() or (target / name).read_bytes().replace(b"\r\n", b"\n") != data]
         mismatches += [name for name in previous if name not in result and (target / name).exists()]
         if mismatches:
             raise SystemExit("Vendor mismatch: " + ", ".join(mismatches))

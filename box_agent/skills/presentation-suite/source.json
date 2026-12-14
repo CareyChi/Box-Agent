@@ -303,7 +303,7 @@
       "source_sha256": "23829cbed5ed08b66cc5f031d04c90c2a828caa5ea7f0b1b62bf8f0fd3e488d6"
     },
     "skills/sn-ppt-entry/scripts/timing_helper.py": {
-      "sha256": "a29eba114f6916a15edd8c855ccc8c19150d117505ab37a442d33216ed1c9dc3",
+      "sha256": "f5224f01cc73687fed6fd46b38f26d0c3ff96661ad8296eaab6e43df3c20221e",
       "source_path": "skills/sn-ppt-entry/scripts/timing_helper.py",
       "source_sha256": "a29eba114f6916a15edd8c855ccc8c19150d117505ab37a442d33216ed1c9dc3"
     },
@@ -677,7 +677,8 @@
     "presentation-font-fallback",
     "image-inspection-question",
     "svg-pymupdf-rasterizer",
-    "lazy-opencv-grabcut"
+    "lazy-opencv-grabcut",
+    "utf8-timing-json"
   ],
   "repository": "https://gitlab.sh.sensetime.com/stc-fvg/sensenova-presentation-int.git",
   "revision": "e82cdb296b880a79a50711bc2937bf70b2222dc3",

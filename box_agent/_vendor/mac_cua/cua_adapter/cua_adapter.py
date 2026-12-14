@@ -485,7 +485,7 @@ def main():
     def stop(signum, frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
-    browser_config = json.loads(Path(args.browser_config).read_text()) if args.browser_config else None
+    browser_config = json.loads(Path(args.browser_config).read_text(encoding='utf-8')) if args.browser_config else None
     service = ReplService(lambda timeout: McpClient([args.driver, 'mcp'], timeout=timeout),
                           args.node, args.script, args.evidence_dir, browser_config=browser_config)
     try:

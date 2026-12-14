@@ -70,7 +70,7 @@ def refresh_evidence(pptx, *, record_fixes: bool = True):
 
 
 def change_json(path, mutate):
-    value = json.loads(path.read_text())
+    value = json.loads(path.read_text(encoding="utf-8"))
     mutate(value)
     save_json(path, value)
 

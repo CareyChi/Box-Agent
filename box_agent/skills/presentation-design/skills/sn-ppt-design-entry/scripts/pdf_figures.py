@@ -120,13 +120,13 @@ def grid_rect(page, grid):
 
 
 def selection(index_path, number, operation, ids, grid, output):
-    idx=json.loads(index_path.read_text())
+    idx=json.loads(index_path.read_text(encoding="utf-8"))
     source=Path(idx['source'])
     if digest(source)!=idx['sha256']:
         raise ValueError('The source PDF has changed. Parse it again before selecting a figure.')
     if number < 1 or number > len(idx['pages']):
         raise ValueError('Page number outside the indexed PDF')
-    detail=json.loads((index_path.parent/idx['pages'][number-1]['detail']).read_text())
+    detail=json.loads((index_path.parent/idx['pages'][number-1]['detail']).read_text(encoding="utf-8"))
     items={r['id']:r for r in detail['figures']+detail['text']}
     unknown=set(ids)-items.keys()
     if unknown:

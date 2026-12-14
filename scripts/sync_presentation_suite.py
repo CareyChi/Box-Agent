@@ -37,7 +37,7 @@ OVERLAYS = ["metadata.user_visible=false", "metadata.allow_override=false",
             "bounded-image-inspection-recovery", "native-windows-rendering", "workspace-canvas-dimensions",
             "centralized-artifact-metadata", "host-chromium-preparation", "preserve-chat-font-subsets",
             "presentation-font-fallback", "image-inspection-question", "svg-pymupdf-rasterizer",
-            "lazy-opencv-grabcut"]
+            "lazy-opencv-grabcut", "utf8-timing-json"]
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "box_agent/skills/presentation-suite"
 LICENSE_INPUT_PATH = "scripts/presentation_suite_licenses/echarts-5.5.0"
 LICENSE_INPUT_DIR = Path(__file__).resolve().parents[1] / LICENSE_INPUT_PATH
@@ -216,6 +216,16 @@ def _lazy_opencv_grabcut_overlay(relative: str, data: bytes) -> bytes:
         "    cv2 = _opencv()\n"
         "    height, width = rgb.shape[:2]\n")
     return text.encode("utf-8")
+
+
+def _timing_utf8_overlay(relative: str, data: bytes) -> bytes:
+    if relative != "skills/sn-ppt-entry/scripts/timing_helper.py":
+        return data
+    text = _replace_once(data.decode("utf-8"), "path.read_text()", 'path.read_text(encoding="utf-8")')
+    return _replace_once(
+        text, "path.write_text(json.dumps(data, ensure_ascii=False, indent=2))",
+        'path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")',
+    ).encode("utf-8")
 
 
 def _presentation_progress_overlay(relative: str, data: bytes) -> bytes:
@@ -448,7 +458,7 @@ def sync_suite(source_checkout: Path, revision: str, output_dir: Path = OUTPUT_D
         raise ValueError("Refusing to replace a symlink as a managed bundle")
     if output_dir.exists():
         marker = output_dir / "source.json"
-        if not marker.is_file() or json.loads(marker.read_text()).get("name") != BUNDLE_NAME:
+        if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")).get("name") != BUNDLE_NAME:
             raise ValueError("Refusing to replace a directory that is not a managed SN bundle")
     git = ["git", "-C", str(source_checkout)]
     commit = subprocess.check_output([*git, "rev-parse", "--verify", f"{revision}^{{commit}}"], text=True).strip()
@@ -491,6 +501,7 @@ def sync_suite(source_checkout: Path, revision: str, output_dir: Path = OUTPUT_D
             data = _image_inspection_question_overlay(str(relative), data)
             data = _svg_pymupdf_rasterizer_overlay(str(relative), data)
             data = _lazy_opencv_grabcut_overlay(str(relative), data)
+            data = _timing_utf8_overlay(str(relative), data)
             if relative.name == "SKILL.md":
                 data = _apply_host_metadata(data)
             target = staged / relative
@@ -547,7 +558,8 @@ def sync_suite(source_checkout: Path, revision: str, output_dir: Path = OUTPUT_D
                      "skills/sn-ppt-standard/requirements.txt"]
         if any(not (staged / path).is_file() for path in required):
             raise ValueError("Pinned revision is missing required SN modules or font notices")
-        (staged / "source.json").write_text(json.dumps(provenance, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        (staged / "source.json").write_text(
+            json.dumps(provenance, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         previous = Path(temporary) / "previous"
         if output_dir.exists():
             output_dir.rename(previous)
@@ -645,7 +657,7 @@ def _replace_managed_files(output_dir: Path, replacements: dict[str, bytes], pro
 
 def refresh_host_overlays(output_dir: Path) -> dict:
     """Apply append-only overlays to a verified bundle without upstream access."""
-    provenance = json.loads((output_dir / "source.json").read_text())
+    provenance = json.loads((output_dir / "source.json").read_text(encoding="utf-8"))
     applied = provenance.get("overlays", [])
     incremental = {"intermediate-render-artifacts": _artifact_publication_overlay,
                    "sequential-ppt-image-inspection": _image_inspection_batch_overlay,
@@ -661,7 +673,8 @@ def refresh_host_overlays(output_dir: Path) -> dict:
                    "presentation-font-fallback": _presentation_font_fallback_overlay,
                    "image-inspection-question": _image_inspection_question_overlay,
                    "svg-pymupdf-rasterizer": _svg_pymupdf_rasterizer_overlay,
-                   "lazy-opencv-grabcut": _lazy_opencv_grabcut_overlay}
+                   "lazy-opencv-grabcut": _lazy_opencv_grabcut_overlay,
+                   "utf8-timing-json": _timing_utf8_overlay}
     pending = OVERLAYS[len(applied):]
     if (provenance.get("name") != BUNDLE_NAME
             or provenance.get("revision") != PINNED_REVISION
@@ -678,8 +691,10 @@ def refresh_host_overlays(output_dir: Path) -> dict:
                                f"Bundle file differs from its provenance: {relative}")
         for name in pending:
             data = incremental[name](relative, data)
-        replacements[relative] = data
-        record["sha256"] = hashlib.sha256(data).hexdigest()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != record["sha256"]:
+            replacements[relative] = data
+            record["sha256"] = digest
     if not pending:
         return provenance
     if "centralized-artifact-metadata" in pending:

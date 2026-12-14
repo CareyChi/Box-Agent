@@ -20,12 +20,12 @@ from pathlib import Path
 def _load(path: Path) -> dict:
     if not path.exists():
         return {"total_seconds": 0.0, "stages": {}, "per_page": []}
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _save(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def cmd_init(path: Path) -> None:

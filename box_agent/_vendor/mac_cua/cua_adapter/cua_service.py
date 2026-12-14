@@ -138,7 +138,7 @@ class ReplService:
         if self.log:
             self.log.close()
         self.evidence_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.log = (self.evidence_dir / (uuid.uuid4().hex + '.jsonl')).open('x')
+        self.log = (self.evidence_dir / (uuid.uuid4().hex + '.jsonl')).open('x', encoding='utf-8')
         self.log_cell = self.serial
         self._cell_receipt({'phase': 'cell_start',
                             'format_version': self.evidence_contract.FORMAT_VERSION, 'code': code})
@@ -220,7 +220,7 @@ class ReplService:
                             else:
                                 sibling = Path(self.script).with_name('cua_api.md')
                                 source_layout = sibling.parent.parent / 'cua_api.md'
-                                value = (sibling if sibling.is_file() else source_layout).read_text()
+                                value = (sibling if sibling.is_file() else source_layout).read_text(encoding='utf-8')
                             if not isinstance(value, str) or not value.strip():
                                 raise ValueError('CUA operation manual must be nonempty text')
                         elif message['method'].startswith('browser.'):
