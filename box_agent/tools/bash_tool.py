@@ -1886,7 +1886,8 @@ Use && for dependent steps. grep/rg exit 1 means no matches; diff exit 1 means d
             posix = self.command_is_posix
             # 只实现 check 的宿主适配器不一定暴露策略对象，仍由本次调用捕获的引擎判权。
             policy = getattr(permission_engine, "policy", None)
-            skills_root = self._builtin_skills_dir or getattr(policy, "builtin_skills_dir", None)
+            skills_dir = self._builtin_skills_dir or getattr(policy, "builtin_skills_dir", None)
+            skills_root = Path(skills_dir) if skills_dir else None
             if source_error := builtin_skill_command_write_error(
                 command, self.workspace_dir, skills_root,
                 environment=self._subprocess_env,

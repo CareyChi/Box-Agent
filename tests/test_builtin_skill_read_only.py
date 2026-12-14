@@ -8,7 +8,7 @@ import pytest
 from box_agent.tools import safety
 from box_agent.tools.file_tools import WriteTool, AppendTool, EditTool
 from box_agent.tools.staged_file_write_tool import StagedFileWriteTool
-from box_agent.tools.permissions import CapabilityPolicy, PermissionEngine
+from box_agent.tools.permissions import CapabilityPolicy, PermissionEngine, extract_relative_shell_paths
 
 
 def _symlink_to(link: Path, target: Path, *, target_is_directory: bool = False) -> None:
@@ -230,6 +230,40 @@ def test_managed_move_checks_sources_after_cd(tmp_path, posix, absolute_destinat
     )
     assert error is not None
     assert "BUILTIN_SKILL_READ_ONLY" in error
+
+
+@pytest.mark.parametrize("cwd", ["relative", "absolute", "nested"])
+def test_skill_directory_navigation_is_not_a_move_operand(tmp_path, bundled, cwd):
+    root, _ = bundled
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "notes.txt"
+    source.write_text("notes")
+    output = workspace / "moved.txt"
+    navigation = {
+        "relative": "cd ../bundled",
+        "absolute": f'cd "{root.as_posix()}"',
+        "nested": f'cd "{tmp_path.as_posix()}"; cd bundled; cd ../workspace',
+    }[cwd]
+    command = f'{navigation} && mv ../workspace/notes.txt "{output.as_posix()}"'
+    roles = extract_relative_shell_paths(command, workspace, environment={}, skills_root=root, posix=True)
+    assert {role for path, role in roles.items() if Path(path).resolve() == root.resolve()} == {False}
+    assert {role for path, role in roles.items() if Path(path).resolve() == source.resolve()} == {True}
+    assert roles[output.as_posix()] is True
+
+
+@pytest.mark.parametrize("flag", ["-s", "--symbolic"])
+def test_symbolic_link_text_and_link_destination_have_distinct_roles(tmp_path, bundled, flag):
+    root, target = bundled
+    link = tmp_path / "link.js"
+    command = f'ln {flag} "{target.as_posix()}" "{link.as_posix()}"'
+    roles = extract_relative_shell_paths(command, tmp_path, environment={}, skills_root=root, posix=True)
+    assert roles[target.as_posix()] is False
+    assert roles[link.as_posix()] is True
+    # 同路径又作为普通文件实参时，受保护路径仍按整句保守判定。
+    mixed = f'{command}; cat "{target.as_posix()}"'
+    roles = extract_relative_shell_paths(mixed, tmp_path, environment={}, skills_root=root, posix=True)
+    assert roles[target.as_posix()] is True
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX move and variable syntax")

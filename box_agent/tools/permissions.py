@@ -1153,6 +1153,7 @@ def extract_relative_shell_paths(
         _mask_windows_cmd_switches(command), environment=environment, posix=posix,
     )
     paths: dict[str, bool] = {}
+    read_operands: set[str] = set()
     directories: dict[tuple[str, ...], tuple[Path, ...]] = {(): (initial,)}
     # These builtins cannot create a missing directory. Avoid inventing a
     # successful cd for every missing target when the tree stays unchanged.
@@ -1193,9 +1194,14 @@ def extract_relative_shell_paths(
         directories[changes] = current
         return current
 
+    def record(key: str, write: bool, navigation: bool) -> None:
+        paths[key] = paths.get(key, False) or write
+        if not write and not navigation:
+            read_operands.add(key)
+
     def include(
         value: str, changes: tuple[str, ...], *, write: bool = False, force: bool = False,
-        absolute: bool = True, path_operand: bool = False,
+        absolute: bool = True, path_operand: bool = False, navigation: bool = False,
     ) -> None:
         if value.startswith("-") and not path_operand:
             _, equals, value = value.partition("=")
@@ -1213,7 +1219,7 @@ def extract_relative_shell_paths(
                 value not in _SYSTEM_ROOT_NOISE
                 and value not in {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
             )):
-                paths[value] = paths.get(value, False) or write
+                record(value, write, navigation)
             return
         if value.startswith("~") and not path_operand:
             if write and not (posix and value.startswith("~\\")):
@@ -1227,8 +1233,7 @@ def extract_relative_shell_paths(
         for cwd in working_directories(changes):
             target = cwd / path
             if path_shaped or target.is_symlink():
-                key = str(target)
-                paths[key] = paths.get(key, False) or write
+                record(str(target), write, navigation)
 
     if not posix:
         for match in _POWERSHELL_FILE_WRITE_RE.finditer(inspection.shell_text):
@@ -1277,7 +1282,19 @@ def extract_relative_shell_paths(
         python_index = python_source_argument_index(invocation, inspection)
         for index, argument in enumerate(invocation.arguments):
             word_index = invocation.executable_index + 1 + index
-            if index == symbolic_target or word_index in script_indices or word_index == python_index:
+            if index == symbolic_target:
+                # ln -s TARGET LINK 只把 TARGET 存作文本。为绝对路径保留读角色，
+                # 避免绝对路径扫描回退到整句的写权限；相对文本不按命令 cwd 解析。
+                args = invocation.arguments
+                if (
+                    posix and index == 1 and len(args) == 3
+                    and args[0] in {"-s", "--symbolic"} and not args[2].startswith("-")
+                ):
+                    target = invocation.expand_argument(index, argument)
+                    if Path(target).is_absolute() or target.startswith("/"):
+                        paths.setdefault(target, False)
+                continue
+            if word_index in script_indices or word_index == python_index:
                 continue
             expanded = invocation.expand_argument(index, argument)
             soffice_argument = argument in _SOFFICE_REFERENCES
@@ -1318,7 +1335,7 @@ def extract_relative_shell_paths(
                 expanded, invocation.directory_changes,
                 write=writes or touch_target,
                 force=changes_directory or soffice_argument or (soffice and Path(expanded).is_absolute()),
-                path_operand=soffice and not expanded.startswith("-"),
+                path_operand=soffice and not expanded.startswith("-"), navigation=changes_directory,
             )
         if soffice_output and not soffice_outdir:
             # Both batch modes write to the invocation's cwd without --outdir.
@@ -1333,12 +1350,16 @@ def extract_relative_shell_paths(
                 redirect.target, target, redirect.raw_target, redirect.known_variables,
             )
         include(target, redirect.directory_changes, write=">" in redirect.operator, force=soffice_target)
-    # 受保护根按整条命令保守判定；普通路径继续按所在段判读写。
+    # 控制路径和 Skill 文件操作数仍按整句保守判定；纯目录导航和符号链接文本
+    # 不是对 Skill 的文件操作。同路径也作文件操作数时，保留更严格的角色。
     if has_mutator:
         from .control_paths import control_write_error
 
         for name, writing in paths.items():
-            if not writing and (control_write_error(name) or builtin_skill_write_error(Path(name), skills_root)):
+            if not writing and (
+                control_write_error(name)
+                or (name in read_operands and builtin_skill_write_error(Path(name), skills_root))
+            ):
                 paths[name] = True
     return paths
 
