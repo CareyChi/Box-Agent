@@ -1,10 +1,8 @@
 # 数据与持久化
 
-D62的先行规范现已与6413cd0基线完成源码整合及必要回归，准确范围见3b中央报告末节；3c契约D63–D65保持。下文标明714f972及固定参考仓库的行号仍属其历史定位，当前新增行为以所列函数和契约为准；5a将对全目录定位进行完整审查。
-
 本文件规定用户目录、配置文件、会话与记忆的存放位置与兼容规则。路径解析以 `box_agent/user_paths.py` 为准，下文以 `<home>` 表示数据目录。
 
-X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用于查找格式生产者或读取者；不把静态核对写成测试、CI 或真实宿主验证结果。
+静态定位基线为 `714f972`。目录中的类/函数名与行号用于查找格式生产者或读取者；不把静态核对写成测试、CI 或真实宿主验证结果。
 
 ## 1. 数据目录
 
@@ -27,7 +25,7 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 | `config/*.md` | 用户覆盖的提示词模板（§2） |
 | `sessions/` | 会话（§4）；`sessions/.trash/` 为回收的会话 |
 | `recovered-sessions/`、`history-import-jobs/` | 恢复出的会话、历史导入任务 |
-| `log/box-agent.log`、`log/sessions/` | 程序日志、会话日志 |
+| `log/box-agent.log`、`log/sessions/`、`log/permissions_<pid>.log` | 程序日志、会话日志、交互终端的权限诊断日志（脱敏、轮转） |
 | `memory/` | 记忆（§5） |
 | `commands/` | 用户自定义任务命令；定义与冻结调用见 interfaces.md §16 |
 | `agents/` | 用户主 Agent 与子代理类型定义，复用 AgentRegistry |
@@ -76,6 +74,7 @@ X16 的静态定位基线为 `714f972`。目录中的类/函数名与行号用�
 | `token_budget` | 正整数或 null；布尔值不作为整数 |
 | `execution_profile` | `fast`、`standard`、`deep` |
 | `theme` | `auto`、`dark`、`light`、`plain` |
+| `tui` | `fullscreen`（缺省）、`default`；终端渲染器（[ui.md](ui.md) §4.11） |
 | `statusLine` | 对象 `{type:"command", command:非空字符串, padding?:非负整数}`；只从 `<home>/settings.json` 读取并执行，项目与本机层的同名键保留但不执行；没有 `settings set` 写法，手工编辑文件 |
 | `editorMode` | `normal`、`vim` |
 | `preferredNotifChannel` | `auto`、`terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled` |
@@ -100,11 +99,11 @@ D58要求settings、批准存储与CAS前像只从已打开descriptor确认为re
 
 指令文件为 UTF-8 Markdown，来源/导入摘要由 ProjectInstructionRuntime 派生，不创建第二个记忆数据库。对话日志保留每次实际送入模型的有效指令与输入事实，磁盘指令变更不能重写已经接受的历史输入。
 
-`permissions` 的值为 `{allow:string[],ask:string[],deny:string[]}`；各键缺省为空数组，规则匹配与会话发布见 [interfaces.md](interfaces.md) §12。`hooks` 为事件名到 `{matcher?:string,hooks:[{type:"command",command:string,timeout?:number}]}` 数组的映射，事件、预算与退出语义见 [interfaces.md](interfaces.md) §13。它们与终端键保存在同一文件，互不丢弃未知字段。活动命名空间非法值不能被当作空配置继续执行或回退到旧用户值。
+`permissions` 的值为 `{allow:string[],ask:string[],deny:string[],additionalDirectories:string[]}`；各键缺省为空数组，`additionalDirectories` 只读取本机层且需宿主批准（[interfaces.md](interfaces.md) §12.2），规则匹配与会话发布见 [interfaces.md](interfaces.md) §12。`hooks` 为事件名到 `{matcher?:string,hooks:[{type:"command",command:string,timeout?:number}]}` 数组的映射，事件、预算与退出语义见 [interfaces.md](interfaces.md) §13。它们与终端键保存在同一文件，互不丢弃未知字段。活动命名空间非法值不能被当作空配置继续执行或回退到旧用户值。
 
 命令Hook按整个用户`hooks`命名空间选取兼容后备：新用户原始对象未声明`hooks`时使用legacy_user的hooks；新用户明确声明该键（包括空对象）后，用户Hook完全由新值提供。活动值非法仍报错，不向旧用户回退；project/local及同一来源中显式多条Hook继续按原顺序保留。四原始层返回、旧文件、未知raw字段及permissions既有追加去重语义保持；不按命令文本去重，不新增持久迁移标记（D53）。
 
-批准文件的实际 JSON 为 `{version:1,entries:[...]}`，entry 字段是 `workspace,kind,scope,source_path,entry_id,fingerprint`，均为非空字符串；kind 为 `permission/hook/mcp`，fingerprint 为 64 位小写十六进制 SHA-256，workspace/source_path 为规范路径。同一工作区、kind、scope、source_path、entry_id 的新批准替换旧指纹。它与管理响应中的 camelCase `sourcePath/entryId` 不同；不存执行输出、环境变量展开结果或认证正文（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore._records_from`（`box_agent/project_approvals.py:65`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:97`））。
+批准文件的实际 JSON 为 `{version:1,entries:[...]}`，entry 字段是 `workspace,kind,scope,source_path,entry_id,fingerprint`，均为非空字符串；kind 为 `permission/hook/mcp/directory`（`directory` 项的 entry_id 与指纹由目录绝对路径决定），fingerprint 为 64 位小写十六进制 SHA-256，workspace/source_path 为规范路径。同一工作区、kind、scope、source_path、entry_id 的新批准替换旧指纹。它与管理响应中的 camelCase `sourcePath/entryId` 不同；不存执行输出、环境变量展开结果或认证正文（`ApprovalTarget.record`（`box_agent/project_approvals.py:30`）、`ProjectApprovalStore._records_from`（`box_agent/project_approvals.py:65`）、`ProjectApprovalStore.set_approved`（`box_agent/project_approvals.py:97`））。
 
 `ProjectApprovalStore`的live批准记录另有仅内存owner token：每次合法live发布更新owner，`ApprovalChange`保存发布前记录及previous/published owner。回滚的磁盘CAS无论成功或失败，都在finally检查当前owner；仅仍由本回执拥有时恢复原记录与previous owner，后续合法发布必须保留。空tuple可被不同发布复用，不能仅凭`_records is published`判归属；同字节新inode、独立store后写与同store再次revoke为空集合均须保护。CAS冲突仍传播，取消诊断按D54/D58完整保留；token不写批准JSON、Session Log、设置或RPC，不改变公开调用签名（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R03同轮实际验证修复）。
 
@@ -112,7 +111,7 @@ D58要求settings、批准存储与CAS前像只从已打开descriptor确认为re
 
 共享文件层的来源与未知字段保留见 `SettingsLayer/read_settings_layers/update_settings`（`SettingsLayer`（`box_agent/settings_store.py:23`）、`read_settings_layers`（`box_agent/settings_store.py:78`）、`update_settings`（`box_agent/settings_store.py:194`））；终端字段和模型/revision配对在 `CLISettings/load_settings`（`CLISettings`（`box_agent/cli_settings.py:27`）、`load_settings`（`box_agent/cli_settings.py:118`）），权限/Hook各自的解析入口为 `PermissionRulesRuntime.load`、`CommandHookRuntime.load`（`PermissionRulesRuntime.load`（`box_agent/permission_rules.py:70`）、`CommandHookRuntime.load`（`box_agent/command_hooks.py:140`））。
 
-D57的单次批准是当前调用独占continuation中的内存精确路径/操作集合；同一调用的多次原生批准可累计到实际重试结束，调用离开即释放，新的模型调用、嵌套调用及并行child不继承。不保存prompt级父目录或workspace_edit通配grant；approve_rule只按既有schema保存准确规则及指纹批准，approve_session与acceptEdits的明确会话范围不变。批准文件version/entry字段不增加。
+D57的单次批准是当前调用独占continuation中的内存精确路径/操作集合；同一调用的多次原生批准可累计到实际重试结束，调用离开即释放，新的模型调用、嵌套调用及并行child不继承。不保存prompt级父目录或workspace_edit通配grant；approve_rule只按既有schema保存准确规则及指纹批准，approve_session与acceptEdits的明确会话范围不变（终端目录授权选项另写本机设置，见 interfaces §12.2）。批准文件version/entry字段不增加。
 
 权限、命令Hook和已激活指令快照在ACP交出旧state前按session ID/workspace归属保留，失败或取消重开后的同ID重试继承，成功发布或明确关闭后才释放，不隐式读磁盘。输入准备任务与其IO同属会话，close先拒绝新工作并收束未接纳准备，已持久接纳事实保留；start预留/接纳/handle发布不能越过关闭边界。`SessionOptions.project_service_start_reason`是已声明的keyword-only内存可选字段，None沿原推导，显式仅startup/resume/reconfigure；它不改变Skill/Session Log恢复次数，不写Session Log、机器输出或公开持久schema（D59）。
 
@@ -140,7 +139,7 @@ D61将`InstructionSnapshot.active_directories`限制为最多1024个canonical唯
 
 ### 3.6 目录信任记录
 
-`<home>/trusted-folders.json` 为 `{"version": 1, "folders": ["<绝对路径>"]}`。信任的键是工作区所在 Git 仓库根，不在仓库中时为工作区目录；子目录继承。用户主目录不写入，对它的接受只在本进程内有效，会话重开不再询问。写入为原子替换；文件内容非法时报错，不按已信任处理。只有现代输入的交互终端读写它。
+`<home>/trusted-folders.json` 为 `{"version": 1, "folders": ["<绝对路径>"]}`。信任的键是工作区所在 Git 仓库根，不在仓库中时为工作区目录；子目录继承。用户主目录不写入，对它的接受只在本进程内有效，会话重开不再询问。读取与更新持有同一文件锁；更新过程整体读改写，写入为原子替换；文件内容非法时报错，不按已信任处理。只有现代输入的交互终端读写它。
 
 ## 4. 会话
 
@@ -192,6 +191,8 @@ D70来源投影沿SessionLog.history_messages的有效原始事实，保留sourc
 T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存储。仅有出处且可恢复的完整read_file正文可替换为短占位；原全文仍可取回，系统/用户/指令pin与工具配对保持。持久成功后才发布live并失效旧资源覆盖标记。节约指标使用同一估算器，不能混合API usage与本地估算口径；SummarizationEvent及compaction/end可带resource_shedding四项诊断（tokens_before/after/saved/transformed），只在实际持久变换后报告成功。细则见interfaces§19。
 
 单节点卸载沿 `SessionLog.replace_surface_message` 新增原事件类型的 surface 派生记录：`surfaceOp:{op:"replace",start:原seq,end:原seq}`、`sourceEventSeqs:[原seq]`，data保留消息及可用images/contextUsage，增加 `surfaceDerived:true` 与 `edit:{reason:"resource_shedding"}`；原 `tool/result` 的执行result不复制成第二次执行事实。候选正文和指标均在成功提交后才对外发布（`SessionLog.replace_surface_message`（`box_agent/session_log.py:1381`）、`SessionLog._surface_edit_args`（`box_agent/session_log.py:1392`）、`_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1411`））。
+
+部分压缩（回退菜单的两项摘要动作）用同一 `replace` 操作替换任意连续区间：`start`、`end` 为区间首尾原seq，`sourceEventSeqs` 为被替换区间，区间之后节点的seq不变；对应 `compaction/end` 的 `cutSeq` 为 `null`。回退、恢复与导出按同一规则读取。
 
 D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后按最终surface真实替换集合生成resource_shedding；prefix-only没有完成诊断，混合候选只计实际suffix。全文已外置的无日志入口按最终live替换计数，不要求不存在的surface seq。
 

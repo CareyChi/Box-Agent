@@ -8,7 +8,7 @@
 | --- | --- |
 | `box-agent` | 交互式终端；`-p` 无头运行，支持 `text`、`json`、`stream-json` 输出 |
 | `box-agent-acp` | stdio 上的 ACP 服务，供桌面宿主嵌入 |
-| Python SDK | `AgentService`、`RunRequest`、`AgentSession` 等 |
+| Python SDK | `AgentService`、`RunRequest` 等 |
 
 ## 安装与运行
 
@@ -41,12 +41,24 @@ uv run box-agent
 
 ```bash
 box-agent login             # 绑定本机 Office 登录
+box-agent logout            # 解除绑定，不改动 Office 的登录
 box-agent doctor            # 检查环境与连接
 box-agent -p "说明这个仓库的结构"
 box-agent --agent codex -p "修复失败的测试" --output-format json
 ```
 
-交互中键入 `/` 查看斜杠命令。
+交互中键入 `/` 查看斜杠命令，输入框为空时按 `?` 查看按键。常用操作：
+
+| 操作 | 作用 |
+| --- | --- |
+| Shift+Tab | 切换权限模式 |
+| `@路径`、`!命令` | 引用文件、直接运行 shell 命令 |
+| Ctrl+O | 查看完整记录，支持搜索与按提示跳转 |
+| Ctrl+B | 把运行中的前台命令转到后台，`/tasks` 查看 |
+| Esc Esc | 清空输入；输入为空时打开回退菜单（恢复代码与对话，或压缩部分对话） |
+| `/tui default`、`/tui fullscreen` | 在经典渲染与全屏渲染之间切换，默认全屏 |
+| `/model`、`/context`、`/compact`、`/resume` | 切换模型、查看与压缩上下文、恢复会话 |
+| `/permissions`、`/mcp`、`/agents`、`/hooks`、`/memory` | 管理面板 |
 
 ## 文档
 

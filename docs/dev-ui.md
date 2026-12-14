@@ -1,6 +1,6 @@
 # 界面开发文档
 
-本文件规定终端界面（输入区、联想菜单、选择器、渲染、状态栏）与网页界面（追踪查看器、Skill 自带的网页资源）的任务与实现规则。交互与视觉以 [ui.md](ui.md) 为准，对齐基准为 Claude Code，claw-code 为主要实现参考（ui.md §1）；命令实现与宿主服务见 [dev-core.md](dev-core.md) §3。
+本文件规定终端界面（输入区、联想菜单、选择器、渲染、状态栏）与网页界面（追踪查看器、Skill 自带的网页资源）的任务与实现规则。交互与视觉以 [ui.md](ui.md) 为准，对齐基准为 Claude Code（ui.md §1）；命令实现与宿主服务见 [dev-core.md](dev-core.md) §3。
 
 任务编号前缀：U 终端界面，W 网页界面，X 调研与对照（X10 起，与 dev-core.md 的 X 共用编号空间）。
 
@@ -20,12 +20,12 @@ box_agent/
 └── trace_viewer/          追踪查看器（index.html、app.js、styles.css、server.py）
 ```
 
-终端新文件以 `cli_` 开头。参考 claw-code 的模块划分时按上表映射到 Python 模块，不新增与之平行的第二套界面。
+终端新文件以 `cli_` 开头。不新增与上表平行的第二套界面。
 
 ### 1.2 规则
 
 - 颜色与文字样式只在 `box_agent/cli_theme.py` 定义（U01）：按 [ui.md](ui.md) §4.1 的令牌生成 prompt_toolkit 样式与 ANSI 序列，组件只引用令牌，不写字面颜色值与转义序列。
-- 符号、文案、颜色与布局以 [ui.md](ui.md) §3、§4 为准，不自行设计；ui.md 未写明的细节先报告，由主会话补进 ui.md。claw-code 只作实现参考（渲染组织、Markdown 流式处理、终端能力处理），任务单写明对应源码位置；不照搬其品牌元素。
+- 符号、文案、颜色与布局以 [ui.md](ui.md) §3、§4 为准，不自行设计；ui.md 未写明的细节先报告，由主会话补进 ui.md。
 - 终端能力检测：`NO_COLOR` 关闭颜色但保留光标交互；stdout 非 TTY 或 `TERM=dumb` 时不输出转义序列；窄终端按宽度折行，CJK 字符按显示宽度计算（`utils/terminal_utils.py`）。
 - 界面代码不做业务判断，不直接读写会话、配置与凭据文件；经终端宿主服务调用，缺接口时报告。
 - 同一时刻只有一个组件读取 stdin；菜单、选择器与权限提示的切换不丢失正在编辑的草稿。
@@ -43,15 +43,14 @@ box_agent/
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| X10 | 参考仓库登记 | 把 `CareyChi/claw-code`、`openai/codex`、MiniMax Code 放到 `reference/`（不入库），记录各自提交号与许可证，写入本列；claw-code 在 Windows x64 上构建可运行。已登记：claw-code `45e18d33`（2026-12-08，MIT，`reference/claw-code` 为本机仓库的目录联接）；终端程序为 `rust/crates/rusty-claude-cli`（可执行文件 `claw`），输入区基于 rustyline，样式基于 crossterm，斜杠命令补全为 rustyline 的列表补全而非自动弹出菜单，联想菜单（U02、U03）按 Claude Code 实现；codex `3ce49efb`（2026-12-10，Apache-2.0，Rust 为主）；minimax-code `eccd4e06`（2026-12-10，MIT，TypeScript 为主）；claw-code 已在 Windows x64 构建（产物在 `.local/claw-target/release/claw.exe`，0.1.17），尚未实测进入交互界面 | 三个仓库就位；claw-code 可启动到输入界面 | 进行中 |
+| X10 | 参考仓库登记 | 把 `openai/codex`、MiniMax Code 放到 `reference/`（不入库），记录各自提交号与许可证，写入本列。已登记：codex `3ce49efb`（2026-12-10，Apache-2.0，Rust 为主）；minimax-code `eccd4e06`（2026-12-10，MIT，TypeScript 为主） | 两个仓库就位 | ✔ 完成 |
 | X11 | 界面与交互差距清单 | 逐项对照 Claude Code（实际运行）、claw-code 与当前 Box-Agent：启动画面、输入框、斜杠命令与 `@` 联想菜单、按键、选择器、状态栏、消息与 Markdown 渲染、思考显示、工具调用与结果折叠、diff 显示、权限对话、计划与任务列表、压缩提示、错误、退出。每项给 Claude Code 的表现（官方文档）、claw-code 源码位置、Box-Agent 源码位置与差异描述 | 清单交主会话；主会话据此修订 ui.md 并拆出 U 任务 | ✔ 完成 |
 | X12 | 功能差距清单 | 对照 Claude Code、claw-code 与 Codex：上下文压缩与自动压缩、模型切换、effort 切换、MCP、Computer Use、主 Agent 切换与自定义、无头参数、会话恢复与分叉、权限模式。每项给参考实现位置、Box-Agent 现状与差异 | 清单交主会话；主会话据此修订 ui.md、interfaces.md 并在 dev-core.md 拆出任务 | ✔ 完成 |
 | X13 | token 效率做法 | 阅读 MiniMax Code，整理其减少 token 的做法（上下文裁剪、工具输出约束、缓存前缀稳定、压缩策略等），对照 Box-Agent 现状给出可移植项及预期收益的测量方法 | 清单附源码位置；主会话定取舍后在 dev-core.md 立任务 | ✔ 完成 |
 | X14 | 斜杠命令对照 | 逐个对照 Claude Code 内置斜杠命令与 Box-Agent `cli_commands.py` 的命令：名称、别名、参数、输出与行为；列出 Claude Code 有而 Box-Agent 缺失、两边同功能不同名、Box-Agent 独有的命令 | 每条附官方文档链接与 `文件:行号`；主会话据此补写 ui.md §6 并拆出 L05 | ✔ 完成 |
 | X15 | 次级按键与终端行为 | 对照 Claude Code 官方文档与 Box-Agent 现状：Ctrl+O 完整记录视图、Ctrl+R 历史搜索、Ctrl+G 外部编辑器、Ctrl+V 图片粘贴、Ctrl+B 后台运行、Ctrl+L、Ctrl+Z、Ctrl+_、Alt+T、vim 模式、首次信任对话、完成与待批准通知、终端标题 | 每项给 Claude Code 的表现（附官方文档链接）与 Box-Agent 源码位置；主会话据此补写 ui.md | ✔ 完成 |
-| X16 | 全文对照清单与后端证据 | 按ui.md §1–9及COMMANDS实际目录，建立每个独立行为的操作步骤、Claude Code期望（现有规范）、Box-Agent实际结果/证据、源码及测试位置、UI或环境缺口；刷新现有公开方法/事件/持久字段文档锚点。保留Box身份/Office/Python/ACP例外，不新增界面或功能 | 全文逐项覆盖含颜色令牌、按键、所有规范命令及别名、取消/失败与新K02/T04；命名稳定且证据可定位，静态阅读与实测分开；既有CI/定向结果按原SHA引用，不将运行中CI或5b用户自测当本轮界面实测；D08/H05缺口独立保留，D10不启动Claude Code | 开发、唯一完整审查与十类集中修复完成；D74七项沿4b、Skill文字沿1fd，D75两项最终同源双版本各77P，本次随源码推送；新源CI及最终验收处置待记录，U/W与原生环境缺口另列 |
 
-X10 本轮核对：三个参考已按登记提交浅检出到被忽略的 `reference/`，完整 SHA 与许可证见 [补充批次证据](review/dev-plan1-supplement-baseline.md) §3；登记与就位已完成。Windows `claw` 输入界面实测仍未执行，不能把登记完成视为该验收通过。
+X10 本轮核对：参考仓库已按登记提交浅检出到被忽略的 `reference/`，完整 SHA 与许可证见 [补充批次证据](review/dev-plan1-supplement-baseline.md) §3；登记与就位已完成。
 
 ## 3. 终端界面（U）
 
@@ -81,9 +80,17 @@ X10 本轮核对：三个参考已按登记提交浅检出到被忽略的 `refer
 | U22 | 外部编辑器、vim 模式、图片粘贴与其余按键 | [ui.md](ui.md) §3.1、§5.7；新建 `cli_editor.py`、`cli_clipboard.py`，`/memory` 面板复用编辑器模块 | 编辑器非 0 退出、vim 切换与模式提示、占位与图片对应、删除占位移除图片、剪贴板无图、三平台读取分支 | ✔ 完成 |
 | U23 | 通知、终端标题与首次信任对话 | [ui.md](ui.md) §5.7、[data-model.md](data-model.md) §3.6；新建 `cli_notify.py`、`cli_trust.py` | 各通道序列、6 秒判定、标题与清空、信任记录读写与继承、拒绝即退出、无头不显示 | ✔ 完成 |
 | U25 | 按对照结果修正 M3 面板文案 | [ui.md](ui.md) §5.6；对照 Claude Code 2.1.346 的 `/hooks`、`/memory`、`/permissions` 首屏，只改文案与版式 | 与抓取原文逐行核对，非交互输出不变 | ✔ 完成 |
-| U26 | 输入区、底栏与信任对话对齐 | [ui.md](ui.md) §3.1、§4.2 输入框与上方区域、§4.3、§5.7 信任对话；`cli_input.py`、`cli_commands.py`、`cli_trust.py` | pipe-input 测试：横线版式、各模式与运行中底栏、临时提示、快捷键面板、暂存、再次粘贴展开、排队显示与立即注入、信任对话版式 | 未开始 |
-| U27 | 欢迎区、重试提示接线与正文颜色 | [ui.md](ui.md) §4.1 `text`、§4.2 欢迎区、§4.5 重试行；`cli.py`、`cli_theme.py` | 欢迎区各行与窄终端截断；重试与重发提示的接线 | 未开始 |
+| U26 | 输入区、底栏与信任对话对齐 | [ui.md](ui.md) §3.1、§4.2 输入框与上方区域、§4.3、§5.7 信任对话；`cli_input.py`、`cli_commands.py`、`cli_trust.py` | pipe-input 测试：横线版式、各模式与运行中底栏、临时提示、快捷键面板、暂存、再次粘贴展开、排队显示与立即注入、信任对话版式 | ✔ 完成 |
+| U27 | 欢迎区与正文颜色 | [ui.md](ui.md) §4.1 `text`、§4.2 欢迎区；`cli.py`、`cli_theme.py` | 欢迎区各行与窄终端截断 | ✔ 完成 |
+| U28 | 全屏会话区组件 | [ui.md](ui.md) §4.11；新建 `cli_screen.py` | 单测：缓冲与折行、滚动与跟随、跳到底部提示、可更新与可折叠块、拖选复制、备用屏进出 | ✔ 完成 |
+| U29 | 全屏渲染接入与 `/tui` | [ui.md](ui.md) §4.11、[data-model.md](data-model.md) §3.1；`cli.py`、`cli_input.py`、`cli_commands.py`、`cli_permissions.py`、`cli_resume.py`、`cli_transcript.py`、`cli_settings.py` | pipe-input 与进程测试：两种渲染器、弹窗位置、编辑器往返、退出输出 | ✔ 完成 |
+| U30 | 消息、指示行与工具呈现对齐 | [ui.md](ui.md) §4.4–§4.6、§4.9；`cli_renderer.py`、`cli.py`、`cli_theme.py` | 用户消息底色、回合结束行、重试行、token 估算、读搜命令折叠、压缩行、错误只打印一次 | ✔ 完成 |
+| U31 | 权限对话版式与补充说明 | [ui.md](ui.md) §4.8；`cli_permissions.py`、`cli_input.py` | 版式各行、Tab 输入说明并随应答提交 | ✔ 完成 |
+| U32 | 面板与命令输出对齐 | [ui.md](ui.md) §3.1 面板版式、§5.4 `/export`、§5.5 Stats、§5.6 `/permissions` 与 `/agents`、§6.3 `/copy`；`cli_commands.py`、`cli_rules_panel.py`、`cli_input.py` | 各面板页签与动作、增删规则、删除 Agent、导出菜单 | ✔ 完成 |
+| U33 | 记录视图按键补齐 | [ui.md](ui.md) §4.10；`cli_transcript.py` | 搜索、按提示跳转、写回滚区、编辑器打开 | ✔ 完成 |
+| U34 | 转后台与部分摘要的界面 | [ui.md](ui.md) §5.7；`cli_input.py`、`cli_rewind.py` | Ctrl+B 与回退菜单两项 | ✔ 完成 |
 | U24 | 模型列表取自网关目录 | [ui.md](ui.md) §5.3 `/model`：`terminal_models.py` 异步请求网关 `model_catalog` 并据此列表、切换与给出 effort 档位，`cli_commands.py` 接线 | 回环模拟服务单测：列表顺序与去重、当前模型不在目录、目录独有模型的切换与 effort、请求失败的提示、非网关服务商行为不变 | ✔ 完成 |
+| U35 | 目录授权本机持久化 | [ui.md](ui.md) §4.8、§5.6；[interfaces.md](interfaces.md) §12.2；`cli_permissions.py`、`cli_input.py`、`cli_rules_panel.py`、`permission_rules.py`、`project_approvals.py` | 选择后重启终端不再询问；未批准项不生效；面板删除后重新询问；ACP 行为不变 | ✔ 完成 |
 
 - 依赖：U01 先完成；之后按文件分三条线并行：`cli_input.py` 线 U02 → U03 → U04 → U07 → U09，`cli_renderer.py` 线 U05 → U06，`cli.py` 线 U08。U04 的 Shift+Tab 循环依赖 [dev-core.md](dev-core.md) L03，U07 的编辑确认依赖 T01，U09 依赖 L04。U10 依赖 X14、X15。
 

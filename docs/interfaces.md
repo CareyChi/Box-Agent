@@ -1,10 +1,8 @@
 # 对外契约
 
-D62的先行规范现已与6413cd0基线完成源码整合及必要回归，准确范围见3b中央报告末节；3c契约D63–D65保持。下文标明714f972及固定参考仓库的行号仍属其历史定位，当前新增行为以所列函数和契约为准；5a将对全目录定位进行完整审查。
-
 本文件列出对外契约。契约只做向后兼容的增量变更；移除字段或改变语义须先改本文件并经用户确认。变更按 AGENTS.md「契约变更同步」处理。ACP 字段目录见 §8，SDK 与原生事件字段见 §9；目录中的源码位置用于核对实现，新增契约须同步对应条目。
 
-X16 定位基线为 `714f972`。下列类名、方法名、字段及行号经源码和 AST 静态核对；目录完整性与运行验证分别记录，静态定位不代表测试、CI 或宿主实测通过。固定参考仓库的行号仍以其标明的 SHA 为准。
+定位基线为 `714f972`。下列类名、方法名、字段及行号经源码和 AST 静态核对；目录完整性与运行验证分别记录，静态定位不代表测试、CI 或宿主实测通过。固定参考仓库的行号仍以其标明的 SHA 为准。
 
 ## 1. 原生身份
 
@@ -471,7 +469,7 @@ ACP交出旧state前，须保留本session ID与workspace拥有的权限、命�
 | --- | --- | --- |
 | `RunRequest` | `run_id:非空字符串,session_id:非空字符串,user_message?:非空字符串,metadata:Mapping={}`,`user_input?:UserInput,command_invocation?:dict/null=None`；message 与 input 互斥，两者都不提供允许继续已有历史。metadata 复制为只读映射；命令快照按§16验证并与原输入匹配；`to_dict()` 省略为空的 input 与 command_invocation，保持旧形状；`user_text` 返回原文本投影。宿主内部 `metadata.explicit_skill_invocation=true` 仅用于显式Skill入口。 | `RunRequest`（`box_agent/api/run.py:85`）、`RunRequest.__post_init__`（`box_agent/api/run.py:95`）、`RunRequest.to_dict`（`box_agent/api/run.py:116`） |
 | `UserInput` | `blocks:tuple[dict,...],context:dict={},input_id:string/null=None`；块类型与上下文见 §8.1/§8.2。`text(text,*,input_id=None)` 构造文本输入；`fingerprint()` 对 blocks/context 求指纹，不含 input_id；`to_dict()` 输出三字段。 | `UserInput`（`box_agent/api/input.py:13`） |
-| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None)` 至少提供 approved/option_id 之一；`option_id="approve_rule"` 是保存精确规则的新增选择，payload仍为`{option_id}`，请求ID及支持位须匹配（§12）；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `ControlCommandKind`（`box_agent/api/run.py:12`）、`ControlCommand`（`box_agent/api/run.py:131`） |
+| `ControlCommand` | `kind:ControlCommandKind,request_id:string/null=None,payload:Mapping={}`；kind 为 `cancel/pause/resume/inject_message/permission_response`。工厂 `cancel/pause/resume()`；`permission_response(request_id,*,approved=None,option_id=None,feedback=None)` 至少提供 approved/option_id 之一；`option_id="approve_rule"` 是保存精确规则的新增选择，payload 为 `{option_id}`，请求 ID 及支持位须匹配（§12）；可选 `feedback` 非空时附在本次最终模型工具结果，空白不写入 payload，不保存为规则或授权；`inject_message(content:str/UserInput,*,injection_id=None)` 生成 `{content}` 或 `{input}` payload。 | `ControlCommandKind`（`box_agent/api/run.py:12`）、`ControlCommand`（`box_agent/api/run.py:131`） |
 | `EventEnvelope` | `run_id,event_id` 为非空字符串，`sequence:正整数,payload:Any`；`to_dict()` 加 `event_type`（实际事件类名）。 | `EventEnvelope`（`box_agent/api/run.py:210`） |
 | `RunResult` | `run_id,status,stop_reason,final_content,usage:Mapping[str,int]={},artifacts:tuple[Mapping,...]=(),error:Mapping/null=None,execution_result:Mapping/null=None,termination_kind`；后者由 stop_reason 派生，不由调用方传入；execution_result 为最后一次任务结果工具的原始结果。 | `RunResult`（`box_agent/api/run.py:233`） |
 | `RunStatus`、`TerminationKind` | status 为 `completed/cancelled/failed/waiting_for_user`；termination 为 `normal/budget_exhausted/interrupted/cancelled/waiting_for_user/failed/unknown`。`end_turn`→normal，`max_steps/max_tokens`→budget_exhausted，其余原生停止原因对应同名/failed，未知→unknown。 | `RunStatus`（`box_agent/api/run.py:22`）、`TerminationKind`（`box_agent/api/run.py:31`）、`classify_termination`（`box_agent/api/run.py:43`） |
@@ -553,6 +551,11 @@ provider前原主header/context或新增修订头的append/flush失败均保持�
 
 L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的数据与行为，不新增 ACP RPC，也不改变模型请求格式。
 
+- `compact_session(session, *, instructions="", turns=None, direction="up_to")`：省略回合数走原有整段压缩；部分压缩从最近的用户回合倒数（历史中没有 `turn/start` 时按用户消息数倒数），`up_to` 压缩边界前，`from` 压缩边界及之后，另一侧与工具调用配对保持不变；非法回合及空摘要侧不改历史。 整段及部分压缩的 `before_tokens/after_tokens` 与手动压缩日志的 `estimatedBefore/estimatedAfter` 使用同一口径：估算压缩前后的完整请求上下文（含保留侧和工具定义），不等于摘要模型本次输入长度。
+- `collect_session_stats(workspace, *, home=None)` 返回 `sessions`、`messages`、按模型分组的 `input_tokens/output_tokens`、`active_days`、本地日期最近七天的 `daily_tokens` 与损坏日志数 `skipped`，不写 Session Log。仅统计当前工作目录有效历史，压缩保留副本不重复计数，模型名以请求路由为准。终端只在打开 Stats 页时收集统计。
+- LLM 客户端可选 `retry_scheduled_callback(exception, attempt, max_attempts, delay_seconds)` 在每次真正等待前调用；次数从 1 算，最大次数含首次请求，秒数与实际 sleep 同值；旧 `retry_callback(exception, attempt)` 不变。
+- 网络超时归为 `timeout`；无 HTTP 响应的连接拒绝、DNS 和 TLS 故障归为 `connection`；真实 5xx 与过载仍为 `server_error`。可识别的服务端业务错误优先维持既有分类。终端友好提示仅用于交互呈现，不替换无头、ACP、工具结果中的原始错误信息；既有脱敏规则保持。
+
 | 能力 | 输入与结果 | 一致性与错误 |
 | --- | --- | --- |
 | 附加目录 | 输入路径列表；结果含规范化、去重后的 `directories`。空列表只读取，非空列表追加到当前会话已有目录 | 全部校验后激活并写入会话元数据；失败保持原目录集合。相同ID重开/恢复再次校验，其他会话不继承。更新沿原生权限与工具绑定路径，不另造权限集合 |
@@ -594,6 +597,8 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 工作目录以宿主传入启动器的绝对`cwd`为准，按字面路径设置，方括号、引号及Unicode不能被通配解析或被PowerShell启动时的PSHOME回退覆盖。独立执行上下文保留原`PROFILE`字符串与其既有路径扩展属性，只传递对象信息，不读取或写入profile文件。输入保持原`stdin=DEVNULL`的空外部输入语义，命名块的`process`次数与原生直接执行一致；原进程环境和Job归属保持（D51）。
 
 本节源码入口：规范目录 `terminal_commands.CommandSpec/canonical_command/split_command/command_entries`（`CommandSpec`（`box_agent/terminal_commands.py:10`）、`canonical_command`（`box_agent/terminal_commands.py:106`）、`split_command`（`box_agent/terminal_commands.py:111`）、`command_entries`（`box_agent/terminal_commands.py:116`））；目录管理 `normalize_directories/session_directories/add_session_directories`（`normalize_directories`（`box_agent/terminal_directories.py:11`）、`session_directories`（`box_agent/terminal_directories.py:32`）、`add_session_directories`（`box_agent/terminal_directories.py:45`））；复制与诊断 `copy_last_response/terminal_setup_report`（`copy_last_response`（`box_agent/terminal_utilities.py:156`）、`terminal_setup_report`（`box_agent/terminal_utilities.py:189`））。这些函数由现代和 legacy 入口消费，不另增 ACP 方法。
+
+主会话宿主可调用 `AgentRunHandle.request_background() -> bool`，由当前活动运行转接到 `RunControl.request_background() -> bool`，将持有的前台 Bash 进程原地交给 runtime 后台控制。无活动运行、无控制器、无可转换进程或已取消时返回 false，不排队。交接不重启进程，也不继承前台超时，返回既有后台结果与 ID，前后输出均可读取。手动停止后输出与记录仍可查询，未读输出不会被历史上限提前淘汰；子代理不支持前台转后台。
 
 ### 10.4 共享命令的宿主状态与只读Git
 
@@ -673,11 +678,15 @@ L06验证接线：新增focused回归对应的实现或测试在后续单路径�
 
 共享设置的 `permissions` 接受 `allow`、`ask`、`deny` 三个字符串数组，使用既有 `Tool`/`Tool(specifier)` 匹配。各文件层按低到高追加、去重并保留来源；显式 CLI 规则也进入同一判定。优先级固定为 deny → ask → allow；Bash 的 ask/deny 任一子命令命中即成立，allow 仍须全部子命令命中。allow 不绕过目录、plan、子代理与工具能力上限。规则在 CLI、ACP、SDK 与子代理的共同执行路径生效，不能只在终端适配器拦截。
 
-会话持有不可变规则快照和 generation。模型/主 Agent/模式切换、同 ID 的内部重开继承快照；磁盘编辑不自动扩大该会话权限。只有宿主明确 reload、approve、revoke 或当前权限请求的 approve_rule 成功后发布下一代。独立新会话重新解析文件。用户层与显式 CLI allow 生效；项目和本机层的 allow 需要匹配当前指纹的宿主批准，未批准为 pending；deny 与 ask 直接收紧。
+会话持有不可变规则快照和 generation。模型/主 Agent/模式切换、同 ID 的内部重开继承快照；磁盘编辑不自动扩大该会话权限。只有宿主明确 reload、approve、revoke、终端 add/delete 或当前权限请求的 approve_rule 成功后发布下一代。独立新会话重新解析文件。用户层与显式 CLI allow 生效；项目和本机层的 allow 需要匹配当前指纹的宿主批准，未批准为 pending；deny 与 ask 直接收紧。
 
 `PermissionRequestEvent`、工具 permission_request、CLI NDJSON 与 ACP 反向请求新增可选 `rule_source:{scope,path}`、`matched_rule:string`、`persist_rule_supported:boolean`、`suggested_rule:string`。SDK/CLI EventEnvelope 序列化保留新字段的 null/false 默认值；原生工具请求和ACP rawInput仍可省略未提供的可选字段，ACP不另造字段值。旧字段及批准选项不改义。新的 `approve_rule` 是独立选项，按准确建议规则写入本机设置并保存宿主批准；普通 approve/CLI Yes只批准当前请求所属调用实际请求的路径与操作，approve_session保持旧会话授权语义；approve_rule只保存准确建议规则并允许本次调用继续，不额外生成粗prompt授权（D57）。显式 ask 命中时不提供 approve_rule，禁止借持久保存绕过 ask；无法安全表示精确调用时也不提供该选项。同一调用一次 ask 批准不在后续原生权限门重复询问。无交互应答能力时 ask 返回明确拒绝。
 
 宿主接口 `permissions/rules`（ACP 线上 `_permissions/rules`）接受 `sessionId`、`action:list|reload|approve|revoke`；approve/revoke 使用 `entryId` 与 `expectedFingerprint`，拒绝过期配置。列表返回 `generation`、`entries`（含 id、rule、decision、scope、sourcePath、fingerprint、approved、active）及 diagnostics。对应 CLI 为 `/permissions rules list|reload|approve ID|revoke ID`，宿主从当前列表取得指纹。变更须空闲，当前匹配中的 approve_rule 应答除外。共享服务实现读写与发布，两入口不各自合并文件；不注册为模型工具。
+
+终端后端另支持 `manage_session_rules(..., action="add", rule_action=..., rule_text=..., scope=...)` 与 `action="delete", entry_id=..., expected_fingerprint=...`。新增返回最新的规则快照，项目/本机 allow 仍须通过指纹批准，删掉再重建不沿用审批；该扩展不新增 ACP 动作。终端的 `AgentRegistry.delete(name, *, active_name=None)` 禁止删除内置、当前和不存在的定义。
+
+终端权限应答可返回 `PermissionDecision(allowed=..., feedback=...)`；按批准或拒绝处理说明，在工具输出适配与折叠后以用户补充指示附入该工具消息，不写入权限或授权配置。不带说明时生成的结果不变；取消、超时、ACP 和无头应答不产生说明。
 
 §12–14 的 ACP 管理入口保持结构化错误：运行中变更为 JSON-RPC `-32000`、`data.code="SESSION_BUSY"`；配置指纹冲突为 `-32000`、`data.code="CONFIGURATION_CONFLICT"`；项目指令修订冲突为 `-32000`、`data.code="PROJECT_INSTRUCTION_CONFLICT"`，存储写入失败为 `-32000`、`data.code="PROJECT_INSTRUCTION_WRITE_FAILED"`。非法参数、指令解析/范围及只读目标错误为 `-32602`；保留服务的 `data.code` 与可用 diagnostics。人读说明保留在 message 中，不能丢弃已有共享服务机器码，让宿主只能猜测错误原因。
 
@@ -707,6 +716,12 @@ Shell直接文件实参按完整解析词与读写角色判定，不能因旧正
 
 调用内精确批准由`InvocationPermissionGrant`、`permission_request_grant`及`bind_invocation_permission_grants`协调（`box_agent/tools/permissions.py:68`、`box_agent/tools/permissions.py:80`、`box_agent/tools/permissions.py:96`），continuation在`_PermissionContinuation`中按调用身份拥有（`box_agent/tools/engine/execution.py:65`）；它们均为内存对象，不写prompt级授权或公开持久schema。
 
+### 12.2 目录授权的本机持久化
+
+终端权限对话的 `always allow access to <目录> from this project` 除按会话目录授权立即生效外，把目录的绝对路径追加到工作区 `.box-agent/settings.local.json` 的 `permissions.additionalDirectories`（字符串数组，去重），并保存宿主批准（[data-model.md](data-model.md) §3.2）。写入或保存批准失败时的处理与 `approve_rule` 相同，不显示持久授权成功。
+
+终端 CLI（交互与无头）建立会话时，把本机层中批准匹配的目录按会话目录授权载入；未经批准的项（手工编辑、从别处复制）不生效，可在 `/permissions` 的 `Workspace` 页批准或删除。用户层与项目层的同名键不读取。授权范围与会话目录授权相同，不放开 §12 的硬拒绝路径，也不越过 deny、ask 与能力上限。ACP、SDK 与 ACP 的 `approve_session` 语义不变；`--add-dir` 与 `/add-dir` 仍只属于当前会话。
+
 ## 13. 命令 Hook
 
 保留现有 `config.yaml` 的 Python Hook 和 `/hooks list|add MODULE.CLASS|remove MODULE.CLASS|reload`。新增共享设置 `hooks` 中的命令 Hook：事件名映射为 group 数组，每个 group 含 `matcher`（缺省 `*`）与 `hooks` 数组；命令项为 `{type:"command",command:string,timeout?:number}`。timeout 缺省 5 秒，必须大于 0 且不大于 5；一个事件的命令链总预算为 10 秒。工具事件的 matcher 使用共享工具规则，其他事件首版只接受 `*`。先按用户兼容后备规则选取一个用户Hook来源，再按用户、项目、本机来源顺序追加；用户来源可执行，项目和本机来源须批准当前指纹。
@@ -727,7 +742,7 @@ SessionStart的磁盘恢复为resume、新建为startup、实际重配置为reco
 
 普通Hook错误仍沿现有失败映射；`SessionLogDurabilityError`是原控制信号，必须透传，不能摘要、fallback或改成普通hook_blocked。真实存在的Hook指纹已经过期或批准期间复核冲突，使用共享`SettingsConflictError`，ACP映射为-32000且`data.code="CONFIGURATION_CONFLICT"`；参数形状错误仍为-32602（D60，[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R11/R12）。
 
-宿主接口 `hooks/commands`（ACP `_hooks/commands`）与 `/hooks commands list|reload|approve ID|revoke ID` 使用相同服务；请求为 sessionId/action/entryId/expectedFingerprint，列表包含 generation、事件与来源、指纹、批准/启用状态和 diagnostics。条目为 `{id,event,matcher,command,timeout,scope,sourcePath,fingerprint,approved,active}`；宿主需要看到待批准的准确命令，`command` 仅用于显式管理响应，不作为权限或模型运行事件的额外载荷。变更只在空闲时执行；存量 Python Hook 命令含义不变。取消、超时与关闭须回收并等待本次拥有的进程树，Windows 使用既有 Job 所有权，POSIX 使用进程组。
+宿主接口 `hooks/commands`（ACP `_hooks/commands`）与 `/hooks commands list|reload|approve ID|revoke ID` 使用相同服务；请求为 sessionId/action/entryId/expectedFingerprint，列表包含 generation、事件与来源、指纹、批准/启用状态和 diagnostics。条目为 `{id,event,matcher,command,timeout,scope,sourcePath,fingerprint,approved,active}`；宿主需要看到待批准的准确命令，`command` 仅用于显式管理响应，不作为权限或模型运行事件的额外载荷。变更只在空闲时执行；终端 `/hooks` 图形面板还可按所选条目的 ID 与指纹删除用户、项目或本机来源的命令 Hook；兼容旧用户来源时仅向新用户层写入删除后的 `hooks` 命名空间覆盖，不改旧文件。项目或本机同事件条目因删除而移位时，撤销受影响的旧 ID 批准，不能沿用到其他条目。不扩展 ACP 或文本命令的动作，存量 Python Hook 命令含义不变。取消、超时与关闭须回收并等待本次拥有的进程树，Windows 使用既有 Job 所有权，POSIX 使用进程组。
 
 Windows 命令 Hook 由系统 COMSPEC shell 解释整条已批准命令，使用 shell 启动路径处理带空格或 Unicode 的可执行文件/脚本路径，避免把 cmd 命令误按普通 CRT argv 转义。沿用先挂起创建、加入本次 Job 再恢复的进程树归属；其他既有 exec 调用默认启动方式不变，事件 JSON 仍仅经 stdin 传入。
 
@@ -768,7 +783,7 @@ D61要求真实ContextEngine的历史、预算、压缩投影与最终请求共�
 
 JSONL、邮件、表格读取，带明确目录的grep/glob及附件输出等实际消费者，在完成自身真实授权后统一接入局部指令激活。附件第一次写入发现新规则时必须先交付规则并要求重试，目录与文件均零写入；host-control保护仍先于任何创建。重叠授权根按合法祖先链合并，增加冗余根不能减少已应加载指令，也不能越过任何合法外部根进入未授权祖先（[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R15/R16，附件保护另见D57）。
 
-独立的 `@path` 或 `@"含空格路径"` 行导入文件，围栏代码不导入，不改变用户消息附件语法。相对路径基于声明文件目录；用户来源导入只能位于用户指令根，项目来源每一跳只能位于工作区与明确附加目录。固定祖先文件发现不额外授权其目录；规范化真实目标和符号链接不能扩大范围。限制为导入深度 8、64 个文件、单文件 64 KiB、总计 512 KiB；循环、缺失、越界、错误编码或超限给出诊断并阻断相关提交，不静默截断。初始错误保留宿主查看/修复入口，但不得向模型提交不完整指令。导入目标无法展开或解析时，诊断归属父来源并带行号、原目标；父来源正文与修订仍可读取及修复（D56）。
+独立的 `@path` 或 `@"含空格路径"` 行导入文件，围栏代码不导入，不改变用户消息附件语法。相对路径基于声明文件目录；用户来源导入只能位于用户指令根，项目来源每一跳只能位于工作区与明确附加目录。固定祖先文件发现不额外授权其目录。同一个祖先目录下已按约定发现的 `AGENTS.md` 和 `CLAUDE.md` 可以互引；大小写差异仅在目标与已发现的固定文件为同一物理文件时等同处理，仍适用单次装载、循环检测及只读规则；规范化真实目标和符号链接不能扩大范围。限制为导入深度 8、64 个文件、单文件 64 KiB、总计 512 KiB；循环、缺失、越界、错误编码或超限给出诊断并阻断相关提交，不静默截断。初始错误保留宿主查看/修复入口，但不得向模型提交不完整指令。导入目标无法展开或解析时，诊断归属父来源并带行号、原目标；父来源正文与修订仍可读取及修复（D56）。
 
 import目标的构造、expanduser或resolve失败均转成带父来源sourceId、父revision、声明行号和原目标的诊断；初始错误仍允许宿主list/read/write修复，不向模型提交部分指令。已有diagnostics字段及错误类型复用，不伪造缺失来源或成功解析（D61，[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R17）。
 

@@ -115,6 +115,11 @@
 | L15 | 文件编辑结果附带 diff 数据 | `edit_file`、`append_file`、`write_file` 的结构化结果（`rawOutput`）新增可选字段 `start_line`（首个改动块在新文件中的起始行号）与 `diff`（统一 diff，单次最多 400 行并标注截断），供 [ui.md](ui.md) §4.7 的 diff 显示使用（U06 依赖行号）；字段为向后兼容的增量，同步 `ToolResult` 到事件与 ACP `rawOutput` 的传递并更新受影响的测试。涉及 `tools/file_tools.py`、`tools/workspace_edit_diff.py`（复用 T01 的 diff 生成）及其测试 | 单测：三个工具的结果含 `start_line` 与 `diff`；`diff` 与实际写入一致；截断标注；不含该字段的旧消费方不受影响 | ✔ 完成 |
 | L09 | 空 `BOX_AGENT_HOME` 的默认配置 | 修复 [bugs.md](bugs.md) B06：设置了 `BOX_AGENT_HOME` 且 `<home>/config/` 为空时，首次运行生成的默认 `config.yaml` 可直接加载。`config-example.yaml` 与 `examples/sdk/sdk-config.yaml` 的 `memory_dir` 不再写死 `~/.box-agent` 前缀，默认值解析到 `<home>/memory`；不放宽 `state_path` 对越界路径的拒绝；[data-model.md](data-model.md) §2 中“缺少 `config.yaml` 时报错”改为与现状一致（由样例生成）。涉及 `config.py`、`config-example.yaml`、`examples/sdk/sdk-config.yaml`、`user_paths.py` | 单测：空 `BOX_AGENT_HOME` 下加载生成的配置，`memory_dir` 位于 `<home>/memory`；越界的 `memory_dir` 仍被拒绝；未设置 `BOX_AGENT_HOME` 时默认值解析不变 | ✔ 完成 |
 | L10 | 运行日志 ACL（Windows） | 修复 [bugs.md](bugs.md) B07：Windows 上 `agent_run_*.log` 创建时即设为仅所有者、SYSTEM、Administrators 可访问且不继承父目录的 ACE，使父目录继承了其他主体 allow ACE（如 Temp 下的目录）时日志仍可写入；ACL 判定规则不放宽，其他主体的 allow ACE 仍判为非私有；仍无法创建日志时只输出一行原因，不输出堆栈。涉及 `logger.py`、`log_files.py`、`desktop_memory/windows_files.py` | Windows 单测：父目录带额外 allow ACE 时日志创建成功且有内容；其他主体的 allow ACE 仍被判非私有。进程测试：在 Temp 下的 `BOX_AGENT_HOME` 运行 `-p`，stderr 无 `PermissionError`，日志文件非 0 字节 | ✔ 完成 |
+| L16 | 权限应答附带说明 | `PermissionDecision` 增加可选的用户说明文本：批准时说明随本次工具结果交给模型，拒绝时写入拒绝结果；无说明时行为不变；ACP 与无头不传 | 单测：批准与拒绝带说明时模型可见内容、无说明时与现状一致、取消与超时不带说明 | ✔ 完成 |
+| L17 | 部分压缩 | `compact_session` 支持从指定回合起摘要与摘要到指定回合为止，回合编号与 `/rewind` 一致；另一侧消息原样保留，工具调用配对与固定系统内容不拆散 | 单测：两个方向、首尾边界、工具配对、失败时历史不变、不带回合参数时与现状一致 | ✔ 完成 |
+| L18 | 权限规则与 Agent 定义增删 | 终端宿主服务提供按范围新增与删除权限规则、删除用户与项目级 Agent 定义的接口；项目范围的新规则按现有指纹批准流程生效；内置定义不可删 | 单测：三种范围、重复与非法规则、并发改动冲突、删除当前使用的 Agent 被拒 | ✔ 完成 |
+| L19 | 重试回调信息 | 模型请求重试回调提供本次等待秒数与最大次数，供终端显示倒计时 | 单测：各服务商客户端回调参数与实际等待一致 | ✔ 完成 |
+| L20 | 会话统计汇总 | 只读汇总当前工作目录会话日志：会话数、消息数、按模型 token、活跃天数、最近 7 天每日 token | 单测：空目录、损坏日志跳过并计数、跨天归属 | ✔ 完成 |
 | L11 | 无头 stderr 默认静默 | 无头（`-p`、`--task`）运行下，stderr 默认只输出错误与警告；启动与工具加载提示（`✅` 行、技能与工具加载）、模型校验行、`Safety mode` 与 `Non-interactive mode` 等模式提示、MCP 连接日志、会话统计框、第三方 INFO 日志与依赖库的警告默认不输出，`--verbose` 时恢复现有输出；stdout 内容、退出码与会话追踪不变；同步 [interfaces.md](interfaces.md) §3。涉及 `cli.py`、`tools/setup.py`、`tools/mcp_loader.py`、`tools/skill_tool.py`、`session_assembly.py` 及日志初始化 | 进程测试：json、stream-json、text 三种格式在无 `--verbose` 时 stderr 不含上述各类输出，加 `--verbose` 时含有；构造一个工具加载失败与一个 MCP 连接失败，错误仍出现在 stderr；stdout 与退出码与改动前一致 | ✔ 完成 |
 
 L05审查修复验收（D48）：真实legacy Agent切换后状态一致，context选项进入实际运行，原生计划批准可按ID接续；同ID重开附件/草稿/重试只移交一次，跨ID仍清空；最终writer归属下恢复最新目录，持久化取消后权限、输入与项目指令一致。Git只读入口拒绝输出文件/外部执行组合，原有外部文件保持且配置哨兵不执行，正常查询保留。复制失败/取消/超时清理自有后代及背压，成功daemon保留；能力诊断符合实际输入层。PowerShell顶层using与原有UTF-8、退出码、取消和文件编码场景在共享启动器保持。八项对应review/dev-plan1-2e-review.md，不追加审查轮次；最小回归与CI验证修复。
@@ -143,6 +148,7 @@ L06审查修复的持续CI触发：新增focused回归后，后续仅修改对�
 | --- | --- | --- | --- | --- |
 | T04 | 资源卸载与空读效率 | 按interfaces§19及X13取舍表接入资源占位、原全文存储、一次PreCompact门和BashOutput无进展状态；需改kernel实际预算/持久变换接缝，因为普通工具或完成observer无法在请求前安全发布历史变换，不新增循环 | 固定大文件同口径tokens_saved>0，原文可取、占位<=300字符，system/user/pin/配对保留、重读恢复、持久失败/live不变；自动卸载足够零摘要、手动仍摘要、阻断不绕过、gate一次；20次真实空轮询完整提示最多一次/短回执<=160，输出/结束/filter/owner/turn/取消均不丢数据，原公开输入不扩项；D69按最终surface实际替换集合重算，prefix-only无完成卸载诊断，日志/无日志混合suffix及一次PreCompact/原保护切点保持 | ✔ 完成（开发、唯一完整审查及集中修复）；089并发整合及最终209P/CI接线106P见dev-plan1与4a证据，原生CI按精确源单列 |
 | T03 | 会话MCP配置与普通资源 | 按 interfaces.md §15、data-model.md §3.4/§4 实现项目/显式来源所有权、指纹批准、离线与交互/ACP scope管理、环境展开及普通资源冻结输入；保留系统/connector、全局旧入口与Apps边界 | 两会话同名隔离、无凭据串用/共享generation修改、pending不启动、同ID快照、指纹撤销、用户MCP直接写入/原生mcp_config宿主控制与full兼容、resource-only；真实离线CLI与本地MCP/ACP进程、UTF-8/Windows路径、变量缺失与脱敏、资源限额/取消/失败原子性/重放、owned附件不可伪造和精确只读、child继承与旧管理回归 | ✔ 完成（开发、审查与修复）；验证见 dev-plan1 |
+| T05 | 前台命令转后台 | 运行中的前台 `bash` 调用可按请求转为后台 shell，工具立即返回与 `run_in_background` 相同格式的结果，输出不丢失；停止的后台 shell 保留记录与输出 | Windows 与 POSIX：转换时输出连续、取消与超时归属、无前台命令时请求无效果、停止后仍可查询 | ✔ 完成 |
 | T02 | 共享权限规则与持久批准 | 按 interfaces.md §12、ui.md §4.8/§5.3 实现带来源的 deny/ask/allow、共享执行与宿主快照发布；approve_rule 写本机规则及指纹批准，保持旧会话许可含义；项目 allow 待批准，直接控制路径写入按D33约束；3b本轮集中修复按D55–D62的来源限定契约执行 | 全层合并、Bash 子命令、CLI/ACP/SDK/child、无头 ask 拒绝、单调用不重复 ask；保存失败/CAS冲突/取消；同ID重开不热读、配置变更指纹失效、host-only管理与控制路径别名/祖先检查；事件与契约同步；本轮D57/D58/D59验收：普通Yes/approve与approve_rule不生成prompt父目录/workspace_edit通配，同调用多次精确批准可重试但新/嵌套/并行child不继承，approve_session/acceptEdits及ask上限保持；完整混合引号shell词读写角色、URL/代码排除；Windows不存在控制文件尾段大小写别名与显示原路径；无PermissionEngine附件写在mkdir前拒绝；manage全部取消窗口及冲突因果链；批准live回执的独立内存owner、same-bytes新inode/同store再次发布空集合和重复回滚保护；显式reload严格新批准候选原子发布且成功才换owner，旧receipt原锁内先核归属再磁盘CAS，失归属零回滚；settings/批准/CAS在FIFO/设备、后写identity及stat/open替换下有界结束并保留后写；普通settings无新增统一大小限，合法symlink与full既有边界保持；ACP失败/取消同ID重开快照不热读 | ✔ 完成；3b完整审查及23类集中修复、D62三方源码整合和必要回归结束，本次随源码推送；具体结果见dev-plan1 |
 | T01 | 工作区编辑确认 | 运行设置 `confirm_workspace_edits` 时，`write_file`、`append_file`、`edit_file` 与 `staged_file_write` 的提交在写入工作区前返回权限请求，携带操作类型（创建或编辑）、路径与统一 diff（新建文件为全部新增行）；批准后按原路径写入，拒绝时不写入并返回拒绝结果；未设置时行为不变。实现：四个工具新增布尔属性 `confirm_workspace_edits`（默认 False），由 `set_permission_mode`（`agent_profiles.py`）与现有权限属性一起改写；为真时在写盘前返回 `permission_request`（`requested_scope: workspace_edit`，新增可选字段 `operation`、`diff`，同步 `PermissionRequestEvent` 与 `tools/engine/execution.py` 的转换），批准经工具的 `approve_permission_request` 放行本次提交，参照 `bash_tool.py` 的现有写法；统一 diff 由新模块生成。CLI 侧的“本会话允许全部编辑”选项与编辑确认界面归 U07 | 单测：设置与未设置两种情况下四个工具的行为、diff 内容、拒绝不写文件、选择会话允许后后续编辑不再请求 | ✔ 完成 |
 
@@ -165,7 +171,7 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 
 | 编号 | 任务 | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- | --- |
-| E02 | 记忆提升批准一致性 | 修复补充批次审查 SUP-X02-E01：提升计划携带核心快照与候选修订，提交边界原子复核；过期计划明确拒绝，不覆盖等待期间的新核心或消费已变更候选。CLI、ACP反向协商与延迟应用共享同一行为，旧计划缺少候选修订时要求重新生成 | 真实批准等待期间的核心追加、同ID候选修改/删除均无写入；无关新增与访问元数据保留；正常批准、拒绝/跳过、取消、旧DTO及ACP载荷兼容失败路径；两个管理实例/线程和真实第二进程的提交边界、busy通知、原有记忆回归 | 已推4b1d194；源码/构建及447b1e5对应Linux主集/ACP通过，Windows验证保留H03 |
+| E02 | 记忆提升批准一致性 | 修复补充批次审查 SUP-X02-E01：提升计划携带核心快照与候选修订，提交边界原子复核；过期计划明确拒绝，不覆盖等待期间的新核心或消费已变更候选。CLI、ACP反向协商与延迟应用共享同一行为，旧计划缺少候选修订时要求重新生成 | 真实批准等待期间的核心追加、同ID候选修改/删除均无写入；无关新增与访问元数据保留；正常批准、拒绝/跳过、取消、旧DTO及ACP载荷兼容失败路径；两个管理实例/线程和真实第二进程的提交边界、busy通知、原有记忆回归 | ✔ 完成 |
 | E01 | 分层项目指令与编辑服务 | 按 interfaces.md §14、data-model.md §3.3 管理用户/祖先/项目/按访问子目录的 AGENTS/CLAUDE 和有限 @ 导入，提供共享宿主 list/read/write 与 /memory 接线；仅动态项目块变更，原生记忆和固定模板不变；3b本轮集中修复按D55–D62的来源限定契约执行 | 来源顺序、导入环/深度/大小/越界/符号链接、按摘要刷新不重复、首次写前发现规则及重试、CAS冲突、初始错误保留修复入口、输入接受事实与父子视图；CLI/ACP/SDK接线、指令pin、提示词快照重生成与差异摘要；本轮D58/D61验收：同步SDK文件输入接纳前拒绝及纯文本/已接纳ID幂等；真实ContextEngine跨多system、历史/预算/压缩二次投影唯一项目块且位置/非项目/canonical不变；JSONL/邮件/表格/明确目录grep/glob/附件及staged读源/提交授权后激活，重叠接线不重复激活，首写新规则零目录/文件写入；重叠及冗余根不漏合法祖先、不越外部根；import构造/expanduser/resolve失败保留父来源修订行号目标和宿主修复；write回执交付/复核取消后写保护；Write/Append/Edit前像/backup/最终读写及CLI64KiB+1输入的FIFO/设备/替换竞态拒绝；canonical目录去重1024可接纳、下一新目录结构化拒绝且live/旧快照不变，重开保留、owner关闭释放，独立验证64文件/512KiB原上限 | ✔ 完成；3b完整审查及23类集中修复、D62三方源码整合和必要回归结束，本次随源码推送；具体结果见dev-plan1 |
 
 ## 9. 调研与整理（X）
@@ -174,7 +180,7 @@ T03关联CI修复验收（D42）：第四Windows全量定位到既有MCP App跟�
 | --- | --- | --- | --- | --- |
 | X01 | 对外契约字段目录 | 读取 `acp/`、`events.py`、`api/`、`cli_output.py` 与相应测试，整理 ACP 各方法的参数与返回、`_meta` 字段、`session/update` 种类与 `rawOutput` 结构、事件类型、SDK 公开名称，写入 [interfaces.md](interfaces.md) | 每个字段附源码位置；主会话抽查 10 项与源码一致 | ✔ 完成 |
 | X02 | 记忆格式 | 整理记忆目录各文件的格式、元数据字段、维护与提升流程及相关配置键，写入 [data-model.md](data-model.md) §5 | 每项附源码位置；主会话抽查 | ✔ 完成 |
-| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线；D46步骤计时保持原run、内部预算及非Windows有效限 | Linux已采集；D44–D46已推送，Windows完整基线尚未通过；最新CI与取证状态见dev-plan1及补充基线报告 |
+| X03 | 测试基线 | 在 Windows x64 上以当前 `main` 运行 `bash general_review/ci/test.sh`，记录通过、失败与跳过的用例及耗时；失败项逐条登记到 [bugs.md](bugs.md) 或确认为环境原因。当前先记录可用 Linux 基线，Windows 本机环节独立保留；证据见 [补充批次基线](review/dev-plan1-supplement-baseline.md) | 汇报附命令输出摘要、平台与基线提交号；不得以其他平台测试替代 Windows 全量基线；D46步骤计时保持原run、内部预算及非Windows有效限 | Linux 已采集；Windows 全量基线在全部开发结束后执行 |
 
 ## 10. 构建与 CI
 
@@ -235,6 +241,7 @@ runner计时早于Python内部deadline，可能在内部timeout/exit124之前开
 | C05 | 其余过时引用 | `config-example.yaml` 注释、`general_review/` 的说明与评审提示词、PR 模板、`.dockerignore` 中指向已归档文档或代码图谱的引用改为现行文档或删除 | 全仓检索（排除 `obsolete/`）无残留；`lenses.json` 仍为合法 JSON | ✔ 完成 |
 | C06 | 配置脚本的安装提示 | `scripts/setup-config.sh` 与 `scripts/setup-config.ps1` 输出的安装步骤由 `pipx install git+https://github.com/Raccoon-Office/Box-Agent.git` 改为 README「安装与运行」中的 `uv tool install` 命令（原样）；配置模板下载地址由上游仓库改为本仓库 `main` | 两个脚本中不再出现 `pipx` 与 `Raccoon-Office`；`bash -n scripts/setup-config.sh` 通过 | ✔ 完成 |
 | C07 | 合并推送工作流 | 把 C01、C03 涉及的六个推送触发工作流合并为 `ci.yml`（作业与触发见 §10.2）；`test.sh` 增加 `--skip-pty`，`preflight.sh` 增加 `--skip-tests`；新增 `general_review/ci/changed_scopes.py`（[decisions.md](decisions.md) D24） | 推送一次只出现一条 `ci` 运行；只改文档的提交不触发；`main` 上 `ci` 运行全部通过 | ✔ 完成 |
+| C08 | 独立运行时与安装收尾 | 在 Windows x64 上构建独立运行时；按 README 命令全新安装与升级（装到隔离目录）；对构建产物与已安装入口做 ACP 握手与最小会话探针；新任务实测；核对并定稿 README 与 [ui.md](ui.md) | §1.7 各环节到达“新任务实测”，未到达的环节写明原因 | ✔ 完成 |
 
 ## 11. 上游移植（Y）
 

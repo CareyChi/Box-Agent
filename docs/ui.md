@@ -1,17 +1,15 @@
 # 终端交互设计
 
-D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回归；本轮状态见3b中央报告末节。U/W界面任务继续保持原状态。
-
 本文件规定终端 CLI 的可观察行为。命令表以 `box_agent/cli_commands.py` 的 `COMMANDS` 为准；新增、改名或删除命令按 AGENTS.md「功能范围」先改本文件并经用户确认。界面实现规则见 [dev-ui.md](dev-ui.md) §1。
 
 ## 1. 总则
 
-- **对齐基准**：界面布局、样式、文案、按键、菜单、选择器、流式显示、工具与权限的呈现及操作逻辑与 Claude Code 完全一致。claw-code（`reference/claw-code`，提交号见 [dev-ui.md](dev-ui.md) X10）是主要的实现参考，与 Claude Code 不一致处以 Claude Code 为准。本文件逐项记录对齐后的行为；尚未逐项核对的部分以 Claude Code 为准，差距清单由 [dev-ui.md](dev-ui.md) X11 产出并转为 U 任务。Box-Agent 原有的界面不作为依据。
+- **对齐基准**：界面布局、样式、文案、按键、菜单、选择器、流式显示、工具与权限的呈现及操作逻辑与 Claude Code 完全一致。本文件逐项记录对齐后的行为；尚未逐项核对的部分以 Claude Code 为准，Box-Agent 原有的界面不作为依据。
 - 技术栈不变：Python 与 prompt_toolkit，按现有分层实现。
 - 不对齐的只有 Box-Agent 的身份部分：名称 **Box Agent**、版本号、请求结构与提示词（[interfaces.md](interfaces.md) §1），以及 Claude Code 没有而本项目保留的功能（Office 登录、Python 沙箱、ACP）。
 - 终端是共享会话层之上的适配层：执行、审批、持久化都走原生运行服务，终端只负责输入、显示与命令接线。
 - 启动显示 **Box Agent** 名称与工作目录，版本查询入口见 §4.2；逻辑会话 ID 在 `/status` 与退出提示中显示。主 Agent 与界面风格不改变 API 身份与固定提示词（[interfaces.md](interfaces.md) §1）。
-- 取值来源：本文件 §3、§4 写明的符号、文案、颜色与布局即验收依据，按 Claude Code 的可观察表现确定（[decisions.md](decisions.md) D11）；claw-code 用作模块划分与渲染实现的参考，不照搬其品牌元素（`🦀`、`CLAW` 标识、`Code 🦞`）。用户在本机与 Claude Code 对照发现差异时，先改本文件再改代码。
+- 取值来源：本文件 §3、§4 写明的符号、文案、颜色与布局即验收依据，按 Claude Code 的可观察表现确定（[decisions.md](decisions.md) D11）。用户在本机与 Claude Code 对照发现差异时，先改本文件再改代码。
 - 命令只报告实际结果：未执行的操作不显示“已完成”，没有数据时显示 `null` 或缺失，不编造模型列表、价格与缓存收益。
 - 切换模型、主 Agent、权限、工作区等先校验完整的目标状态再激活；校验或保存失败时当前状态与设置文件保持原值，不切换一半。
 
@@ -41,9 +39,9 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 | --- | --- |
 | Enter | 提交；运行中排入下一轮 |
 | `\` 后 Enter、Shift+Enter（终端支持时）、Ctrl+J、Alt+Enter | 插入换行 |
-| 粘贴 | 超过 800 字符或多于 3 行时输入框内折叠显示为 `[Pasted text #N +M lines]`，提交时送出全文；较短的粘贴原样插入。折叠后输入框下方显示 `paste again to expand`（§4.3），紧接着再次粘贴同一内容则占位展开为全文 |
-| Ctrl+S | 输入非空时暂存当前输入并清空，下一次提交后自动放回；输入为空且有暂存时立即放回 |
-| Ctrl+X Ctrl+S | 运行中把排队消息立即注入当前运行（等同 `/steer`） |
+| 粘贴 | 超过 800 字符或多于 3 行时输入框内折叠显示为 `[Pasted text #N +M lines]`，提交时送出全文；较短的粘贴原样插入。折叠后输入框下方显示 `paste again to expand`（§4.3），紧接着再次粘贴同一内容则占位展开为全文。展开后超过输入区高度时在输入区内滚动，上边框显示 `─── ↑ N more ───`，其上方右对齐显示 `ctrl+g to edit in <编辑器名>` |
+| Ctrl+S | 输入非空时暂存当前输入并清空，在输入框上方右对齐显示 `draft stashed`（`inactive` 色），下一次提交后自动放回；输入为空且有暂存时立即放回 |
+| Ctrl+X Ctrl+S | 运行中把排队消息立即注入当前运行（等同 `/steer`）：排队条目离开输入框上方，在会话区显示为 `❯ <文本>`，输入框清空 |
 | `/`（输入开头） | 弹出命令联想菜单（§3.2） |
 | `@` | 弹出工作区文件联想菜单（§3.3） |
 | `!`（输入开头） | 进入 shell 模式：输入框边框与提示符改用 `bashBorder` 色，提示符为 `!`；提交后在工作区直接执行该命令（不经模型、不走审批，2 分钟超时，Esc 中断），对话中显示 `! <命令>`（`bashBorder` 色）与按 §4.6 折叠的输出；命令与输出作为一条用户消息写入会话上下文，供下一轮使用，模型不自动回应；输入为空时 Esc、Backspace 或 Ctrl+U 退出该模式 |
@@ -51,7 +49,7 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 | ↑ / ↓ | 菜单打开时移动选中项；多行输入时先在行间移动光标，到首行或末行后浏览输入历史；有排队消息且输入为空时 ↑ 取回最后一条排队消息编辑 |
 | Tab | 菜单打开时把选中项补全到输入中；无菜单时补全参数与路径 |
 | Ctrl+R | 反向搜索输入历史 |
-| Esc | 运行中中断本次运行（已完成的工具结果保留）；菜单或选择器打开时关闭；权限对话中等同拒绝 |
+| Esc | 运行中中断本次运行（已完成的工具结果保留，尚未发送的排队消息回到输入框）；菜单或选择器打开时关闭；权限对话中等同拒绝 |
 | Esc Esc | 输入非空时清空输入并存入历史（↑ 可找回）；输入为空时打开回退选择器（`/rewind`） |
 | Ctrl+C | 运行中中断本次运行；空闲时输入非空则清空；输入为空时显示 `ctrl+c again to exit`，再按一次退出 |
 | Ctrl+D | 输入为空时显示 `ctrl+d again to exit`，800 毫秒内再按退出；输入非空时删除光标后的字符 |
@@ -66,22 +64,22 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 | Ctrl+_ | 撤销上一次编辑 |
 | Ctrl+Z | macOS、Linux 上挂起进程，`fg` 恢复 |
 
-- 选择器（模型、effort、主 Agent、会话、权限等）统一为输入框位置的带边框列表：标题一行，选项前缀 `❯ ` 表示选中，选中项为 `suggestion` 色；支持 ↑/↓、数字键直选、输入筛选、Enter 确认、Esc 取消。模型选择器中 ←/→ 调节 effort，Enter 保存为用户默认，`s` 只用于本会话。
+- 选择器（模型、effort、主 Agent、会话等）与面板不画四周边框，替换输入框与其下方一行、贴屏幕底部显示，顶部一条占满宽度的 `▔` 线（`suggestion` 色）；标题一行，选项前缀 `❯ ` 表示选中，选中项为 `suggestion` 色；支持 ↑/↓、数字键直选、输入筛选、Enter 确认、Esc 取消。模型选择器中 ←/→ 调节 effort，Enter 保存为用户默认，`s` 只用于本会话。
 - 选择器的选项可分组：组名单独占一行（次要文字样式），不可选中、不参与编号，编号跨组连续；组内选项全部被筛掉时组名不显示。
 - 选择器列表下方一行按键提示（次要文字样式）：`↑/↓ to select · Enter to confirm · Esc to cancel`。权限对话与计划批准不显示该行。
-- 标签面板：与选择器同一边框样式，标题下方一行标签名，当前标签为 `suggestion` 色反色；←/→、Tab、Shift+Tab 循环切换标签。标签页内容为选项列表（操作同选择器，各标签分别保留选中项，切换标签时清空筛选词）或只读文本行（↑/↓ 滚动）。列表页按键提示为 `←/→ or Tab to switch · ↑/↓ to select · Enter to confirm · Esc to cancel`，只读页为 `←/→ or Tab to switch · Esc to close`。只有一个标签时不显示标签名行，按键提示省去切换项。窄终端下标签名与按键提示按显示宽度折行。
+- 标签面板：与选择器同一版式，标题下方一行标签名，当前标签为 `suggestion` 底色、黑色文字；←/→、Tab、Shift+Tab 循环切换标签。标签页内容为选项列表（操作同选择器，各标签分别保留选中项，切换标签时清空筛选词）或只读文本行（↑/↓ 滚动）。列表页按键提示为 `←/→ or Tab to switch · ↑/↓ to select · Enter to confirm · Esc to cancel`，只读页为 `←/→ or Tab to switch · Esc to close`。只有一个标签时不显示标签名行，按键提示省去切换项。窄终端下标签名与按键提示按显示宽度折行。
 
 ### 3.2 斜杠命令联想菜单
 
-- 输入以 `/` 开头且光标位于命令名内时，在输入框下方显示菜单；删除 `/` 或输入空格后关闭（空格后转为参数补全）。
-- 每行为两列：`/命令名`（按当前列表中最长的命令名加两个空格对齐）与命令说明。最多显示 10 行，选中项超出范围时滚动；不显示滚动条与边框。
-- 选中行两列都用 `suggestion` 色；其他行命令名用 `text` 色，说明用 `inactive` 色。初始选中第一项。
+- 输入以 `/` 开头且光标位于命令名内时，在输入框上方显示菜单；删除 `/` 或输入空格后关闭（空格后转为参数补全）。
+- 每行为两列：`/命令名`（按当前列表中最长的命令名加两个空格对齐）与命令说明。最多显示 5 行，选中项超出范围时滚动；不显示滚动条与边框。
+- 选中行两列都用 `suggestion` 色；其他行两列都用 `inactive` 色。初始选中第一项。
 - 筛选：先按命令名与别名前缀匹配，再按包含匹配；匹配时忽略 `-`、`_`、`:`；别名命中时显示其目标命令。没有匹配项时不显示菜单。
 - ↑/↓ 移动选中项（首尾循环），Tab 把选中命令补全为 `/命令名 `，Enter 执行选中命令（选中命令需要参数时等同 Tab），Esc 关闭菜单并保留输入。菜单关闭后 Enter 按输入原文提交；未知命令显示 `Unknown command: /名称`。
 
 ### 3.3 文件联想菜单
 
-- 输入 `@` 后在输入框下方显示工作区文件与目录，随后续字符按路径片段模糊筛选；目录以 `/` 结尾且排在文件前；跳过 `.git`、`node_modules`、`.venv` 与 `.gitignore` 中的路径。
+- 输入 `@` 后在输入框上方显示工作区文件与目录，随后续字符按路径片段模糊筛选；目录以 `/` 结尾且排在文件前；跳过 `.git`、`node_modules`、`.venv` 与 `.gitignore` 中的路径。
 - 每行一个相对路径，样式与选中规则同 §3.2；最多 10 行。
 - Tab 或 Enter 把选中项补全为 `@路径`：文件补全后加一个空格；目录补全后保留末尾 `/` 并继续显示该目录下的条目；路径含空格时补全为 `@"路径"`。Esc 关闭菜单。
 
@@ -101,7 +99,8 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 | --- | --- | --- | --- |
 | `claude` | 品牌色：旋转指示器、欢迎区徽标 | 215,119,87 | 215,119,87 |
 | `text` | 正文 | 终端默认前景色 | 终端默认前景色 |
-| `inactive` | 次要文字、菜单说明、用户消息回显 | 153,153,153 | 102,102,102 |
+| `inactive` | 次要文字、菜单说明、用户消息提示符 | 153,153,153 | 102,102,102 |
+| `userMessageBackground` | 会话区用户消息底色 | 55,55,55 | 240,240,240 |
 | `subtle` | 提示行、分隔 | 80,80,80 | 175,175,175 |
 | `suggestion` | 菜单与选择器的选中项 | 177,185,249 | 87,105,247 |
 | `permission` | 权限对话边框与标题 | 177,185,249 | 87,105,247 |
@@ -129,8 +128,8 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 ```
 
   `Box Agent` 粗体、默认前景色，版本号与后两行 `inactive` 色。服务商名与 `/status` 显示的一致。超出终端宽度的行按显示宽度以 `…` 截断。恢复会话时在欢迎区后按 §4.4 重放会话记录。
-- 输入框上下各一条占满终端宽度的 `─` 横线（`promptBorder` 色），无左右边框，提示符 `❯ `（shell 模式为 `! `），续行缩进两格。仅两种占位文字（`inactive` 色）：有排队消息时 `Press up to edit queued messages`；上一回合因请求错误结束时 `Resend your message to try again`。
-- 输入框上方依次为：排队消息、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）。排队消息每条显示为 `❯ <首行>`，最后一条下方一行 `  ⎿  Queued · ctrl+x ctrl+s to send now`，均为 `inactive` 色；排队时不另外打印提示行。
+- 输入框上下各一条占满终端宽度的 `─` 横线（`promptBorder` 色），无左右边框，提示符 `❯ `（shell 模式为 `! `），续行缩进两格。仅两种占位文字：有排队消息时 `Press up to edit queued messages`（默认前景色）；上一回合因请求错误结束时 `Resend your message to try again`（`inactive` 色）。
+- 输入框上方依次为：排队消息、任务列表（Ctrl+T 打开时）、运行中的旋转指示器（§4.5）；全屏渲染的顺序见 §4.11。排队消息每条显示为 `❯ <首行>`，最后一条下方一行 `  ⎿  Queued · ctrl+x ctrl+s to send now`，均为 `inactive` 色；排队时不另外打印提示行。
 
 ### 4.3 输入框下方
 
@@ -150,7 +149,7 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 
 ### 4.4 消息
 
-- 用户消息：提交后在对话中回显为 `❯ ` 加原文，`inactive` 色；多行时续行缩进两格。
+- 用户消息：提交后在对话中回显为 `❯ ` 加原文，提示符 `inactive` 色、文字默认前景色，整行铺 `userMessageBackground` 底色；多行时续行缩进两格。
 - 助手正文：首行前缀 `● `（`text` 色），续行缩进两格。Markdown 按完整行流式显示：标题粗体、`**粗体**` 粗体、`*斜体*` 斜体、行内代码 `permission` 色、链接下划线、列表符号 `-`/数字按层级缩进两格、引用前缀 `▎ `（`inactive` 色）、表格用 `│` 与 `─` 绘制；代码块不画边框，按 §4.1 语法高亮，前后各空一行。
 - 思考内容：默认折叠为一行 `✻ Thinking…`（`inactive` 色，斜体）；Ctrl+O 展开时以 `inactive` 斜体显示全文。
 - 中断：本次运行被中断时输出 `  ⎿  Interrupted by user`（`error` 色）。
@@ -158,11 +157,12 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 
 ### 4.5 运行中指示器
 
-- 运行中在输入框上方显示一行：`<符号> <动词>… (<秒数>s · <箭头> <token 数> tokens · esc to interrupt)`。
+- 运行中在输入框上方显示一行：`<符号> <动词>… (<秒数>s · <箭头> <token 数> tokens)`；中断提示只在输入框下方（§4.3）。
   - 符号按 `·`、`✢`、`✳`、`✶`、`✻`、`✽` 依次循环再反向，每 120 毫秒一帧，`claude` 色；`prefers_reduced_motion` 或无颜色时固定为 `✻`。
-  - 动词：思考中为 `Thinking`，生成正文为 `Responding`，执行工具为 `Running`，压缩为 `Compacting conversation`；动词与省略号为 `claude` 色。
-  - 括号内 `inactive` 色；`↑` 表示发送中（输入 token），`↓` 表示接收中（输出 token），token 数超过 1000 时显示为 `1.2k`；尚无数据时省略该段。
-- 结束后该行消失；不输出完成提示。
+  - 动词：每回合从固定词表随机取一个（`Thinking`、`Working`、`Pondering`、`Crafting`、`Computing`、`Brewing`、`Cultivating`、`Deliberating`、`Mulling`、`Tinkering`），压缩时为 `Compacting conversation`；动词与省略号为 `claude` 色。
+  - 括号内 `inactive` 色；`↑` 表示发送中（输入 token），`↓` 表示接收中（输出 token），token 数超过 1000 时显示为 `1.2k`；接收中按已收到的内容估算并持续更新；尚无数据时省略该段。
+- 模型请求重试期间该行换为 `✻ <失败原因> · retrying in <N>s · attempt <第几次>/<上限>`，秒数倒数；不在会话区另打印重试行。
+- 回合正常结束后指示行消失，会话区输出 `✻ <动词过去式> for <时长> · done <时:分>`（`inactive` 色，时长形如 `36s`、`2m 5s`）；中断或出错结束不输出。
 
 ### 4.6 工具调用
 
@@ -173,8 +173,9 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
   - 写入：`Wrote N lines to <路径>`，下方显示前 10 行内容
   - 编辑：`Updated <路径> with N additions and M removals`，下方显示 diff（§4.7）
   - 搜索：`Found N files` 或 `Found N lines`
-  - 命令：输出原文；无输出时 `(No content)`
+  - 命令：输出原文；无输出时 `Done`
   - 失败：`Error: <信息>`（`error` 色）
+- 连续的读取、搜索、列目录与命令调用折叠为一行摘要（缩进两格，`inactive` 色，数字粗体），例如 `  Thought for 1s, read 2 files, searched for 1 pattern, listed 1 directory, ran 1 shell command`；只有思考时为 `  Thought for 1s (ctrl+o to expand)`。Ctrl+O 展开为上述逐条形式。全屏下该行随调用增加原地更新；经典渲染器在该组结束时输出。写入、编辑、任务、MCP 与失败的调用按上述各条单独显示。
 - 同一服务器连续多次 MCP 调用折叠为一行 `Called <服务器> N times`，Ctrl+O 展开。
 
 ### 4.7 diff、任务列表与计划
@@ -185,22 +186,22 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 
 ### 4.8 权限对话
 
-- 在输入框位置显示圆角边框（`permission` 色），标题按工具为 `Bash command`、`Edit file`、`Create file`、`Fetch`、`<服务器> - <工具> (MCP)` 或工具显示名，粗体；正文为命令（缩进两格）或文件路径与 diff（§4.7），下方为说明（`inactive` 色）。
-- 问题行 `Do you want to proceed?`，三个基础选项示意：
-  - `❯ 1. Yes`
-  - `2. Yes, and don't ask again this session`（只在支持会话授权时显示；编辑类工具为 `2. Yes, allow all edits during this session (shift+tab)`，选择后切换到 `acceptEdits`）
-  - `3. No, and tell Box Agent what to do differently (esc)`
+- 替换输入框与其下方一行，不画四周边框。自上而下：占满宽度的 `─` 线（`permission` 色）；标题按工具为 `Bash command`、`Edit file`、`Create file`、`Read`、`Fetch`、`<服务器> - <工具> (MCP)` 或工具显示名（缩进一格，粗体，`permission` 色）；说明一行（`inactive` 色）；空行；命令（缩进一格）或文件路径与 diff（§4.7），上下各一条 `╌` 线（`subtle` 色）。
+- 空行后问题行 ` Do you want to proceed?`，选项缩进一格，选中项 `❯ ` 与文字为 `suggestion` 色，序号为 `inactive` 色：
+  - `1. Yes`
+  - `2. Yes, and don't ask again this session`（只在支持会话授权时显示；目录授权为 `2. Yes, and always allow access to <目录> from this project`，选择后除本会话立即生效外还写入本机项目设置，以后在该项目启动终端时不再询问，见 [interfaces.md](interfaces.md) §12.2；编辑类工具为 `2. Yes, allow all edits during this session (shift+tab)`，选择后切换到 `acceptEdits`）
+  - `3. No`
+- 末尾空行后 ` tab to amend · esc to cancel`（`inactive` 色）。
+- Tab 进入补充说明：选中 `Yes` 时变为可输入项 `Yes, and tell Box what to do next`，选中 `No` 时为 `No, and tell Box what to do differently`，页脚变为 `esc to cancel`；Enter 连同说明文字提交，说明随本次应答交给模型。
 - 实际可见选项按显示顺序连续编号；条件项隐藏或增加持久规则项后，数字随列表变化。数字键直选，↑/↓ 与 Enter 选择，Esc 始终等同拒绝选项；拒绝本次调用后回到输入框等待用户输入。
 
-- `Yes`/普通approve只授权当前请求所属这一次调用实际请求的路径与操作，不附送prompt级父目录或workspace_edit通配授权；同一调用为完成原生重试可累计精确批准，离开调用即释放，新的、嵌套或并行child调用不继承。ask已批准本调用不重复原生询问，能力、plan和目录上限仍有效（D57，[05864审查](review/dev-plan1-3b-review-05864da.md) 3B-R04）。
+- `Yes`/普通approve只授权当前请求所属这一次调用实际请求的路径与操作，不附送prompt级父目录或workspace_edit通配授权；同一调用为完成原生重试可累计精确批准，离开调用即释放，新的、嵌套或并行child调用不继承。ask已批准本调用不重复原生询问，能力、plan和目录上限仍有效。
 
-- T02 的持久规则批准是独立的 `approve_rule` 选项，只在后端提供可安全保存的 suggested_rule 且 persist_rule_supported 为真时可用，文案说明将规则保存到本机项目设置。approve_rule只保存准确建议规则并让本次调用继续，不额外附送目录或粗prompt授权。原会话授权与切换 acceptEdits 的选项含义不变；显式 ask 不提供持久放行。此批提供选项与应答接线，U18 管理面板不在本轮实施。
-
-本次只同步后端权限选择规格，不实施U/W界面；B23按本节及interfaces§12解释，不启动Claude Code或其他参考程序。
+- T02 的持久规则批准是独立的 `approve_rule` 选项，只在后端提供可安全保存的 suggested_rule 且 persist_rule_supported 为真时可用，文案说明将规则保存到本机项目设置。approve_rule只保存准确建议规则并让本次调用继续，不额外附送目录或粗prompt授权。原会话授权与切换 acceptEdits 的选项含义不变；显式 ask 不提供持久放行。
 
 ### 4.9 压缩、退出
 
-- 压缩进行中由 §4.5 的指示器显示；摘要完成后输出 `● Compacted conversation`，下一行 `  ⎿  <压缩前> → <压缩后> tokens (ctrl+o to see full summary)`（`inactive` 色）。仅资源卸载时按 §5.4 显示实际卸载与零次摘要，不显示摘要链接。压缩失败按 §4.4 的错误格式。手动 `/compact` 在现代输入的交互终端输出同样的两行，不输出结构化结果；无头与兼容输入不变。
+- 压缩进行中由 §4.5 的指示器显示；摘要完成后输出一行 `  ⎿  Compacted (ctrl+o to see full summary)`（`inactive` 色），不输出 token 数。仅资源卸载时按 §5.4 显示实际卸载与零次摘要，不显示摘要链接。压缩失败按 §4.4 的错误格式。手动 `/compact` 在现代输入的交互终端输出同样的一行，不输出结构化结果；无头与兼容输入不变。
 - 退出时输出一行 `Resume this session with: box-agent --resume <会话 ID>`（`inactive` 色），不输出统计与告别语。
 
 ### 4.10 完整记录视图
@@ -212,6 +213,17 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 - 按键：↑/↓、k/j 逐行；PageUp/PageDown、Ctrl+B/Ctrl+F、b/Space 整页；Ctrl+U/Ctrl+D 半页；g/G、Home/End 顶部与底部；Ctrl+O、q、Esc、Ctrl+C 关闭（关闭视图不中断运行）。
 - 视图打开时出现权限请求或计划批准，先关闭视图再显示对话。
 - `/tool-details` 与详细输出设置的行为不变。
+- 视图内 `/` 搜索，`n` / `N` 跳到下一处与上一处；`{` / `}` 跳到上一条与下一条用户消息；`[` 把展开后的完整会话写入终端原生回滚区；`v` 写入临时文件并用 `$VISUAL` / `$EDITOR` 打开。
+
+### 4.11 全屏渲染
+
+- 现代输入的交互终端默认使用备用屏全屏渲染。`tui` 设置（`fullscreen`、`default`）与 `/tui [fullscreen|default]` 切换渲染器，`/tui` 无参数时显示当前值；环境变量 `BOX_AGENT_DISABLE_ALTERNATE_SCREEN=1` 优先于设置，强制 `default`。非 TTY、`TERM=dumb`、兼容输入、无头与 ACP 不使用全屏。`default` 为经典渲染器（写入终端原生回滚区）；切到 `default` 时先把会话区已有内容写到主屏，再继续追加。本文其余各节两种渲染器共用。
+- 布局：会话区从屏幕顶部起向下排布，内容不足时下方留空。底部自上而下为运行指示行、排队消息、任务列表、输入框、输入框下方一行，始终贴底；指示行与会话区之间空一行。菜单与快捷键面板按 §3；选择器、权限对话与面板替换输入框与下方一行。
+- 滚动：滚轮每次 3 行，PageUp / PageDown 半屏，Ctrl+Home 到开头，Ctrl+End 到底部并恢复跟随。位于底部时新内容自动跟随；离开底部时会话区最后一行居中显示 `Jump to bottom (ctrl+end)`，期间有新消息时为 `<N> new messages (ctrl+end)`，点击该行回到底部。
+- 尺寸变化时会话区按新宽度重新排布，保持跟随状态。
+- 鼠标：默认捕获。在会话区拖选，松开后复制到剪贴板并在输入框上方右对齐短暂显示 `Copied <N> characters`；点击折叠结果展开或收起；点击输入框定位光标；点击菜单与选项即选中。按住 Shift 使用终端原生选区。`BOX_AGENT_DISABLE_MOUSE=1` 关闭鼠标捕获。
+- Ctrl+L 整屏重绘。启动外部编辑器、挂起进程或执行需要独占终端的操作时离开备用屏，返回后重绘。
+- 退出时离开备用屏，主屏只输出 §4.9 的恢复命令行。
 
 ## 5. 会话与运行控制
 
@@ -239,9 +251,9 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 
 ### 5.4 上下文与会话
 
-- `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接；本轮不新增压缩面板或改变布局。
+- `/context`（`auto on|off`、`threshold`、`budget`）、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接。
 - 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
-- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话，沿用当前权限模式（切换工作区相同）；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。交互终端中无参数的 `/rewind` 打开回退菜单（§5.7）；命令与接口见interfaces§18。
+- `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话，沿用当前权限模式（切换工作区相同）；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。交互终端中无参数的 `/rewind` 打开回退菜单（§5.7）；命令与接口见interfaces§18。交互终端中无参数的 `/export` 打开选择器 `Export conversation`：`Copy to clipboard  Copy the conversation to your system clipboard`（输出 `  ⎿  Conversation copied to clipboard`）与 `Save to file  Save the conversation to a file in the current directory`。
 - `/clear` 清空对话，`/clear_all` 同时关闭 Python 沙箱；两者保留固定系统内容并恢复当前 Agent 快照。
 - `/workspace PATH` 在目标目录建立新会话并重新解析该项目的设置，旧会话保留。
 - 回收：`/session exists|delete|trash|restore|purge ID`，离线为 `box-agent sessions …`。当前会话或被其他进程写入中的会话不能删除；恢复冲突时不覆盖；`purge` 交互中显示标题、ID、轮数并等待确认，离线须加 `--yes`。回收副本存在时同 ID 须先恢复。
@@ -251,7 +263,8 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 
 以下面板与选择器只在交互终端出现；重定向与非交互环境保持文本输出，带子命令参数的写法（`/config get|set|show`、`/theme <名称>`、`/session …`、`/effort <值>`、`/resume ID`）行为不变。版式用 §3.1 的选择器与标签面板。
 
-- 设置面板：标签 `Status`、`Config`、`Usage`。`/status` 打开 Status，`/config`（`/settings`）打开 Config，`/usage`、`/cost` 打开 Usage。
+- 设置面板：标题 `Settings`，标签 `Status`、`Config`、`Usage`、`Stats`。`/status` 打开 Status，`/config`（`/settings`）打开 Config，`/usage`、`/cost` 打开 Usage，`/stats` 打开 Stats。
+  - Stats（只读）：当前工作目录会话日志的汇总——会话数、消息数、按模型的输入与输出 token、活跃天数与最近 7 天每日 token；没有数据时显示 `No stats yet`。
   - Status（只读）：版本、会话 ID、工作目录、主 Agent、模型、effort、权限模式、工具数、MCP 服务器及连接状态、生效的设置文件。
   - Config：布尔、枚举与模型项每项一行 `<名称>  <当前值>`，Enter 或 Space 修改：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器；修改立即保存为用户设置并生效，面板停留在 Config；Esc 关闭面板不撤销。
   - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。
@@ -273,9 +286,9 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 下列面板沿用 §5.5 的规则：只在交互终端出现，非交互与兼容输入环境保持文本输出，带子命令参数的写法行为不变；版式用 §3.1 的选择器与标签面板。面板中的动作经宿主服务执行，与对应子命令同一路径；失败时显示一行错误原因并停留在面板。Enter 进入详情或执行动作，Esc 返回上一层，在第一层关闭面板。
 
 - `/mcp`（无参数）：标题 `MCP servers`，按 `User`、`Project` 分组，每项 `<名称> · <状态>`，状态为 `✔ connected`、`✘ failed`、`○ disabled`，其余取服务给出的状态词。详情列状态、传输方式、工具数与错误；动作 `View tools`（仅已连接）、`Reconnect`、`Enable` 或 `Disable`（项目项的 `Enable` 即批准当前指纹）。没有服务器时显示 `No MCP servers configured`。
-- `/agents`（无参数）：标题 `Agents`，按 `Project`、`User`、`Built-in` 分组，每项 `<名称> · <模型或 inherit>`，当前项标 `✔`。详情列说明、模型、effort、权限模式、工具与来源；动作 `Use in this session`（同 `/agent <名称>`）、`Set as default`（同 `/agents default <名称>`）。
-- `/permissions`（无参数）：标签 `Mode`、`Allow`、`Ask`、`Deny`。`Mode` 列四种权限模式，当前项标 `✔`，Enter 切换。`Allow` 页首行说明 `Box Agent won't ask before using allowed tools.`，按键提示 `↓ to navigate · ←/→ to switch · esc to close`。其余三页每项 `<规则> · <范围>`，待批准项附 `pending approval`；详情列来源路径、范围与批准状态，项目与本机来源的条目提供 `Approve` 或 `Revoke`。没有规则时显示 `No rules`；配置诊断逐行列在页首。
-- `/hooks`（无参数）：标题 `Hooks`。命令 Hook 按事件名分组，每项 `<matcher 或 *> · <命令>`，过长截断，待批准项附 `pending approval`；详情列事件、matcher、完整命令、超时、范围与来源，动作同权限规则。已配置的 Python Hook 列在 `Python hooks` 组，只读。都没有时显示 `no hooks yet`。列表按键提示 `enter to view · esc to close`。
+- `/agents`（无参数）：标题 `Agents`，按 `Project`、`User`、`Built-in` 分组，每项 `<名称> · <模型或 inherit>`，当前项标 `✔`。详情列说明、模型、effort、权限模式、工具与来源；动作 `Use in this session`（同 `/agent <名称>`）、`Set as default`（同 `/agents default <名称>`），`Project` 与 `User` 组另有 `Delete`（确认后删除定义文件）。
+- `/permissions`（无参数）：标题 `Permissions`，标签 `Recently blocked`、`Allow`、`Ask`、`Deny`、`Workspace`，打开时停在 `Allow`。权限模式用 Shift+Tab 或 `/permissions <模式>` 切换，面板内不列。`Recently blocked` 列本进程内被拒绝的调用（含子代理与不显示的调用；`<工具>(<主参数>)`，最近的在前），没有时显示 `No recent denials`。`Allow`、`Ask`、`Deny` 页首行说明分别为 `Box Agent won't ask before using allowed tools.`、`Box Agent will ask before using these tools.`、`Box Agent will always reject requests to use these tools.`；第一项 `Add a new rule…`（输入规则文本后选择保存范围：本机项目、项目、用户），其后每项 `<规则> · <范围>`，待批准项附 `pending approval`；详情列来源路径、范围与批准状态，动作 `Delete`，项目与本机来源的 `allow` 规则另有 `Approve` 或 `Revoke`（`ask`、`deny` 规则直接生效，无需批准）。`Workspace` 页列工作区与附加目录，第一项 `Add directory…`（同 `/add-dir`）；本机项目设置保存的目录项附 `local settings`，动作 `Delete`（同时撤销本会话授权），未经批准的项另附 `pending approval` 并有 `Approve`。按键提示 `↑/↓ to navigate · enter to select · / to search · ←/→ to switch · esc to cancel`；配置诊断逐行列在页首。
+- `/hooks`（无参数）：标题 `Hooks`。命令 Hook 按事件名分组，每项 `<matcher 或 *> · <命令>`，过长截断，待批准项附 `pending approval`；详情列事件、matcher、完整命令、超时、范围与来源，动作 `Delete`，项目与本机来源另有 `Approve` 或 `Revoke`。已配置的 Python Hook 列在 `Python hooks` 组，只读。都没有时显示 `no hooks yet`。列表按键提示 `enter to view · esc to close`。
 - `/memory`（无参数）：标题 `Memory`，列出分层项目指令来源，用户级项为 `User instructions · Saved in <路径>`，项目级项为 `Project instructions · Checked in at <路径>`，其余为 `<范围> · <路径>`；不可编辑项附 `read-only`。列表按键提示 `↑/↓ to navigate · enter to select · esc to close`。详情动作 `View`（只读查看正文）与 `Edit`（仅可编辑项）：以 `VISUAL`、`EDITOR` 指定的编辑器打开正文副本（两者都未设置时 Windows 用记事本，其他系统用 `vi`），编辑器退出后按打开时的修订写回；修订冲突时报错且不覆盖。没有来源时显示 `No memory files`。
 - 状态行：用户设置 `statusLine`（[data-model.md](data-model.md) §3.1）指定的命令，其标准输出显示在输入框下方、底部提示行之上的独立行，支持多行与 ANSI 颜色，`padding` 为左侧缩进列数。会话开始、每条助手消息、压缩完成、权限模式切换后刷新，300ms 内的多次触发合并；新触发到来时取消仍在运行的命令。命令以非 0 退出、无输出或超过 10 秒时状态行清空，不提示错误。配置了状态行时不显示 `? for shortcuts` 提示。只在现代输入的交互终端运行。stdin 字段见 [interfaces.md](interfaces.md)。
 
@@ -284,9 +297,11 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 下列界面只在现代输入的交互终端出现；非交互与兼容输入环境行为不变。
 
 - 回退菜单（Esc Esc 或无参数 `/rewind`）：第一屏标题 `Rewind`，下一行 `Restore the code and/or conversation to the point before…`，按时间顺序列出本会话的用户提示（首行，按宽度截断），该提示之后有已记录的文件改动时第二行列出改动摘要；末项 `(current)` 且初始选中，选它即关闭。按键提示 `↑/↓ to navigate · enter to continue · esc to cancel`。
-  - 第二屏：`Restore to the point before you sent this message:`，下接 `│ <提示首行>`、`The conversation goes back to before this message.` 与代码改动说明；编号选项 `Restore code and conversation`、`Restore conversation`、`Restore code`、`Never mind`，含代码恢复的两项只在有文件改动时出现；有代码项时下方显示 `⚠ Shell and external changes are not undone.`；按键提示 `enter to confirm · esc to go back`。
-  - 执行后回到该提示发出之前；恢复了会话时该提示原文放回输入框。代码恢复有冲突或失败时显示状态与文件，不覆盖。没有可回退的提示时显示 `Nothing to rewind to yet.`。
+  - 第二屏：`Restore to the point before you sent this message:`，下接 `│ <提示首行>`、`The conversation goes back to before this message.` 与代码改动说明；编号选项 `Restore code and conversation`、`Restore conversation`、`Restore code`、`Summarize from here`、`Summarize up to here`、`Never mind`，含代码恢复的两项只在有文件改动时出现；有代码项时下方显示 `⚠ Shell and external changes are not undone.`；按键提示 `enter to confirm · esc to go back`。
+  - `Summarize from here` 把所选提示及之后的对话压缩为摘要，保留此前内容，该提示原文放回输入框；`Summarize up to here` 把所选提示之前的对话压缩为摘要，保留所选提示及之后内容。两项都不改工作区文件；所选提示已不在当前上下文（已被压缩）时不显示这两项。
+  - 选择恢复类选项执行后回到该提示发出之前；恢复了会话时该提示原文放回输入框。代码恢复有冲突或失败时显示状态与文件，不覆盖。没有可回退的提示时显示 `Nothing to rewind to yet.`。
 - `/tasks`（无参数）：标题 `Background`，下接 `<N> shell`（复数 `shells`），列出本会话模型启动的后台 shell，每项 `● <命令首行>   <状态>`，状态为 `running`、`completed`、`failed`、`terminated`、`error`；按键提示 `↑/↓ to navigate · x to stop · enter to view · esc to close`。详情页以命令为标题，列 `Status:`、`Runtime:`、`Command:`，`Output` 下为最近 20 行输出，无输出时 `No output yet`；按键提示 `← to go back · x to stop · enter/space to close · esc to close`。`x` 只停止运行中的项，停止后该项从列表移除。没有项时显示 `No tasks currently running`。`/todos` 打开 Todos 面板；`/tasks add|done|set|list|show` 行为不变。
+- 前台命令转后台：运行中有前台 `bash` 命令时按 Ctrl+B 将它转为后台 shell，运行不中断、工具立即返回，之后在 `/tasks` 中查看；子代理的命令不可转换，没有可转换的命令时无效果。空闲时 Ctrl+B 仍是光标左移；记录视图中的 Ctrl+B 是翻页（§4.10）。
 - 外部编辑器（Ctrl+G 或 Ctrl+X Ctrl+E）：编辑当前输入，编辑器选择同 §5.6 `/memory` 的 `Edit`；编辑器以 0 退出后输入框替换为文件内容（去掉末尾换行），不自动提交；非 0 退出时保留原输入并提示一行。临时文件用后删除。
 - vim 模式：用户设置 `editorMode`（默认 `normal`，可为 `vim`），在设置面板 `Config` 标签的 `Editor mode` 项切换，立即生效。`vim` 下输入框使用 vi 键位（NORMAL、INSERT、VISUAL），初始为 INSERT，INSERT 时底部提示行左侧显示 `-- INSERT --`。INSERT 中 Esc 只回到 NORMAL，NORMAL 中的 Esc、Esc Esc 按 §3.1 处理；Enter 在两种模式都提交。
 - 图片粘贴（Alt+V；终端把 Ctrl+V 交给程序时同样生效。vim 模式下 Ctrl+V 只在 INSERT 且补全菜单未打开时粘贴，其他状态保留 vi 原生行为）：读取系统剪贴板图片，在光标处插入 `[Image #N]`，提交时图片随该消息发送；删除占位文本即移除该图片；每条消息最多 20 张。内置斜杠命令（`/steer` 除外）后面只跟图片占位时按不带参数执行；命令没有用到图片时，占位与图片放回输入框。剪贴板没有图片时显示 `No image found in clipboard`。用现有依赖 Pillow 读取（Linux 需系统有 `wl-paste` 或 `xclip`，缺少时提示）。
@@ -325,14 +340,14 @@ D57/D62的普通Yes与精确规则后端行为已完成源码整合和必要回�
 ### 6.3 命令服务补齐
 
 - `/add-dir [PATH ...]`（兼容 `/adddir`）：无参数列出当前会话附加目录；有参数时先校验全部目标存在且为目录，再规范化、去重并一起激活。文件工具、shell 沙箱与输入校验使用同一目录集合。运行中拒绝修改。同一会话 ID 重开或恢复保留这些目录并重新校验；不写用户或项目默认设置，显式新建或切换工作区不继承。
-- `/copy`：把当前对话中最近一条可见助手正文复制到本机剪贴板，不含思考、工具输出或控制序列。只使用已有系统剪贴板程序，不自动安装依赖；无可复制正文、提供者不可用、超时、取消或非零退出均明确报告，不能显示复制成功。多行与 Unicode 保留原文。
+- `/copy`：把当前对话中最近一条可见助手正文复制到本机剪贴板，不含思考、工具输出或控制序列。只使用已有系统剪贴板程序，不自动安装依赖；无可复制正文、提供者不可用、超时、取消或非零退出均明确报告，不能显示复制成功。多行与 Unicode 保留原文。交互终端成功时输出 `  ⎿  Copied to clipboard (<N> characters, <M> lines)`，并把同一内容写入系统临时目录下 `box-agent/response.md`，下一行 `     Also written to <路径>`。
 - `/terminal-setup`：调用终端能力诊断，返回检测到的终端、当前输入适配器的已有多行输入按键与是否需要宿主键绑定。legacy只把实际Ctrl+J换行标为应用绑定，不冒用现代输入的反斜杠+Enter/Alt+Enter绑定。当前后端不自动改写第三方终端配置，返回 `changed:false`；不能输出“已配置”。不提供改写第三方终端配置的界面。
-- `/todos` 复用当前 `/tasks` 的 Todo 行为及参数。`/help`、Todo 与任务数据继续由宿主服务提供，U17 负责面板。
+- `/todos` 复用当前 `/tasks` 的 Todo 行为及参数。`/help`、Todo 与任务数据继续由宿主服务提供。
 - 命令分派、帮助、补全共用名称与别名目录。既有别名仍可显式调用；联想与帮助使用规范名称，别名映射不再靠说明文字猜测。Office 登录、Python 沙箱、ACP 相关原生命令保留。
 
 ### 6.4 自定义命令与类型
 
-- `/name [原始参数]` 调用用户/项目 commands 中的有效任务命令，项目同名优先；内置名称及别名始终优先；与Skill同名的含糊 `/NAME` 明确报冲突，显式 `/skills use NAME` 仍可用。五个前言字段、字面参数展开、模型及工具局部上限见 interfaces.md §16。列表提供description/argumentHint/source/revision，新增选择器与面板留U任务。
+- `/name [原始参数]` 调用用户/项目 commands 中的有效任务命令，项目同名优先；内置名称及别名始终优先；与Skill同名的含糊 `/NAME` 明确报冲突，显式 `/skills use NAME` 仍可用。五个前言字段、字面参数展开、模型及工具局部上限见 interfaces.md §16。列表提供description/argumentHint/source/revision。
 - 输入可使用 `@server:resource` 或 `@"server:resource uri"` 引入已批准MCP普通资源，先准备全部内容再接受输入；失败不发送半条任务。Windows文件路径保持原义。已接受输入重放使用冻结内容。
 - 子代理可按 agent_type 选择已有agents定义；字段适用范围与错误见 interfaces.md §17。它沿原sub_agent执行，不切换主Agent或父会话设置。
 
