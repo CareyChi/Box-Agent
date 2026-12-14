@@ -1209,6 +1209,9 @@ def format_selector_fragments(
         lines.extend(effort_track(
             effort_options, selection=effort_index, width=inner_width, frame=effort_frame,
         ))
+        # 预留顶线、空行和至少一个模型行。
+        if model_height is None or model_height >= len(lines) + 3:
+            lines.append([])
     footer_lines = _wrap_fragments([("class:inactive", footer)], inner_width) if footer else []
 
     if text_lines is not None:
@@ -1288,6 +1291,7 @@ def format_effort_fragments(
             [label for _, label in values], selection=selection, width=inner_width,
             current=current_index, frame=frame, targets=targets,
         ),
+        [],
         *_wrap_fragments([("class:inactive", EFFORT_KEY_HINT)], inner_width),
     ]
     return render_selector_lines(lines, width=inner_width)

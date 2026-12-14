@@ -322,6 +322,23 @@ def test_model_scrollbar_tracks_selection_filter_and_real_viewport(tmp_path, mon
         asyncio.run(exercise(pipe))
 
 
+def test_effort_gap_counts_towards_model_viewport_and_click_targets():
+    positions = {}
+    fragments = cli_input.format_selector_fragments(
+        "Model", GROUPED_CHOICES, width=32, model_height=8, effort_options=["low", "high"],
+        footer="keys", option_rows=positions)
+    rows = "".join(text for _, text in fragments).splitlines()
+    assert len(rows) == 8 and rows[-1] == "keys"
+    assert "high" in rows[3] and rows[4] == "" and "Alpha one" in rows[5]
+    assert positions == {5: 0, 6: 1}
+    assert rows[5].endswith("┃") and rows[6].endswith("│")
+
+    cli_input.format_selector_fragments(
+        "Model", GROUPED_CHOICES, width=32, model_height=5, effort_options=["low", "high"],
+        footer="keys", option_rows=positions)
+    assert positions == {4: 0}
+
+
 def test_model_id_stays_dim_and_current_mark_survives_clipping():
     values = [("0", "Model - Preview - raw-123 ✔"), ("1", "名称" * 20 + " - raw-456")]
     positions = {}
@@ -502,6 +519,7 @@ def test_effort_selector_shows_track_with_current_mark_and_save_modes(tmp_path, 
         assert lines[1].startswith("◀") and lines[1].endswith("▶")
         assert "●" in lines[1] and "◉" in lines[1] and "○" in lines[1]
         assert compact(lines[2]) == "Providerdefaultlow✔high"
+        assert lines[3] == "" and lines[4].strip()
         assert compact(EFFORT_KEY_HINT) in compact("".join(lines))
 
         # → 移动选中项，Enter 保存为默认
