@@ -6,7 +6,6 @@ import asyncio
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from time import monotonic
 
 import pytest
 
@@ -79,25 +78,24 @@ async def test_sync_maintenance_phase_does_not_block_event_loop(
     config: AgentConfig,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    started = threading.Event()
-    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    released = threading.Event()
+    observations: list[tuple[int, bool]] = []
 
     def blocking_decay(self, now):
-        started.set()
-        assert release.wait(timeout=1.0)
+        # 只有事件循环在此阶段返回前执行回调，工作线程才能被唤醒。
+        loop.call_soon_threadsafe(released.set)
+        observations.append((threading.get_ident(), released.wait(timeout=5.0)))
 
     monkeypatch.setattr(MemoryMaintainer, "_decay", blocking_decay)
-    release_timer = threading.Timer(0.3, release.set)
-    release_timer.start()
-    started_at = monotonic()
-    task = asyncio.create_task(MemoryMaintainer(mgr, config).run_if_due())
-    try:
-        assert await asyncio.to_thread(started.wait, 1.0)
-        assert monotonic() - started_at < 0.15
-        await asyncio.wait_for(task, timeout=2.0)
-    finally:
-        release.set()
-        release_timer.cancel()
+    assert await asyncio.wait_for(MemoryMaintainer(mgr, config).run_if_due(), timeout=10.0)
+
+    # 维护器会捕获阶段异常，故在维护完成后验证线程身份和回调结果。
+    assert len(observations) == 1
+    worker_thread, loop_responded = observations[0]
+    assert worker_thread != loop_thread
+    assert loop_responded
 
 
 @pytest.mark.asyncio

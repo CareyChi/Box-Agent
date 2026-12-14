@@ -10,15 +10,23 @@
   "renamed": {
     "SKILL.md": "UPSTREAM_SKILL.md"
   },
+  "local_changes": {
+    "description": "Removed macOS-specific file opening, browser discovery and update cache paths.",
+    "original_snapshot_sha256": {
+      "bin/open-artifact.mjs": "add1722186683c12770c575585bbb8774919c15b87361e10d2fe834623223159",
+      "bin/visual-check.mjs": "8fa8c6f233f3598f4f22e58c48a4de6f45b3b072ad8e7aee4731c49b4bfbdc52",
+      "scripts/check-update.mjs": "7c7f47b35a55754fd85468c5e1cfc467bb2e1b9dd5c683dd60172844882b1970"
+    }
+  },
   "sha256": {
     "LICENSE": "b799ab081703e7821ae5096d2c1abdf14bbdc75e8ea1c4045998c36ed6db9706",
     "THIRD_PARTY_NOTICES.md": "f8dec2a3a8c977069f07a370b5580757191202a805c19d3cad2c5bcaf9e3a8b3",
     "UPSTREAM_SKILL.md": "10094272d6d1b4ad0f2c2e0880cb646fe4991454a2dc3d854aecb27e7407ee1f",
     "assets/template.html": "35b2210b120c56a6c58d953ffe0cf815c2e67d0a5ff3e8b9518c45b737dd3fc3",
     "bin/archify.mjs": "304fc9aa27d069b724dfd57f8df50e3aac574760199b20652dad987b3ca20594",
-    "bin/open-artifact.mjs": "add1722186683c12770c575585bbb8774919c15b87361e10d2fe834623223159",
+    "bin/open-artifact.mjs": "a6b05be96d1ceed70c10832495ab57d4724f77f519e2d8f3267c9f62e75d2e7e",
     "bin/preview.mjs": "6d41e491d42070c05b5e278548714da1fcef6e6adfd84a0391ab2bf12f47373c",
-    "bin/visual-check.mjs": "8fa8c6f233f3598f4f22e58c48a4de6f45b3b072ad8e7aee4731c49b4bfbdc52",
+    "bin/visual-check.mjs": "a5def4c54b72e3dc3eaf837d6f9fb68ebd9a235baf49a936388534e88de05be6",
     "brand-marks/README.md": "8b771a16322ce9ea47fdc00b9935e33adf0f3af608f2d735235443e15ef622e2",
     "brand-marks/catalog.json": "e1a6c555cbf8ea36fb8100a4a25824e7ab87bebe9871e450ba05b6dea3b036d6",
     "delta/architecture-delta.mjs": "f75aa96a22cdd640762f6f2cebdd1b89188d7d2f2cf354a764de1063c95b78ae",
@@ -84,7 +92,7 @@
     "schemas/sequence.schema.json": "c9fec3fad087f14d55c0bb2d34446246e3405f0238c292c1cb6bef28d1120fcb",
     "schemas/workflow.schema.json": "2128e82afd2b971fcb7d80ada86fa836bb4a5035b504053b87d3aeefec380e3c",
     "scripts/check-render-output.mjs": "5b86f60bd6607c580e1d2daaf181a129d81c3293310b3c7f38eda6435b8520b5",
-    "scripts/check-update.mjs": "7c7f47b35a55754fd85468c5e1cfc467bb2e1b9dd5c683dd60172844882b1970",
+    "scripts/check-update.mjs": "e56fc44d48cfcbaacdf181cfb89cdc4a7a7d03681050cb46cde95665d4599769",
     "scripts/generate-brand-marks.mjs": "0434c31903b831382a91e85a329bcbcb39b32f29c656273a273f896b3b0a42e7",
     "scripts/generate-validators.mjs": "a5f5f67d3cd4675b16fa620043a5463f3c15aad89afb1b0c7cf42cf35e883f9a",
     "scripts/render-examples.mjs": "a173a053fb26c0ac3cd72eb9b4e50411e67ca8c50bec57f05d4ca8ba79db2c0b",
