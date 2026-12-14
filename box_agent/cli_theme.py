@@ -46,6 +46,12 @@ TOKEN_NAMES = (
     "diffRemoved",
     "diffAddedWord",
     "diffRemovedWord",
+    "effort-low",
+    "effort-medium",
+    "effort-high",
+    "effort-xhigh",
+    "effort-max",
+    "effort-glint",
 )
 
 # `text` 是终端默认前景色（docs/ui.md §4.1）：没有 RGB 取值，dark 与 light 一致。
@@ -69,6 +75,12 @@ DARK_TOKENS: dict[str, tuple[int, int, int]] = {
     "diffRemoved": (122, 41, 54),
     "diffAddedWord": (56, 166, 96),
     "diffRemovedWord": (179, 89, 107),
+    "effort-low": (226, 176, 108),
+    "effort-medium": (122, 207, 179),
+    "effort-high": (120, 168, 232),
+    "effort-xhigh": (182, 149, 229),
+    "effort-max": (222, 134, 137),
+    "effort-glint": (250, 246, 255),
 }
 
 LIGHT_TOKENS: dict[str, tuple[int, int, int]] = {
@@ -89,6 +101,12 @@ LIGHT_TOKENS: dict[str, tuple[int, int, int]] = {
     "diffRemoved": (255, 168, 180),
     "diffAddedWord": (47, 157, 68),
     "diffRemovedWord": (209, 69, 75),
+    "effort-low": (157, 99, 28),
+    "effort-medium": (33, 125, 99),
+    "effort-high": (48, 99, 174),
+    "effort-xhigh": (119, 75, 170),
+    "effort-max": (174, 76, 83),
+    "effort-glint": (250, 246, 255),
 }
 
 RESET_CODE = "\033[0m"
@@ -264,6 +282,8 @@ class Theme:
             "completion-menu.meta.completion.current": (
                 f"{self.hex('inactive')} bg:default"),
         })
+        if self.name == "light":
+            rules["effort-glint"] += f" bg:{self.hex('effort-xhigh')}"
         return rules
 
     def style(self) -> Style:

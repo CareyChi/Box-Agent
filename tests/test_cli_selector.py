@@ -9,7 +9,7 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.plain_text import PlainTextOutput
 
-from box_agent import cli_input, cli_theme
+from box_agent import cli_effort, cli_input, cli_theme
 from box_agent.cli_input import (
     EFFORT_KEY_HINT,
     MODEL_KEY_HINT,
@@ -195,6 +195,16 @@ def test_selector_key_hint_hidden_when_footer_disabled(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def focused(frame: str, label: str) -> bool:
+    """轨道上的选中节点必须正对真实档名，不只判断该名称在列表里出现。"""
+    lines = frame.splitlines()
+    for row, rail in enumerate(lines[:-1]):
+        if "◉" in rail:
+            start = rail.index("◉") - len(label) // 2
+            return lines[row + 1][start:start + len(label)] == label
+    return False
+
+
 def test_model_selector_selects_current_shows_key_hint_and_adjusts_effort(tmp_path, monkeypatch):
     frames = record_frames(monkeypatch)
 
@@ -205,16 +215,16 @@ def test_model_selector_selects_current_shows_key_hint_and_adjusts_effort(tmp_pa
         pending = asyncio.create_task(terminal.choose_model(
             "Model", GROUPED_CHOICES, current="b1",
             effort_options=["default", "low", "high"], current_effort="low"))
-        await wait_for_frame(frames, lambda frame: "Effort: ← low →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "low"))
         frame = frames[-1]
         assert "❯ 3. Beta one" in frame
         assert compact(MODEL_KEY_HINT) in compact("".join(inner_lines(frame)))
-        assert "Effort: ← low →" in frame
+        assert focused(frame, "low") and "defaultlowhigh" in compact(frame)
 
         # ←/→ 调节 effort，Enter 保存为默认
         pipe.send_text("\x1b[C")
-        await wait_for_frame(frames, lambda frame: "Effort: ← high →" in frame)
-        assert "Effort: ← high →" in frames[-1]
+        await wait_for_frame(frames, lambda frame: focused(frame, "high"))
+        assert focused(frames[-1], "high")
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == ModelSelection(
             value="b1", effort="high", save_default=True)
@@ -254,32 +264,157 @@ def test_model_selector_uses_focused_effort_labels_and_submits_row_ids(tmp_path,
                 "Model", values, current="0", effort_options=choices, current_effort="level_3"))
 
         pending = start()
-        await wait_for_frame(frames, lambda frame: "Effort: ← Balanced →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Balanced"))
         pipe.send_text("\x1b[B")
-        await wait_for_frame(frames, lambda frame: "Effort: ← Provider default →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Provider default"))
         pipe.send_text("\x1b[C")
-        await wait_for_frame(frames, lambda frame: "Effort: ← Minimal →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Minimal"))
         pipe.send_text("\x1b[C")
-        await wait_for_frame(frames, lambda frame: "Effort: ← Thorough →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Thorough"))
         pipe.send_text("\x1b[B")
         await wait_for_frame(frames, lambda frame: "❯ 3. plain" in frame)
-        assert "Effort:" not in frames[-1]
+        assert "◉" not in frames[-1] and "Provider default" not in frames[-1]
         pipe.send_text("\x1b[C\x1b[A")
-        await wait_for_frame(frames, lambda frame: "Effort: ← Thorough →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Thorough"))
         pipe.send_text("s")
         assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "level_5", False)
 
         pending = start()
-        await wait_for_frame(frames, lambda frame: "Effort: ← Balanced →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Balanced"))
         pipe.send_text("beta\x1b[D")
-        await wait_for_frame(frames, lambda frame: "Effort: ← Thorough →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Thorough"))
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "level_5", True)
 
         pending = start()
-        await wait_for_frame(frames, lambda frame: "Effort: ← Balanced →" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Balanced"))
         pipe.send_text("2")
         assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "default", True)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_model_scrollbar_tracks_selection_filter_and_real_viewport(tmp_path, monkeypatch):
+    frames = record_frames(monkeypatch)
+    values = [(str(i), f"模型 {i} - {'unique' if i == 33 else 'internal'}-{i}") for i in range(34)]
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe, columns=60)
+        pending = asyncio.create_task(terminal.choose_model("Model", values))
+        await wait_for_frame(frames, lambda frame: "┃" in frame)
+        rows = [line for line in frames[-1].splitlines() if line.endswith(("┃", "│"))]
+        assert len(rows) == 18  # 24 行减去会话区、间隔、顶线、标题和两行提示
+        assert rows[0].endswith("┃") and rows[-1].endswith("│")
+        assert all(calculate_display_width(line) == 60 for line in rows)
+        pipe.send_text("\x1b[A")
+        await wait_for_frame(frames, lambda frame: "❯ 34. 模型 33 - unique-33" in frame)
+        rows = [line for line in frames[-1].splitlines() if line.endswith(("┃", "│"))]
+        assert rows[0].endswith("│") and rows[-1].endswith("┃")
+        pipe.send_text("unique")
+        await wait_for_frame(frames, lambda frame: "Filter: unique" in frame)
+        assert "┃" not in frames[-1] and "│" not in frames[-1]
+        assert "❯ 1. 模型 33 - unique-33" in frames[-1]
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("33")
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_model_id_stays_dim_and_current_mark_survives_clipping():
+    values = [("0", "Model - Preview - raw-123 ✔"), ("1", "名称" * 20 + " - raw-456")]
+    positions = {}
+    fragments = cli_input.format_selector_fragments(
+        "Model", values, width=32, model_height=10, option_rows=positions)
+    assert ("class:suggestion", "Model - Preview") in fragments
+    assert ("class:inactive", " - raw-123") in fragments
+    assert ("class:inactive", " - raw-456") in fragments
+    assert ("class:success", " ✔") in fragments
+    assert positions == {2: 0, 3: 1}
+    lines = "".join(text for _, text in fragments).splitlines()
+    assert all(calculate_display_width(line) <= 32 for line in lines)
+    assert "…" in lines[-1] and lines[-1].endswith("raw-456")
+
+
+def test_effort_palette_glint_pause_and_rainbow():
+    label = cli_effort.effort_label_fragments
+    for name in ("low", "medium", "high", "xhigh"):
+        assert label(name) == [(f"class:effort-{name}", name)]
+    assert label("Balanced", frame=3) == [("class:suggestion", "Balanced")]
+    for frame in range(11):
+        parts = label("xhigh", frame=frame)
+        assert "".join(char for _, char in parts) == "xhigh"
+        assert [i for i, (style, _) in enumerate(parts) if style == "class:effort-glint"] == (
+            [frame % 10] if frame % 10 < 5 else [])
+    palette = ["low", "medium", "high", "xhigh", "max"]
+    for frame in range(6):
+        assert label("max", frame=frame) == [
+            (f"class:effort-{palette[(frame + i) % 5]}", char) for i, char in enumerate("max")]
+    assert label("max") == label("max", frame=0)
+    light = cli_theme.resolve_theme("light", color=True)
+    assert light.style().get_attrs_for_style_str("class:effort-glint").bgcolor == light.hex("effort-xhigh")[1:]
+
+
+def test_effort_track_narrow_labels_and_click_targets():
+    labels = ["Provider default", "辅助", "xhigh", "high", "max"]
+    for width in (60, 32, 16, 5):
+        targets = {}
+        rail, names = cli_effort.effort_track(
+            labels, selection=3, current=2, width=width, targets=targets)
+        track = "".join(text for _, text in rail)
+        text = "".join(text for _, text in names)
+        assert calculate_display_width(track) <= width
+        assert calculate_display_width(text) <= width
+        assert "high" in text and targets[0, track.index("◉")] == 3
+        assert targets[1, text.rindex("high")] == 3
+        if width == 60:
+            assert "辅助" in text and "xhigh ✔" in text
+            assert targets[1, text.index("xhigh")] == 2
+
+
+def test_effort_animation_disarms_on_static_selection_and_close(tmp_path, monkeypatch):
+    for_model = record_frames(monkeypatch)
+    for_effort = record_effort_frames(monkeypatch)
+    active = []
+    original = cli_effort.EffortAnimation
+
+    def capture(enabled):
+        animation = original(enabled)
+        active.append(animation)
+        return animation
+
+    monkeypatch.setattr(cli_input, "EffortAnimation", capture)
+    levels = ["low", "xhigh", "max"]
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        pending = asyncio.create_task(terminal.choose_model(
+            "Model", GROUPED_CHOICES, effort_options=levels, current_effort="max"))
+        await wait_for_frame(for_model, lambda frame: focused(frame, "max"))
+        assert active[-1]._timer is None  # plain 主题
+        pipe.send_text("\x03")
+        assert await asyncio.wait_for(pending, 2) is None
+
+        terminal.set_theme(cli_theme.resolve_theme("dark", color=True))
+        for_model.clear()
+        pending = asyncio.create_task(terminal.choose_model(
+            "Model", GROUPED_CHOICES, effort_options=levels, current_effort="xhigh"))
+        await wait_for_frame(for_model, lambda frame: focused(frame, "xhigh") and active[-1]._timer is not None)
+        pipe.send_text("\x1b[D")
+        await wait_for_frame(for_model, lambda frame: focused(frame, "low"))
+        assert active[-1]._timer is None
+        pipe.send_text("\r")
+        assert (await asyncio.wait_for(pending, 2)).effort == "low"
+
+        pending = asyncio.create_task(terminal.choose_effort(
+            "Reasoning effort", list(zip(levels, levels)), current="max"))
+        await wait_for_frame(for_effort, lambda frame: focused(frame, "max") and active[-1]._timer is not None)
+        timer = active[-1]._timer
+        await wait_for_frame(for_effort, lambda frame: active[-1]._timer is not None and active[-1]._timer is not timer)
+        pipe.send_text("\x03")
+        assert await asyncio.wait_for(pending, 2) is None
+        assert active[-1]._timer is None
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
@@ -325,41 +460,43 @@ def test_model_selector_filter_ignores_the_current_item_mark(tmp_path, monkeypat
         asyncio.run(exercise(pipe))
 
 
-def test_effort_selector_is_one_row_with_current_mark_and_save_modes(tmp_path, monkeypatch):
+def test_effort_selector_shows_track_with_current_mark_and_save_modes(tmp_path, monkeypatch):
     frames = record_effort_frames(monkeypatch)
     values = [("default", "Provider default"), ("low", "low"), ("high", "high")]
 
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe)
 
-        # 一行水平档位：选中当前值、当前值标 ✔、底部提示
+        # 分段轨道：选中当前值、当前值标 ✔、底部提示
         pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="low"))
-        await wait_for_frame(frames, lambda frame: "❯ low ✔" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "low") and "low ✔" in frame)
         frame = frames[-1]
         lines = inner_lines(frame)
         assert lines[0].rstrip() == "Reasoning effort"
-        assert lines[1].rstrip() == "Provider default   ❯ low ✔   high"
+        assert lines[1].startswith("◀") and lines[1].endswith("▶")
+        assert "●" in lines[1] and "◉" in lines[1] and "○" in lines[1]
+        assert compact(lines[2]) == "Providerdefaultlow✔high"
         assert compact(EFFORT_KEY_HINT) in compact("".join(lines))
 
         # → 移动选中项，Enter 保存为默认
         pipe.send_text("\x1b[C")
-        await wait_for_frame(frames, lambda frame: "❯ high" in frame)
-        assert "❯ high" in frames[-1]
+        await wait_for_frame(frames, lambda frame: focused(frame, "high"))
+        assert focused(frames[-1], "high")
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == ModelSelection(value="high", save_default=True)
 
         # s 只用于本会话
         pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="high"))
-        await wait_for_frame(frames, lambda frame: "❯ high ✔" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "high") and "high ✔" in frame)
         pipe.send_text("\x1b[D")
-        await wait_for_frame(frames, lambda frame: "❯ low" in frame)
-        assert "❯ low" in frames[-1]
+        await wait_for_frame(frames, lambda frame: focused(frame, "low"))
+        assert focused(frames[-1], "low")
         pipe.send_text("s")
         assert await asyncio.wait_for(pending, 2) == ModelSelection(value="low", save_default=False)
 
         # Esc 取消
         pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="default"))
-        await wait_for_frame(frames, lambda frame: "❯ Provider default ✔" in frame)
+        await wait_for_frame(frames, lambda frame: focused(frame, "Provider default") and "Provider default ✔" in frame)
         pipe.send_text("\x1b")
         assert await asyncio.wait_for(pending, 2) is None
 

@@ -113,6 +113,9 @@
 | `warning` | 警告 | 255,193,7 | 150,108,30 |
 | `diffAdded` / `diffRemoved` | diff 增删行背景 | 34,92,43 / 122,41,54 | 105,219,124 / 255,168,180 |
 | `diffAddedWord` / `diffRemovedWord` | diff 行内改动片段背景 | 56,166,96 / 179,89,107 | 47,157,68 / 209,69,75 |
+| `effort-low` / `effort-medium` | 橙黄、薄荷绿 | 226,176,108 / 122,207,179 | 157,99,28 / 33,125,99 |
+| `effort-high` / `effort-xhigh` | 蓝、紫 | 120,168,232 / 182,149,229 | 48,99,174 / 119,75,170 |
+| `effort-max` / `effort-glint` | 五色中的红、紫色档位扫光（浅色主题用紫底） | 222,134,137 / 250,246,255 | 174,76,83 / 250,246,255 |
 
 代码块语法高亮：dark 用 `monokai`，light 用 `default`（pygments）。
 
@@ -242,8 +245,8 @@
 
 ### 5.3 模型、effort、权限、计划与执行策略
 
-- `/model`（别名 `/providers`）：当前路由是托管小浣熊网关（Office 登录）时，每次打开都请求 `GET <api_base>/model_catalog`，按返回顺序列出 `chat` 类别的全部模型，每个一行（`<模型 ID> · <名称>`），不混入本机档案里的历史模型；当前模型不在目录时单独排在最前。目录中的模型即使本机档案没有也能切换，effort 档位取目录给出的值。请求失败时显示错误原因，不退回本机列表；`/model ID` 仍可直接使用。参数补全用本次会话最近一次取到的目录，未取过时不补全模型 ID。其他服务商仍列出配置与模型档案中的模型。`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
-- `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
+- `/model`（别名 `/providers`）：当前路由是托管小浣熊网关（Office 登录）时，每次打开都请求 `GET <api_base>/model_catalog`，按返回顺序列出 `chat` 类别的全部模型，每个一行（`<正式名称> - <模型 ID>`，分隔符和内部 ID 用 `inactive` 色；没有独立名称时只显示模型 ID），不混入本机档案里的历史模型；当前模型不在目录时单独排在最前。目录中的模型即使本机档案没有也能切换，effort 档位取目录给出的值。请求失败时显示错误原因，不退回本机列表；`/model ID` 仍可直接使用。参数补全用本次会话最近一次取到的目录，未取过时不补全模型 ID。其他服务商仍列出配置与模型档案中的模型。`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
+- `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；仅在官方网关使用本机共享 Office 登录时，`/model`、`/effort` 与 `--effort` 用 `low`、`medium`、`high`、`xhigh`、`max` 分别对应 `level_1` 到 `level_5`，按目录实际支持的等级展示，不按下标补齐；兼容原始等级名，其他路由映射不变。切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
 - 权限模式：`default` 沿用工作区权限与审批，交互终端中文件工具（`write_file`、`append_file`、`edit_file`、`staged_file_write`）对工作区内文件的创建与编辑也先经权限对话确认（§4.8，附 diff）；shell 命令的写入不属于编辑确认，按命令权限判定（危险命令与工作区外路径需审批）；`acceptEdits` 自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；无头模式与 ACP 中 `acceptEdits` 与 `default` 相同，工作区内编辑不需确认；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
 - `/permissions rules list|reload|approve ID|revoke ID` 管理共享规则快照；项目放行必须批准当前配置指纹。磁盘编辑不自动改变当前授权，错误与待批准项可查看。变更只在空闲执行，当前权限对话的 approve_rule 应答除外。
 - `/plan` 读取计划，`/plan on|off` 控制计划批准，`/approve` 以原生请求与计划 ID 继续，`/deny` 拒绝。无头计划批准分两次调用：首次返回退出码 2 与 `pending_plan_approval`，第二次 `--resume SESSION_ID --approve-plan`；没有待批准计划时不伪造批准。
@@ -271,9 +274,10 @@
 - `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。
 - `/context`：10×10 色块网格（已用 `⛁`、空闲 `⛶`、自动压缩预留 `⛝`），右侧或下方图例逐行 `<类别>: <token 数> (<占比>%)`，类别依次为 `System prompt`、`Tool definitions`、`Messages`、`Autocompact reserve`、`Free`；数值为本地估算，首行注明模型与 `已用/上限`。已用超过压缩触发线时预留只取上限的剩余部分、空闲为 0，五类之和等于上限与已用中的较大者。窄终端图例排在网格下方。
 - Ctrl+R 历史搜索：输入框下方显示 `reverse-i-search: <查询>`，当前匹配显示在输入框中；再按 Ctrl+R 找更早的匹配；Tab 或 Esc 接受并继续编辑，Enter 接受并提交，Ctrl+C 或查询为空时按 Backspace 取消并恢复原草稿；无匹配时该行显示 `no matching history: <查询>`，Enter 不提交；查询为空时 Enter 提交输入框现有内容。只匹配历史记录，不匹配当前草稿。
-- `/model` 选择器：打开时选中当前模型，当前项标 `✔`；←/→ 使用高亮行所属模型与档案的实际档位名称和范围，与 `/effort` 一致，提交时传档位 ID；原档位不可用时回到服务商默认，无可调档位时隐藏调节行。底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
+- `/model` 选择器：打开时选中当前模型，当前项标 `✔`；←/→ 使用高亮行所属模型与档案的实际档位名称和范围，与 `/effort` 一致，提交时传档位 ID；原档位不可用时回到服务商默认，无可调档位时隐藏调节行。超出可见高度时，在列表右侧绘制随筛选结果、窗口高度和滚动位置变化的竖向滚动条。底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
 - 现代输入的交互终端中，`/model`、`/effort`（选择器或带参数）切换后只输出一行，不输出结构化结果：`Set model to <模型 ID>`、`Set effort level to <档位>`；经选择器保存为默认时追加 ` and saved as your default for new sessions`，仅本会话时追加 ` for this session only`。无头与兼容输入不变。
-- `/effort`（无参数）：一行水平档位，←/→ 移动，当前值标 `✔`；`Enter` 保存为默认，`s` 只用于本会话，Esc 取消。保存的默认档位不被启动时的模型支持时，回落为模型默认并提示一行，不改写已保存的默认；命令行显式传入不支持的 `--effort` 照旧报错。
+- `/model` 与 `/effort` 共用水平分段轨道，两端是方向箭头，节点下方为实际档位名称。已过节点 `●`、当前焦点 `◉`、后续节点 `○`，窄屏优先保留焦点及相邻档位。高亮 `low`、`medium`、`high`、`xhigh` 分别为橙黄、薄荷绿、蓝、紫。`xhigh` 每 0.1 秒从左到右逐个字母提亮为白色，扫过后暂停 0.5 秒再循环；`max` 依次取上述四色加红色，每 0.1 秒向左轮换一色，从前三色起。只在选中相应档位时播放，无色模式不播放。
+- `/effort`（无参数）：←/→ 移动，当前值标 `✔`；`Enter` 保存为默认，`s` 只用于本会话，Esc 取消。保存的默认档位不被启动时的模型支持时，回落为模型默认并提示一行，不改写已保存的默认；命令行显式传入不支持的 `--effort` 照旧报错。
 - `/resume`（无参数）：选择器每项两行：标题（用户命名，否则首条提示摘要）；`<相对时间> · <消息数> messages`（`inactive` 色）。默认只列当前工作目录的会话，Ctrl+A 在当前目录与全部项目间切换；输入任意可打印字符（Space 除外）进入搜索，匹配标题与用户消息正文；Space 打开只读预览（该会话最近的用户与助手消息），Esc 返回列表；Ctrl+R 重命名选中会话；Enter 恢复，Esc 关闭。底部提示 `↑/↓ to select · Enter to resume · Space to preview · Ctrl+R to rename · Ctrl+A all projects · type to search · Esc to cancel`。列出与搜索覆盖范围内的全部会话，不设条数上限。标题 `Resume session`；有搜索词时显示 `Filter: <查询>`，重命名时显示 `Rename: <文本>`；无结果显示 `No matching options`；预览按行显示，每条以 `user:` 或 `assistant:` 开头。
 - `/help`：标签面板，标题 `Box Agent <版本>`，各页只读。
   - `general`：`Box Agent understands your codebase, makes edits with your permission, and executes commands — right from your terminal.`，下接 `Shortcuts`，内容与 §4.3 的 `?` 面板一致。

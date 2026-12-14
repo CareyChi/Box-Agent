@@ -714,7 +714,7 @@ async def test_gateway_model_options_use_live_catalog_order_dedupe_and_current_m
             assert gateway.requests == [("GET", "/api/web/llm/v2/model_catalog", "Bearer fixture-access-token")]
             assert [row["id"] for row in rows] == ["fixture-retired", "fixture-chat-a", "fixture-chat-b"]
             assert [row["label"] for row in rows] == [
-                "fixture-retired", "fixture-chat-a · Fixture Chat A", "fixture-chat-b · Fixture Chat B"]
+                "fixture-retired", "Fixture Chat A - fixture-chat-a", "Fixture Chat B - fixture-chat-b"]
             assert [row["selected"] for row in rows] == [True, False, False]
             assert model_completion_ids(session.config, session) == ["fixture-chat-a", "fixture-chat-b"]
         finally:

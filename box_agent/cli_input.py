@@ -40,6 +40,7 @@ from prompt_toolkit.layout.processors import Processor, Transformation, Transfor
 
 from box_agent import cli_clipboard, cli_editor, cli_theme
 from box_agent.api.input import UserInput
+from box_agent.cli_effort import EffortAnimation, effort_track
 from box_agent.cli_history_search import HistorySearch
 from box_agent.cli_permissions import (
     apply_permission_decision,
@@ -1082,6 +1083,54 @@ def render_selector_lines(lines: list[list[tuple[str, str]]], *, width: int) -> 
     return result
 
 
+def _model_label(label: str, width: int, style: str) -> list[tuple[str, str]]:
+    """目录中正式名称居前，内部 ID 次要显示；窄屏给两者和当前标记各留空间。"""
+    mark = f" {CURRENT_MARK}" if label.endswith(f" {CURRENT_MARK}") else ""
+    bare = label.removesuffix(mark)
+    name, sep, identifier = bare.rpartition(" - ")
+    room = width - len(mark)
+    if not sep or room < 8:
+        parts = [(style, truncate_with_ellipsis(bare, room))]
+    else:
+        budget = room - len(sep)
+        name_room = max(budget // 2, budget - calculate_display_width(identifier))
+        name = truncate_with_ellipsis(name, name_room)
+        identifier = truncate_with_ellipsis(identifier, budget - calculate_display_width(name))
+        parts = [(style, name), ("class:inactive", sep + identifier)]
+    if mark:
+        parts.append(("class:success", mark))
+    return parts
+
+
+def _model_rows(
+    visible: Sequence[tuple[str, str]], selection: int, width: int, height: int,
+    lines: list[list[tuple[str, str]]], option_rows: dict[int, int] | None,
+) -> None:
+    """模型一行一个。滑块长度与可见比例一致，首尾分别贴齐轨道两端。"""
+    total = len(visible)
+    height = min(total, max(1, height))
+    selection = min(total - 1, max(0, selection))
+    offset = min(total - height, max(0, selection - height // 2))
+    scroll = total > height and width >= 8
+    thumb = max(1, min(height - 1, round(height * height / total)))
+    top = round((height - thumb) * offset / (total - height)) if scroll else 0
+    for pos, (_, label) in enumerate(visible[offset:offset + height]):
+        index = offset + pos
+        active = index == selection
+        style = "class:suggestion" if active else "class:text"
+        prefix = ("❯ " if active else "  ") + f"{index + 1}. "
+        line = [("[SetCursorPosition]", "")] if active else []
+        line.append((style, prefix))
+        line.extend(_model_label(label, width - len(prefix) - (2 if scroll else 0), style))
+        if scroll:
+            used = sum(calculate_display_width(text) for _, text in line)
+            line.append(("", " " * (width - used - 1)))
+            line.append(("class:suggestion", "┃") if top <= pos < top + thumb else ("class:subtle", "│"))
+        if option_rows is not None:
+            option_rows[len(lines) + 1] = index
+        lines.append(line)
+
+
 def format_selector_fragments(
     title: str,
     visible: list[tuple[str, str]],
@@ -1093,6 +1142,8 @@ def format_selector_fragments(
     numbered: bool = True,
     effort_options: list[str] | None = None,
     effort_index: int = 0,
+    effort_frame: int | None = None,
+    model_height: int | None = None,
     max_rows: int = SELECTOR_MAX_ROWS,
     groups: Mapping[str, str] | None = None,
     footer: str | None = None,
@@ -1122,12 +1173,10 @@ def format_selector_fragments(
     if query or searching:
         lines.append([("class:inactive", f"Filter: {query}")])
     if effort_options:
-        clamped_effort = effort_options[min(max(0, effort_index), len(effort_options) - 1)]
-        lines.append([
-            ("class:inactive", "Effort: ← "),
-            ("class:suggestion", clamped_effort),
-            ("class:inactive", " →"),
-        ])
+        lines.extend(effort_track(
+            effort_options, selection=effort_index, width=inner_width, frame=effort_frame,
+        ))
+    footer_lines = _wrap_fragments([("class:inactive", footer)], inner_width) if footer else []
 
     if text_lines is not None:
         start = min(max(0, scroll), max(0, len(text_lines) - max_rows))
@@ -1135,6 +1184,11 @@ def format_selector_fragments(
             lines.append([("class:text", line)])
     elif not visible:
         lines.append([("class:inactive", "No matching options")])
+    elif model_height is not None:
+        # 顶线一行；标题、筛选、轨道与折行后的提示均占用实际屏幕行。
+        remaining = model_height - 1 - len(lines)
+        footer_lines = footer_lines[:max(0, remaining - 1)]
+        _model_rows(visible, selection, inner_width, remaining - len(footer_lines), lines, option_rows)
     else:
         total = len(visible)
         clamped = min(max(0, selection), total - 1)
@@ -1160,9 +1214,7 @@ def format_selector_fragments(
                     line.insert(0, ("[SetCursorPosition]", ""))
                 lines.append(line)
 
-    if footer:
-        lines.extend(_wrap_fragments([("class:inactive", footer)], inner_width))
-
+    lines.extend(footer_lines)
     return render_selector_lines(lines, width=inner_width)
 
 
@@ -1190,22 +1242,19 @@ def format_effort_fragments(
     current: str | None = None,
     width: int = 80,
     border_style: str = "class:promptborder",
+    frame: int | None = None,
+    targets: dict[tuple[int, int], int] | None = None,
 ) -> list[tuple[str, str]]:
-    """按 ui.md §5.5 构造 `/effort` 的一行水平档位：选中项带 `❯ `，当前值标 `✔`。"""
+    """使用与模型选择器相同的轨道，另标出会话当前值。"""
 
     inner_width = max(1, width)
-    row: list[tuple[str, str]] = []
-    for index, (value, label) in enumerate(values):
-        if index:
-            row.append(("", "   "))
-        text = f"{label} ✔" if value == current else label
-        if index == selection:
-            row.append(("class:suggestion", f"❯ {text}"))
-        else:
-            row.append(("class:text", text))
+    current_index = next((i for i, (value, _) in enumerate(values) if value == current), None)
     lines = [
         [("class:text bold", title)],
-        *_wrap_fragments(row, inner_width),
+        *effort_track(
+            [label for _, label in values], selection=selection, width=inner_width,
+            current=current_index, frame=frame, targets=targets,
+        ),
         *_wrap_fragments([("class:inactive", EFFORT_KEY_HINT)], inner_width),
     ]
     return render_selector_lines(lines, width=inner_width)
@@ -3075,6 +3124,7 @@ class TerminalInput:
             query = ""
             visible = list(values)
             bindings = KeyBindings()
+            animation = EffortAnimation(self._theme.enabled)
 
             def row_efforts(index: int) -> tuple[Sequence[tuple[str, str]], int]:
                 # 以原始行值定位，筛选或重名模型不会串用档案。档位按 ID 而非下标继承。
@@ -3112,6 +3162,8 @@ class TerminalInput:
                     numbered=True,
                     effort_options=[label for _, label in efforts],
                     effort_index=effort_index,
+                    effort_frame=animation.frame(efforts[effort_index][1] if efforts else ""),
+                    model_height=self.session.output.get_size().rows - 2,
                     footer=MODEL_KEY_HINT,
                 )
 
@@ -3207,7 +3259,10 @@ class TerminalInput:
                 input=self.session.input,
                 output=self.session.output,
             ))
-            return await dialog.run_async()
+            try:
+                return await dialog.run_async()
+            finally:
+                animation.close()
 
     async def choose_effort(
         self,
@@ -3225,6 +3280,9 @@ class TerminalInput:
                 (index for index, item in enumerate(values) if item[0] == current), 0
             )
             bindings = KeyBindings()
+            animation = EffortAnimation(self._theme.enabled)
+
+            targets: dict[tuple[int, int], int] = {}
 
             def fragments() -> list[tuple[str, str]]:
                 return format_effort_fragments(
@@ -3234,18 +3292,15 @@ class TerminalInput:
                     current=current,
                     width=self.columns(),
                     border_style="class:promptborder",
+                    frame=animation.frame(values[selection][1]),
+                    targets=targets,
                 )
 
             def click(row, column):
-                # 水平档位在窄终端可折为多行，按当前画面的实际文字定位。
-                lines = "".join(text for _, text in fragments()).splitlines()
-                if 2 <= row < len(lines):
-                    line = lines[row]
-                    for value, label in values:
-                        start = line.find(label)
-                        if start >= 0 and start <= column < start + len(label):
-                            get_app().exit(result=ModelSelection(value=value, save_default=True))
-                            return
+                # 顶线与标题各一行，轨道记录节点和标签的命中位置。
+                index = targets.get((row - 2, column))
+                if index is not None:
+                    get_app().exit(result=ModelSelection(value=values[index][0], save_default=True))
 
             control = ClickControl(fragments, click, focusable=True)
 
@@ -3283,7 +3338,10 @@ class TerminalInput:
                 input=self.session.input,
                 output=self.session.output,
             ))
-            return await dialog.run_async()
+            try:
+                return await dialog.run_async()
+            finally:
+                animation.close()
 
     async def choose_permission(
         self,

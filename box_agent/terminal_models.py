@@ -235,7 +235,10 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
     active_revision = getattr(session, "_terminal_model_profile_revision", None)
     provider = client.provider.value if isinstance(client.provider, LLMProvider) else client.provider
     rows = [{
-        "id": entry["model_name"], "label": f"{entry['model_name']} · {entry['description']}",
+        "id": entry["model_name"],
+        "label": (f"{entry['description']} - {entry['model_name']}"
+                  if entry["description"].strip() and entry["description"] != entry["model_name"]
+                  else entry["model_name"]),
         "provider": provider, "selected": entry["model_name"] == current,
         "profile_revision": active_revision if entry["model_name"] == current else None,
     } for entry in catalog]

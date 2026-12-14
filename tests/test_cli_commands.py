@@ -1104,7 +1104,7 @@ async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_mod
             await controller.dispatch("/model")
             assert recorded[0][0] == "Model" and recorded[0][2] == "0"
             assert recorded[0][1] == [
-                ("0", "fixture-retired ✔"), ("1", "fixture-chat-a · Fixture Chat A"), ("2", "fixture-chat-b · Fixture Chat B")]
+                ("0", "fixture-retired ✔"), ("1", "Fixture Chat A - fixture-chat-a"), ("2", "Fixture Chat B - fixture-chat-b")]
             assert recorded[0][3] == {
                 "1": [("default", "Provider default"), ("off", "Off"), ("level_1", "Light")],
                 "2": [("default", "Provider default"), ("level_1", "Minimal"), ("level_5", "Deep")],
