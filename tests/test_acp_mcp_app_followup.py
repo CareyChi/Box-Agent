@@ -3,12 +3,14 @@ import asyncio
 from copy import deepcopy
 import json
 import socket
+from types import SimpleNamespace
 
 import pytest
 from acp.agent.connection import AgentSideConnection
 from acp.client.connection import ClientSideConnection
 from mcp import types
 
+from box_agent.acp import mcp_apps
 from box_agent.acp.stdio_compat import StdioTransport
 from box_agent.schema import FunctionCall, StreamEvent, ToolCall
 from box_agent.tools import mcp_loader
@@ -16,6 +18,34 @@ from box_agent.tools.base import ToolInvocationContext
 from box_agent.tools.completion_checks import CompletionIssue
 from tests.test_acp_mcp_apps import environment, request, calls, FIXTURE
 from tests.test_mcp_app_followup import batch_paths, large_batch_result
+
+
+def _watch_waits(monkeypatch, host, session_id, watch_id):
+    """在实际挂起点发信号。快照读取完成之前，创建任务不代表已开始等待。"""
+    watch = host._mcp_apps.observations.get(session_id, watch_id)
+    entered = asyncio.Queue()
+    original_wait = watch.event.wait
+
+    async def wait():
+        entered.put_nowait(watch)
+        return await original_wait()
+
+    monkeypatch.setattr(watch.event, "wait", wait)
+
+    async def next_wait():
+        return await asyncio.wait_for(entered.get(), 2)
+
+    return next_wait
+
+
+def _pause_query_clock(monkeypatch):
+    """固定接管轮询的时钟；不改事件循环、真实事件通知或测试的超时保护。"""
+    clock = SimpleNamespace(now=asyncio.get_running_loop().time())
+    loop = SimpleNamespace(time=lambda: clock.now)
+    local_asyncio = SimpleNamespace(**vars(asyncio))
+    local_asyncio.get_running_loop = lambda: loop
+    monkeypatch.setattr(mcp_apps, "asyncio", local_asyncio)
+    return clock
 
 
 @pytest.mark.asyncio
@@ -54,6 +84,8 @@ async def test_large_card_batch_reaches_model_and_finishes_without_extra_queries
                     receipt = receipts[-1]
                     items = receipt["observation"]["result"]["data"]["batch"]["items"]
                     states = [item["task"]["status"] for item in items]
+                    if len(receipts) == 1:
+                        self.next_wait = _watch_waits(monkeypatch, host, session_id, receipt["watch_id"])
                     waiting.put_nowait(states)
                     args = {"action": "stop" if states == ["succeeded"] * 4 else "wait", "watch_id": receipt["watch_id"]}
                 yield StreamEvent(type="finish", finish_reason="tool", tool_calls=[ToolCall(
@@ -67,10 +99,11 @@ async def test_large_card_batch_reaches_model_and_finishes_without_extra_queries
         following = asyncio.create_task(host.prompt(session_id, [{"type": "text", "text": "Wait for the four card results"}]))
         try:
             assert await asyncio.wait_for(waiting.get(), 5) == ["running", "running", "succeeded", "succeeded"]
+            await state.agent.llm.next_wait()
             count = len(requests)
             response = large_batch_result(("running", "running", "succeeded", "succeeded"), timestamp=2)
             await poll(1)
-            await asyncio.sleep(0.02)
+            await state.agent.llm.next_wait()
             assert len(requests) == count and not following.done()
             response = large_batch_result(("succeeded", "running", "succeeded", "succeeded"))
             await poll(2)
@@ -232,10 +265,12 @@ async def test_app_callbacks_reuse_results_coalesce_changes_and_keep_private_dat
         assert original["_meta"]["secret"] == "host-only-payload"
         first = await asyncio.wait_for(waiting, 2)
         assert first["observation"]["result"]["data"]["status"] == "running"
+        next_wait = _watch_waits(monkeypatch, host, session_id, watch["watch_id"])
         waiting = asyncio.create_task(invoke(tool, "wait", watch_id=watch["watch_id"]))
+        await next_wait()
         response = public_result(timestamp=2)
         await callback(2)
-        await asyncio.sleep(0)
+        await next_wait()
         assert not waiting.done()
         response = public_result("succeeded", 3)
         await callback(3)
@@ -276,6 +311,8 @@ async def test_takeover_rechecks_visibility_read_only_task_and_existing_gates(tm
             assert json.loads(value.content)["observation"]["result"]["is_error"] is True
         else:
             assert not value.success
+            if rejection == "open-card":
+                assert value.error == "MCP_APP_CARD_STILL_POLLING"
         assert len(calls(record)) == 1
 
 
@@ -332,11 +369,13 @@ async def test_takeover_waits_until_explicit_stop_without_a_separate_deadline(tm
         watch = await invoke(tool, "start", tool_call_id="flights-original")
         await host.ext_method("mcp/apps/view", request(session_id, viewId="view", open=True))
         await host.ext_method("mcp/apps/view", request(session_id, viewId="view", open=False))
+        next_wait = _watch_waits(monkeypatch, host, session_id, watch["watch_id"])
+        clock = _pause_query_clock(monkeypatch)
         args = {"watch_id": watch["watch_id"], "query_name": "model_only", "arguments": {}, "poll_interval_seconds": 1}
         first = await invoke(tool, "query", **args)
         assert first["status"] == "changed"
         waiting = asyncio.create_task(invoke(tool, "query", **args))
-        await asyncio.sleep(0.02)
+        assert (await next_wait()).next_query_at == clock.now + 1
         assert not waiting.done()
         await invoke(tool, "stop", watch_id=watch["watch_id"])
         assert (await asyncio.wait_for(waiting, 2))["status"] == "stopped"
@@ -352,10 +391,12 @@ async def test_reopening_card_during_takeover_wait_prevents_another_query(tmp_pa
         watch = await invoke(tool, "start", tool_call_id="flights-original")
         await host.ext_method("mcp/apps/view", request(session_id, viewId="view", open=True))
         await host.ext_method("mcp/apps/view", request(session_id, viewId="view", open=False))
+        next_wait = _watch_waits(monkeypatch, host, session_id, watch["watch_id"])
+        clock = _pause_query_clock(monkeypatch)
         args = {"watch_id": watch["watch_id"], "query_name": "model_only", "arguments": {}, "poll_interval_seconds": 1}
         await invoke(tool, "query", **args)
         waiting = asyncio.create_task(invoke(tool, "query", **args))
-        await asyncio.sleep(0.02)
+        assert (await next_wait()).next_query_at == clock.now + 1
         await host.ext_method("mcp/apps/view", request(session_id, viewId="new", open=True))
         assert (await asyncio.wait_for(waiting, 2))["status"] == "card_active"
         assert [item["name"] for item in calls(record)] == ["list_flights", "model_only"]
@@ -398,8 +439,9 @@ async def test_start_returns_cached_state_once_then_waits_for_a_real_change(tmp_
                       public_result().model_dump(mode="json", by_alias=True))
         started = await invoke(tool, "start", tool_call_id="flights-original", compare_paths=["/status"])
         assert started["observation"]["result"]["data"]["status"] == "running"
+        next_wait = _watch_waits(monkeypatch, host, session_id, started["watch_id"])
         pending = asyncio.create_task(invoke(tool, "wait", watch_id=started["watch_id"]))
-        await asyncio.sleep(0.02)
+        await next_wait()
         assert not pending.done()
         store.observe(session_id, "flights-original", "refresh_flights", {},
                       public_result("succeeded").model_dump(mode="json", by_alias=True))
@@ -431,9 +473,10 @@ async def test_received_independent_task_results_are_returned_together_once(tmp_
         store = host._mcp_apps.observations
         watch = store.get(session_id, receipt["watch_id"])
         assert store.consume_update(watch) is None
+        next_wait = _watch_waits(monkeypatch, host, session_id, watch.id)
         pending = asyncio.create_task(invoke(tool, "wait", watch_id=watch.id))
         try:
-            await asyncio.sleep(0.02)
+            await next_wait()
             assert not pending.done()
             await invoke(tool, "stop", watch_id=watch.id)
             assert (await asyncio.wait_for(pending, 2))["status"] == "stopped"
@@ -601,6 +644,23 @@ async def test_unchanged_takeover_results_wait_after_the_query_source_is_observe
             calls.append(name)
             return public_result("running" if len(calls) == 1 else "succeeded", len(calls))
         monkeypatch.setattr(backend.session, "call_tool", query)
+        next_wait = _watch_waits(monkeypatch, host, session_id, started["watch_id"])
+        clock = _pause_query_clock(monkeypatch)
+        expired = asyncio.Event()
+
+        async def wait_for_expiry(awaitable, timeout):
+            # 只控制此处的轮询计时器：让真实事件进入等待，再触发超时而非卡片通知。
+            task = asyncio.create_task(awaitable)
+            try:
+                assert timeout == 1
+                await expired.wait()
+                assert not task.done()
+                return await asyncio.wait_for(task, 0)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        monkeypatch.setattr(mcp_apps.asyncio, "wait_for", wait_for_expiry)
         waiting = asyncio.create_task(invoke(tool, "query", watch_id=started["watch_id"],
                                              query_name="model_only", arguments={}, poll_interval_seconds=1))
         if initial_source != "model_only":
@@ -611,8 +671,11 @@ async def test_unchanged_takeover_results_wait_after_the_query_source_is_observe
             assert first["observation"]["result"]["data"]["status"] == "running"
             waiting = asyncio.create_task(invoke(tool, "query", watch_id=started["watch_id"],
                                                  query_name="model_only", arguments={}, poll_interval_seconds=1))
-        await asyncio.sleep(0.05)
+        watch = await next_wait()
+        assert watch.next_query_at == clock.now + 1
         assert calls == ["model_only"] and not waiting.done()
+        clock.now += 1
+        expired.set()
         completed = await asyncio.wait_for(waiting, 3)
         assert completed["observation"]["result"]["data"]["status"] == "succeeded"
         assert calls == ["model_only", "model_only"]
@@ -629,12 +692,13 @@ async def test_changing_compare_paths_does_not_redeliver_state_or_drop_pending_c
                           public_result(state, timestamp).model_dump(mode="json", by_alias=True))
         publish()
         started = await invoke(tool, "start", tool_call_id="flights-original")
+        next_wait = _watch_waits(monkeypatch, host, session_id, started["watch_id"])
         pending = asyncio.create_task(invoke(tool, "wait", watch_id=started["watch_id"], compare_paths=["/status"]))
         try:
-            await asyncio.sleep(0.02)
+            await next_wait()
             assert not pending.done()
             publish(timestamp=2)
-            await asyncio.sleep(0.02)
+            await next_wait()
             assert not pending.done()
             publish("succeeded", 3)
             assert (await asyncio.wait_for(pending, 2))["observation"]["result"]["data"]["status"] == "succeeded"
@@ -682,9 +746,10 @@ async def test_completed_card_result_is_delivered_even_if_transport_then_closes(
     async with environment(tmp_path, monkeypatch) as (host, _, _, backend, session_id, _):
         tool = host._sessions[session_id].agent.tools["mcp_app_followup"]
         started = await invoke(tool, "start", tool_call_id="flights-original", query_name="refresh_flights")
+        next_wait = _watch_waits(monkeypatch, host, session_id, started["watch_id"])
         pending = asyncio.create_task(invoke(tool, "wait", watch_id=started["watch_id"]))
         try:
-            await asyncio.sleep(0.02)
+            await next_wait()
             async def query(*args, **kwargs):
                 monkeypatch.setattr(backend, "session", None)
                 return public_result("succeeded")
@@ -711,9 +776,10 @@ async def test_passive_start_and_wait_need_no_live_connection_or_catalog(tmp_pat
         started = await invoke(tool, "start", tool_call_id="flights-original", query_name="refresh_flights",
                                match_arguments={"previous": 0})
         assert started["observation"]["result"]["data"]["status"] == "running"
+        next_wait = _watch_waits(monkeypatch, host, session_id, started["watch_id"])
         pending = asyncio.create_task(invoke(tool, "wait", watch_id=started["watch_id"]))
         try:
-            await asyncio.sleep(0.02)
+            await next_wait()
             assert not pending.done()
             await invoke(tool, "stop", watch_id=started["watch_id"])
             assert (await asyncio.wait_for(pending, 2))["status"] == "stopped"
@@ -731,11 +797,12 @@ async def test_existing_watch_receives_card_results_after_real_mcp_reconnect(tmp
         started = await invoke(tool, "start", tool_call_id="flights-original", query_name="refresh_flights",
                                match_arguments={"previous": 1})
         original_identity = backend.server_identity
+        next_wait = _watch_waits(monkeypatch, host, session_id, started["watch_id"])
         pending = asyncio.create_task(invoke(tool, "wait", watch_id=started["watch_id"]))
         replacement = mcp_loader.MCPServerConnection(backend.name, command=backend.command,
             args=[str(FIXTURE)], env={"MCP_APPS_FIXTURE_PUBLIC_STATUS": "succeeded"}, connect_timeout=10)
         try:
-            await asyncio.sleep(0.02)
+            await next_wait()
             await backend.disconnect()
             monkeypatch.setattr(mcp_loader, "_mcp_connections", [replacement])
             mcp_loader._begin_mcp_connection(backend.name)
@@ -768,12 +835,14 @@ async def test_card_lifecycle_event_interrupts_long_takeover_wait(tmp_path, monk
             queries.append(name)
             return public_result("running")
         monkeypatch.setattr(backend.session, "call_tool", query)
+        next_wait = _watch_waits(monkeypatch, host, session_id, started["watch_id"])
+        clock = _pause_query_clock(monkeypatch)
         args = {"watch_id": started["watch_id"], "query_name": "model_only", "arguments": {},
                 "poll_interval_seconds": 300}
         await invoke(tool, "query", **args)
         pending = asyncio.create_task(invoke(tool, "query", **args))
         try:
-            await asyncio.sleep(0.02)
+            assert (await next_wait()).next_query_at == clock.now + 300
             assert not pending.done()
             if event == "reopen":
                 await host.ext_method("mcp/apps/view", request(session_id, viewId="second", open=True))
