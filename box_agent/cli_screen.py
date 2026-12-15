@@ -40,6 +40,7 @@ from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UICo
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import ColorDepth, Output
+from prompt_toolkit.renderer import Renderer
 from prompt_toolkit.utils import get_cwidth
 
 from box_agent.cli_scrollbar import TranscriptWindow
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         KeyBindingsBase,
         NotImplementedOrNone,
     )
+    from prompt_toolkit.layout.layout import Layout
     from prompt_toolkit.layout.mouse_handlers import MouseHandlers
     from prompt_toolkit.layout.screen import Screen as LayoutScreen
     from prompt_toolkit.layout.screen import WritePosition
@@ -1067,6 +1069,23 @@ class _PreferredHeight(Container):
         return [self.content]
 
 
+class _ScreenRenderer(Renderer):
+    """备用屏由整个会话持有，提示符交接时不重绘或擦掉上一帧。"""
+
+    def render(self, app: Application, layout: Layout, is_done: bool = False) -> None:
+        # HSplit 在结束帧不分配剩余高度，会把会话区压到零。连续回车时，
+        # 预读的按键还可能在首次普通绘制前就已结束下一次输入。
+        if is_done or app.is_done:
+            if self.last_rendered_screen is not None:
+                self.output.enable_autowrap()
+                self.reset()
+            return
+        if self.last_rendered_screen is None:
+            # 和下一帧一起归位，不让光标在两次读入之间闪到左上角。
+            self.output.cursor_goto(0, 0)
+        super().render(app, layout)
+
+
 class _ScreenOutput(Output):
     """供各 Application 使用的 output：进出备用屏不做任何事，其余全部转发。"""
 
@@ -1309,9 +1328,13 @@ class Screen:
     def attach(self, app: Application) -> None:
         """在应用运行前装配会话区，保留原有焦点、输入缓冲及按键。"""
         app.layout.container = self.frame(app.layout.container)
-        app.output = app.renderer.output = self.output
-        app.full_screen = app.renderer.full_screen = True
-        app.mouse_support = app.renderer.mouse_support = to_filter(self.mouse)
+        app.output = self.output
+        app.full_screen = True
+        app.erase_when_done = False  # 输入框和对话框都通过共用屏的渲染器交接。
+        app.mouse_support = to_filter(self.mouse)
+        app.renderer = _ScreenRenderer(
+            app.renderer.style, self.output, full_screen=True, mouse_support=app.mouse_support
+        )
         app.key_bindings = merge_key_bindings([app.key_bindings, self.key_bindings()])
         app.before_render += self._set_invalidator
 
@@ -1430,7 +1453,9 @@ class TerminalDisplay:
         self._bottom = app.layout.container
         self._output = app.output
         self._keys = app.key_bindings
-        self._mouse = app.renderer.mouse_support
+        self._mouse = app.mouse_support
+        self._renderer = app.renderer
+        self._erase_when_done = app.erase_when_done
         self._screen = Screen(app.output, ScreenTranscript(), copy=copy,
                               mouse=os.environ.get("BOX_AGENT_DISABLE_MOUSE") != "1")
 
@@ -1438,9 +1463,11 @@ class TerminalDisplay:
         app = self._app
         app.before_render -= self._screen._set_invalidator
         app.layout.container = self._bottom
-        app.output = app.renderer.output = self._output
-        app.full_screen = app.renderer.full_screen = False
-        app.mouse_support = app.renderer.mouse_support = self._mouse
+        app.output = self._output
+        app.renderer = self._renderer
+        app.full_screen = False
+        app.erase_when_done = self._erase_when_done
+        app.mouse_support = self._mouse
         app.key_bindings = self._keys
 
     def clear_scrollback(self, output: Output) -> None:

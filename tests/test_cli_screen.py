@@ -613,6 +613,67 @@ def test_classic_input_does_not_enter_alternate_screen(tmp_path, monkeypatch, mo
     assert output.calls == []
 
 
+@pytest.mark.parametrize("submitted", ["", "hello", "/status"])
+def test_fullscreen_submit_never_flushes_a_collapsed_transcript(tmp_path, monkeypatch, submitted):
+    """捕获真实输入的每次 flush，包括 Application 退出时 after_render 之前的收尾帧。"""
+    import asyncio
+
+    frames = []
+    events = []
+
+    class CapturedOutput(RecordingOutput):
+        app = None
+
+        def flush(self):
+            if self.app and self.app.renderer.last_rendered_screen is not None:
+                frames.append(_frame(self.app))
+
+        def erase_down(self):
+            if self.app and self.app.is_done:
+                events.append("erase")
+
+        def cursor_goto(self, row=0, column=0):
+            if self.app and self.app.is_done:
+                events.append("cursor")
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", raising=False)
+    output = CapturedOutput(18, 60)
+
+    async def exercise():
+        with terminal.display.running():
+            app = output.app = terminal.session.app
+            print("conversation")
+            pending = asyncio.create_task(terminal.read())
+            if submitted:
+                pipe.send_text(submitted)
+                await _until(lambda: any(row.startswith("❯ " + submitted) for row in _frame(app)))
+            else:
+                await _until(lambda: "conversation" in _frame(app))
+            pipe.send_text("\r")
+            assert await asyncio.wait_for(pending, 3) == submitted
+            assert frames
+            assert all(frame[0] == "conversation" for frame in frames), frames[-1][:5]
+            assert not events
+            # 下次读入仍使用同一备用屏，正文与输入区各归原位。
+            print("next")
+            pending = asyncio.create_task(terminal.read())
+            await _until(lambda: _frame(app)[:2] == ["conversation", "next"])
+            assert _frame(app)[-4] == "─" * 60
+            # 同一批键中预读的下次提交也不能闪过压缩帧。
+            frames.clear()
+            pipe.send_text("again\rthird\r")
+            assert await asyncio.wait_for(pending, 3) == "again"
+            assert await asyncio.wait_for(terminal.read(), 3) == "third"
+            assert all(frame[:2] == ["conversation", "next"] for frame in frames)
+            assert not events
+        assert output.calls.count("enter") == output.calls.count("quit") == 1
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
+        terminal = _make_input(tmp_path, monkeypatch, pipe, output)
+        asyncio.run(exercise())
+
+
 def test_fullscreen_prompt_selector_and_editor_share_a_single_screen(tmp_path, monkeypatch, capsys):
     import asyncio
     from box_agent import cli_editor, terminal_utilities
@@ -697,12 +758,16 @@ def test_switch_to_default_flushes_only_current_contents_to_primary_once(tmp_pat
     output = RecordingOutput(15, 48)
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
         terminal = _make_input(tmp_path, monkeypatch, pipe, output)
+        app = terminal.session.app
+        renderer, erase_when_done = app.renderer, app.erase_when_done
         with terminal.display.running():
             print("first message")
             block = sys.stdout.add_block("pending", "details")
             sys.stdout.update_block(block, "finished", "new details")
             sys.stdout.toggle_block(block)
             terminal.display.switch("default")
+            assert app.renderer is renderer
+            assert app.erase_when_done == erase_when_done
             assert output.calls[-1] == "quit"
             assert "".join(output.written).splitlines() == ["first message", "new details"]
             terminal.display.switch("fullscreen")
