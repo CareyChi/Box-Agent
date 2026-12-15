@@ -60,28 +60,30 @@ def footer_meter(
                 return []
         percent = f"{hit:.1f}".removesuffix(".0") + "%" if hit is not None and 0 <= hit <= 100 else "—"
         cache = [("class:claude", "▤✓ "), ("class:inactive", f"{percent:<5}")]
-        # 缓存向左移两列，将空白移到它右侧，后续栏位仍在原列。
         if row:
             cache.insert(0, ("", " "))
         if available is not None and row_width(row) + row_width(cache) > available:
             return row
         row.extend(cache)
-        gap = 4 if spent is not None else 2
+        gap = 2
 
     balance: _Row = []
     if office_points is not None:
         # 等待、失败、零余额均占同样的空间；只对超长的余额缩写。
-        amount = office_points if len(office_points) <= 8 else _amount(int(office_points))
-        balance = [("class:claude", "✦ "), ("class:inactive", f"{amount:<8}")]
+        amount = office_points if len(office_points) <= 7 else _amount(int(office_points))
+        balance = [("class:claude", "✦ "), ("class:inactive", f"{amount:<7}")]
         if available is not None and row_width(row) + gap + row_width(balance) > available:
             return row
     if show_context:
-        # 100 列时达到 16 格；逐格缩短到 10 格，避免窗口变宽一列时整栏反而消失。
-        columns = max(10, 16 - max(0, 100 - width))
+        # 进度条最长 14 格，窄屏逐格缩短到 10 格，再按实际剩余空间收缩。
+        columns = max(10, 14 - max(0, 100 - width))
         label = f"{_amount(used)} / {_amount(window)}" if known else "—"
+        # 两端都是六位用量时只收紧斜杠，仍给账户图标留空，不截断数字。
+        if balance and len(label) == 15:
+            label = label.replace(" / ", "/")
         text = f" {label:<15}"
         if available is not None:
-            reserved = row_width(row) + gap + len(text) + (2 + row_width(balance) if balance else 0)
+            reserved = row_width(row) + gap + len(text) + row_width(balance)
             columns = min(columns, available - reserved)
             if columns < 5 and gap > 1:
                 columns += gap - 1
@@ -94,7 +96,7 @@ def footer_meter(
                 bar = _bar(used, window, columns, color) if known else [("class:inactive", "—".center(columns))]
                 row.extend(bar)
             row.append(("class:inactive", text))
-            gap = 2
+            gap = 0
     if balance:
         if gap:
             row.append(("", " " * gap))
