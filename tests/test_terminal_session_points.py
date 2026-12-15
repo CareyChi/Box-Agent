@@ -3,14 +3,155 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+from collections.abc import Callable
 
 import httpx
 import pytest
 
 from box_agent import terminal_balance
+from box_agent.cli_input import format_footer_line
 from box_agent.terminal_balance import OfficeBalance
 from tests.test_cli_m4_runtime import interactive_loop
 from tests.test_terminal_balance import _consumed, _mock_http, _response, _until, office
+
+
+@dataclass
+class _Frame:
+    when: float
+    callback: Callable
+    args: tuple
+    cancelled: bool = False
+
+    def cancel(self):
+        self.cancelled = True
+
+
+@pytest.fixture
+def frame_clock(monkeypatch):
+    class Clock:
+        now = 0.0
+
+        def __init__(self):
+            self.frames = []
+
+        def time(self):
+            return self.now
+
+        def call_at(self, when, callback, *args):
+            handle = _Frame(when, callback, args)
+            self.frames.append(handle)
+            return handle
+
+        def call_later(self, delay, callback, *args):
+            return self.call_at(self.now + delay, callback, *args)
+
+        def advance_to(self, now):
+            self.now = now
+            due = [frame for frame in self.frames if frame.when <= now]
+            self.frames = [frame for frame in self.frames if frame.when > now]
+            for frame in due:
+                if not frame.cancelled:
+                    frame.callback(*frame.args)
+
+    clock = Clock()
+    monkeypatch.setattr(terminal_balance, "get_running_loop", lambda: clock)
+    return clock
+
+
+def test_points_speed_picks_up_then_eases_out_without_losing_integer_precision(office, frame_clock):
+    settled = 10**28 + 423
+    balance = OfficeBalance(office, lambda: None, session_id="current")
+    balance._accept_points(settled)
+    assert balance.consumed_label == str(settled)
+    balance._accept_points(settled + 8000)
+    totals = [int(balance.consumed_label) - settled]
+    for tick in range(1, 9):
+        frame_clock.advance_to(0.36 * tick / 8)
+        totals.append(int(balance.consumed_label) - settled)
+    assert totals[0] == 0 and totals[4] == 4000 and totals[-1] == 8000
+    increments = [right - left for left, right in zip(totals, totals[1:])]
+    assert 0 < increments[0] < increments[1] < increments[2] < increments[3]
+    assert increments[4] > increments[5] > increments[6] > increments[7] > 0
+    assert frame_clock.frames == []
+
+
+def test_points_retarget_from_last_shown_value_and_snap_on_correction(office, frame_clock):
+    balance = OfficeBalance(office, lambda: None, session_id="current")
+    balance._accept_points(100)
+    balance._accept_points(200)
+    frame_clock.advance_to(0.18)
+    assert balance.consumed_label == "150"
+    balance._accept_points(200)
+    frame_clock.advance_to(0.24)
+    shown = int(balance.consumed_label)
+    assert 150 < shown < 200
+    balance._accept_points(300)
+    assert int(balance.consumed_label) == shown
+    frame_clock.advance_to(0.42)
+    assert abs(int(balance.consumed_label) - (shown + 300) // 2) <= 1
+    balance._accept_points(110)
+    frame_clock.advance_to(1)
+    assert balance.consumed_label == "110"
+
+
+def test_points_cancel_animation_at_login_change_without_leaking_old_value(office, frame_clock):
+    balance = OfficeBalance(office, lambda: None, session_id="current")
+    balance.sync()
+    balance._accept_points(100)
+    balance._accept_points(200)
+    office.agent.llm.api_base = "https://example.com/v1"
+    balance.sync()
+    frame_clock.advance_to(0.5)
+    assert balance.consumed_label is None
+    office.agent.llm.api_base = terminal_balance.RACCOON_API_BASE
+    balance.sync()
+    assert balance.consumed_label == "—"
+    balance._accept_points(1)
+    assert balance.consumed_label == "1"
+    assert frame_clock.frames == []
+
+
+def test_points_respect_reduced_motion(office, frame_clock):
+    balance = OfficeBalance(office, lambda: None, session_id="current", animate_consumed=False)
+    balance._accept_points(1)
+    balance._accept_points(99)
+    assert balance.consumed_label == "99"
+    assert frame_clock.frames == []
+
+
+@pytest.mark.asyncio
+async def test_points_animation_never_refetches_or_changes_footer_columns(office, frame_clock, monkeypatch):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/balance"):
+            return _response(500 if len(calls) <= 2 else 400)
+        return _consumed(999_999 if len(calls) <= 2 else 1_001_000)
+
+    _mock_http(monkeypatch, respond)
+    balance = OfficeBalance(office, lambda: None, session_id="current")
+
+    def footer():
+        return "".join(text for _, text in format_footer_line(
+            width=120, context={"context_window": 300_000, "estimated_tokens": 6700},
+            office_points=balance.label, session_metrics=(balance.consumed_label, 97.1),
+        ))
+
+    async with balance:
+        await _until(lambda: balance.consumed_label == "999999" and balance.label == "500")
+        before = footer()
+        balance.sync(force=True)
+        await _until(lambda: balance.label == "400" and bool(frame_clock.frames))
+        frame_clock.advance_to(0.18)
+        assert balance.consumed_label == "1000499"
+        middle = footer()
+        assert len(calls) == 4
+        for segment in ("($)", "▤✓", "2.2%", "6.7K / 300K", "✦"):
+            assert middle.index(segment) == before.index(segment)
+    frame_clock.advance_to(1)
+    assert len(calls) == 4 and balance.consumed_label == "1000499"
 
 
 @pytest.mark.asyncio
@@ -48,7 +189,8 @@ async def test_turn_refresh_keeps_settled_total_through_pending_and_failure(offi
 
     _mock_http(monkeypatch, respond)
     monkeypatch.setattr(terminal_balance, "_SETTLEMENT_DELAYS", (0.02, 0.04))
-    balance = OfficeBalance(office, lambda: seen.append(balance.consumed_label), session_id="current")
+    balance = OfficeBalance(office, lambda: seen.append(balance.consumed_label), session_id="current",
+                            animate_consumed=False)
     async with balance:
         await _until(lambda: balance.consumed_label == "7")
         seen.clear()

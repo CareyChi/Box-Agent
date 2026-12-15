@@ -4299,7 +4299,10 @@ async def _run_interactive_terminal(
         terminal.session.app.invalidate()
         return mode
 
-    balance = OfficeBalance(session, lambda: terminal.session.app.invalidate(), session_id=session_id)
+    balance = OfficeBalance(
+        session, lambda: terminal.session.app.invalidate(), session_id=session_id,
+        animate_consumed=not renderer.prefers_reduced_motion,
+    )
     terminal.configure_host(
         unavailable_commands=await controller.command_filter(),
         permission_mode=lambda: controller.settings.permission_mode,

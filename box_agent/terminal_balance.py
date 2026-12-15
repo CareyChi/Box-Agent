@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from asyncio import get_running_loop
 from collections.abc import Callable
 from time import monotonic
 from urllib.parse import quote, urljoin
@@ -22,6 +23,8 @@ _POLL_SECONDS = 30.0
 _CHECK_LOGIN_SECONDS = 2.0
 # 刚结束时可能仍返回上轮的 settled 总数；额外补查两次，之后恢复普通轮询。
 _SETTLEMENT_DELAYS = (4.0, 8.0)
+_POINTS_ANIMATION_SECONDS = 0.36
+_POINTS_FRAME_SECONDS = 1 / 30
 
 
 async def _fetch_data(session: AgentSession, scope: int, url: str) -> dict | None:
@@ -74,7 +77,10 @@ async def _fetch_consumed(session: AgentSession, scope: int, session_id: str) ->
 class OfficeBalance:
     """余额、会话积分分别只允许一个在途查询。重绘只读快照，不触发凭据或网络访问。"""
 
-    def __init__(self, session: AgentSession, on_update: Callable[[], None], *, session_id: str = ""):
+    def __init__(
+        self, session: AgentSession, on_update: Callable[[], None], *, session_id: str = "",
+        animate_consumed: bool = True,
+    ):
         self._session = session
         self._session_id = session_id
         self._settling = False
@@ -83,6 +89,10 @@ class OfficeBalance:
         self._watch_login = False
         self._refresh = asyncio.Event()
         self._session_refresh = asyncio.Event()
+        self._animate_consumed = animate_consumed
+        self._settled_points: int | None = None
+        self._shown_points: int | None = None
+        self._points_frame: asyncio.TimerHandle | None = None
         self.label: str | None = None
         self.consumed_label: str | None = None
 
@@ -91,6 +101,46 @@ class OfficeBalance:
             self.label, self.consumed_label = value, consumed
             self._on_update()
 
+    def _cancel_points_animation(self) -> None:
+        if self._points_frame is not None:
+            self._points_frame.cancel()
+            self._points_frame = None
+
+    def _show_points(self, points: int) -> None:
+        self._shown_points = points
+        self._show(self.label, str(points))
+
+    def _accept_points(self, points: int) -> None:
+        previous = self._settled_points
+        if points == previous:
+            return
+        self._cancel_points_animation()
+        self._settled_points = points
+        start = self._shown_points
+        if not self._animate_consumed or previous is None or points < previous or start is None:
+            self._show_points(points)
+            return
+
+        loop = get_running_loop()
+        started = loop.time()
+        ends = started + _POINTS_ANIMATION_SECONDS
+
+        def frame(final: bool = False) -> None:
+            self._points_frame = None
+            now = loop.time()
+            if final or now >= ends:
+                self._show_points(points)
+                return
+            t = (now - started) / _POINTS_ANIMATION_SECONDS
+            # 前半段恒加速，后半段恒减速；用整数插值避免大积分因浮点舍入丢失精度。
+            eased = 2 * t * t if t < 0.5 else 1 - 2 * (1 - t) ** 2
+            num, den = eased.as_integer_ratio()
+            next_frame = min(ends, now + _POINTS_FRAME_SECONDS)
+            self._points_frame = loop.call_at(next_frame, frame, next_frame == ends)
+            self._show_points(start + (points - start) * num // den)
+
+        self._points_frame = loop.call_later(_POINTS_FRAME_SECONDS, frame)
+
     def sync(self, *, force: bool = False) -> None:
         """切换账号、组织或模型路由时，先清除上个账号的数值。"""
         scope = (terminal_models._catalog_scope(terminal_models._client(self._session))
@@ -98,6 +148,8 @@ class OfficeBalance:
         watch = scope is not None or terminal_models.watches_office_login(self._session)
         changed = self._scope != scope or self._watch_login != watch
         if changed:
+            self._cancel_points_animation()
+            self._settled_points = self._shown_points = None
             self._scope = scope
             self._watch_login = watch
             placeholder = "—" if scope is not None else None
@@ -168,7 +220,7 @@ class OfficeBalance:
                 continue
             # 只接受本会话的累计结算值。暂未结算或请求失败时，保留上一次有效值。
             if consumed is not None:
-                self._show(self.label, str(consumed))
+                self._accept_points(consumed)
 
     async def __aenter__(self) -> OfficeBalance:
         self._closing = False
@@ -180,6 +232,7 @@ class OfficeBalance:
     async def __aexit__(self, *exc) -> None:
         # Python 3.10 的 wait_for 在内层任务同时完成时可能吞掉取消，不能仅靠 cancel 退出。
         self._closing = True
+        self._cancel_points_animation()
         tasks = [self._task]
         if self._session_task is not None:
             tasks.append(self._session_task)
