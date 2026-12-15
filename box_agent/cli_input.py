@@ -942,18 +942,25 @@ def format_footer_line(
         mode = _mode_label_fragments(permission_mode, busy=busy, status_line_configured=status_line_configured)
         if available >= 2 + row_width(mode):
             left = _truncate_fragments(left, available)
-    left_width = row_width(left)
-    if left_width > available:
-        if notice is not None or exit_prompt or paste_collapsed or shell_mode:
-            return _truncate_fragments(left, width)
-        # 放不下完整一行时只显示原色图标和模式首词。每次重绘都按当前列宽重新判断。
+    if row_width(left) > available:
+        # 只折叠短标和会话统计间的提示，不因运行中追加 Esc 提示而丢掉整个计量区。
         style, label = _MODE_LABELS.get(permission_mode, ("class:inactive", DEFAULT_MODE_LABEL))
         short = " ".join(label.split()[:2])
-        indent = [("", "  ")] if width >= 2 + calculate_display_width(short) else []
-        return _truncate_fragments([*indent, (style, short)], width)
+        short_width = calculate_display_width(short)
+        if notice is not None:
+            left = _truncate_fragments(left, max(short_width + 2, width - row_width(meter) - 1))
+        elif not (exit_prompt or paste_collapsed or shell_mode):
+            indent = [("", "  ")] if width >= short_width + 2 else []
+            left = [*indent, (style, short)]
+        left = _truncate_fragments(left, width)
+        budget = width - row_width(left) - 1
+        right = meter
+        if row_width(meter) > budget:
+            right = footer_meter(context, office_points, metrics=session_metrics, width=width,
+                                 color=color, available=budget)
     if not right:
         return left
-    return [*left, ("", " " * (available - left_width + 2)), *right]
+    return [*left, ("", " " * (width - row_width(left) - row_width(right))), *right]
 
 
 def format_status_line(
