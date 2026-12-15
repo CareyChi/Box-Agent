@@ -1461,7 +1461,8 @@ class LegacyCommandInput:
         draft, self._draft = self._draft, ""
         try:
             return await self.session.prompt_async(
-                prompt, default=draft, multiline=False, enable_history_search=True,
+                prompt, default=draft, multiline=False, enable_history_search=False,
+                complete_while_typing=False,
             )
         except asyncio.CancelledError:
             self._draft = self.session.default_buffer.text
@@ -1533,6 +1534,7 @@ class TerminalInput:
         self._pause_depth = 0
         self._prompt_task: asyncio.Task | None = None
         self._draft = ""
+        self._history_draft_cursor: tuple[int, int] | None = None
         self._busy = False
         self._shell_mode = False
         self._last_interrupt = 0.0
@@ -1601,7 +1603,7 @@ class TerminalInput:
                 self._file_menu,
                 shell_mode=lambda: self._shell_mode,
             ),
-            complete_while_typing=True, key_bindings=self._bindings,
+            complete_while_typing=False, key_bindings=self._bindings,
             style=self._theme.style(), input=input, output=output,
         )
         self.session.default_buffer.on_text_changed += self._on_text_changed
@@ -1797,6 +1799,7 @@ class TerminalInput:
         self.session.history = target
         buffer = self.session.default_buffer
         buffer.history = target
+        self._history_draft_cursor = None
         buffer.reset(document=buffer.document)
         if self.session.app.is_running:
             buffer.load_history_if_not_yet_loaded()
@@ -2353,6 +2356,7 @@ class TerminalInput:
         self.pasted_images.clear()
         self._clear_transient_state()
         self._show_shortcuts = False
+        self._history_draft_cursor = None
         event.current_buffer.reset()
         event.current_buffer.load_history_if_not_yet_loaded()
         event.current_buffer.cancel_completion()
@@ -2579,27 +2583,38 @@ class TerminalInput:
                 self._menu.move(-1)
             event.app.invalidate()
 
-        @bindings.add(
-            "up",
-            filter=Condition(
-                lambda: not self._menu.open
-                and not self._file_menu.open
-                and not self._shell_mode
-                and not self.session.default_buffer.text
-                and self._pop_queued_message is not None
-            ),
-        )
-        def pop_queued_or_history(event):
-            self._clear_transient_state()
-            item = self._pop_queued_message() if self._pop_queued_message is not None else None
-            if item is not None:
-                buffer = event.current_buffer
-                buffer.text = item
-                buffer.cursor_position = len(item)
-                self._restore_pasted_images(item)
-                event.app.invalidate()
+        browse = typing & ~is_searching & ~Condition(completion_open)
+
+        @bindings.add("up", filter=browse)
+        @bindings.add("down", filter=browse)
+        def browse_input(event):
+            buffer = event.current_buffer
+            up = event.key_sequence[-1].key == Keys.Up
+            if up and not self._shell_mode and not buffer.text and self._pop_queued_message is not None:
+                self._clear_transient_state()
+                item = self._pop_queued_message()
+                if item is not None:
+                    buffer.text = item
+                    buffer.cursor_position = len(item)
+                    self._restore_pasted_images(item)
+                    event.app.invalidate()
+                    return
+
+            # prompt_toolkit 的末项就是未提交草稿；只记录首次离开时的光标。
+            index, cursor = buffer.working_index, buffer.cursor_position
+            if up:
+                buffer.auto_up(count=event.arg)
             else:
-                event.current_buffer.auto_up()
+                buffer.auto_down(count=event.arg)
+            if buffer.working_index == index:
+                return  # 多行内移动、选区或已到边界
+            if up and self._history_draft_cursor is None:
+                self._history_draft_cursor = index, cursor
+            elif self._history_draft_cursor and buffer.working_index == self._history_draft_cursor[0]:
+                buffer.cursor_position = self._history_draft_cursor[1]
+                self._history_draft_cursor = None
+            # 历史中的斜杠命令和文件引用不能抢走下一次方向键。
+            self._close_menus()
 
         @bindings.add("down", filter=Condition(lambda: self._menu.open or self._file_menu.open))
         def next_item(event):
@@ -2783,11 +2798,12 @@ class TerminalInput:
         while True:
             await self._ready.wait()
             draft, self._draft = self._draft, ""
+            self._history_draft_cursor = None
             prompt = asyncio.create_task(self.session.prompt_async(
                 self._prompt_fragments, default=draft, multiline=True,
                 prompt_continuation=[("class:text", "  ")],
                 bottom_toolbar=None, refresh_interval=0.12,
-                enable_history_search=True,
+                enable_history_search=False,
             ))
             self._prompt_task = prompt
             try:

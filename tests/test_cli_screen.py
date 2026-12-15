@@ -613,6 +613,49 @@ def test_classic_input_does_not_enter_alternate_screen(tmp_path, monkeypatch, mo
     assert output.calls == []
 
 
+@pytest.mark.parametrize("mode,draft", [
+    ("fullscreen", "草稿"),
+    ("fullscreen", "第一行\n字"),
+    ("default", ""),
+])
+def test_down_past_newest_history_restores_unsent_input(tmp_path, monkeypatch, mode, draft):
+    """回看命令和普通历史，既不覆盖草稿，也不把草稿当成历史或前缀。"""
+    import asyncio
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", raising=False)
+    output = RecordingOutput(18, 60)
+
+    async def exercise():
+        with terminal.display.running():
+            assert terminal.display.mode == mode
+            buffer = terminal.session.default_buffer
+            buffer.history.append_string("older")
+            buffer.history.append_string("/help")
+            pending = asyncio.create_task(terminal.read())
+            await _until(lambda: buffer.working_index == 2)
+            if draft:
+                pipe.send_text(draft + ("\x1b[A" if "\n" in draft else "\x1b[D"))
+                await _until(lambda: buffer.text == draft and buffer.cursor_position == 1)
+            pipe.send_text("\x1b[A")
+            await _until(lambda: buffer.text == "/help")
+            assert not terminal._menu.open
+            pipe.send_text("\x1b[A")
+            await _until(lambda: buffer.text == "older")
+            pipe.send_text("\x1b[B")
+            await _until(lambda: buffer.text == "/help")
+            pipe.send_text(" edited\x1b[B")
+            await _until(lambda: buffer.text == draft)
+            assert buffer.cursor_position == (1 if draft else 0)
+            assert buffer.history.get_strings() == ["older", "/help"]
+            pipe.send_text("X\x1b[A\x1b[B\r")
+            assert await asyncio.wait_for(pending, 3) == draft[:1] + "X" + draft[1:]
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
+        terminal = _make_input(tmp_path, monkeypatch, pipe, output, mode=mode, pop_queued_message=lambda: None)
+        asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("submitted", ["", "hello", "/status"])
 def test_fullscreen_submit_never_flushes_a_collapsed_transcript(tmp_path, monkeypatch, submitted):
     """捕获真实输入的每次 flush，包括 Application 退出时 after_render 之前的收尾帧。"""
