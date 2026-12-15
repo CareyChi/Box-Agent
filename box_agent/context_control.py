@@ -284,6 +284,10 @@ async def compact_session(
         raise RuntimeError("Finish the active turn before compacting")
     if not isinstance(instructions, str):
         raise ValueError("Compaction instructions must be text")
+    if getattr(session, "_terminal_settings", None) is not None:
+        from .terminal_models import ensure_terminal_request_model
+
+        await ensure_terminal_request_model(session)
     session.turn_active = True
     try:
         if turns is not None:

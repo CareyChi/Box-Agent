@@ -138,7 +138,8 @@ def _require_idle(session: AgentSession) -> None:
 
 
 RACCOON_ROUTE_DISABLED = (
-    "Raccoon automatic routing is disabled. Choose a different model with /model or --model, "
+    "Raccoon automatic routing is disabled. Gateway default requires a verified non-Raccoon model. "
+    "Choose a different model with /model or --model, "
     "or enable it with /config set enable_raccoon_auto_route true "
     "(box-agent settings set enable_raccoon_auto_route true)."
 )
@@ -169,7 +170,8 @@ def raccoon_model_blocked(
         return True
     catalog = cached_model_catalog(client) or ()
     if not name:
-        return any(row.get("is_default") and _auto_route_entry(row) for row in catalog)
+        # 空 ID 不会随请求下发，必须先确认实际网关默认项；不能把目录离线视作普通模型。
+        return not any(row.get("is_default") and not _auto_route_entry(row) for row in catalog)
     # 已保存 ID、显式 ID 与显示名指向同一个模型。精确 ID 的优先级与 --model 一致。
     for row in catalog:
         if row["model_name"] == name:
@@ -205,7 +207,7 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
                 "selected": model == current and profile["profileRevision"] == active_revision,
             })
     blocked = (raccoon_model_blocked(session) if session is not None
-               else config.llm.api_base == RACCOON_API_BASE and _auto_route_name(current))
+               else config.llm.api_base == RACCOON_API_BASE and (not current or _auto_route_name(current)))
     if not blocked and not any(row["selected"] for row in rows):
         rows.insert(0, {
             "id": current, "label": current or "Gateway default", "provider": provider,
@@ -390,6 +392,31 @@ async def ensure_turn_context_window(session: AgentSession) -> None:
         return
     if _catalog_scope(_client(session)) != getattr(session, "_terminal_window_scope", None):
         await ensure_context_window(session)
+
+
+def _discard_blocked_summary(session: AgentSession) -> None:
+    """旧模型可能保留为摘要专用绑定。禁用后清除该绑定，让内核使用当前模型。"""
+    summary = session.summary_llm
+    if getattr(summary, "api_base", None) != RACCOON_API_BASE or _auto_route_enabled(session):
+        return
+    client = summary._delegate if isinstance(summary, SessionBoundLLM) else summary
+    active = _client(session)
+    # 启动时先应用已保存的选择再查询目录，旧模型副本可能尚无名称；只能复用同一路由的目录。
+    if (active.api_base == RACCOON_API_BASE and cached_model_catalog(active) is not None
+            and active._client._terminal_catalog_scope == _catalog_scope(client)):
+        client = active
+    if raccoon_model_blocked(session, client=client, model=summary.model):
+        session.summary_llm = None
+
+
+async def ensure_terminal_request_model(session: AgentSession, *, model: str | None = None) -> None:
+    """请求前统一校验手动压缩和正常回合，覆盖切换凭据或开关后遗留的旧摘要模型。"""
+    if not hasattr(session.agent, "llm"):
+        return
+    await ensure_turn_context_window(session)
+    if raccoon_model_blocked(session, model=model):
+        raise ValueError(RACCOON_ROUTE_DISABLED)
+    _discard_blocked_summary(session)
 
 
 async def ensure_context_window(session: AgentSession, *, fetch: bool = True) -> None:
@@ -719,6 +746,7 @@ class PreparedModelSelection:
             session._terminal_default_thinking = self._default_thinking
         session.thinking_enabled = session.agent.thinking_enabled = self._thinking_enabled
         _bind(session, client, default_options=self._default_options)
+        _discard_blocked_summary(session)
         session._terminal_model_profile_revision = self._profile_revision
         from .context_control import activate_terminal_window
 
@@ -897,8 +925,15 @@ async def prepare_model_selection(
     else:
         prepared = _model_candidate(session, model, profile_revision)
     try:
+        client = prepared._client
+        if (not restoring_interactive and not client.model and client.api_base == RACCOON_API_BASE
+                and client.auth_file and not _auto_route_enabled(session) and cached_model_catalog(client) is None):
+            try:
+                await _refresh_model_catalog(client)
+            except ModelCatalogUnavailable as exc:
+                raise ValueError(RACCOON_ROUTE_DISABLED) from exc
         if effort not in (None, "default"):
-            await _ensure_office_efforts(prepared._client)
+            await _ensure_office_efforts(client)
         prepared._validate(effort, effort_explicit, previous_selection, restoring_interactive=restoring_interactive)
     except BaseException:
         await prepared.aclose()

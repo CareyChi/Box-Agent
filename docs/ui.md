@@ -281,7 +281,7 @@
   - Stats（只读）：当前工作目录会话日志的汇总——会话数、消息数、按模型的输入与输出 token、活跃天数与最近 7 天每日 token；没有数据时显示 `No stats yet`。
   - Status（只读）：版本、会话 ID、工作目录、主 Agent、模型、effort、权限模式、工具数、MCP 服务器及连接状态、生效的设置文件。
   - Config：布尔、枚举与模型项每项一行 `<名称>  <当前值>`，Enter 或 Space 修改：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器；修改立即保存为用户设置并生效，面板停留在 Config；Esc 关闭面板不撤销。
-  - `/config` → `启用Raccoon自动路由模型(低性价比)`（默认关闭）：小浣熊官方网关的模型正式名或内部 ID 包含 `Raccoon`（忽略大小写）时，只有开启才在模型选择器和补全中出现，直接选择和无头调用遵循同一规则。可用 `/config set enable_raccoon_auto_route true` 开启。关闭不覆盖已选模型；当前模型被禁用时仍可进入交互界面，须先换模型或重新开启才能继续请求。
+  - `/config` → `启用Raccoon自动路由模型(低性价比)`（默认关闭）：小浣熊官方网关的模型正式名或内部 ID 包含 `Raccoon`（忽略大小写）时，只有开启才在模型选择器和补全中出现，直接选择和无头调用遵循同一规则。可用 `/config set enable_raccoon_auto_route true` 开启。关闭不覆盖已选模型；当前模型被禁用时仍可进入交互界面，须先换模型或重新开启才能继续请求。无可信目录默认项时不使用空模型发起请求。手动压缩与自动压缩遵循同一限制；切换后不再用已禁用的旧模型生成摘要。
   - `/config` → `启用默认effort`（默认关闭）：开启后，`/model` 的档位轨道、`/effort` 和设置中的档位列表才显示 `Provider default`。也可用 `/config set enable_default_effort true` 开启。关闭不改变已保存或生效的档位，仍可输入 `/effort default` 恢复默认。`Provider default` 按当前模型实际可用的思考等级取中间档（偶数取较高一档，不含关闭项），切换模型或档案后重新计算，不把解析出的等级保存为固定偏好。没有可用等级时交给服务商决定。Config 中的 effort 复用 `/effort` 选择器，Enter 保存，s 仅本会话，Esc 取消。默认项隐藏且没有匹配档位时，`/model`、`/effort` 不预选其他档位，按 → 从首档开始，按 ← 从末档开始，`/effort` 此时直接按 Enter 或 s 不改动档位。
   - `/config` → `Compact mode` 选择 `normal`（原策略）、`hybrid`（混合）、`claude` 或 `codex`（默认）。后两者为兼容策略，不启动外部 CLI。也可用 `/config set compact_mode normal` 恢复原策略、`/config get compact_mode` 查看；离线使用 `box-agent settings set compact_mode normal`。切换策略不改变自动压缩开关、阈值或 `/autocompact` 按模型保存的窗口。
   - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。

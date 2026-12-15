@@ -156,3 +156,92 @@ async def test_profile_list_filters_official_ids_not_provider_or_profile_names(t
         assert models.set_model(session, "raccoon-custom")["model"] == "raccoon-custom"
     finally:
         await raw.aclose()
+
+
+@pytest.mark.parametrize("failure", ["offline", "invalid", "not-listed", "missing-default", "empty"])
+def test_unverified_blank_model_cannot_reach_probe_or_chat(office_cli, monkeypatch, capsys, failure):
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if failure == "offline":
+            raise httpx.ReadTimeout("offline", request=request)
+        if failure == "invalid":
+            return httpx.Response(200, content=b"{", request=request)
+        payload = full_catalog()
+        chat = payload["data"]["categories"][1]
+        if failure == "not-listed":
+            chat["default_model"] = "retired-raccoon"
+        elif failure == "missing-default":
+            chat.pop("default_model")
+        else:
+            chat["models"] = []
+        return httpx.Response(200, json=payload, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    args = [arg for arg in office_cli if arg != "--no-verify-api"]
+    monkeypatch.setattr(sys, "argv", [*args, "--model", ""])
+    code = cli.main()
+    captured = capsys.readouterr()
+    assert code == 1 and calls == ["GET"], captured
+    error = json.loads(captured.out)["error"]
+    assert "verified non-Raccoon" in error and "--model" in error and "enable_raccoon_auto_route true" in error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", ["fixture-chat-a", "", "retired-Raccoon"])
+async def test_manual_and_automatic_summary_cannot_use_a_disabled_model(
+        tmp_path, office_login, monkeypatch, initial):
+    from box_agent.cli_settings import CLISettings
+    from box_agent.context_control import compact_session
+    from box_agent.llm import SessionBoundLLM
+    from tests.test_context_control import OfflineSummaryModel, fixture_history
+
+    session, raw = make_session(tmp_path, model=initial, api_base=RACCOON_API_BASE,
+                                api_key="box-agent-auth-json", auth_file=str(office_login))
+    session._terminal_settings = CLISettings()
+    session.agent.messages[:] = fixture_history()
+    models._apply_catalog_capabilities(raw, models._catalog_chat_models(route_catalog()))
+    before = list(session.agent.messages)
+    summary_clients = []
+
+    async def record(client, messages, **kwargs):
+        summary_clients.append(client.model)
+        async for event in OfflineSummaryModel().generate_stream(messages, **kwargs):
+            yield event
+
+    monkeypatch.setattr(SessionBoundLLM, "generate_stream", record)
+    try:
+        with pytest.raises(ValueError, match="enable_raccoon_auto_route"):
+            await compact_session(session)
+        assert not session.turn_active and session.agent.messages == before and not summary_clients
+        models.set_model(session, "sn-real")
+        assert session.build_run_options().summary_llm is None
+        result = await compact_session(session)
+        assert result["mode"] == "summary" and set(summary_clients) == {"sn-real"}
+    finally:
+        await raw.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("catalog_late", [True, False])
+async def test_summary_binding_rechecked_after_login_metadata_or_toggle_change(tmp_path, office_login, catalog_late):
+    from box_agent.cli_settings import CLISettings
+
+    session, raw = make_session(tmp_path, model="fixture-chat-a", api_base=RACCOON_API_BASE,
+                                api_key="box-agent-auth-json", auth_file=str(office_login))
+    session._terminal_settings = CLISettings(enable_raccoon_auto_route=not catalog_late)
+    catalog = models._catalog_chat_models(route_catalog())
+    if not catalog_late:
+        models._apply_catalog_capabilities(raw, catalog)
+    try:
+        models.set_model(session, "sn-real")
+        assert session.summary_llm.model == "fixture-chat-a"
+        if catalog_late:
+            models._apply_catalog_capabilities(models._client(session), catalog)
+        session._terminal_settings = CLISettings()
+        await models.ensure_terminal_request_model(session)
+        assert session.build_run_options().summary_llm is None
+        assert session.agent.llm.model == "sn-real"
+    finally:
+        await raw.aclose()

@@ -2171,11 +2171,9 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     terminal_enabled = getattr(session, "_terminal_settings", None) is not None
     plan_response = getattr(session, "_terminal_plan_response", None)
     if terminal_enabled:
-        from box_agent.terminal_models import RACCOON_ROUTE_DISABLED, ensure_turn_context_window, raccoon_model_blocked
+        from box_agent.terminal_models import ensure_terminal_request_model
 
-        await ensure_turn_context_window(session)
-        if raccoon_model_blocked(session, model=(command_invocation or {}).get("model")):
-            raise ValueError(RACCOON_ROUTE_DISABLED)
+        await ensure_terminal_request_model(session, model=(command_invocation or {}).get("model"))
         overrides.setdefault("require_plan_approval", session.require_plan_approval)
         overrides.setdefault("plan_approval", plan_response)
         if plan_response is not None and plan_response.get("decision") == "approved":
@@ -2767,6 +2765,8 @@ async def run_agent(
                     try:
                         await ensure_effort_catalog(agent_session)
                     except ModelCatalogUnavailable:
+                        if raccoon_model_blocked(agent_session):
+                            raise ValueError(RACCOON_ROUTE_DISABLED)
                         if explicit_effort and requested_effort != "default":
                             raise
                         catalog_failed = True
