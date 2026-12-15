@@ -151,7 +151,7 @@ async def test_omitted_turns_matches_existing_compact_engine(tmp_path, monkeypat
     assert len(observed) == 1 and observed[0].force and observed[0].require_summary
 
 
-async def _session_with_shell(tmp_path, log, prompts=("first", "second")):
+async def _session_with_shell(tmp_path, log, prompts=("first", "second"), *, first_answer=None):
     session, model = make_session(tmp_path, log)
     messages = session.agent.messages
     del messages[1:]
@@ -161,7 +161,8 @@ async def _session_with_shell(tmp_path, log, prompts=("first", "second")):
         messages.append(Message(role="user", content=prompt))
         log.append_unlogged_messages(messages[1:], turn=number, step=None)
         log.append("turn/start", {"turn": number})
-        messages.append(Message(role="assistant", content=f"{prompt} answer"))
+        answer = first_answer if number == 1 and first_answer is not None else f"{prompt} answer"
+        messages.append(Message(role="assistant", content=answer))
         log.append_unlogged_messages(messages[1:], turn=number, step=1)
         log.append("turn/end", {"turn": number, "reason": "completed"})
         log.flush()

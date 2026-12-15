@@ -2030,11 +2030,14 @@ class TerminalRenderer:
 
     def render(self, event: AgentEvent, *, replayed: bool = False) -> None:
         summary_error: OSError | None = None
+        summary = None
         if self.transcript is not None and not isinstance(event, LLMOutputEvent):
-            summary = None
-            if isinstance(event, SummarizationEvent) and self._compaction_summary is not None:
+            if (isinstance(event, SummarizationEvent) and event.mode == "summary"
+                    and self._compaction_summary is not None):
                 try:
                     summary = self._compaction_summary(event)
+                    if summary:
+                        summary = redact_diagnostic_text(strip_terminal_controls(summary)).strip() or None
                 except OSError as exc:
                     summary_error = exc
             self._record(cli_transcript.ENTRY_EVENT, cli_transcript.recorded_event(event),
@@ -2194,6 +2197,28 @@ class TerminalRenderer:
                 if (err and mode != "fallback") or mode in {"blocked", "error", "failed"}:
                     message = err or "Context limit reached · /compact or /clear to continue"
                     self._render_error_lines(message)
+                elif mode == "unchanged":
+                    self._emit_result_lines([
+                        f"Context unchanged ({before:,} estimated tokens). The summary would not save space.",
+                    ], token="inactive")
+                elif self.modern_interactive and mode == "fallback":
+                    note = "Using the local fallback; some earlier messages may be omitted."
+                    if event.trigger_source == "manual":
+                        note = "Earlier messages omitted from context; originals remain in the session log."
+                    self._emit_result_lines([
+                        f"No new summary · {before:,} → {after:,} estimated tokens", note,
+                    ], token="warning")
+                elif self.modern_interactive and event.trigger_source == "manual" and mode == "summary":
+                    lines = [f"Compacted · {before:,} → {after:,} estimated tokens"]
+                    if summary:
+                        lines[0] += " (ctrl+o to see full summary)"
+                        preview = " ".join(summary.split())
+                        lines.append(truncate_with_ellipsis(preview, self._terminal_width() - 5))
+                    self._emit_result_lines(lines, token="inactive")
+                    if event.head_truncated:
+                        self._emit_result_lines([
+                            "Summary excludes some earlier messages. Originals remain in the session log.",
+                        ], token="warning")
                 elif self.modern_interactive and mode != "resource_shedding":
                     self._print(self._style(f"{_RESULT_PREFIX}Compacted (ctrl+o to see full summary)", "inactive"))
                 else:

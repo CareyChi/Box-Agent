@@ -87,6 +87,9 @@ def terminal_class(inputs, records, *, trust=TRUST_NO, on_input=None):
         def take_draft(self):
             return ""
 
+        async def wait_for_interrupt(self):
+            await asyncio.Event().wait()
+
         async def read(self, **kwargs):
             if not remaining:
                 raise AssertionError("terminal script exhausted")
@@ -392,6 +395,51 @@ def test_editor_mode_is_applied_when_the_terminal_starts(interactive_loop):
                                         notification_channel="notifications_disabled"))
 
     assert records["editor_modes"] == ["vim"]
+
+
+def test_compact_from_resumed_cli_reduces_usage_and_shows_recorded_summary(interactive_cli, monkeypatch, capsys):
+    """从真实入口恢复已有会话；只替换摘要模型和终端，不发出网络请求。"""
+    from contextlib import closing
+
+    from box_agent.cli_commands import CommandController
+    from tests.test_context_control import OfflineSummaryModel, fixture_history
+
+    root, workspace = interactive_cli.home / "sessions", interactive_cli.workspace
+    record_trust(interactive_cli.home, workspace)
+    session_id = "compact-short-history"
+    history = fixture_history()[1:5]
+    with closing(SessionLog.create(root, session_id=session_id, cwd=workspace)) as log:
+        log.append_unlogged_messages(history, turn=1, step=1)
+        log.flush()
+
+    dispatch = CommandController.dispatch
+    model = OfflineSummaryModel()
+    readings = []
+    entries = []
+
+    async def observe(controller, text):
+        if text != "/compact":
+            return await dispatch(controller, text)
+        controller.session.summary_llm = model
+        readings.append(controller.context_info()["estimated_tokens"])
+        outcome = await dispatch(controller, text)
+        readings.append(controller.context_info()["estimated_tokens"])
+        entries.extend(controller.renderer.transcript.entries)
+        return outcome
+
+    monkeypatch.setattr(CommandController, "dispatch", observe)
+    status, _ = interactive_cli.run(["/compact", "/exit"], extra_argv=("--resume", session_id, "--theme", "plain"))
+    output = capsys.readouterr().out
+    assert status == 0 and len(model.requests) == 1
+    before, after = readings
+    assert after < before
+    assert f"Compacted · {before:,} → {after:,} estimated tokens" in output
+    assert "ctrl+o to see full summary" in output and "Goal: preserve the Box-Agent identity" in output
+    assert entries[-1].summary == model.summary_text.removeprefix("<summary>").removesuffix("</summary>")
+    with closing(SessionLog.open(root, session_id=session_id, cwd=workspace)) as log:
+        assert log.replay().messages[0].summary_body == entries[-1].summary
+        recorded = [message.content for _, message, _ in log.history_messages() if message.source != "runtime"]
+        assert recorded == [message.content for message in history]
 
 
 def test_saved_editor_mode_survives_a_session_reopen(interactive_cli):

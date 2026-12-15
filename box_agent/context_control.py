@@ -402,10 +402,30 @@ async def _compact_session(
             await run_session_write(log, finish_failed, result.error or "No valid compaction cut")
             raise RuntimeError(result.error or "The current conversation cannot be compacted within this budget")
 
+        unchanged = turns is None and result.estimated_after >= result.estimated_before
+        if result.mode == "fallback" and (log is None or unchanged):
+            raise RuntimeError("No valid summary was generated; the original context was kept.")
+        if result.head_truncated and log is None:
+            raise RuntimeError("The summary could not cover all messages; the original context was kept.")
+
+        mode = "unchanged" if unchanged else result.mode
+        after = result.estimated_before if unchanged else result.estimated_after
         committed = False
 
         def commit() -> None:
             nonlocal started, committed
+            # 只有实际缩短上下文才替换会话。回退菜单的局部摘要按指定边界执行，不以节省为目标。
+            if unchanged:
+                if log is not None:
+                    log.append("compaction/end", {
+                        "format": 2, "turn": turn, "step": 0, "mode": mode, "trigger": "manual",
+                        "estimatedBefore": result.estimated_before, "estimatedAfter": after,
+                        "summaryCalls": result.summary_calls, "summaryPath": result.summary_path,
+                    })
+                    log.flush()
+                started = False
+                committed = True
+                return
             result.messages[0] = original_system
             if log is not None:
                 if tuple(message._surface_seq for message in agent.messages[1:]) != source_seqs:
@@ -446,8 +466,9 @@ async def _compact_session(
             if not committed:
                 raise
         return {
-            "before_tokens": result.estimated_before, "after_tokens": result.estimated_after,
-            "mode": result.mode, "summary_calls": result.summary_calls,
+            "before_tokens": result.estimated_before, "after_tokens": after,
+            "mode": mode, "summary_calls": result.summary_calls,
+            **({"head_truncated": True} if result.head_truncated and mode == "summary" else {}),
         }
     except BaseException as error:
         if started:

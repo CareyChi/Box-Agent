@@ -124,6 +124,104 @@ async def test_manual_compaction_persists_native_plan_preserves_identity_and_pai
             assert len(child.history_messages()) == len(before) - 1
 
 
+@pytest.mark.parametrize("rounds", [1, 2, 5])
+async def test_manual_compaction_reduces_short_histories_and_ignores_old_usage(tmp_path, rounds):
+    from box_agent.schema import TokenUsage
+
+    with closing(SessionLog.create(tmp_path / "logs", session_id="short", cwd=tmp_path)) as log:
+        session, model = session_at(tmp_path, log)
+        messages = session.agent.messages
+        del messages[1 + 2 * rounds:]
+        old_user = messages[-2].content
+        history = [message.content for message in messages[1:]]
+        if rounds == 2:
+            messages[-1].usage = TokenUsage(prompt_tokens=3740, completion_tokens=1044, total_tokens=4784)
+        before = context_status(session)["estimated_tokens"]
+        result = await compact_session(session)
+        after = context_status(session)["estimated_tokens"]
+        assert result == {"mode": "summary", "before_tokens": before, "after_tokens": after, "summary_calls": 1}
+        assert after < before and len(model.requests) == 1
+        assert messages[1].summary_body in model.summary_text
+        assert any(old_user in str(message.content) for message in messages[1:])
+        assert messages[1:] == log.replay().messages
+        assert [message.content for _, message, _ in log.history_messages()] == history
+
+
+async def test_unhelpful_manual_summary_does_not_change_context_or_replace_the_log(tmp_path):
+    with closing(SessionLog.create(tmp_path / "logs", session_id="unchanged", cwd=tmp_path)) as log:
+        session, model = session_at(tmp_path, log)
+        messages = session.agent.messages
+        messages[1:] = [Message(role="user", content="Hi"), Message(role="assistant", content="Hello")]
+        original = [message.model_dump() for message in messages]
+        before = context_status(session)["estimated_tokens"]
+        result = await compact_session(session)
+        assert result == {"mode": "unchanged", "before_tokens": before, "after_tokens": before, "summary_calls": 1}
+        assert [message.model_dump() for message in messages] == original
+        assert [message.model_dump() for message in log.replay().messages] == original[1:]
+        assert log.events[-1]["type"] == "compaction/end"
+        assert log.events[-1]["data"]["mode"] == "unchanged"
+        assert len(model.requests) == 1 and not session.turn_active
+        assert session.agent._context_compaction_state.last_compaction_step is None
+
+
+async def test_invalid_manual_summary_without_durable_history_keeps_original_messages(tmp_path):
+    session, model = session_at(tmp_path)
+    model.summary_text = "Malformed summary"
+    original = [message.model_dump() for message in session.agent.messages]
+    with pytest.raises(RuntimeError, match="original context was kept"):
+        await compact_session(session)
+    assert [message.model_dump() for message in session.agent.messages] == original
+
+
+async def test_invalid_summary_on_short_logged_session_is_not_an_unchanged_success(tmp_path):
+    with closing(SessionLog.create(tmp_path / "logs", session_id="invalid", cwd=tmp_path)) as log:
+        session, model = session_at(tmp_path, log)
+        model.summary_text = "<summary></summary>"
+        session.agent.messages[1:] = [Message(role="user", content="Hi"), Message(role="assistant", content="Hello")]
+        original = [message.model_dump() for message in session.agent.messages[1:]]
+        with pytest.raises(RuntimeError, match="No valid summary"):
+            await compact_session(session)
+        assert log.events[-1]["type"] == "compaction/end" and log.events[-1]["data"]["mode"] == "error"
+        assert [message.model_dump() for message in log.replay().messages] == original
+        assert [message.model_dump() for message in session.agent.messages[1:]] == original
+
+
+@pytest.mark.parametrize("durable", [True, False])
+async def test_manual_summary_with_missing_input_requires_a_recoverable_original(tmp_path, durable):
+    class InputTooLarge(RuntimeError):
+        code = "context_length_exceeded"
+
+    with closing(SessionLog.create(tmp_path / "logs", session_id="truncated", cwd=tmp_path)) as log:
+        session, model = session_at(tmp_path, log if durable else None)
+        messages = session.agent.messages
+        del messages[5:]
+        original = [message.model_dump() for message in messages]
+        generate = model.generate_stream
+        requests = []
+
+        async def limited(messages, **kwargs):
+            requests.append([message.content for message in messages])
+            if len(requests) == 1:
+                raise InputTooLarge("This model's maximum context length is 12000 tokens.")
+            async for event in generate(messages, **kwargs):
+                yield event
+
+        model.generate_stream = limited
+        if durable:
+            result = await compact_session(session)
+            assert result["mode"] == "summary" and result["head_truncated"] is True
+            assert log.events[-1]["data"]["headTruncated"] is True
+            assert [message.content for _, message, _ in log.history_messages()] == [
+                message["content"] for message in original[1:]
+            ]
+        else:
+            with pytest.raises(RuntimeError, match="original context was kept"):
+                await compact_session(session)
+            assert [message.model_dump() for message in messages] == original
+        assert len(requests) == 2
+        assert original[2]["content"] in requests[0] and original[2]["content"] not in requests[1]
+
+
 async def test_manual_compaction_failure_keeps_original_surface(tmp_path):
     with closing(SessionLog.create(tmp_path / "logs", session_id="failure", cwd=tmp_path)) as log:
         session, model = session_at(tmp_path, log)

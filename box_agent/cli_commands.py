@@ -879,13 +879,17 @@ class CommandController:
                 self.renderer.render(DoneEvent(stop_reason=StopReason.INTERRUPTED, final_content=""))
                 return False
             result = operation.result()
+            # 摘要节点可能恰好替换一个原节点，按条目数缓存的占用量此时也已失效。
+            self._context_cache_key = None
             self.renderer.render(SummarizationEvent(
                 estimated_tokens=result["before_tokens"], api_tokens=0,
                 token_limit=self.session.agent.token_limit,
                 estimated_after=result["after_tokens"], mode=result["mode"],
                 summary_calls=result["summary_calls"],
+                trigger_source="manual" if options.get("turns") is None else "none",
+                head_truncated=result.get("head_truncated", False),
             ))
-            return True
+            return result["mode"] != "unchanged"
         except (OSError, RuntimeError, ValueError) as error:
             self.renderer.render(ErrorEvent(message=redact_diagnostic_text(str(error))))
             return False

@@ -2251,8 +2251,8 @@ def test_compact_renders_the_summary_event_in_modern_terminal(tmp_path, monkeypa
         "before_tokens": 1200, "after_tokens": 300, "mode": "summary", "summary_calls": 1})
     asyncio.run(controller.dispatch("/compact"))
     output = capsys.readouterr().out
-    assert "  ⎿  Compacted (ctrl+o to see full summary)" in output
-    assert "tokens" not in output
+    assert "  ⎿  Compacted · 1,200 → 300 estimated tokens" in output
+    assert "ctrl+o" not in output  # 没有摘要正文时不显示空的详情链接
     assert "{" not in output
     # 手动压缩不在回合内：渲染完指示器回到空闲
     assert controller.renderer.format_indicator() == ""
@@ -2266,6 +2266,54 @@ def test_compact_renders_the_summary_event_in_modern_terminal(tmp_path, monkeypa
     assert "(no summary model call)" in output
     assert "{" not in output
     assert controller.renderer.format_indicator() == ""
+
+
+@pytest.mark.parametrize("mode, after, notice", [
+    ("fallback", 350, "No new summary"),
+    ("unchanged", 1200, "Context unchanged"),
+])
+def test_manual_compaction_without_a_new_summary_does_not_link_an_old_one(
+    tmp_path, monkeypatch, capsys, mode, after, notice,
+):
+    from box_agent.cli_renderer import TerminalRenderer
+    from box_agent.cli_transcript import Transcript
+
+    controller, _, _ = _switch_controller(tmp_path, monkeypatch, panels=True)
+    controller.session.agent.token_limit = 4096
+    transcript = Transcript()
+    controller.renderer = TerminalRenderer(
+        theme="plain", width=100, transcript=transcript, compaction_summary=lambda _: "Old summary",
+    )
+    _install_compact_service(monkeypatch, {
+        "before_tokens": 1200, "after_tokens": after, "mode": mode, "summary_calls": 1,
+    })
+    asyncio.run(controller.dispatch("/compact"))
+    output = capsys.readouterr().out
+    assert notice in output and "Compacted" not in output and "ctrl+o" not in output
+    assert transcript.entries[-1].summary is None
+    if mode == "fallback":
+        assert "originals remain in the session log" in output
+
+
+def test_truncated_manual_summary_warns_and_sanitizes_the_preview(tmp_path, monkeypatch, capsys):
+    from box_agent.cli_renderer import TerminalRenderer
+    from box_agent.cli_transcript import Transcript
+
+    controller, _, _ = _switch_controller(tmp_path, monkeypatch, panels=True)
+    controller.session.agent.token_limit = 4096
+    transcript = Transcript()
+    controller.renderer = TerminalRenderer(
+        theme="plain", width=100, transcript=transcript,
+        compaction_summary=lambda _: "Last step\x1b[2J\napi_key=secret-example-token",
+    )
+    _install_compact_service(monkeypatch, {
+        "before_tokens": 1200, "after_tokens": 300, "mode": "summary", "summary_calls": 2, "head_truncated": True,
+    })
+    asyncio.run(controller.dispatch("/compact"))
+    output = capsys.readouterr().out
+    assert "Summary excludes some earlier messages" in output and "Last step" in output
+    for text in (output, transcript.entries[-1].summary):
+        assert "\x1b" not in text and "secret-example-token" not in text
 
 
 def test_compact_keeps_json_outside_modern_terminal(tmp_path, monkeypatch, capsys):

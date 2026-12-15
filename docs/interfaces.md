@@ -553,7 +553,7 @@ provider前原主header/context或新增修订头的append/flush失败均保持�
 
 L05 的斜杠语法见 [ui.md](ui.md) §6.3。以下是终端宿主层提供的数据与行为，不新增 ACP RPC，也不改变模型请求格式。
 
-- `compact_session(session, *, instructions="", turns=None, direction="up_to")`：省略回合数走原有整段压缩；部分压缩从最近的用户回合倒数（历史中没有 `turn/start` 时按用户消息数倒数），`up_to` 压缩边界前，`from` 压缩边界及之后，另一侧与工具调用配对保持不变；非法回合及空摘要侧不改历史。 整段及部分压缩的 `before_tokens/after_tokens` 与手动压缩日志的 `estimatedBefore/estimatedAfter` 使用同一口径：估算压缩前后的完整请求上下文（含保留侧和工具定义），不等于摘要模型本次输入长度。
+- `compact_session(session, *, instructions="", turns=None, direction="up_to")`：省略回合数走原有整段压缩；部分压缩从最近的用户回合倒数（历史中没有 `turn/start` 时按用户消息数倒数），`up_to` 压缩边界前，`from` 压缩边界及之后，另一侧与工具调用配对保持不变；非法回合及空摘要侧不改历史。 整段及部分压缩的 `before_tokens/after_tokens` 与手动压缩日志的 `estimatedBefore/estimatedAfter` 使用同一口径：估算压缩前后的完整请求上下文（含保留侧和工具定义），不等于摘要模型本次输入长度。手动整段压缩优先保留当前请求与最近的完整工具组；若生成的摘要仍未节省空间，可将已摘要的完整助手轮次纳入替换范围，不为节省空间额外移除上下文策略和运行时状态。若仍不能缩短请求则返回模式 `unchanged`，前后估算值相同，不替换历史。只有原始记录可从会话日志恢复时才允许本地回退或提交输入被截短的摘要；后者的结果另带 `head_truncated: true` 标记。
 - `collect_session_stats(workspace, *, home=None)` 返回 `sessions`、`messages`、按模型分组的 `input_tokens/output_tokens`、`active_days`、本地日期最近七天的 `daily_tokens` 与损坏日志数 `skipped`，不写 Session Log。仅统计当前工作目录有效历史，压缩保留副本不重复计数，模型名以请求路由为准。终端只在打开 Stats 页时收集统计。
 - LLM 客户端可选 `retry_scheduled_callback(exception, attempt, max_attempts, delay_seconds)` 在每次真正等待前调用；次数从 1 算，最大次数含首次请求，秒数与实际 sleep 同值；旧 `retry_callback(exception, attempt)` 不变。
 - 网络超时归为 `timeout`；无 HTTP 响应的连接拒绝、DNS 和 TLS 故障归为 `connection`；真实 5xx 与过载仍为 `server_error`。可识别的服务端业务错误优先维持既有分类。终端友好提示仅用于交互呈现，不替换无头、ACP、工具结果中的原始错误信息；既有脱敏规则保持。

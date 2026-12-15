@@ -1181,6 +1181,7 @@ async def _fit_compacted_history(
     projector: CompactedHistoryProjector | None, calibration: ContextTokenCalibration | None,
     session_log: SessionLog | None, log_hint: str,
     required_history_projector: CompactedHistoryProjector | None = None,
+    prefer_below: int | None = None,
 ) -> tuple[list[Message], int, CompactionDegradation | None, int]:
     """Rebuild and measure after each removal, keeping the summary and current user."""
     degradation: CompactionDegradation = {
@@ -1215,11 +1216,14 @@ async def _fit_compacted_history(
         return history, _calibrated_context_estimate(history, budget_tools, llm=llm, calibration=calibration)
 
     history, tokens = await rebuild()
-    if tokens <= target:
+    # 手动整段压缩不应把刚摘要的全部原文又带回。只为节省空间而收紧最近轮次，
+    # 不为达成软目标删除技能、用户原话、Goal、Plan 或 Todo。
+    recent_target = min(target, prefer_below - 1) if prefer_below is not None else target
+    if tokens <= recent_target:
         return history, tokens, None, cut
 
     for group in tool_message_groups(original, cut):
-        if tokens <= target:
+        if tokens <= recent_target:
             break
         if original[group.start].role != "assistant":
             continue
@@ -1599,6 +1603,10 @@ async def _maybe_summarize(
         )
 
     cut = len(messages) if partial_turns is not None else min(retained_indices, default=len(messages))
+    manual = require_summary and partial_turns is None
+    if manual:
+        # 自动压缩保留近期窗口；显式 /compact 优先只保留当前请求及其完整工具组。
+        cut = next((i for i in range(len(messages) - 1, cut, -1) if _is_real_user_message(messages[i])), cut)
     if cut == 1:
         first = next(tool_message_groups(messages, cut))
         if not messages[1].is_model_response or any(m.is_model_response for m in messages[first.stop:]):
@@ -1809,6 +1817,7 @@ async def _maybe_summarize(
         new_messages, estimated_after, degradation, cut = await _fit_compacted_history(
             messages, cut, summary, _runtime_state_sections(tools), llm=llm, budget_tools=budget_tools,
             target=target, projector=compacted_history_projector, calibration=calibration,
+            prefer_below=estimated if manual and not head_truncated else None,
             session_log=session_log, log_hint=_session_log_hint(session_log, tools),
             required_history_projector=required_history_projector,
         )

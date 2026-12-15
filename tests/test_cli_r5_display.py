@@ -131,7 +131,7 @@ async def test_resume_full_mode_is_cyclable_unless_explicitly_overridden(startup
     assert seen == [("full", True), ("full", True), ("default", False)]
 
 
-async def test_interactive_invalid_summary_routes_warning_to_log_and_shows_success(
+async def test_interactive_invalid_summary_routes_warning_to_log_and_reports_fallback(
     startup, monkeypatch, capsys, caplog,
 ):
     from box_agent.kernel.context_engine import _maybe_summarize
@@ -157,7 +157,8 @@ async def test_interactive_invalid_summary_routes_warning_to_log_and_shows_succe
     assert await cli.run_agent(**startup, cli_options={"agent": "original"}) == 0
     captured = capsys.readouterr()
     visible = captured.out + captured.err + caplog.text
-    assert "  ⎿  Compacted (ctrl+o to see full summary)" in captured.out
+    assert "  ⎿  No new summary · 3,000 →" in captured.out and "local fallback" in captured.out
+    assert "Compacted" not in captured.out and "ctrl+o" not in captured.out
     assert "other warning" in visible and "summarization failed" not in visible and "<summary>" not in visible
     log = startup["config_file"].parent / "log" / f"compaction_{os.getpid()}.log"
     saved = log.read_text(encoding="utf-8")

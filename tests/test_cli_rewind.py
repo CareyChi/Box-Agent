@@ -595,7 +595,10 @@ async def test_compacted_session_still_lists_the_recorded_prompts(session_log):
 async def test_rewind_only_offers_summary_for_live_prompt_sequences(session_log, options, removed, retained):
     workspace, log = session_log
     # 同名提示与插入的 shell 消息不能替代已经被摘要覆盖的原提示。
-    session, model = await _session_with_shell(workspace, log, ("same", "same", "same"))
+    # 整段压缩需要实际可节省的正文；短回复应原样保留，不能用于验证压缩后的边界。
+    session, model = await _session_with_shell(
+        workspace, log, ("same", "same", "same"), first_answer="Evidence from the first task. " * 180,
+    )
     await context_control.compact_session(session, **options)
     terminal = _FakeTerminal([retained, None, removed, "conversation"])
     sessions = _FakeSessions(listing=_listing(log, changed_turns={3}))
@@ -618,7 +621,9 @@ async def test_rewind_only_offers_summary_for_live_prompt_sequences(session_log,
 async def test_compact_ctrl_c_matches_durable_result(session_log, monkeypatch, command, during_write):
     workspace, log = session_log
     prompt = "second prompt\nbody"
-    session, _ = await _session_with_shell(workspace, log, ("first", prompt))
+    session, _ = await _session_with_shell(
+        workspace, log, ("first", prompt), first_answer="Evidence from the first task. " * 180,
+    )
     before = log.replay().messages
     renderer = Mock(activity="ready")
     monkeypatch.setattr(cli_commands, "interactive_panels", lambda: True)
@@ -682,7 +687,7 @@ async def test_compact_ctrl_c_matches_durable_result(session_log, monkeypatch, c
         renderer.render.assert_called_once_with(SummarizationEvent(
             estimated_tokens=ends[0]["estimatedBefore"], api_tokens=0,
             token_limit=session.agent.token_limit, estimated_after=ends[0]["estimatedAfter"],
-            mode="summary", summary_calls=1))
+            mode="summary", summary_calls=1, trigger_source="manual" if command == "/compact" else "none"))
     else:
         assert ends[0]["mode"] == "error" and log.replay().messages == before
         renderer.render.assert_called_once_with(DoneEvent(stop_reason=StopReason.INTERRUPTED, final_content=""))
