@@ -42,7 +42,7 @@ from box_agent import cli_clipboard, cli_editor, cli_theme
 from box_agent.api.input import UserInput
 from box_agent.cli_effort import EffortAnimation, effort_track
 from box_agent.cli_history_search import HistorySearch
-from box_agent.cli_meter import SessionMetrics, footer_meter_rows, row_width
+from box_agent.cli_meter import SessionMetrics, footer_meter, row_width
 from box_agent.cli_permissions import (
     apply_permission_decision,
     has_existing_permission_grant,
@@ -909,7 +909,7 @@ def format_footer_line(
 
     left: list[tuple[str, str]] = [("", "  ")]
     if notice is not None:
-        left = [("class:error", notice)]
+        left = [("class:error", " ".join(notice.splitlines()))]
     elif exit_prompt:
         left.append(("class:inactive", exit_prompt))
     elif paste_collapsed:
@@ -932,25 +932,28 @@ def format_footer_line(
             warning = f"Context low ({pct}% remaining) · Run /compact to compact & continue"
         right = [("class:warning", warning)]
 
-    rows = footer_meter_rows(context, office_points, session_metrics, width=width, color=color)
-    if rows:
-        # 紧张提示独立放在上面；窄屏下按整栏换行，保持右对齐。
-        result = [*_truncate_fragments(right, width), ("", "\n")] if right else []
-        result.extend(_truncate_fragments(left, width))
-        for index, row in enumerate(rows):
-            start = width - row_width(row)
-            gap = start - row_width(left)
-            result.append(("", " " * gap if index == 0 and gap >= 2 else "\n" + " " * start))
-            result.extend(row)
-        return result
+    meter = footer_meter(context, office_points, metrics=session_metrics, width=width, color=color)
+    if right and meter:
+        right.append(("", "  "))
+    right.extend(meter)
+    available = width - row_width(right) - (2 if right else 0)
+    if notice is not None and right:
+        # 长错误提示只使用正常左栏空间，不挤动右侧统计。
+        mode = _mode_label_fragments(permission_mode, busy=busy, status_line_configured=status_line_configured)
+        if available >= 2 + row_width(mode):
+            left = _truncate_fragments(left, available)
+    left_width = row_width(left)
+    if left_width > available:
+        if notice is not None or exit_prompt or paste_collapsed or shell_mode:
+            return _truncate_fragments(left, width)
+        # 放不下完整一行时只显示原色图标和模式首词。每次重绘都按当前列宽重新判断。
+        style, label = _MODE_LABELS.get(permission_mode, ("class:inactive", DEFAULT_MODE_LABEL))
+        short = " ".join(label.split()[:2])
+        indent = [("", "  ")] if width >= 2 + calculate_display_width(short) else []
+        return _truncate_fragments([*indent, (style, short)], width)
     if not right:
-        return _truncate_fragments(left, width)
-
-    left_w = sum(calculate_display_width(text) for _, text in left)
-    right_w = sum(calculate_display_width(text) for _, text in right)
-    if left_w + 2 + right_w <= width:
-        return [*left, ("", " " * (width - left_w - right_w)), *right]
-    return [*_truncate_fragments(left, width), ("", "\n"), *_truncate_fragments(right, width)]
+        return left
+    return [*left, ("", " " * (available - left_width + 2)), *right]
 
 
 def format_status_line(
@@ -1927,7 +1930,7 @@ class TerminalInput:
         exit_prompt = self._active_exit_prompt()
         insert = [("class:subtle", VIM_INSERT_LABEL), ("", "  ")] if self._vim_insert() else []
         if self._notice is not None and self._context_info is None and self._office_points is None:
-            return _truncate_fragments([("class:error", self._notice)], width)
+            return _truncate_fragments([("class:error", " ".join(self._notice.splitlines()))], width)
         if self._permission_mode is None and self._context_info is None:
             raw = self._status()
             if exit_prompt:
@@ -1940,7 +1943,7 @@ class TerminalInput:
                     right_w = sum(calculate_display_width(text) for _, text in right)
                     if left_w + 2 + right_w <= width:
                         return [*left, ("", " " * (width - left_w - right_w)), *right]
-                    return [*_truncate_fragments(left, width), ("", "\n"), *_truncate_fragments(right, width)]
+                    return _truncate_fragments(left, width)
                 return _truncate_fragments([("class:subtle", exit_prompt)], width)
             if isinstance(raw, list) and raw:
                 return [*insert, *raw]
@@ -2045,7 +2048,7 @@ class TerminalInput:
             filter=Condition(lambda: self._status_line is not None and bool(self._status_line())),
         )
         footer_container = ConditionalContainer(
-            Window(FormattedTextControl(self._footer_fragments), dont_extend_height=True, wrap_lines=False),
+            Window(FormattedTextControl(self._footer_fragments), height=1, wrap_lines=False),
             filter=Condition(lambda: not self._menu.open and not self._file_menu.open
                              and not self._show_shortcuts and bool(self._footer_fragments())),
         )

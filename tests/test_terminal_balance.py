@@ -28,9 +28,9 @@ def test_meter_uses_selected_window_and_preserves_columns_at_each_width(color):
     # 可用输入预算、压缩线、累计总量不应充当当前上下文窗口。
     context = {"estimated_tokens": 6_700, "context_window": 300_000,
                "input_limit": 267_000, "trigger_tokens": 220_000, "maximum_window": 1_000_000}
-    for width in (120, 96, 80, 60, 39, 34):
-        row = _text(format_footer_line(context=context, office_points="—", width=width, color=color))
-        line = row.splitlines()[-1]
+    for width in (140, 121, 120, 103, 102, 96, 80):
+        line = _text(format_footer_line(context=context, office_points="—", width=width, color=color))
+        assert "\n" not in line
         assert "2.2%" in line and "6.7K / 300K" in line and "✦ —" in line
         positions = (line.index("6.7K / 300K"), line.index("✦"))
         assert positions == (width - 27, width - 10)
@@ -42,12 +42,19 @@ def test_meter_uses_selected_window_and_preserves_columns_at_each_width(color):
             (1_048_576, 1_048_576, "1000000000", "1M / 1M"),
         ):
             info = dict(context, estimated_tokens=used, context_window=window)
-            for options in ({"busy": True}, {"exit_prompt": "ctrl+c again to exit"},
-                            {"notice": "报错" * 100}, {"context_remaining_percent": 5}):
-                rows = _text(format_footer_line("full", context=info, office_points=points, width=width,
-                                                color=color, **options)).splitlines()
-                assert all(get_cwidth(item) <= width for item in rows)
-                assert (rows[-1].index(label), rows[-1].index("✦")) == positions
+            for options, minimum in (
+                ({"busy": True}, 103),
+                ({"exit_prompt": "ctrl+c again to exit"}, 62),
+                ({"notice": "报错" * 100}, 78),
+                ({"context_remaining_percent": 5}, 121),
+            ):
+                row = _text(format_footer_line("full", context=info, office_points=points, width=width,
+                                               color=color, **options))
+                assert "\n" not in row and get_cwidth(row) <= width
+                if width < minimum:
+                    assert row == "  ⏵⏵ bypass"
+                else:
+                    assert (get_cwidth(row.split(label)[0]), get_cwidth(row.split("✦")[0])) == positions
 
 
 def test_meter_fill_and_narrow_terminal_degradation():
@@ -57,11 +64,11 @@ def test_meter_fill_and_narrow_terminal_degradation():
     assert len(dict(parts)["class:context-filled"]) == 4
     assert len(dict(parts)["class:context-track"]) == 12
     assert _text(parts).index("50K / 200K") == 105
-    for width in range(1, 40):
-        rows = _text(format_footer_line(context=context, office_points="460", width=width)).splitlines()
-        assert all(get_cwidth(row) <= width for row in rows)
-        if width >= 6:
-            assert "25%" in rows[-1]
+    for width in range(1, 76):
+        row = _text(format_footer_line(context=context, office_points="460", width=width))
+        assert "\n" not in row and get_cwidth(row) <= width
+        if width >= 10:
+            assert row == "  ⏸ manual"
     missing = _text(format_footer_line(context={"estimated_tokens": 5, "input_limit": 100}, office_points="0"))
     assert "✦ 0" in missing and "%" not in missing
 
@@ -307,7 +314,7 @@ def _consumed(points, status="settled"):
 @pytest.mark.parametrize("color", [True, False])
 def test_session_columns_hold_under_long_cjk_notices_and_variable_meter_values(color):
     context = {"context_window": 300_000, "estimated_tokens": 6_700}
-    for width in range(1, 133):
+    for width in (142, 151, 180):
         positions = {}
         for spent, hit, display, available, options in (
             ("—", None, "—", "—", {"context": None}),
@@ -316,25 +323,109 @@ def test_session_columns_hold_under_long_cjk_notices_and_variable_meter_values(c
             ("1234567", 97.113, "97.1%", "74", {"context": context, "notice": "A" * 160}),
             ("2", 60.0, "60%", "1", {"context": context, "context_remaining_percent": 12}),
         ):
-            rows = _text(format_footer_line(
+            row = _text(format_footer_line(
                 width=width, color=color, session_metrics=(spent, hit), office_points=available, **options,
-            )).splitlines()
-            assert all(get_cwidth(row) <= width for row in rows)
-            for icon, label, minimum in (
-                ("($) ", spent if len(spent) <= 6 else "1.2M", 10),
-                ("▤✓ ", display, 8),
+            ))
+            assert "\n" not in row and get_cwidth(row) == width
+            for icon, label in (
+                ("($) ", spent if len(spent) <= 6 else "1.2M"),
+                ("▤✓ ", display),
             ):
-                if width < minimum:
-                    continue
-                cells = [(index, get_cwidth(row.split(icon)[0])) for index, row in enumerate(reversed(rows))
-                         if icon + label in row]
-                assert len(cells) == 1
-                assert positions.setdefault(icon, cells) == cells
-        if width >= 60:
-            assert positions == {"($) ": [(0, width - (66 if width >= 100 else 60))],
-                                 "▤✓ ": [(0, width - (54 if width >= 100 else 48))]}
+                assert row.count(icon + label) == 1
+                column = get_cwidth(row.split(icon)[0])
+                assert positions.setdefault(icon, column) == column
+        assert positions == {"($) ": width - 66, "▤✓ ": width - 54}
     outside = _text(format_footer_line(context=context, session_metrics=(None, 57.36)))
     assert "▤✓ 57.4%" in outside and "($)" not in outside and "✦" not in outside
+
+
+@pytest.mark.parametrize("mode,short,style", [
+    ("default", "⏸ manual", "class:inactive"),
+    ("acceptEdits", "⏵⏵ accept", "class:autoaccept"),
+    ("plan", "⏸ plan", "class:planmode"),
+    ("full", "⏵⏵ bypass", "class:error"),
+])
+@pytest.mark.parametrize("options", [{}, {"busy": True}, {"insert_mode": True},
+                                      {"context_remaining_percent": 10, "auto_compact": False}])
+def test_footer_restores_all_fields_together_without_a_second_row(mode, short, style, options):
+    restored = False
+    for width in range(1, 181):
+        parts = format_footer_line(
+            mode, width=width, context={"context_window": 300_000, "estimated_tokens": 6_700},
+            session_metrics=("2", 97.1), office_points="460", **options,
+        )
+        row = _text(parts)
+        assert "\n" not in row and get_cwidth(row) <= width
+        if "✦" in row:
+            restored = True
+            assert all(field in row for field in ("($) 2", "▤✓ 97.1%", "2.2%", "6.7K / 300K", "✦ 460"))
+            assert get_cwidth(row) == width
+        else:
+            assert not restored
+            if width >= get_cwidth(short) + 2:
+                assert parts == [("", "  "), (style, short)]
+    assert restored
+
+
+def test_compact_footer_keeps_temporary_prompts_on_one_line():
+    for options, label in (
+        ({"exit_prompt": "ctrl+c again to exit"}, "ctrl+c again to exit"),
+        ({"shell_mode": True}, "! for shell mode"),
+        ({"paste_collapsed": True}, "paste again to expand"),
+        ({"notice": "输入\n出错" * 20}, "输入 出错"),
+    ):
+        row = _text(format_footer_line("full", width=32, session_metrics=("2", 97.1), **options))
+        assert label in row and "\n" not in row and "($)" not in row and get_cwidth(row) <= 32
+
+
+@pytest.mark.asyncio
+async def test_live_footer_resize_at_exact_fit_preserves_draft_and_restores_current_values(tmp_path):
+    class Output(DummyOutput):
+        columns = 106
+
+        def get_size(self):
+            return Size(rows=20, columns=self.columns)
+
+    output = Output()
+    with create_pipe_input() as pipe:
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history", commands={},
+                                 input=pipe, output=output, theme="plain", todo_panel_formatter=lambda _: [])
+        app = terminal.session.app
+        spent = "2"
+        terminal.configure_host(
+            permission_mode=lambda: "full",
+            context_info=lambda: {"context_window": 300_000, "estimated_tokens": 6_700},
+            office_points=lambda: "460", session_metrics=lambda: (spent, 97.1),
+        )
+
+        def frame():
+            screen = app.renderer._last_screen
+            if screen is None:
+                return ""
+            return "\n".join("".join(screen.data_buffer[y][x].char for x in range(output.columns)).rstrip()
+                             for y in range(screen.height))
+
+        draft = asyncio.create_task(terminal.read())
+        try:
+            pipe.send_text("草稿")
+            await _until(lambda: "($) 2 " in frame() and "草稿" in frame())
+            for width in (105, 60):
+                output.columns = width
+                app.invalidate()
+                await _until(lambda: "  ⏵⏵ bypass" in frame().splitlines() and "($)" not in frame())
+                assert all(word not in frame() for word in ("shift+tab", "▤✓", "✦", "300K"))
+                assert _text(terminal._footer_fragments()) == "  ⏵⏵ bypass"
+            spent = "18"
+            output.columns = 106
+            app.invalidate()
+            await _until(lambda: "($) 18 " in frame())
+            row, = [line for line in frame().splitlines() if "bypass" in line]
+            assert all(word in row for word in ("permissions on (shift+tab)", "▤✓ 97.1%", "6.7K / 300K", "✦ 460"))
+            pipe.send_text("\r")
+            assert await asyncio.wait_for(draft, 3) == "草稿"
+        finally:
+            draft.cancel()
+            await asyncio.gather(draft, return_exceptions=True)
 
 
 @pytest.mark.asyncio
