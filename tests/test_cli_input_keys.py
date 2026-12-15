@@ -526,7 +526,7 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         await wait_until(lambda: state["mode"] == "plan")
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:planmode", "⏸ plan mode on"),
+            ("class:planmode", "⏸ plan mode"),
             ("class:inactive", " (shift+tab)"),
         ]
 

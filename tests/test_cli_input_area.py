@@ -138,7 +138,7 @@ def test_footer_left_line_follows_the_mode_and_run_state(tmp_path):
         state["mode"] = "plan"
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:planmode", "⏸ plan mode on"),
+            ("class:planmode", "⏸ plan mode"),
             ("class:inactive", " (shift+tab)"),
         ]
         state["mode"] = "full"
@@ -158,7 +158,7 @@ def test_footer_left_line_follows_the_mode_and_run_state(tmp_path):
         state["mode"] = "plan"
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:planmode", "⏸ plan mode on"),
+            ("class:planmode", "⏸ plan mode"),
             ("class:inactive", " (shift+tab)"),
             ("class:inactive", " · esc to interrupt"),
         ]

@@ -487,5 +487,5 @@ def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
     assert [state[0] for state in observed_states] == ["acceptEdits", "plan", "default"]
     assert [state[1] for state in observed_states] == [False, True, True]
     assert "accept edits on" in observed_states[0][2]
-    assert "plan mode on" in observed_states[1][2]
+    assert "plan mode (shift+tab)" in observed_states[1][2]
     assert observed_states[2][2] == "  ⏸ manual mode on · esc to interrupt"

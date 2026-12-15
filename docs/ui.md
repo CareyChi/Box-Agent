@@ -146,7 +146,7 @@
 - 左侧一行（缩进两格）常驻当前权限模式标签：
   - `default`：`⏸ manual mode on · ? for shortcuts`，`inactive` 色
   - `acceptEdits`：`⏵⏵ accept edits on (shift+tab)`，`autoAccept` 色
-  - `plan`：`⏸ plan mode on (shift+tab)`，`planMode` 色
+  - `plan`：`⏸ plan mode (shift+tab)`，`planMode` 色
   - `full`：`⏵⏵ bypass permissions on (shift+tab)`，`error` 色
   - 括号部分为 `inactive` 色。运行中 `default` 显示 `⏸ manual mode on · esc to interrupt`，其他模式在标签后追加 ` · esc to interrupt`。
   - 底栏始终只占一行。完整一行放不下时，左侧保留原色模式短标（`⏸ manual`、`⏵⏵ accept`、`⏸ plan`、`⏵⏵ bypass`），只隐藏短标与会话统计之间的内容。右侧会话积分、缓存命中率、上下文计量和账户余额保持原列，运行中与空闲时规则相同。极窄时按整项取舍，优先保留会话积分和缓存命中率。临时提示仍可替换左侧短标；宽度足够时自动恢复完整一行。

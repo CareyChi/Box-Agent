@@ -135,7 +135,7 @@ SEND_QUEUED_NOW = "\x00box-agent:send-queued-now"
 
 _MODE_LABELS: dict[str, tuple[str, str]] = {
     "acceptEdits": ("class:autoaccept", "⏵⏵ accept edits on"),
-    "plan": ("class:planmode", "⏸ plan mode on"),
+    "plan": ("class:planmode", "⏸ plan mode"),
     "full": ("class:error", "⏵⏵ bypass permissions on"),
 }
 DEFAULT_MODE_LABEL = "⏸ manual mode on"
