@@ -11,7 +11,7 @@ from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 
 
 _PALETTE = tuple(f"class:effort-{name}" for name in ("low", "medium", "high", "xhigh", "max"))
-_FRAME_SECONDS = {"xhigh": 0.1, "max": 0.2}
+_FRAME_SECONDS = {"xhigh": 0.1, "max": 0.15}
 
 
 def effort_label_fragments(label: str, *, frame: int | None = None) -> list[tuple[str, str]]:

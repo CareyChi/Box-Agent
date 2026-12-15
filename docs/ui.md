@@ -117,7 +117,7 @@
 | `diffAddedWord` / `diffRemovedWord` | diff 行内改动片段背景 | 56,166,96 / 179,89,107 | 47,157,68 / 209,69,75 |
 | `effort-low` / `effort-medium` | 橙黄、薄荷绿 | 226,176,108 / 122,207,179 | 157,99,28 / 33,125,99 |
 | `effort-high` / `effort-xhigh` | 蓝、紫 | 120,168,232 / 182,149,229 | 48,99,174 / 119,75,170 |
-| `effort-max` / `effort-glint` | 五色中的红、紫色档位扫光（浅色主题用紫底） | 222,134,137 / 211,172,255 | 174,76,83 / 222,198,255 |
+| `effort-max` / `effort-glint` | 五色中的红、紫色档位扫光（浅色主题用紫底） | 222,134,137 / 219,184,255 | 174,76,83 / 229,208,255 |
 | `context-mcp` / `context-instructions` | MCP 工具及服务指令 | 8,145,178 / 22,163,74 | 8,112,139 / 20,120,56 |
 | `context-messages` | 消息占用 | 130,125,189 | 93,84,160 |
 
@@ -288,7 +288,7 @@
 - Ctrl+R 历史搜索：输入框下方显示 `reverse-i-search: <查询>`，当前匹配显示在输入框中；再按 Ctrl+R 找更早的匹配；Tab 或 Esc 接受并继续编辑，Enter 接受并提交，Ctrl+C 或查询为空时按 Backspace 取消并恢复原草稿；无匹配时该行显示 `no matching history: <查询>`，Enter 不提交；查询为空时 Enter 提交输入框现有内容。只匹配历史记录，不匹配当前草稿。
 - `/model` 选择器：打开时选中当前模型，当前项标 `✔`；←/→ 使用高亮行所属模型与档案的实际档位名称和范围，与 `/effort` 一致，提交时传档位 ID；原档位不可用时回到服务商默认，无可调档位时隐藏调节行。超出可见高度时，在列表右侧绘制随筛选结果、窗口高度和滚动位置变化的竖向滚动条。底部提示 `↑/↓ to select · ←/→ effort · Enter to save as default · s for this session only · Esc to cancel`。
 - 现代输入的交互终端中，`/model`、`/effort`（选择器或带参数）切换后只输出一行，不输出结构化结果：`Set model to <模型 ID>`、`Set effort level to <档位>`；经选择器保存为默认时追加 ` and saved as your default for new sessions`，仅本会话时追加 ` for this session only`。无头与兼容输入不变。
-- `/model` 与 `/effort` 共用水平分段轨道，两端是方向箭头，节点下方为实际档位名称。档位名称与下方的模型列表或按键提示之间空一行。已过节点 `●`、当前焦点 `◉`、后续节点 `○`，窄屏优先保留焦点及相邻档位。高亮 `low`、`medium`、`high`、`xhigh` 分别为橙黄、薄荷绿、蓝、紫。`xhigh` 每 0.1 秒从左到右逐个字母提亮为亮紫色，扫过后暂停 0.5 秒再循环；`max` 依次取上述四色加红色，每 0.2 秒向左轮换一色，从前三色起。只在选中相应档位时播放，无色模式不播放。
+- `/model` 与 `/effort` 共用水平分段轨道，两端是方向箭头，节点下方为实际档位名称。档位名称与下方的模型列表或按键提示之间空一行。已过节点 `●`、当前焦点 `◉`、后续节点 `○`，窄屏优先保留焦点及相邻档位。高亮 `low`、`medium`、`high`、`xhigh` 分别为橙黄、薄荷绿、蓝、紫。`xhigh` 每 0.1 秒从左到右逐个字母提亮为亮紫色，扫过后暂停 0.5 秒再循环；`max` 依次取上述四色加红色，每 0.15 秒向左轮换一色，从前三色起。只在选中相应档位时播放，无色模式不播放。
 - `/effort`（无参数）：←/→ 移动，当前值标 `✔`；`Enter` 保存为默认，`s` 只用于本会话，Esc 取消。保存的默认档位不被启动时的模型支持时，回落为模型默认并提示一行，不改写已保存的默认；命令行显式传入不支持的 `--effort` 照旧报错。
 - `/resume`（无参数）：选择器每项两行：标题（用户命名，否则首条提示摘要）；`<相对时间> · <消息数> messages`（`inactive` 色）。默认只列当前工作目录的会话，Ctrl+A 在当前目录与全部项目间切换；输入任意可打印字符（Space 除外）进入搜索，匹配标题与用户消息正文；Space 打开只读预览（该会话最近的用户与助手消息），Esc 返回列表；Ctrl+R 重命名选中会话；Enter 恢复，Esc 关闭。底部提示 `↑/↓ to select · Enter to resume · Space to preview · Ctrl+R to rename · Ctrl+A all projects · type to search · Esc to cancel`。列出与搜索覆盖范围内的全部会话，不设条数上限。标题 `Resume session`；有搜索词时显示 `Filter: <查询>`，重命名时显示 `Rename: <文本>`；无结果显示 `No matching options`；预览按行显示，每条以 `user:` 或 `assistant:` 开头。
 - `/help`：标签面板，标题 `Box Agent <版本>`，各页只读。

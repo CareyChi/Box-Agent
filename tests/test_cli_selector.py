@@ -371,9 +371,9 @@ def test_effort_palette_glint_pause_and_rainbow():
     assert label("max") == label("max", frame=0)
     light = cli_theme.resolve_theme("light", color=True)
     dark = cli_theme.resolve_theme("dark", color=True)
-    assert dark.style().get_attrs_for_style_str("class:effort-glint").color == "d3acff"
+    assert dark.style().get_attrs_for_style_str("class:effort-glint").color == "dbb8ff"
     light_glint = light.style().get_attrs_for_style_str("class:effort-glint")
-    assert light_glint.color == "dec6ff"
+    assert light_glint.color == "e5d0ff"
     assert light_glint.bgcolor == light.hex("effort-xhigh")[1:]
 
 
@@ -394,7 +394,7 @@ def test_effort_track_narrow_labels_and_click_targets():
             assert targets[1, text.index("xhigh")] == 2
 
 
-def test_max_rotates_every_200ms_without_slowing_xhigh(monkeypatch):
+def test_max_rotates_every_150ms_without_slowing_xhigh(monkeypatch):
     async def exercise():
         loop = asyncio.get_running_loop()
         animation = cli_effort.EffortAnimation(True)
@@ -402,14 +402,18 @@ def test_max_rotates_every_200ms_without_slowing_xhigh(monkeypatch):
             now = 0.0
             patch.setattr(loop, "time", lambda: now)
             assert animation.frame("max") == 0
-            assert animation._timer.when() == 0.2
-            now = 0.199
+            assert animation._timer.when() == 0.15
+            now = 0.149
             assert animation.frame("max") == 0
-            now = 0.2
+            now = 0.15
             assert animation.frame("max") == 1
+            now = 0.749
+            assert animation.frame("max") == 4
+            now = 0.75
+            assert animation.frame("max") == 5
             assert animation.frame("xhigh") == 0
             assert animation._timer.when() == now + 0.1
-            now = 0.3
+            now = 0.85
             assert animation.frame("xhigh") == 1
             animation.close()
 
