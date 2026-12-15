@@ -91,6 +91,8 @@ def effort_track(
             spare += sizes[end] + 1
 
     focus = effort_label_fragments(labels[anchor])[0][0] if selection >= 0 else "class:inactive"
+    selected_name = ([("class:effort-off", labels[anchor])] if labels[anchor].casefold() == "off"
+                     else effort_label_fragments(labels[anchor], frame=frame))
     arrow = "class:effort-high"
     if spare < 0:
         text = truncate_with_ellipsis(labels[anchor], width) if width > 1 else "…"
@@ -98,8 +100,7 @@ def effort_track(
         if targets is not None:
             targets[0, center] = anchor
             targets.update({(1, i): anchor for i in range(len(text))})
-        fragments = (effort_label_fragments(text, frame=frame)
-                     if selection >= 0 and text == labels[anchor] else [(focus, text)])
+        fragments = selected_name if selection >= 0 and text == labels[anchor] else [(focus, text)]
         return [[("", " " * center), (focus, "◉" if selection >= 0 else "○")], fragments]
 
     rail = [(arrow, "◀")]
@@ -124,7 +125,7 @@ def effort_track(
         padding = left - name_col
         names.append(("", " " * padding))
         if index == selection:
-            names.extend(effort_label_fragments(label, frame=frame))
+            names.extend(selected_name)
         else:
             names.append(("class:inactive", label))
         if index == current:

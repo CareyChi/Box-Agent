@@ -402,6 +402,18 @@ def test_model_id_stays_dim_and_current_mark_survives_clipping():
     assert "…" in lines[-1] and lines[-1].endswith("raw-456")
 
 
+def test_off_uses_its_own_color_only_when_selected_in_both_pickers():
+    model = cli_input.format_selector_fragments("Model", GROUPED_CHOICES, effort_options=["Off", "high"])
+    effort = cli_input.format_effort_fragments("Effort", [("off", "off"), ("high", "high")], width=4)
+    assert ("class:effort-off", "Off") in model
+    assert ("class:effort-off", "off") in effort
+    _, names = cli_effort.effort_track(["off", "low"], selection=1, width=32)
+    assert ("class:inactive", "off") in names
+    for mode, color in (("dark", "d9dee5"), ("light", "6b727d")):
+        style = cli_theme.resolve_theme(mode, color=True).style()
+        assert style.get_attrs_for_style_str("class:effort-off").color == color
+
+
 def test_effort_palette_glint_pause_and_rainbow():
     label = cli_effort.effort_label_fragments
     for name in ("low", "medium", "high", "xhigh"):
