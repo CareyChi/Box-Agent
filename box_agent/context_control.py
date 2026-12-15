@@ -10,7 +10,7 @@ import json
 from typing import Any, Literal
 
 from .agent import AgentRunOptions
-from .cli_settings import CLISettings
+from .cli_settings import CLISettings, CompactMode
 from .context_input import DefaultContextEngine
 from .compact_policy import ControlledCompactEngine, ThresholdState as _ThresholdState
 from .kernel.context_engine import (
@@ -77,15 +77,23 @@ async def set_autocompact_window(session: Any, window: int | None) -> dict[str, 
 def configure_context(
     session: Any, *, auto_compact: bool = True,
     compact_threshold: float | None = None, token_budget: int | None = None,
+    compact_mode: CompactMode | None = None, before_bind: Callable[[], None] | None = None,
 ) -> None:
-    CLISettings(auto_compact=auto_compact, compact_threshold=compact_threshold, token_budget=token_budget)
-    if session.turn_active or session.run_handle.is_active:
-        raise RuntimeError("Change context settings after the active turn has finished")
-    if not hasattr(session, "_context_native_limit"):
-        session._context_native_limit = session.agent.token_limit
-    policy = {
+    policy: dict[str, Any] = {
         "auto_compact": auto_compact, "compact_threshold": compact_threshold, "token_budget": token_budget,
     }
+    # Agent 切换只调整阈值等策略，保留终端选择；非终端调用不引入额外默认值。
+    if compact_mode is None:
+        compact_mode = getattr(session, "context_policy", {}).get("compact_mode")
+    if compact_mode is not None:
+        policy["compact_mode"] = compact_mode
+    CLISettings(**policy)
+    if session.turn_active or session.run_handle.is_active:
+        raise RuntimeError("Change context settings after the active turn has finished")
+    if before_bind is not None:
+        before_bind()
+    if not hasattr(session, "_context_native_limit"):
+        session._context_native_limit = session.agent.token_limit
     if getattr(session, "context_policy", None) != policy:
         session._context_threshold_state = _ThresholdState()
     session.context_policy = policy

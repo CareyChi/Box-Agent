@@ -486,6 +486,24 @@ async def test_legacy_entry_dispatches_local_commands_and_aliases(cli_trace_setu
     assert "Unknown command" not in output and "❌ Error" not in output
 
 
+async def test_cli_loads_compact_mode_before_first_turn(cli_trace_setup, monkeypatch):
+    from box_agent.cli_settings import save_settings
+
+    workspace, _ = cli_trace_setup
+    save_settings({"compact_mode": "claude"}, workspace=workspace)
+    observed = []
+    run_events = AgentSession.run_events
+
+    async def capture_run(self, *, options=None):
+        observed.append(self.context_policy["compact_mode"])
+        async for event in run_events(self, options=options):
+            yield event
+
+    monkeypatch.setattr(AgentSession, "run_events", capture_run)
+    assert await run_task(workspace, cli_options={}, session_id="compact-mode-startup") == 0
+    assert observed == ["claude"]
+
+
 async def test_legacy_agent_and_context_share_initialized_run_state(cli_trace_setup, monkeypatch, capsys):
     import box_agent.cli_commands as commands
     from box_agent.compact_policy import ControlledCompactEngine

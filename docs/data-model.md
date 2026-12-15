@@ -71,6 +71,7 @@
 | `effort` | 非空字符串或 null；由选定模型校验。本机 Office 共享登录的托管档位使用 `low`、`medium`、`high`、`xhigh`、`max`；已有的 `level_1` 至 `level_5` 按对应名称恢复，不改写原设置文件。其他路由保留原值。 |
 | `permission_mode` | `default`、`acceptEdits`、`plan`、`full`；项目与本机层不能保存 full，也不能经项目选择的 Agent 默认值间接启用 full |
 | `auto_compact`、`verbose` | 布尔值 |
+| `compact_mode` | 终端上下文压缩策略：`normal`（Box-Agent 原有机制）、`hybrid`（混合）、`claude`（Claude Code 兼容）、`codex`（Codex 兼容）。缺少该键时使用终端默认策略，不回写旧文件。 |
 | `compact_threshold` | 大于0且不大于1的数字或 null；布尔值不作为数字 |
 | `token_budget` | 正整数或 null；布尔值不作为整数 |
 | `autocompactWindows` | 终端 `/autocompact` 写入的用户级映射，键为 `[provider, 去末尾斜杠的 api_base, 模型 ID]` 紧凑 UTF-8 JSON 的 SHA-256，值为正整数 token 数。网关空 ID 用目录声明的默认模型 ID。没有 `settings set` 写法，不从项目或会话继承，切换档位不修改其他模型。 |

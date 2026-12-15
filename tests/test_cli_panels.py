@@ -71,7 +71,7 @@ def test_status_lines_list_mcp_servers_and_settings_files():
 
 
 def test_config_rows_show_name_and_current_value():
-    rows = config_rows(CLISettings(effort="high", auto_compact=False))
+    rows = config_rows(CLISettings(effort="high", auto_compact=False, compact_mode="hybrid"))
     assert rows == [
         ("model", "model  default"),
         ("effort", "effort  high"),
@@ -80,6 +80,7 @@ def test_config_rows_show_name_and_current_value():
         ("execution_profile", "execution_profile  standard"),
         ("theme", "theme  auto"),
         ("auto_compact", "auto_compact  off"),
+        ("compact_mode", "Compact mode  hybrid"),
         ("verbose", "verbose  off"),
         ("editor_mode", "Editor mode  normal"),
         ("notification_channel", "Local notifications  auto"),

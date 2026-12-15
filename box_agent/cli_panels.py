@@ -47,12 +47,13 @@ EXPORT_CHOICES = [
 
 # Config 标签里可修改的设置项：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器。
 CONFIG_KEYS = (
-    "model", "effort", "agent", "permission_mode", "execution_profile", "theme", "auto_compact", "verbose",
-    "editor_mode", "notification_channel",
+    "model", "effort", "agent", "permission_mode", "execution_profile", "theme", "auto_compact",
+    "compact_mode", "verbose", "editor_mode", "notification_channel",
 )
 
 # Config 标签里的显示名称；其余项按设置键显示。
 CONFIG_LABELS = {
+    "compact_mode": "Compact mode",
     "editor_mode": "Editor mode",
     "notification_channel": "Local notifications",
 }

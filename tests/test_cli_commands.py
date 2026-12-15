@@ -1753,6 +1753,32 @@ def test_settings_reject_invalid_editor_mode_and_notification_channel(tmp_path, 
         load_settings(tmp_path)
 
 
+def test_config_compact_mode_picker_saves_and_cancel_keeps_active_choice(tmp_path, monkeypatch):
+    from box_agent.cli_settings import load_settings
+
+    terminal = _PanelTerminal([(1, "compact_mode"), (1, "compact_mode"), None], choices=["claude", None])
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session.turn_active = False
+    controller.session.run_handle = SimpleNamespace(is_active=False)
+    controller.session.agent.token_limit = 400_000
+    controller.settings = CLISettings(compact_mode="normal", auto_compact=False,
+                                      compact_threshold=0.7, token_budget=120_000)
+    asyncio.run(controller.dispatch("/config"))
+
+    title, values, current = terminal.choices[0]
+    assert (title, current) == ("Compact mode", "normal")
+    assert [key for key, _ in values] == ["normal", "hybrid", "claude", "codex"]
+    assert all("compatible" in label for _, label in values[2:])
+    assert terminal.choices[1][2] == "claude"
+    assert ("compact_mode", "Compact mode  claude") in terminal.panels[-1][1][1].values
+    assert controller.settings.compact_mode == load_settings(tmp_path).compact_mode == "claude"
+    assert writes == [{"compact_mode": "claude"}]
+    assert _saved_settings(tmp_path) == {"compact_mode": "claude"}
+    assert controller.session.context_policy == {
+        "compact_mode": "claude", "auto_compact": False, "compact_threshold": 0.7, "token_budget": 120_000,
+    }
+
+
 def test_config_editor_mode_and_notifications_save_user_settings(tmp_path, monkeypatch):
     terminal = _PanelTerminal([(1, "editor_mode"), (1, "notification_channel"), None],
                               choices=["vim", "kitty"])
@@ -1814,6 +1840,38 @@ async def native_settings_controller(tmp_path, monkeypatch):
         await session.aclose()
         await raw.aclose()
         log.close()
+
+
+@pytest.mark.asyncio
+async def test_compact_mode_live_settings_transaction(native_settings_controller, monkeypatch, capsys):
+    from box_agent.cli_settings import settings_path
+    from box_agent.context_control import configure_context
+
+    controller = native_settings_controller
+    session = controller.session
+    await controller.dispatch("/config set compact_mode codex")
+    await controller.dispatch("/settings set auto_compact false")
+    configure_context(session, compact_threshold=0.6, auto_compact=False)
+    capsys.readouterr()
+    await controller.dispatch("/settings get compact_mode")
+    assert json.loads(capsys.readouterr().out) == "codex"
+    assert session.context_policy["compact_mode"] == "codex"
+    assert controller.sessions.metadata(controller.log)["compact_mode"] == "codex"
+    path = settings_path(controller.workspace)
+    before = path.read_bytes()
+    policy = session.context_policy.copy()
+    with pytest.raises(ValueError, match="compact_mode"):
+        await controller.dispatch("/config set compact_mode invalid")
+
+    def fail_metadata(log, values):
+        raise OSError("cannot persist session")
+
+    monkeypatch.setattr(controller.sessions, "record_metadata", fail_metadata)
+    with pytest.raises(OSError, match="cannot persist session"):
+        await controller.dispatch("/settings set compact_mode normal")
+    assert path.read_bytes() == before
+    assert controller.settings.compact_mode == "codex"
+    assert session.context_policy == policy
 
 
 @pytest.mark.asyncio

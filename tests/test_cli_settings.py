@@ -33,6 +33,24 @@ def test_default_hybrid_has_no_model_or_effort_override(tmp_path):
     assert load_settings(tmp_path, home=tmp_path / "home").agent == "hybrid"
 
 
+def test_compact_mode_preserves_existing_layers_and_explicit_session_choice(tmp_path):
+    from box_agent.cli_settings import DEFAULT_COMPACT_MODE
+
+    workspace, home = tmp_path / "project", tmp_path / "home"
+    path = save_settings({"auto_compact": False}, workspace=workspace, home=home)
+    original = path.read_bytes()
+    assert load_settings(workspace, home=home).compact_mode == DEFAULT_COMPACT_MODE
+    assert path.read_bytes() == original
+    save_settings({"compact_mode": "normal"}, workspace=workspace, home=home)
+    assert json.loads(path.read_text()) == {"auto_compact": False, "compact_mode": "normal"}
+    save_settings({"compact_mode": "hybrid"}, workspace=workspace, home=home, scope="project")
+    assert load_settings(workspace, home=home).compact_mode == "hybrid"
+    save_settings({"compact_mode": "claude"}, workspace=workspace, home=home, scope="local")
+    assert load_settings(workspace, home=home).compact_mode == "claude"
+    resumed = load_settings(workspace, home=home, session={"compact_mode": "codex"})
+    assert resumed.compact_mode == "codex" and not resumed.auto_compact
+
+
 def test_profile_defaults_do_not_override_explicit_default_permissions(tmp_path):
     profile = {"name": "special", "model": "profile-model", "permission_mode": "full", "auto_compact": False}
     initial = load_settings(tmp_path, home=tmp_path / "home", profile=profile)
@@ -66,6 +84,7 @@ def test_project_cannot_enable_full_access_on_write_or_read(tmp_path):
     {"token_budget": 0}, {"token_budget": True}, {"compact_threshold": 0},
     {"compact_threshold": 1.2}, {"auto_compact": "false"}, {"model": " "},
     {"permission_mode": "unknown"}, {"execution_profile": "max"}, {"verbose": 1},
+    {"compact_mode": "unknown"}, {"compact_mode": None}, {"compact_mode": ["codex"]},
 ])
 def test_invalid_preference_values_are_rejected(values):
     with pytest.raises(ValueError):

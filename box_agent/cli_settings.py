@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import asdict, dataclass, fields
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping, get_args
 
 from .settings_store import (
     SettingsWrite,
@@ -21,6 +21,9 @@ from .session_log import run_session_io
 
 AGENT_ALIASES = {"claudecode": "clawcode"}
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "full")
+CompactMode = Literal["normal", "hybrid", "claude", "codex"]
+COMPACT_MODES: tuple[CompactMode, ...] = get_args(CompactMode)
+DEFAULT_COMPACT_MODE: CompactMode = "normal"
 EDITOR_MODES = ("normal", "vim")
 TUI_MODES = ("fullscreen", "default")
 NOTIFICATION_CHANNELS = ("auto", "terminal_bell", "iterm2", "kitty", "ghostty", "notifications_disabled")
@@ -46,6 +49,7 @@ class CLISettings:
     editor_mode: str = "normal"
     notification_channel: str = "auto"
     tui: str = "fullscreen"
+    compact_mode: CompactMode = DEFAULT_COMPACT_MODE
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent, str) or not self.agent.strip():
@@ -55,6 +59,8 @@ class CLISettings:
             raise ValueError("permission_mode must be default, acceptEdits, plan or full")
         if type(self.auto_compact) is not bool or type(self.verbose) is not bool:
             raise ValueError("auto_compact and verbose must be booleans")
+        if self.compact_mode not in COMPACT_MODES:
+            raise ValueError("compact_mode must be normal, hybrid, claude or codex")
         if self.compact_threshold is not None and (
             isinstance(self.compact_threshold, bool)
             or not isinstance(self.compact_threshold, (int, float))

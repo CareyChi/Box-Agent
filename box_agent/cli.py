@@ -2791,6 +2791,7 @@ async def run_agent(
                 # 仅目录请求已失败时跳过重试；本地不支持已存档位，不代表目录不可用。
                 await ensure_context_window(agent_session, fetch=not catalog_failed)
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
+                                  compact_mode=terminal_settings.compact_mode,
                                   compact_threshold=terminal_settings.compact_threshold,
                                   token_budget=terminal_settings.token_budget)
                 resolved_metadata = terminal_settings.to_dict()

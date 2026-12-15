@@ -43,6 +43,7 @@ from box_agent.cli_panels import (
     usage_lines,
 )
 from box_agent.cli_settings import (
+    COMPACT_MODES,
     EDITOR_MODES,
     NOTIFICATION_CHANNELS,
     PERMISSION_MODES,
@@ -58,6 +59,9 @@ from box_agent.cli_renderer import visible_command
 from box_agent.cli_screen import suspend_screen
 from box_agent.runtime import invoke_tool_with_permissions
 from box_agent.terminal_commands import COMMANDS, canonical_command, command_entries, command_label, split_command
+
+
+_CONTEXT_SETTINGS = ("auto_compact", "compact_mode", "compact_threshold", "token_budget")
 
 
 WORKFLOWS = {
@@ -787,6 +791,15 @@ class CommandController:
         if key == "execution_profile":
             return ("Execution profile",
                     [{"id": name, "label": name} for name in ("fast", "standard", "deep")], current)
+        if key == "compact_mode":
+            descriptions = {
+                "normal": "Box-Agent original",
+                "hybrid": "Combined strategy",
+                "claude": "Claude Code compatible",
+                "codex": "Codex compatible",
+            }
+            return ("Compact mode", [{"id": mode, "label": f"{mode} — {descriptions[mode]}"}
+                                     for mode in COMPACT_MODES], current)
         if key == "theme":
             return ("Theme", [{"id": name, "label": name} for name in THEMES], current)
         if key == "editor_mode":
@@ -1085,11 +1098,11 @@ class CommandController:
 
             await switch_permission_mode(self.session, value, _on_committed=committed)
             return
-        elif key in {"auto_compact", "compact_threshold", "token_budget"}:
-            context = {name: getattr(self.settings, name)
-                       for name in ("auto_compact", "compact_threshold", "token_budget")}
+        elif key in _CONTEXT_SETTINGS:
+            context = {name: getattr(self.settings, name) for name in _CONTEXT_SETTINGS}
             context[key] = value
-            configure_context(self.session, **context)
+            configure_context(self.session, **context, before_bind=lambda: self.remember(**{key: value}))
+            return
         elif key == "execution_profile":
             set_execution_profile(self.session, value)
         elif key == "tui":
