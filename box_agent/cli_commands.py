@@ -1316,7 +1316,7 @@ class CommandController:
         elif command == "/model":
             from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import (
-                gateway_model_options, model_options, model_picker_efforts, prepare_model_selection,
+                gateway_model_options, model_options, model_picker_efforts, model_picker_order, prepare_model_selection,
                 RACCOON_ROUTE_DISABLED, set_model, uses_model_catalog,
             )
             revision = args[1] if len(args) > 1 else None
@@ -1331,6 +1331,7 @@ class CommandController:
                     options = model_options(self.session.config, self.session)
                 if not options:
                     raise ValueError(RACCOON_ROUTE_DISABLED)
+                options = model_picker_order(options)
                 current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
                 effort_choices = await model_picker_efforts(
                     self.session, options, enable_default_effort=self.settings.enable_default_effort,

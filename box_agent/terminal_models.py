@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+import unicodedata
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, field
@@ -212,7 +214,7 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
     if not blocked and not any(row["selected"] for row in rows):
         rows.insert(0, {
             "id": current, "label": current or "Gateway default", "provider": provider,
-            "selected": True, "profile_revision": active_revision,
+            "selected": True, "profile_revision": active_revision, "pinned": True,
         })
     return rows
 
@@ -507,7 +509,7 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
     active_revision = getattr(session, "_terminal_model_profile_revision", None)
     provider = client.provider.value if isinstance(client.provider, LLMProvider) else client.provider
     rows = [{
-        "id": entry["model_name"],
+        "id": entry["model_name"], "display_name": entry["description"],
         "label": (f"{entry['description']} - {entry['model_name']}"
                   if entry["description"].strip() and entry["description"] != entry["model_name"]
                   else entry["model_name"]),
@@ -518,7 +520,7 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
     if not any(row["selected"] for row in rows) and not raccoon_model_blocked(session):
         rows.insert(0, {
             "id": current, "label": current or "Gateway default", "provider": provider,
-            "selected": True, "profile_revision": active_revision,
+            "selected": True, "profile_revision": active_revision, "pinned": True,
         })
     return rows
 
@@ -876,6 +878,31 @@ def picker_effort_options(
 ) -> list[dict[str, Any]]:
     """仅控制选择器的默认项，不改动模型声明的档位与请求校验。"""
     return [{"id": "default", "label": "Provider default"}, *options] if enable_default_effort else options
+
+
+def model_picker_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """只排选择器视图；系列沿用首次出现顺序，同版本的变体紧随基础款。"""
+    families: dict[str, int] = {}
+
+    def key(row: dict[str, Any]) -> tuple:
+        if row.get("pinned"):
+            return (-1,)
+        name = unicodedata.normalize("NFKC", row.get("display_name") or row["id"]).casefold().strip()
+        match = re.search(r"\d+(?:[._ -]+\d+)*", name)
+        # 取完整系列名而非前缀匹配；兼容 Name2、Name-2、Name v2 等写法。
+        stem = name[:match.start()].rstrip(" ._-") if match else name
+        if match:
+            stem = re.sub(r"[ ._-]+v$", "", stem)
+        family = re.sub(r"[ ._-]+", "", stem) or name
+        rank = families.setdefault(family, len(families))
+        if not match or not stem:
+            return (rank, (), False)
+        # 逐段比较数字，5.10 在 5.3 之后；不把外部名称转为浮点数或超长整数。
+        parts = (p.lstrip("0") or "0" for p in re.findall(r"\d+", match.group()))
+        version = tuple((len(p), p) for p in parts)
+        return (rank, version, bool(name[match.end():].strip(" ._-")))
+
+    return sorted(rows, key=key)
 
 
 async def model_picker_efforts(
