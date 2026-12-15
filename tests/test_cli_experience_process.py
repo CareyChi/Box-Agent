@@ -1059,7 +1059,7 @@ def test_real_tasks_set_missing_json_keeps_the_session_usable(terminal_process):
     assert "task-after-missing-todo-json" in json.dumps(case["requests"][-1]["messages"])
 
 
-@pytest.mark.parametrize("command", ["/clear", "/clear_all"])
+@pytest.mark.parametrize("command", ["/clear", "/new", "/clear_all"])
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives clear and resume")
 def test_real_clear_preserves_selected_agent_and_execution_in_following_requests(terminal_process, command):
     import pexpect
@@ -1075,20 +1075,30 @@ def test_real_clear_preserves_selected_agent_and_execution_in_following_requests
     try:
         child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
+        original_id = _read_status_panel(child, "Agent: clear-profile")
         child.send("discarded-user-turn-before-clear\r")
         child.expect("Hello from fixture")
+        # 流式回复先于轮次结束；此时提交命令会回显排队项，不能当成新会话已就绪。
+        child.expect(r"· done \d\d:\d\d")
         before = case["requests"][-1]["messages"]
         assert profile_marker in json.dumps(before) and execution_marker in json.dumps(before)
         child.send(command + "\r")
-        if command == "/clear":
-            child.expect_exact("/clear")
-        else:
+        if command == "/clear_all":
             child.expect(r"Cleared [0-9]+ conversation messages")
-        _read_status_panel(child, "Agent: clear-profile")
+        else:
+            child.expect_exact("Box Agent")
+            child.expect_exact(f"❯ {command}")
+            child.expect_exact("? for shortcuts")
+        current_id = _read_status_panel(child, "Agent: clear-profile")
+        if command == "/clear_all":
+            assert current_id == original_id
+        else:
+            assert current_id != original_id
         _read_config_panel(child, "agent  clear-profile", "execution_profile  deep")
         case["behavior"]["number_replies"] = True
         child.send("new-user-turn-after-clear\r")
         child.expect_exact("Hello from fixture #2")
+        child.expect(r"· done \d\d:\d\d")
         assert len(case["requests"]) == 2
         after = case["requests"][-1]["messages"]
         assert "new-user-turn-after-clear" in json.dumps(after)
@@ -1098,6 +1108,7 @@ def test_real_clear_preserves_selected_agent_and_execution_in_following_requests
         child.send("/exit\r")
         child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
         session_id = child.match.group(1)
+        assert session_id == current_id
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0
