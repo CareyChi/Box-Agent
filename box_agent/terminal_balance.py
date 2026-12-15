@@ -72,7 +72,7 @@ async def _fetch_consumed(session: AgentSession, scope: int, session_id: str) ->
 
 
 class OfficeBalance:
-    """每会话只允许一个在途查询。重绘只读 label，不触发凭据或网络访问。"""
+    """余额、会话积分分别只允许一个在途查询。重绘只读快照，不触发凭据或网络访问。"""
 
     def __init__(self, session: AgentSession, on_update: Callable[[], None], *, session_id: str = ""):
         self._session = session
@@ -82,6 +82,7 @@ class OfficeBalance:
         self._scope: int | None = None
         self._watch_login = False
         self._refresh = asyncio.Event()
+        self._session_refresh = asyncio.Event()
         self.label: str | None = None
         self.consumed_label: str | None = None
 
@@ -95,67 +96,93 @@ class OfficeBalance:
         scope = (terminal_models._catalog_scope(terminal_models._client(self._session))
                  if terminal_models.uses_local_office_login(self._session) else None)
         watch = scope is not None or terminal_models.watches_office_login(self._session)
-        if self._scope != scope or self._watch_login != watch:
+        changed = self._scope != scope or self._watch_login != watch
+        if changed:
             self._scope = scope
             self._watch_login = watch
             placeholder = "—" if scope is not None else None
             self._show(placeholder, placeholder if self._session_id else None)
-            self._settling = False
+        if changed or force:
+            self._settling = force
             self._refresh.set()
-        if force:
-            self._settling = True
-            self._refresh.set()
+            self._session_refresh.set()
 
     async def _watch(self) -> None:
         due = 0.0
-        retry = float("inf")
-        delays = iter(())
         while not self._closing:
             scope = self._scope
             now = monotonic()
-            refresh = self._refresh.is_set() or now >= due
-            if scope is not None and (refresh or now >= retry):
-                if refresh:
-                    self._refresh.clear()
-                    delays = iter(_SETTLEMENT_DELAYS if self._settling else ())
-                    self._settling = False
-                    points = await _fetch(self._session, scope)
-                    if self._closing:
-                        return
-                    self.sync()
-                    if self._scope != scope or self._refresh.is_set():
-                        continue
+            if scope is not None and (self._refresh.is_set() or now >= due):
+                self._refresh.clear()
+                due = now + _POLL_SECONDS
+                points = await _fetch(self._session, scope)
+                if self._closing:
+                    return
+                self.sync()
+                if self._scope == scope and not self._refresh.is_set():
                     self._show(str(points) if points is not None else "—", self.consumed_label)
-                    due = monotonic() + _POLL_SECONDS
-                if self._session_id:
-                    consumed = await _fetch_consumed(self._session, scope, self._session_id)
-                    if self._closing:
-                        return
-                    self.sync()
-                    if self._scope != scope or self._refresh.is_set():
-                        continue
-                    # 服务端直接返回整个会话的已结算数，不能按请求相加或用账户余额差代替。
-                    self._show(self.label, str(consumed) if consumed is not None else "—")
-                    retry = monotonic() + next(delays, float("inf"))
                 continue
             self._refresh.clear()
             # 登录轮换时凭据可能暂时为空；仅共享登录路由继续检查文件，不发未授权请求。
             timeout = _CHECK_LOGIN_SECONDS if self._watch_login else None
             if scope is not None:
-                timeout = min(_CHECK_LOGIN_SECONDS, due - now, retry - now)
+                timeout = min(_CHECK_LOGIN_SECONDS, due - now)
             try:
                 await asyncio.wait_for(self._refresh.wait(), timeout)
             except asyncio.TimeoutError:
                 self.sync()
 
+    async def _watch_consumed(self) -> None:
+        """会话查询不等账户余额；补查不推迟常规轮询，同一查询期间的唤醒合并为一次。"""
+        due = 0.0
+        retry = float("inf")
+        delays = iter(())
+        while not self._closing:
+            scope = self._scope
+            if scope is None:
+                # 登录状态由余额任务统一检查，恢复时同步唤醒。
+                self._session_refresh.clear()
+                await self._session_refresh.wait()
+                continue
+            now = monotonic()
+            if self._session_refresh.is_set():
+                self._session_refresh.clear()
+                delays = iter(_SETTLEMENT_DELAYS if self._settling else ())
+                self._settling = False
+                due = now
+            timeout = min(due, retry) - now
+            if timeout > 0:
+                try:
+                    await asyncio.wait_for(self._session_refresh.wait(), timeout)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            if now >= due:
+                due = now + _POLL_SECONDS
+            retry = now + next(delays, float("inf"))
+            consumed = await _fetch_consumed(self._session, scope, self._session_id)
+            if self._closing:
+                return
+            self.sync()
+            if self._scope != scope or self._session_refresh.is_set():
+                continue
+            # 只接受本会话的累计结算值。暂未结算或请求失败时，保留上一次有效值。
+            if consumed is not None:
+                self._show(self.label, str(consumed))
+
     async def __aenter__(self) -> OfficeBalance:
         self._closing = False
         self.sync()
         self._task = asyncio.create_task(self._watch())
+        self._session_task = asyncio.create_task(self._watch_consumed()) if self._session_id else None
         return self
 
     async def __aexit__(self, *exc) -> None:
         # Python 3.10 的 wait_for 在内层任务同时完成时可能吞掉取消，不能仅靠 cancel 退出。
         self._closing = True
-        self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
+        tasks = [self._task]
+        if self._session_task is not None:
+            tasks.append(self._session_task)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
