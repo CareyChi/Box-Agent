@@ -197,6 +197,8 @@ T04复用原SessionLog非破坏surface与ToolResultStorage，不增建全文存�
 
 单节点卸载沿 `SessionLog.replace_surface_message` 新增原事件类型的 surface 派生记录：`surfaceOp:{op:"replace",start:原seq,end:原seq}`、`sourceEventSeqs:[原seq]`，data保留消息及可用images/contextUsage，增加 `surfaceDerived:true` 与 `edit:{reason:"resource_shedding"}`；原 `tool/result` 的执行result不复制成第二次执行事实。候选正文和指标均在成功提交后才对外发布（`SessionLog.replace_surface_message`（`box_agent/session_log.py:1381`）、`SessionLog._surface_edit_args`（`box_agent/session_log.py:1392`）、`_run_agent_loop_impl.commit_compaction`（`box_agent/kernel/loop.py:1411`））。
 
+整段交接策略的运行时摘要锚点（`source=runtime`、`compaction_node=summary_head`）可带 `summary_references`：按时间排序的 `[工具名, 文件路径或 null, 原工具调用消息序号或 null]` 数组，最多十项。该字段只用于重建定位索引，不作为授权、成功证明或独立请求参数。缺省或旧记录表示无可继承索引，不反向解析摘要文本。具体策略见[上下文交接策略](compaction-strategies.md)。
+
 部分压缩（回退菜单的两项摘要动作）用同一 `replace` 操作替换任意连续区间：`start`、`end` 为区间首尾原seq，`sourceEventSeqs` 为被替换区间，区间之后节点的seq不变；对应 `compaction/end` 的 `cutSeq` 为 `null`。回退、恢复与导出按同一规则读取。
 
 D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后按最终surface真实替换集合生成resource_shedding；prefix-only没有完成诊断，混合候选只计实际suffix。全文已外置的无日志入口按最终live替换计数，不要求不存在的surface seq。

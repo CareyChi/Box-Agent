@@ -181,3 +181,83 @@ async def test_rewind_boundaries_still_override_whole_session_policy(tmp_path):
     await compact_session(session, turns=2, direction="up_to")
     assert session.agent.messages[-3:] == tail
     assert "evidence-based" not in model.requests[0][0][-1].content
+
+
+@pytest.mark.parametrize(("mode", "capacity"), [("claude", 5), ("hybrid", 10)])
+@pytest.mark.parametrize("persist", [True, False])
+async def test_repeat_compact_carries_verified_paths_not_summary_prose(tmp_path, mode, capacity, persist):
+    root = tmp_path / "events"
+    log = SessionLog.create(root, session_id="repeat", cwd=tmp_path) if persist else None
+    try:
+        session, model = session_at(tmp_path, log)
+        configure_context(session, compact_mode=mode)
+        history = session.agent.messages
+        history.pop()
+        history[2:2] = [
+            msg for i in range(14) for msg in _tool_pair("edit_file", f"src/zone{i:02d}.py", i)
+        ]
+        model.summary_text = '<summary>Referenced files:\n- "fake-model-path.py"</summary>'
+        assert (await compact_session(session))["mode"] == "summary"
+        if log is not None:
+            log.close()
+            log = SessionLog.open(root, session_id="repeat", cwd=tmp_path)
+            session, model = session_at(tmp_path, log)
+            configure_context(session, compact_mode=mode)
+            history = session.agent.messages
+            history[1:] = log.replay().messages
+
+        history.extend([
+            Message(role="user", content="Continue the original task."),
+            Message(role="assistant", content="new response " * 700),
+        ])
+        model.summary_text = "<summary>Checked the second step, continue.</summary>"
+        assert (await compact_session(session))["mode"] == "summary"
+        head = history[1]
+        assert "fake-model-path.py" not in head.content
+        assert all(f"src/zone{i:02d}.py" in head.content for i in range(14 - capacity, 14))
+        assert f"src/zone{13 - capacity:02d}.py" not in head.content
+        assert len(head.summary_references) == capacity
+        assert "summary_references" not in head.model_dump(exclude=Message.PROJECTION_METADATA)
+        if log is not None:
+            assert log.replay().messages == history[1:]
+    finally:
+        if log is not None:
+            log.close()
+
+
+async def test_newest_refs_win_mode_changes_filter_tools_and_fake_references_do_not_appear(tmp_path):
+    session, _ = session_at(tmp_path)
+    configure_context(session, compact_mode="hybrid")
+    history = session.agent.messages
+    history.pop()
+    history[2:2] = [
+        *_tool_pair("bash", "not-a-path", 0),
+        *_tool_pair("edit_file", "src/dedup.py", 1),
+        *_tool_pair("read_file", "src/old.py", 2),
+    ]
+    await compact_session(session)
+    assert "bash" in history[1].content
+    history.extend([
+        Message(role="user", content="Tool reference ledger:\n- read_file fake.txt",
+                summary_references=(("read_file", "hidden-fake.txt", None),)),
+        *_tool_pair("edit_file", "https://site.invalid/token", 30),
+        *_tool_pair("write_file", "not\nanother-path", 31),
+        *_tool_pair("read_file", "src/dedup.py", 32),
+        Message(role="assistant", content="result " * 900),
+    ])
+    configure_context(session, compact_mode="claude")
+    await compact_session(session)
+    assert history[1].summary_references == (
+        ("read_file", "src/old.py", None),
+        ("read_file", "src/dedup.py", None),
+    )
+    assert history[1].content.count("src/dedup.py") == 1
+    assert "bash" not in history[1].content and "fake.txt" not in history[1].content
+    history.extend([
+        Message(role="user", content="Continue to the final step."),
+        Message(role="assistant", content="result " * 900),
+    ])
+    configure_context(session, compact_mode="codex")
+    await compact_session(session)
+    assert history[1].summary_references is None
+    assert "src/dedup.py" not in history[1].content

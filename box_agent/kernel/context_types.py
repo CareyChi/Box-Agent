@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..events import CompactionDegradation, ErrorEvent
 from ..schema import Message
+from ..schema.schema import SummaryReference
 from ..tools.base import Tool
 from .hook_types import BeforeCompactDecision
 
@@ -26,7 +27,7 @@ class ContinuationPolicy:
     """摘要内容策略；不接触服务商、会话存储或工具执行。"""
 
     instructions: str
-    render: Callable[[str, list[Message]], str]
+    render: Callable[[str, list[Message]], tuple[str, tuple[SummaryReference, ...]]]
     select_users: Callable[[list[str], Callable[[str], int], int], list[str]]
 
 

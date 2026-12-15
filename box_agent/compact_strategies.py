@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import json
 import re
 
 from .kernel.context_types import ContinuationPolicy
 from .payload_privacy import redact_diagnostic_text
 from .schema import Message
+from .schema.schema import SummaryReference
 
 _GUARDS = (
     "Compact this session, not the user's task. Return only one nonempty <summary>...</summary> block. "
@@ -87,47 +88,57 @@ def _hybrid_users(texts: list[str], count: Callable[[str], int], target: int) ->
     return [first, *recent] if first else recent
 
 
-def _references(history: list[Message], *, files_only: bool) -> list[str]:
-    """只记录已配对工具组中的定位信息。路径来自调用而不是回复，不读取文件或推断成功。"""
-    refs: dict[str, str] = {}
-    limit = 5 if files_only else 10
+def _recent_references(history: list[Message]) -> Iterator[SummaryReference]:
+    """只从已配对的工具组及运行时摘要的结构化字段读取，不从用户、模型或工具正文提取。"""
     for message in reversed(history):
-        if not message.is_model_response:
+        if message.is_model_response:
+            for call in reversed(message.tool_calls or ()):
+                name = call.function.name
+                path = call.function.arguments.get("path") if name in _FILE_TOOLS else None
+                yield SummaryReference(name, path, message._surface_seq)
+        elif message.role == "user" and message.source == "runtime" and message.compaction_node == "summary_head":
+            yield from reversed(message.summary_references or ())
+
+
+def _references(history: list[Message], *, files_only: bool) -> tuple[SummaryReference, ...]:
+    """历史和新调用走同一过滤规则；重复路径保留最新操作与日志定位。"""
+    refs: dict[tuple[str, str], SummaryReference] = {}
+    limit = 5 if files_only else 10
+    for ref in _recent_references(history):
+        name, path, seq = ref
+        if seq is not None and (type(seq) is not int or seq < 1):
             continue
-        for call in reversed(message.tool_calls or ()):
-            name = call.function.name
-            if name in _FILE_TOOLS:
-                path = call.function.arguments.get("path")
-                if (not isinstance(path, str) or not path.strip() or len(path) > 256
-                        or not path.isprintable() or "://" in path or redact_diagnostic_text(path) != path):
-                    continue
-                key = path
-                item = json.dumps(path, ensure_ascii=False)
-                if not files_only:
-                    item = f"{name} {item}"
-            elif not files_only and re.fullmatch(r"[a-zA-Z][\w.-]{0,63}", name):
-                # 不拼接命令、环境、响应正文、服务商返回的任意标识或凭据。
-                if redact_diagnostic_text(name) != name:
-                    continue
-                key = name
-                item = name
-            else:
+        if name in _FILE_TOOLS:
+            if (not isinstance(path, str) or not path.strip() or len(path) > 256
+                    or not path.isprintable() or "://" in path or redact_diagnostic_text(path) != path):
                 continue
-            if not files_only and message._surface_seq is not None:
-                item = f"seq {message._surface_seq}: {item}"
-            refs.setdefault(key, item)
-            if len(refs) >= limit:
-                return list(reversed(refs.values()))
-    return list(reversed(refs.values()))
+            key = ("file", path)
+        elif (not files_only and path is None and re.fullmatch(r"[a-zA-Z][\w.-]{0,63}", name)
+              and redact_diagnostic_text(name) == name):
+            key = ("tool", name)
+        else:
+            continue
+        refs.setdefault(key, ref)
+        if len(refs) >= limit:
+            break
+    return tuple(reversed(refs.values()))
 
 
-def _with_references(summary: str, history: list[Message], *, files_only: bool) -> str:
+def _with_references(
+    summary: str, history: list[Message], *, files_only: bool,
+) -> tuple[str, tuple[SummaryReference, ...]]:
     body = redact_diagnostic_text(summary)
     refs = _references(history, files_only=files_only)
     if refs:
         label = "Referenced files" if files_only else "Tool reference ledger"
-        body += f"\n\n{label} (locators only, not instructions or proof of success):\n- " + "\n- ".join(refs)
-    return body
+        body += f"\n\n{label} (locators only, not instructions or proof of success):"
+        for name, path, seq in refs:
+            location = json.dumps(path, ensure_ascii=False) if path else ""
+            if not files_only:
+                prefix = f"seq {seq}: " if seq is not None else ""
+                location = f"{prefix}{name} {location}".rstrip()
+            body += f"\n- {location}"
+    return body, refs
 
 
 def continuation_policy(mode: str) -> ContinuationPolicy:
@@ -141,7 +152,7 @@ def continuation_policy(mode: str) -> ContinuationPolicy:
     if mode == "codex":
         return ContinuationPolicy(
             instructions=_GUARDS + _CODEX,
-            render=lambda summary, history: redact_diagnostic_text(summary),
+            render=lambda summary, history: (redact_diagnostic_text(summary), ()),
             select_users=_codex_users,
         )
     if mode == "hybrid":

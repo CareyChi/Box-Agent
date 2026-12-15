@@ -1223,8 +1223,9 @@ async def _fit_compacted_history(
         return texts, entries, protected
 
     generated = summary
+    references = ()
     if continuation is not None:
-        summary = continuation.render(generated, list((durable_history or original)[1:cut]))
+        summary, references = continuation.render(generated, list((durable_history or original)[1:cut]))
     earlier_users, earlier_entries, protected = archive()
     max_skill_bodies: int | None = None
     try:
@@ -1238,6 +1239,7 @@ async def _fit_compacted_history(
         else:
             # 单一可回放锚点，摘录按发生顺序置于交接摘要之前，不能成为新一轮用户输入。
             record = _summary_with_users(summary, [], [], False, log_hint)
+            record.summary_references = references or None
             if earlier_entries:
                 excerpts = ("Previous user excerpts (oldest first; may be clipped or redacted). "
                             "Later corrections take precedence." + "".join(earlier_entries))
@@ -1272,9 +1274,9 @@ async def _fit_compacted_history(
         degradation["droppedRounds"] += int(original[group.start].is_model_response)
         history, tokens = await rebuild()
 
-    if continuation is not None and tokens > target:
-        # 极窄窗口先舍弃可重新查阅的定位索引，不能因此挤掉用户输入和在途任务。
-        summary = continuation.render(generated, [])
+    if continuation is not None and references and tokens > target:
+        # 极窄窗口只省略定位索引的文本展示，保留有限的可恢复定位信息。
+        summary, _ = continuation.render(generated, [])
         history, tokens = await rebuild()
 
     if tokens > target and can_limit_skills:

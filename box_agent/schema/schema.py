@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, NamedTuple
 
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -128,6 +128,14 @@ class TokenUsage(BaseModel):
         return compatible_total if compatible_total > 0 else self.total_tokens
 
 
+class SummaryReference(NamedTuple):
+    """摘要锚点保留的已配对工具定位信息；不包含命令、文件内容或返回值。"""
+
+    tool: str
+    path: str | None
+    seq: int | None
+
+
 class Message(BaseModel):
     """Chat message."""
 
@@ -135,7 +143,7 @@ class Message(BaseModel):
     # Session Log writes retain the additional material used to reconstruct it.
     PROJECTION_METADATA: ClassVar[frozenset[str]] = frozenset({
         "host_connector_status", "earlier_user_messages", "skill_compaction_ranges",
-        "compaction_node", "summary_body", "summary_visible_from", "summary_latest_full",
+        "compaction_node", "summary_body", "summary_references", "summary_visible_from", "summary_latest_full",
         "fallback_user_count", "omitted_ranges", "user_browser_tab", "image_followup", "removed_image_ids",
     })
     role: str  # "system", "user", "assistant", "tool"
@@ -178,6 +186,7 @@ class Message(BaseModel):
     # Durable compaction structure. Only the rendering in content is sent to the model.
     compaction_node: Literal["summary_head", "fallback_head", "appended"] | None = None
     summary_body: str | None = None
+    summary_references: tuple[SummaryReference, ...] | None = Field(default=None, max_length=10)
     # Archive entries before this index are hidden. A latest user original
     # can be rendered in full even when earlier entries are bounded.
     summary_visible_from: int | None = None
