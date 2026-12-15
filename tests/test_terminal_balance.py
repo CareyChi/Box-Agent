@@ -32,16 +32,22 @@ def test_meter_uses_selected_window_and_preserves_columns_at_each_width(color):
         row = _text(format_footer_line(context=context, office_points="—", width=width, color=color))
         line = row.splitlines()[-1]
         assert "2.2%" in line and "6.7K / 300K" in line and "✦ —" in line
-        positions = (line.index("/"), line.index("✦"))
-        for used, window, points in ((0, 80_000, "0"), (123_456, 256_000, "10000000"),
-                                     (1_048_576, 1_048_576, "1000000000")):
+        positions = (line.index("6.7K / 300K"), line.index("✦"))
+        assert positions == (width - 27, width - 10)
+        for used, window, points, label in (
+            (0, 80_000, "0", "0 / 80K"),
+            (19_000, 400_000, "1700", "19K / 400K"),
+            (123_456, 256_000, "10000000", "123.5K / 256K"),
+            (999_800, 999_900, "1", "999.8K / 999.9K"),
+            (1_048_576, 1_048_576, "1000000000", "1M / 1M"),
+        ):
             info = dict(context, estimated_tokens=used, context_window=window)
             for options in ({"busy": True}, {"exit_prompt": "ctrl+c again to exit"},
                             {"notice": "报错" * 100}, {"context_remaining_percent": 5}):
                 rows = _text(format_footer_line("full", context=info, office_points=points, width=width,
                                                 color=color, **options)).splitlines()
                 assert all(get_cwidth(item) <= width for item in rows)
-                assert (rows[-1].index("/"), rows[-1].index("✦")) == positions
+                assert (rows[-1].index(label), rows[-1].index("✦")) == positions
 
 
 def test_meter_fill_and_narrow_terminal_degradation():
@@ -50,6 +56,7 @@ def test_meter_fill_and_narrow_terminal_degradation():
     assert "25%" in _text(parts) and "✦" not in _text(parts)
     assert len(dict(parts)["class:context-filled"]) == 4
     assert len(dict(parts)["class:context-track"]) == 12
+    assert _text(parts).index("50K / 200K") == 105
     for width in range(1, 40):
         rows = _text(format_footer_line(context=context, office_points="460", width=width)).splitlines()
         assert all(get_cwidth(row) <= width for row in rows)

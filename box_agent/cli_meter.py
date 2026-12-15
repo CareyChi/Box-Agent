@@ -56,7 +56,8 @@ def footer_meter(
         return points
     counts: list[tuple[str, str]] = []
     if available >= 22:
-        counts = [("class:inactive", f" {_amount(used):>6} / {_amount(window):<6}")]
+        label = f"{_amount(used)} / {_amount(window)}"
+        counts = [("class:inactive", f" {label:<15}")]
         available -= 16
     columns = min(available, 16 if width >= 100 else 10)
     return [*_bar(used, window, columns, color), *counts, *points]
