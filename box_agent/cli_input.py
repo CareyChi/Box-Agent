@@ -1274,7 +1274,7 @@ def format_effort_fragments(
     title: str,
     values: Sequence[tuple[str, str]],
     *,
-    selection: int = 0,
+    selection: int | None = 0,
     current: str | None = None,
     width: int = 80,
     border_style: str = "class:promptborder",
@@ -3402,7 +3402,8 @@ class TerminalInput:
             return None
         async with self.pause():
             selection = next(
-                (index for index, item in enumerate(values) if item[0] == current), 0
+                (index for index, item in enumerate(values) if item[0] == current),
+                0 if values[0][0] == "default" else None,
             )
             bindings = KeyBindings()
             animation = EffortAnimation(self._theme.enabled)
@@ -3417,7 +3418,7 @@ class TerminalInput:
                     current=current,
                     width=self.columns(),
                     border_style="class:promptborder",
-                    frame=animation.frame(values[selection][1]),
+                    frame=animation.frame(values[selection][1] if selection is not None else ""),
                     targets=targets,
                 )
 
@@ -3432,22 +3433,21 @@ class TerminalInput:
             @bindings.add("left")
             def previous(event) -> None:
                 nonlocal selection
-                selection = (selection - 1) % len(values)
+                selection = len(values) - 1 if selection is None else (selection - 1) % len(values)
                 event.app.invalidate()
 
             @bindings.add("right")
             def next_choice(event) -> None:
                 nonlocal selection
-                selection = (selection + 1) % len(values)
+                selection = 0 if selection is None else (selection + 1) % len(values)
                 event.app.invalidate()
 
             @bindings.add("s")
-            def session_only(event) -> None:
-                event.app.exit(result=ModelSelection(value=values[selection][0], save_default=False))
-
             @bindings.add("enter")
-            def accept_default(event) -> None:
-                event.app.exit(result=ModelSelection(value=values[selection][0], save_default=True))
+            def accept(event) -> None:
+                result = (None if selection is None else
+                          ModelSelection(value=values[selection][0], save_default=event.data != "s"))
+                event.app.exit(result=result)
 
             @bindings.add("escape")
             @bindings.add("c-c")

@@ -796,7 +796,10 @@ class OpenAIClient(LLMClientBase):
             getattr(self, "raccoon_thinking_models", {}).get(self.model)
         )
         unmanaged = capability is not None and capability.get("managed") is False
-        if unified is not None:
+        if getattr(self, "_provider_default_effort", False):
+            # 服务商默认并不等于关闭思考；不代填 off、最低档或原生开关。
+            pass
+        elif unified is not None:
             if unified:
                 # SDK merges this into the HTTP top level (no nested extra_body).
                 params["extra_body"] = unified

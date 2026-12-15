@@ -557,7 +557,7 @@ def test_real_invalid_profile_selection_fails_before_any_api_request(terminal_pr
     assert not case["requests"]
 
 
-@pytest.mark.parametrize("rejection", ["revision", "effort", "permission", "probe"])
+@pytest.mark.parametrize("rejection", ["revision", "profile-model", "permission", "probe"])
 def test_real_rejected_startup_keeps_prior_agent_policy_and_metadata(terminal_process, rejection):
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
     from box_agent.session_control import SessionService
@@ -586,8 +586,9 @@ def test_real_rejected_startup_keeps_prior_agent_policy_and_metadata(terminal_pr
                  "--permission-mode", "default", "-p", "must-not-run-invalid-selection", "--output-format", "json"]
     if rejection == "revision":
         arguments += ["--model-profile", "does-not-exist-revision", "--default-agent", "codex"]
-    elif rejection == "effort":
-        arguments += ["--model", "gpt-4o", "--effort", "high"]
+    elif rejection == "profile-model":
+        _write_alternate_profile(case)
+        arguments += ["--model", "gpt-4o", "--model-profile", "alternate"]
     elif rejection == "permission":
         package = plugin_package(case["workspace"] / "native-repl-plugin")
         code = (package / "plugin.py").read_text()
@@ -660,20 +661,21 @@ def test_real_started_task_failure_retains_its_selected_agent_policy(terminal_pr
     ("gpt-5-mini", "fixture-model", "high"),
     ("gpt-4o", "gpt-4o", None),
 ])
-def test_real_headless_model_switch_reconciles_inherited_effort_and_resumes(terminal_process, target, yaml_model, effort):
+def test_real_headless_model_switch_uses_the_target_middle_and_resumes(terminal_process, target, yaml_model, effort):
     case = terminal_process
     config = yaml.safe_load(case["config"].read_text())
     config["model"] = yaml_model
     case["config"].write_text(yaml.safe_dump(config))
     session_id = "headless-effort-selection"
-    first = case["run"]("--session-id", session_id, "--agent", "original", "--model", "gpt-5", "--effort", "high",
+    first = case["run"]("--session-id", session_id, "--agent", "original", "--model", "gpt-5", "--effort", "low",
                         "-p", "history-before-headless-model-switch", "--output-format", "json", input="")
     assert first.returncode == 0, first.stderr
+    assert case["requests"][-1]["reasoning_effort"] == "low"
     if effort is None:
-        refused = case["run"]("--resume", session_id, "--model", target, "--effort", "high",
-                              "-p", "invalid-explicit-effort", "--output-format", "json", input="")
-        assert refused.returncode != 0 and "Effort 'high' is unavailable" in refused.stderr
-        assert len(case["requests"]) == 1
+        fallback = case["run"]("--resume", session_id, "--model", target, "--effort", "high",
+                               "-p", "invalid-explicit-effort", "--output-format", "json", input="")
+        assert fallback.returncode == 0 and "Unsupported effort 'high'" in fallback.stderr
+        assert "service default" in fallback.stderr and "reasoning_effort" not in case["requests"][-1]
     changed = case["run"]("--resume", session_id, "--model", target,
                           "-p", "after-headless-model-switch", "--output-format", "json", input="")
     assert changed.returncode == 0, changed.stderr
@@ -706,7 +708,7 @@ def test_real_headless_profile_switch_resets_inherited_effort_for_the_new_route(
 
 
 @pytest.mark.parametrize("arguments", [[], ["--model", "gpt-4o"]])
-def test_real_unchanged_model_does_not_hide_an_invalid_configured_effort(terminal_process, arguments):
+def test_real_headless_unchanged_model_ignores_an_invalid_saved_effort(terminal_process, arguments):
     case = terminal_process
     config = yaml.safe_load(case["config"].read_text())
     config["model"] = "gpt-4o"
@@ -715,9 +717,9 @@ def test_real_unchanged_model_does_not_hide_an_invalid_configured_effort(termina
     assert saved.returncode == 0, saved.stderr
     started = case["run"]("--agent", "original", *arguments, "-p", "must-not-use-invalid-effort",
                           "--output-format", "json", input="")
-    # 保存的默认不被启动模型支持：回落为模型默认并提示一行，不改写已保存的默认。
+    # 未传 --effort 时不尝试恢复无效偏好，也不警告调用方。
     assert started.returncode == 0, started.stderr
-    assert "Effort 'high' is unavailable for the current model; using provider default." in started.stderr
+    assert "Effort 'high' is unavailable" not in started.stderr and "Unsupported effort" not in started.stderr
     assert len(case["requests"]) == 1
     assert "reasoning_effort" not in case["requests"][-1]
     assert json.loads((case["home"] / "settings.json").read_text(encoding="utf-8"))["effort"] == "high"
@@ -1294,10 +1296,10 @@ def test_real_null_model_reset_reapplies_inherited_defaults_and_keeps_history(te
             assert "reasoning_effort" not in case["requests"][-1]
         assert "history-before-null-model" in json.dumps(case["requests"][-1]["messages"])
     if lower == "yaml_with_old_effort":
-        explicit = case["run"]("--resume", session_id, "--effort", "high", "-p", "reject-invalid-effort",
+        explicit = case["run"]("--resume", session_id, "--effort", "high", "-p", "fallback-invalid-effort",
                                "--output-format", "json", input="")
-        assert explicit.returncode != 0
-        assert "Effort 'high' is unavailable" in explicit.stderr
+        assert explicit.returncode == 0
+        assert "Unsupported effort 'high'" in explicit.stderr and "reasoning_effort" not in case["requests"][-1]
 
 
 def test_real_pending_model_reset_survives_failed_startup_before_activation(terminal_process):
@@ -1318,9 +1320,9 @@ def test_real_pending_model_reset_survives_failed_startup_before_activation(term
                                       "effort": "high", "model_reset_pending": True})
     finally:
         log.close()
-    refused = case["run"]("--resume", session_id, "--effort", "high", "-p", "invalid-explicit-effort",
+    refused = case["run"]("--resume", session_id, "--model-profile", "missing", "-p", "invalid-explicit-profile",
                           "--output-format", "json", input="")
-    assert refused.returncode != 0 and "Effort 'high' is unavailable" in refused.stderr
+    assert refused.returncode != 0 and "profile" in refused.stderr
     assert len(case["requests"]) == 1
     log = service.open(session_id)
     try:

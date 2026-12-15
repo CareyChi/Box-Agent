@@ -2366,6 +2366,7 @@ async def run_agent(
     except ValueError as exc:
         print(f"Invalid session directories: {exc}", file=sys.stderr)
         return 1
+    non_interactive = task is not None or stream_input
     terminal_options = cli_options
     if terminal_options is None and task is None and not stream_input:
         terminal_options = {}
@@ -2388,12 +2389,14 @@ async def run_agent(
                                    todo_panel_formatter=lambda items: [])
             if not await _confirm_trust(dialog, workspace_dir):
                 return 0
-        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=terminal_options)
+        # 无头档位按最终选中的模型单独校验，空字符串也应走不支持档位的提示与回落。
+        settings_options = {**terminal_options, "effort": None} if non_interactive else terminal_options
+        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=settings_options)
         saved_profile = metadata.get("agent_profile")
         terminal_profile = (AgentProfile(**saved_profile)
                             if saved_profile is not None and not terminal_options.get("agent")
                             else AgentRegistry(workspace_dir).get(terminal_settings.agent))
-        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=terminal_options,
+        terminal_settings = load_settings(workspace_dir, session=metadata, overrides=settings_options,
                                           profile=terminal_profile.to_dict(),
                                           yaml_permission=(config_path, config.tools.permission_mode))
         terminal_settings = replace(terminal_settings, agent=terminal_profile.name)
@@ -2616,7 +2619,6 @@ async def run_agent(
             llm_client = SessionBoundLLM(llm_client)
 
         # The CLI owns connectivity and UI; Session plugins prepare capabilities.
-        non_interactive = task is not None or stream_input
         allow_full_access = config.tools.allow_full_access
         cli_env_context = build_cli_env_context()
         logical_session_id = (session_id or "").strip() or f"cli-{uuid4().hex}"
@@ -2732,7 +2734,11 @@ async def run_agent(
                     }
                 validate_permission_mode(agent_session, terminal_settings.permission_mode)
                 model_reset = bool(metadata.get("model_reset_pending"))
-                explicit_effort = terminal_options.get("effort") is not None
+                requested_effort = terminal_options.get("effort")
+                explicit_effort = requested_effort is not None
+                if non_interactive:
+                    # 不继承用户、项目、Agent 或恢复会话中保存的档位。
+                    terminal_settings = replace(terminal_settings, effort=None)
                 model_selector = terminal_options.get("model") is not None
                 profile_selector = terminal_options.get("model_profile_revision") is not None
                 saved_effort = terminal_settings.effort
@@ -2743,8 +2749,8 @@ async def run_agent(
                     prepared = await prepare_model_selection(
                         agent_session, None if profile_selector and not model_selector else terminal_settings.model,
                         profile_revision=terminal_settings.model_profile_revision,
-                        effort=terminal_options.get("effort") if explicit_effort else "default",
-                        effort_explicit=explicit_effort, model_explicit=model_selector,
+                        effort=None if non_interactive else requested_effort,
+                        effort_explicit=explicit_effort and not non_interactive, model_explicit=model_selector,
                         previous_selection=inherited_model_selection,
                     )
                     try:
@@ -2753,7 +2759,24 @@ async def run_agent(
                         await prepared.aclose()
                     terminal_settings = replace(terminal_settings, model=receipt["model"],
                         model_profile_revision=receipt["profile_revision"])
-                    effort_applied = explicit_effort
+                    effort_applied = explicit_effort and not non_interactive
+                if non_interactive and (explicit_effort or not deep_think):
+                    try:
+                        await ensure_effort_catalog(agent_session)
+                    except ModelCatalogUnavailable:
+                        if explicit_effort and requested_effort != "default":
+                            raise
+                        catalog_failed = True
+                    # 本地档案可能早于在线目录；在提示和首个请求前复用上下文窗口所需的那次刷新。
+                    await ensure_context_window(agent_session, fetch=not catalog_failed)
+                    result = set_effort(
+                        agent_session, requested_effort if explicit_effort else "default",
+                        warn_unsupported=lambda message: print(message, file=sys.stderr, flush=True),
+                    )
+                    effort_applied = True
+                    effort_fallback = result["effort"] == "default" and requested_effort != "default"
+                    if explicit_effort and not effort_fallback:
+                        terminal_settings = replace(terminal_settings, effort=result["effort"])
                 if explicit_effort and not effort_applied:
                     # 命令行显式传入的档位：当前模型不支持时照旧报错退出。
                     if terminal_options["effort"] != "default":
@@ -2773,6 +2796,9 @@ async def run_agent(
                         effort_fallback = not _apply_startup_effort(agent_session, saved_effort)
                     if effort_fallback:
                         terminal_settings = replace(terminal_settings, effort=None)
+                if (cli_options is not None and not non_interactive and not explicit_effort
+                        and not deep_think and (not saved_effort or effort_fallback)):
+                    set_effort(agent_session, "default")
                 if saved_effort and not effort_fallback:
                     # 已保存的 level_N 按当前路由还原到实际会话，状态栏和重开元数据保留终端名称。
                     terminal_settings = replace(terminal_settings, effort=current_effort(agent_session))
@@ -2788,8 +2814,9 @@ async def run_agent(
                 agent_session._profile_additional_instructions = terminal_options.get("append_system_prompt") or ""
                 await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
                 set_execution_profile(agent_session, terminal_settings.execution_profile)
-                # 仅目录请求已失败时跳过重试；本地不支持已存档位，不代表目录不可用。
-                await ensure_context_window(agent_session, fetch=not catalog_failed)
+                if not non_interactive or not effort_applied:
+                    # 仅目录请求已失败时跳过重试；本地不支持已存档位，不代表目录不可用。
+                    await ensure_context_window(agent_session, fetch=not catalog_failed)
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
                                   compact_mode=terminal_settings.compact_mode,
                                   compact_threshold=terminal_settings.compact_threshold,
@@ -2797,8 +2824,8 @@ async def run_agent(
                 resolved_metadata = terminal_settings.to_dict()
                 if model_reset:
                     resolved_metadata["model_reset_pending"] = False
-                if effort_fallback and not model_reset:
-                    # 回落不改写会话元数据：已保存的用户默认原样保留，换回支持该档位的模型后继续生效。
+                if (effort_fallback or (non_interactive and not explicit_effort)) and not model_reset:
+                    # 无头默认和交互回落只影响本次运行，不覆盖用户或恢复会话的档位。
                     resolved_metadata.pop("effort", None)
                 if settings_reopen is None:
                     session_service.record_metadata(session_log, resolved_metadata)

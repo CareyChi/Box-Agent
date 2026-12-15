@@ -193,7 +193,7 @@ def test_headless_effort_resolves_catalog_only_model_on_first_call(
 @pytest.mark.parametrize("name,effort,wire,entry", [
     ("MiniMax-M4", "low", "level_1", "-p"),
     ("minimax-m4", "high", "level_3", "--task"),
-    ("MiniMax-M4", None, None, "-p"),
+    ("MiniMax-M4", None, "level_3", "-p"),
     ("sn-minimax-m4-p", "level_3", "level_3", "-p"),
 ])
 def test_headless_office_public_model_and_effort_reach_native_request(
@@ -211,8 +211,7 @@ def test_headless_office_public_model_and_effort_reach_native_request(
             return httpx.Response(200, json=payload, request=request)
         body = json.loads(request.content)
         assert body["model"] == "sn-minimax-m4-p"
-        if wire is not None:
-            assert body["raccoon_thinking_level"] == wire
+        assert body["raccoon_thinking_level"] == wire
         assert "reasoning_effort" not in body
         return completion(request)
 
@@ -313,9 +312,180 @@ def test_headless_office_ambiguous_catalog_name_rejected_before_chat(
     assert "ambiguous" in captured.out.lower() + captured.err.lower()
 
 
+@pytest.mark.parametrize("enabled,entry,effort,wire", [
+    (False, "-p", None, "level_3"),
+    (True, "--task", None, "level_3"),
+    (True, "stream-json", None, "level_3"),
+    (False, "-p", "default", "level_3"),
+    (False, "--task", "off", "off"),
+    (True, "-p", "medium", "level_2"),
+])
+def test_headless_office_effort_is_only_selected_by_this_call(
+        office_cli, start_terminal, tmp_path, monkeypatch, capsys, enabled, entry, effort, wire):
+    workspace, _ = start_terminal
+    saved = tmp_path / "state" / "settings.json"
+    settings = {"effort": "low", "enable_default_effort": enabled}
+    saved.write_text(json.dumps(settings), encoding="utf-8")
+    sessions = SessionService()
+    with closing(SessionLog.create(sessions.root, session_id="saved-effort", cwd=workspace)) as log:
+        sessions.record_metadata(log, {"effort": "xhigh"})
+    requests = []
+
+    async def respond(client, request, **kwargs):
+        if request.method == "GET":
+            return httpx.Response(200, json=full_catalog(), request=request)
+        requests.append(json.loads(request.content))
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    args = [*office_cli[:-4], "--resume", "saved-effort"]
+    if entry == "stream-json":
+        args += ["-p", "--input-format", entry, "--output-format", entry]
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": "Check effort"}})
+        monkeypatch.setattr(sys, "stdin", io.StringIO(f"{line}\n{line}\n"))
+    else:
+        args += [entry, "Check effort", "--output-format", "json"]
+    if effort is not None:
+        args += ["--effort", effort]
+    monkeypatch.setattr(sys, "argv", args)
+    assert cli.main() == 0, capsys.readouterr()
+    assert len(requests) == (2 if entry == "stream-json" else 1)
+    for body in requests:
+        assert "reasoning_effort" not in body
+        assert body["raccoon_thinking_level"] == wire
+    assert json.loads(saved.read_text(encoding="utf-8")) == settings
+    if effort is None:
+        with closing(sessions.open("saved-effort")) as log:
+            assert sessions.metadata(log)["effort"] == "xhigh"
+
+
+@pytest.mark.parametrize("model,arguments,expected", [
+    ("kimi-k3", [], {"reasoning_effort": "high"}),
+    ("kimi-k3", ["--deep-think"], {"reasoning_effort": "max"}),
+    ("qwen3-max", [], {}),
+])
+def test_headless_native_default_uses_effective_grades_not_switches(
+        start_terminal, tmp_path, monkeypatch, capsys, model, arguments, expected):
+    workspace, _ = start_terminal
+    config = tmp_path / "state" / "config.yaml"
+    (tmp_path / "state" / "settings.json").write_text('{"effort":"low"}', encoding="utf-8")
+    requests = []
+
+    async def respond(client, request, **kwargs):
+        requests.append(json.loads(request.content))
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    monkeypatch.setattr(sys, "argv", [
+        "box-agent", "--config", str(config), "--workspace", str(workspace), "--no-verify-api",
+        "--no-sandbox", "--model", model, "-p", "Check effort", *arguments,
+    ])
+    assert cli.main() == 0, capsys.readouterr()
+    body, = requests
+    keys = {"reasoning_effort", "raccoon_thinking_level", "thinking", "enable_thinking"}
+    assert {key: body[key] for key in keys if key in body} == expected
+
+
+def test_headless_profile_uses_live_catalog_for_warning_and_first_request(
+        office_cli, office_login, monkeypatch, capsys):
+    _save_office_profile(office_login, "fixture-chat-a")
+    registry = terminal_model_profile_path()
+    contents = json.loads(registry.read_text(encoding="utf-8"))
+    contents["profiles"]["office"]["raccoonThinkingModels"] = {
+        "fixture-chat-a": full_catalog()["data"]["categories"][1]["models"][0]["params"]["raccoon_thinking"],
+    }
+    registry.write_text(json.dumps(contents), encoding="utf-8")
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog_payload(), request=request)
+        assert json.loads(request.content)["raccoon_thinking_level"] == "level_5"
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(sys, "argv", [*office_cli, "--model-profile", "office", "--effort", "high"])
+    assert cli.main() == 0, capsys.readouterr()
+    warning = capsys.readouterr().err
+    assert "Supported efforts: low, max." in warning and "Using default effort: max" in warning
+    assert calls == ["GET", "POST"]
+
+
+@pytest.mark.parametrize("levels,can_disable,requested,wire,supported", [
+    ((1, 3, 5), True, "medium", "level_3", "off, low, high, max"),
+    ((1, 2, 4, 5), True, "high", "level_4", "off, low, medium, xhigh, max"),
+    ((1, 2, 4, 5), True, "unexpected\n\x1b[31m", "level_4", "off, low, medium, xhigh, max"),
+    ((1, 5), False, "off", "level_5", "low, max"),
+    ((1,), True, "", "level_1", "off, low"),
+    ((), True, "max", None, "off"),
+])
+def test_headless_invalid_effort_warns_before_chat_and_uses_model_middle(
+        office_cli, tmp_path, monkeypatch, capsys, levels, can_disable, requested, wire, supported):
+    payload = full_catalog()
+    item = payload["data"]["categories"][1]["models"][0]
+    item.update(model_name="sn-demo", display_name="Demo")
+    item["params"]["raccoon_thinking"] = {
+        "supported": bool(levels), "can_disable": can_disable, "default_level": "off" if can_disable else "level_1",
+        "display_levels": [{"value": f"level_{n}", "label": f"Other {n}"} for n in levels],
+    }
+    seen = []
+    saved = tmp_path / "state" / "settings.json"
+    saved.write_text('{"effort":"low"}', encoding="utf-8")
+
+    async def respond(client, request, **kwargs):
+        if request.method == "GET":
+            return httpx.Response(200, json=payload, request=request)
+        captured = capsys.readouterr()
+        seen.append((captured.err, json.loads(request.content)))
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    monkeypatch.setattr(sys, "argv", [*office_cli, "--model", "Demo", "--effort", requested])
+    assert cli.main() == 0, capsys.readouterr()
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["final_content"].strip() == "Verified."
+    (warning, body), = seen
+    assert warning.count("Unsupported effort") == 1 and "Unsupported effort" not in captured.err
+    assert repr(requested) in warning and "Supported efforts: " + supported + "." in warning
+    assert "" not in warning
+    actual = {"level_1": "low", "level_3": "high", "level_4": "xhigh", "level_5": "max", None: "service default"}
+    assert "Using default effort: " + actual[wire] in warning
+    assert body["model"] == "sn-demo" and body.get("raccoon_thinking_level") == wire
+    assert "reasoning_effort" not in body
+    assert json.loads(saved.read_text(encoding="utf-8")) == {"effort": "low"}
+
+
+@pytest.mark.asyncio
+async def test_default_effort_tracks_the_active_model_without_pinning_its_middle(tmp_path, office_login, monkeypatch):
+    session, raw = make_session(tmp_path, model="fixture-chat-a", api_base=RACCOON_API_BASE,
+                                api_key="box-agent-auth-json", auth_file=str(office_login))
+
+    async def catalog(client):
+        return models._catalog_chat_models(full_catalog())
+
+    monkeypatch.setattr(models, "_request_model_catalog", catalog)
+    try:
+        await models.gateway_model_options(session)
+        models.set_effort(session, "off")
+        models.set_effort(session, "default")
+        assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_3"}
+        prepared = await models.prepare_model_selection(session, "fixture-chat-b")
+        assert prepared.commit()["effort"] == "default"
+        assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_5"}
+        assert models.set_model(session, "fixture-chat-a")["effort"] == "default"
+        assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_3"}
+        assert models.current_effort(session) == "default"
+        models.set_effort(session, "off")
+        assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "off"}
+    finally:
+        await raw.aclose()
+
+
 @pytest.mark.parametrize("failure", ["timeout", "invalid-json"])
 @pytest.mark.parametrize("explicit", [False, True])
-def test_catalog_error_only_downgrades_saved_effort(
+def test_headless_catalog_error_rejects_only_explicit_effort(
         office_cli, start_terminal, tmp_path, monkeypatch, capsys, failure, explicit):
     workspace, _ = start_terminal
     saved = tmp_path / "state" / "settings.json"
@@ -349,7 +519,7 @@ def test_catalog_error_only_downgrades_saved_effort(
     else:
         assert code == 0 and calls == ["GET", "POST"], captured
         assert json.loads(captured.out)["final_content"].strip() == "Verified."
-        assert "using provider default" in captured.err
+        assert "using provider default for the saved effort" not in captured.err
     assert json.loads(saved.read_text(encoding="utf-8")) == {"effort": "low"}
     with closing(sessions.open("restore-office")) as log:
         assert sessions.metadata(log)["effort"] == "xhigh"

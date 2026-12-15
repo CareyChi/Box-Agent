@@ -127,7 +127,7 @@ async def test_model_switch_reuses_binding_and_preserves_history_and_identity(tm
 
 
 @pytest.mark.asyncio
-async def test_effort_controls_change_native_wire_and_default_restores_flags(tmp_path):
+async def test_effort_controls_change_native_wire_and_default_uses_unpinned_middle(tmp_path):
     session, original = make_session(tmp_path)
     try:
         choices = effort_options(session)
@@ -136,9 +136,10 @@ async def test_effort_controls_change_native_wire_and_default_restores_flags(tmp
         assert request_body(session)["reasoning_effort"] == "high"
         assert session.thinking_enabled
         set_effort(session, "default")
-        assert not session.thinking_enabled
+        assert session.thinking_enabled
         assert session.reasoning_effort is None
-        assert not hasattr(session.session_llm._delegate._client, "reasoning_effort")
+        assert request_body(session)["reasoning_effort"] == "high"
+        assert terminal_models.current_effort(session) == "default"
     finally:
         await original.aclose()
 

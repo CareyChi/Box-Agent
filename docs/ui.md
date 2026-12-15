@@ -257,7 +257,7 @@
 ### 5.3 模型、effort、权限、计划与执行策略
 
 - `/model`（别名 `/providers`）：当前路由是托管小浣熊网关（Office 登录）时，每次打开都请求 `GET <api_base>/model_catalog`，按返回顺序列出 `chat` 类别的全部模型，每个一行（`<正式名称> - <模型 ID>`，分隔符和内部 ID 用 `inactive` 色；没有独立名称时只显示模型 ID），不混入本机档案里的历史模型；当前模型不在目录时单独排在最前。目录中的模型即使本机档案没有也能切换，effort 档位取目录给出的值。请求失败时显示错误原因，不退回本机列表；`/model ID` 仍可直接使用。参数补全用本次会话最近一次取到的目录，未取过时不补全模型 ID。其他服务商仍列出配置与模型档案中的模型。`/model ID [REVISION]` 或 `--model`、`--model-profile` 选择路由。同名模型保留所选档案；没有目录声明时不编造可用列表。`--model-profile` 不存在或与 `--model` 不匹配时，在 API 校验与任务请求前报错。
-- `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；仅在官方网关使用本机共享 Office 登录时，`/model`、`/effort` 与 `--effort` 用 `low`、`medium`、`high`、`xhigh`、`max` 分别对应 `level_1` 到 `level_5`，按目录实际支持的等级展示，不按下标补齐；兼容原始等级名，其他路由映射不变。切换到不支持原 effort 的模型时清除旧值并显示实际结果；明确传入不支持的 `--effort` 报错。
+- `/effort`（别名 `/reasoning`）只列当前模型实际可控的选项；仅在官方网关使用本机共享 Office 登录时，`/model`、`/effort` 与 `--effort` 用 `low`、`medium`、`high`、`xhigh`、`max` 分别对应 `level_1` 到 `level_5`，按目录实际支持的等级展示，不按下标补齐；兼容原始等级名，其他路由映射不变。切换到不支持原 effort 的模型时清除旧值并显示实际结果；交互启动时明确传入不支持的 `--effort` 报错，无头模式的提示与回落见 interfaces.md §3。
 - 权限模式：`default` 沿用工作区权限与审批，交互终端中文件工具（`write_file`、`append_file`、`edit_file`、`staged_file_write`）对工作区内文件的创建与编辑也先经权限对话确认（§4.8，附 diff）；shell 命令的写入不属于编辑确认，按命令权限判定（危险命令与工作区外路径需审批）；`acceptEdits` 自动批准工作区内的文件创建与编辑，命令、网络与工作区外的写入仍按 `default` 审批；无头模式与 ACP 中 `acceptEdits` 与 `default` 相同，工作区内编辑不需确认；`full` 启用完全文件与命令权限；`plan` 先发布结构化计划，停在批准点。会话内用 Shift+Tab 循环切换（§3.1）。`/permissions default full` 同时切换当前会话并保存用户默认。切换权限同步文件工具、输入校验与 GUI 工作进程。
 - `/permissions rules list|reload|approve ID|revoke ID` 管理共享规则快照；项目放行必须批准当前配置指纹。磁盘编辑不自动改变当前授权，错误与待批准项可查看。变更只在空闲执行，当前权限对话的 approve_rule 应答除外。
 - `/plan` 读取计划，`/plan on|off` 控制计划批准，`/approve` 以原生请求与计划 ID 继续，`/deny` 拒绝。无头计划批准分两次调用：首次返回退出码 2 与 `pending_plan_approval`，第二次 `--resume SESSION_ID --approve-plan`；没有待批准计划时不伪造批准。
@@ -281,7 +281,7 @@
   - Stats（只读）：当前工作目录会话日志的汇总——会话数、消息数、按模型的输入与输出 token、活跃天数与最近 7 天每日 token；没有数据时显示 `No stats yet`。
   - Status（只读）：版本、会话 ID、工作目录、主 Agent、模型、effort、权限模式、工具数、MCP 服务器及连接状态、生效的设置文件。
   - Config：布尔、枚举与模型项每项一行 `<名称>  <当前值>`，Enter 或 Space 修改：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器；修改立即保存为用户设置并生效，面板停留在 Config；Esc 关闭面板不撤销。
-  - `/config` → `启用默认effort`（默认关闭）：开启后，`/model` 的档位轨道、`/effort` 和设置中的档位列表才显示 `Provider default`。也可用 `/config set enable_default_effort true` 开启。关闭不改变已保存或生效的档位，仍可输入 `/effort default` 恢复默认。默认项隐藏且没有匹配档位时，`/model` 不预选其他档位，按 → 从首档开始，按 ← 从末档开始。
+  - `/config` → `启用默认effort`（默认关闭）：开启后，`/model` 的档位轨道、`/effort` 和设置中的档位列表才显示 `Provider default`。也可用 `/config set enable_default_effort true` 开启。关闭不改变已保存或生效的档位，仍可输入 `/effort default` 恢复默认。`Provider default` 按当前模型实际可用的思考等级取中间档（偶数取较高一档，不含关闭项），切换模型或档案后重新计算，不把解析出的等级保存为固定偏好。没有可用等级时交给服务商决定。默认项隐藏且没有匹配档位时，`/model`、`/effort` 不预选其他档位，按 → 从首档开始，按 ← 从末档开始，`/effort` 此时直接按 Enter 或 s 不改动档位。
   - `/config` → `Compact mode` 选择 `normal`（原策略）、`hybrid`（混合）、`claude` 或 `codex`（默认）。后两者为兼容策略，不启动外部 CLI。也可用 `/config set compact_mode normal` 恢复原策略、`/config get compact_mode` 查看；离线使用 `box-agent settings set compact_mode normal`。切换策略不改变自动压缩开关、阈值或 `/autocompact` 按模型保存的窗口。
   - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。
 - `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。

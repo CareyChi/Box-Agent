@@ -291,7 +291,7 @@ class LLMClient:
         client = copy(self)
         client._client = copy(self._client)
         for owner in (client, client._client):
-            for attribute in ("reasoning_effort", "raccoon_thinking_level"):
+            for attribute in ("reasoning_effort", "raccoon_thinking_level", "_provider_default_effort"):
                 owner.__dict__.pop(attribute, None)
             if effort is not None:
                 owner.reasoning_effort = effort
@@ -637,6 +637,12 @@ class SessionBoundLLM:
 
     def set_auto_model_candidates(self, candidates: Iterable[dict[str, Any]]) -> None:
         self._auto_model_candidates = tuple(dict(candidate) for candidate in candidates)
+
+    def use_provider_default_effort(self) -> None:
+        """仅在当前会话的请求副本上禁用自动填充，显式的子调用档位仍可覆盖。"""
+        if isinstance(self._delegate, LLMClient) and self._delegate.provider == LLMProvider.OPENAI:
+            self._delegate = self._delegate.with_reasoning_policy()
+            self._delegate._client._provider_default_effort = True
 
     def with_reasoning_policy(
         self, *, reasoning_effort: ReasoningEffort | None = None,

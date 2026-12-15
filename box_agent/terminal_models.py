@@ -299,11 +299,13 @@ async def _refresh_model_catalog(
     _apply_catalog_capabilities(client, catalog, scope=scope)
     # 账号切换后若旧档位不再可用，只清运行时绑定，不能让发往新账号的请求继续携带旧值。
     # 预览中的隔离候选没有 active，不修改会话；同一账号的普通预览仍在确认后才改变档位。
-    if (previous_scope is not None and previous_scope != scope and active is not None
-            and _client(active) is client and active.raccoon_thinking_level is not None
-            and not any(option["selected"] for option in effort_options(active))):
-        set_effort(active, "default")
     if active is not None and not active.turn_active and not active.run_handle.is_active:
+        if _client(active) is client and (
+            getattr(active, "_terminal_provider_default", False)
+            or (previous_scope is not None and previous_scope != scope and active.raccoon_thinking_level is not None
+                and not any(option["selected"] for option in effort_options(active)))
+        ):
+            set_effort(active, "default")
         _apply_current_window(active)
     return catalog
 
@@ -463,23 +465,59 @@ def effort_options(session: AgentSession) -> list[dict[str, Any]]:
                            raccoon_thinking_level=session.raccoon_thinking_level)
 
 
+def _middle_effort(choices: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """只取真实思考档位。目录已校验递增顺序；原生路由按实际请求值排除开关和重复档。"""
+    levels = [row for row in choices.values() if row["source"] == "raccoon_catalog"
+              and row["effective"]["raccoon_thinking_level"] in _OFFICE_EFFORTS]
+    if not levels:
+        native = {}
+        for row in choices.values():
+            effect = row["effective"]
+            tier = effect.get("reasoning_effort")
+            if effect.get("thinking", {}).get("type") in {"adaptive", "enabled"}:
+                tier = row["id"]
+            if tier in REASONING_EFFORTS[1:]:
+                native.setdefault(tier, row)
+        # 只支持开关的原生路由也允许显式透传 low，不把这一兼容参数当作可调等级。
+        if list(native) == ["low"] and "reasoning_effort" in native["low"]["effective"]:
+            return None
+        levels = [native[tier] for tier in REASONING_EFFORTS[1:] if tier in native]
+    return levels[len(levels) // 2] if levels else None
+
+
 def _clean_effort(client: LLMClient) -> LLMClient:
     result = copy(client)
     result._client = copy(client._client)
     for owner in (result, result._client):
-        for attribute in ("reasoning_effort", "raccoon_thinking_level"):
+        for attribute in ("reasoning_effort", "raccoon_thinking_level", "_provider_default_effort"):
             owner.__dict__.pop(attribute, None)
     return result
 
 
-def _bind(session: AgentSession, client: LLMClient) -> None:
+def _bind(
+    session: AgentSession, client: LLMClient, *, default_options: dict[str, dict[str, Any]] | None = None,
+) -> None:
     bound = session.session_llm
     if bound is None:
         bound = session.agent.llm if isinstance(session.agent.llm, SessionBoundLLM) else SessionBoundLLM(client)
         session.session_llm = bound
     bound._reasoning_effort = session.reasoning_effort
     bound._raccoon_thinking_level = session.raccoon_thinking_level
+    # 只在会话请求副本上解析默认档。偏好仍是 default，切换模型时不能继承本次中间档。
+    session._terminal_provider_default = default_options is not None
+    choice = _middle_effort(default_options) if default_options is not None else None
+    if choice is not None:
+        if choice["source"] == "raccoon_catalog":
+            bound._raccoon_thinking_level = choice["effective"]["raccoon_thinking_level"]
+            client._client.raccoon_thinking_models = {
+                **getattr(client._client, "raccoon_thinking_models", {}), client.model: _thinking_capability(client),
+            }
+        else:
+            bound._reasoning_effort = choice["id"]
+        session.thinking_enabled = session.agent.thinking_enabled = True
     bound.bind(client)
+    if default_options is not None and choice is None:
+        bound.use_provider_default_effort()
     window = getattr(session, "_terminal_window", None)
     bound.context_window = window.window if window is not None else client.context_window
     bound.max_output_tokens = window.output_limit if window is not None else client.max_output_tokens
@@ -518,6 +556,7 @@ class PreparedModelSelection:
     _thinking_enabled: bool = False
     _default_thinking: bool = False
     _remember_default: bool = False
+    _default_options: dict[str, dict[str, Any]] | None = None
     _committed: bool = False
     _closed: bool = False
 
@@ -552,6 +591,8 @@ class PreparedModelSelection:
         self._default_thinking = getattr(session, "_terminal_default_thinking", session.thinking_enabled)
         self._remember_default = requested is not None
         self._thinking_enabled = self._default_thinking if requested is not None else session.thinking_enabled
+        if not supported and (requested is not None or getattr(session, "_terminal_provider_default", False)):
+            self._default_options = choices
         if supported:
             choice = choices[selected]
             if choice["source"] == "raccoon_catalog":
@@ -614,7 +655,7 @@ class PreparedModelSelection:
         if self._remember_default:
             session._terminal_default_thinking = self._default_thinking
         session.thinking_enabled = session.agent.thinking_enabled = self._thinking_enabled
-        _bind(session, client)
+        _bind(session, client, default_options=self._default_options)
         session._terminal_model_profile_revision = self._profile_revision
         from .context_control import activate_terminal_window
 
@@ -824,22 +865,36 @@ def set_model(
         raise
 
 
-def set_effort(session: AgentSession, effort: str) -> dict[str, Any]:
+def set_effort(
+    session: AgentSession, effort: str, *, warn_unsupported: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     _require_idle(session)
     if not hasattr(session, "_terminal_default_thinking"):
         session._terminal_default_thinking = session.thinking_enabled
     client = _clean_effort(_client(session))
+    choices = {choice["id"]: choice for choice in effort_options(session)}
+    requested = effort
+    effort = effort_id(choices, requested)
+    if effort != "default" and effort not in choices:
+        values = ", ".join(choices) or "no declared effort controls"
+        if warn_unsupported is None:
+            raise ValueError(f"Effort '{effort}' is unavailable for {client.model}: {values}")
+        choice = _middle_effort(choices)
+        actual = "service default (no adjustable reasoning levels)"
+        if choice is not None:
+            actual = choice["id"]
+            wire = choice["effective"].get("reasoning_effort")
+            if wire and wire != actual:
+                actual += f" (request: {wire})"
+        warn_unsupported(f"Unsupported effort {requested[:80]!r} for model {client.model!r}. "
+                         f"Supported efforts: {values}. Using default effort: {actual} for this task.")
+        effort = "default"
     if effort == "default":
         session.reasoning_effort = None
         session.raccoon_thinking_level = None
         session.thinking_enabled = session.agent.thinking_enabled = session._terminal_default_thinking
-        _bind(session, client)
+        _bind(session, client, default_options=choices)
         return {"effort": "default", "effective": "provider_default"}
-    choices = {choice["id"]: choice for choice in effort_options(session)}
-    effort = effort_id(choices, effort)
-    if effort not in choices:
-        values = ", ".join(choices) or "no declared effort controls"
-        raise ValueError(f"Effort '{effort}' is unavailable for {client.model}: {values}")
     choice = choices[effort]
     if choice["source"] == "raccoon_catalog":
         capability = _thinking_capability(client)

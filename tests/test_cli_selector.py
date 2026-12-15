@@ -567,6 +567,26 @@ def test_model_selector_filter_ignores_the_current_item_mark(tmp_path, monkeypat
         asyncio.run(exercise(pipe))
 
 
+def test_effort_selector_hidden_default_never_selects_off_without_a_key(tmp_path, monkeypatch):
+    frames = record_effort_frames(monkeypatch)
+    values = [("off", "Off"), ("low", "low"), ("high", "high")]
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        for keys, expected in (("\r", None), ("s", None),
+                               ("\x1b[C\r", ModelSelection(value="off", save_default=True)),
+                               ("\x1b[Ds", ModelSelection(value="high", save_default=False))):
+            frames.clear()
+            pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="default"))
+            await wait_for_frame(frames, lambda frame: "Off" in frame)
+            assert "◉" not in frames[-1]
+            pipe.send_text(keys)
+            assert await asyncio.wait_for(pending, 2) == expected
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 def test_effort_selector_shows_track_with_current_mark_and_save_modes(tmp_path, monkeypatch):
     frames = record_effort_frames(monkeypatch)
     values = [("default", "Provider default"), ("low", "low"), ("high", "high")]
