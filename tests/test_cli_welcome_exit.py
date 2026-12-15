@@ -621,3 +621,68 @@ def test_fullscreen_context_and_clear_keep_only_welcome_and_one_command(cli_fixt
         assert "Cleared" not in snapshot and "Context usage" not in snapshot
         assert snapshot.splitlines()[3:] == ["", "❯ " + command]
     assert transcript_snapshots[-1] == ["/new"]
+
+
+def test_new_conversation_resets_footer_usage_and_keeps_account(cli_fixture, monkeypatch):
+    from box_agent import terminal_balance
+    from box_agent.events import LLMOutputEvent
+    from box_agent.terminal_directories import session_directories
+
+    workspace, config, _ = cli_fixture
+    shared = workspace.parent / "shared"
+    shared.mkdir()
+    requests = []
+    snapshots = []
+    inputs = iter(["/clear", "/new", "/context", "/exit"])
+    original = CommandController.dispatch
+
+    async def balance(session, scope):
+        return 891
+
+    async def spent(session, scope, session_id):
+        requests.append(session_id)
+        return 75 if session_id == "old-session" else 0
+
+    async def dispatch(controller, text):
+        assert session_directories(controller.session) == ((str(shared),) if text == "/clear" else ())
+        assert controller.settings.permission_mode == "acceptEdits"
+        if text == "/clear":
+            controller.renderer.render(LLMOutputEvent(1, "", usage={
+                "prompt_tokens": 100, "cached_tokens": 97, "completion_tokens": 5, "total_tokens": 105,
+            }))
+        snapshots.append((controller.session_id, controller.terminal._session_metrics(),
+                          controller.usage.total.input_tokens, controller.terminal._office_points()))
+        return await original(controller, text)
+
+    class Terminal(cli_input.TerminalInput):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, input=pipe, output=DummyOutput())
+
+        async def read(self, **kwargs):
+            async def refreshed():
+                while self._session_metrics()[0] == "—" or self._office_points() == "—":
+                    await asyncio.sleep(0)
+
+            await asyncio.wait_for(refreshed(), 3)
+            return next(inputs)
+
+    monkeypatch.setattr(terminal_balance, "terminal_models", SimpleNamespace(
+        uses_local_office_login=lambda session: True, _client=lambda session: session,
+        _catalog_scope=lambda client: 123,
+    ))
+    monkeypatch.setattr(terminal_balance, "_fetch", balance)
+    monkeypatch.setattr(terminal_balance, "_fetch_consumed", spent)
+    monkeypatch.setattr(CommandController, "dispatch", dispatch)
+    monkeypatch.setattr(cli_input, "TerminalInput", Terminal)
+    monkeypatch.setattr(sys, "argv", [
+        "box-agent", "--config", str(config), "--workspace", str(workspace),
+        "--session-id", "old-session", "--no-verify-api", "--no-sandbox",
+        "--permission-mode", "acceptEdits", "--add-dir", str(shared),
+    ])
+    with create_pipe_input() as pipe:
+        assert cli.main() == 0
+    assert len(set(requests)) == 3
+    assert requests == [row[0] for row in snapshots]
+    assert [row[1:] for row in snapshots] == [
+        (("75", 97), 100, "891"), (("0", None), 0, "891"), (("0", None), 0, "891"),
+    ]

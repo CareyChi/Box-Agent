@@ -96,6 +96,18 @@ class OfficeBalance:
         self.label: str | None = None
         self.consumed_label: str | None = None
 
+    @property
+    def account_snapshot(self) -> tuple[int, str] | None:
+        if self._scope is not None and self.label is not None:
+            return self._scope, self.label
+        return None
+
+    def restore_account(self, snapshot: tuple[int, str]) -> None:
+        """仅沿用同一账号的余额；会话用量仍由本会话独立查询。"""
+        scope, label = snapshot
+        if scope == self._scope:
+            self._show(label, self.consumed_label)
+
     def _show(self, value: str | None, consumed: str | None) -> None:
         if value != self.label or consumed != self.consumed_label:
             self.label, self.consumed_label = value, consumed

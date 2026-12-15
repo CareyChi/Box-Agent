@@ -198,10 +198,21 @@ class SettingsReopen:
             raise
 
 
+@dataclass(frozen=True)
+class FreshConversation:
+    """同一工作区内新建会话时，可以跨会话交接的终端状态。"""
+
+    command: str
+    settings: dict[str, Any]
+    sandbox_id: str | None
+    account: tuple[int, str] | None
+
+
 class SessionSwitch(Exception):
     def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None,
                  *, previous_session=None, settings_reopen: SettingsReopen | None = None,
-                 replay_history: bool = False) -> None:
+                 replay_history: bool = False, fresh: FreshConversation | None = None) -> None:
+        self.fresh = fresh
         self.session_id = session_id
         self.replay_history = replay_history
         self.config_file = config_file
@@ -516,6 +527,20 @@ class CommandController:
             return text
         print(text)
         return None
+
+    def new_conversation(self, command: str, *, account: tuple[int, str] | None = None) -> SessionSwitch:
+        from .tools.jupyter_tool import JupyterSandboxTool
+
+        # 只交接配置，不能复制旧日志的标题、待批计划、目录授权或轮次数据。
+        settings = self.settings.to_dict()
+        settings["agent_profile"] = self.session.agent_profile.to_dict()
+        if settings["permission_mode"] == "full":
+            # 新会话从启动参数与用户配置重新确定权限，不沿用临时全权许可。
+            settings.pop("permission_mode")
+        sandbox = next((tool.session_id for tool in self.session.agent.tools.values()
+                        if isinstance(tool, JupyterSandboxTool)), None)
+        return SessionSwitch(f"cli-{uuid4().hex}", self.config_path,
+                             fresh=FreshConversation(str(command), settings, sandbox, account))
 
     def take_pending_input(self) -> PendingTerminalState:
         state = PendingTerminalState(

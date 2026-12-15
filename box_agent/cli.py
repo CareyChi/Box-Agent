@@ -125,7 +125,7 @@ from box_agent.session_log import SessionLog, default_session_root, run_session_
 from box_agent.user_paths import box_agent_home, state_path
 
 if TYPE_CHECKING:
-    from box_agent.cli_commands import PendingTerminalState
+    from box_agent.cli_commands import FreshConversation, PendingTerminalState
 
 
 _CLI_PROBE_MAX_OUTPUT_TOKENS = SMALL_TASK_MAX_OUTPUT_TOKENS
@@ -2090,7 +2090,7 @@ def _enable_playwright_in_mcp(mcp_path: Path) -> None:
 
 
 async def _quiet_cleanup():
-    """Clean up MCP connections, suppressing noisy asyncgen teardown tracebacks."""
+    """终端退出时关闭沙箱，抑制异步生成器清理的噪声。"""
     # Silence the asyncgen finalization noise that anyio/mcp emits when
     # stdio_client's task group is torn down across tasks.  The handler is
     # intentionally NOT restored: asyncgen finalization happens during
@@ -2099,10 +2099,6 @@ async def _quiet_cleanup():
     # right before process exit, swallowing late exceptions is safe.
     loop = asyncio.get_event_loop()
     loop.set_exception_handler(lambda _loop, _ctx: None)
-    try:
-        await cleanup_mcp_connections()
-    except Exception:
-        pass
     # Shutdown Jupyter kernel sessions
     try:
         await JupyterSandboxTool.shutdown_all()
@@ -2310,6 +2306,55 @@ async def run_agent(
         goal_autopilot_enabled: If True, continue active goals in --task mode within configured budgets
         session_id: Optional logical session ID, supplied by keyword
     """
+    from box_agent.cli_commands import SessionSwitch
+
+    # 重建整套会话和计费观察器，但不跨事件循环，保留同一终端的 Python 内核。
+    fresh = None
+    try:
+        while True:
+            try:
+                return await _run_agent_session(
+                    workspace_dir, task=task, initial_goal=initial_goal, sandbox_mode=sandbox_mode,
+                    verify_api=verify_api, json_summary=json_summary, deep_think=deep_think,
+                    force_plan_start=force_plan_start, goal_autopilot_enabled=goal_autopilot_enabled,
+                    session_id=session_id, cli_options=cli_options, output=output, attachments=attachments,
+                    config_file=config_file, pending_input=pending_input, settings_reopen=settings_reopen,
+                    stream_input=stream_input, replay_history=replay_history, transcript=transcript,
+                    usage_accumulators=usage_accumulators, fresh=fresh,
+                )
+            except SessionSwitch as switch:
+                if switch.fresh is None:
+                    raise
+                fresh = switch.fresh
+                session_id, config_file = switch.session_id, switch.config_file
+                initial_goal, force_plan_start, verify_api = None, False, False
+                settings_reopen, attachments, replay_history = None, (), False
+                # 仅在实际丢弃待发输入时由新屏提示数量，单独的 /retry 记录无需打断欢迎区。
+                pending_input = switch.pending_input
+                if pending_input and not (pending_input.queued or pending_input.attachments or pending_input.draft):
+                    pending_input = None
+                if transcript is not None:
+                    transcript.entries.clear()
+                if cli_options is not None:
+                    # 运行中的选择优先于启动参数；会话授权（如 --add-dir）不跨新会话。
+                    keep = {"extra_mcp_sources", "allowed_tool_rules", "disallowed_tool_rules",
+                            "max_turns", "append_system_prompt"}
+                    if "permission_mode" not in fresh.settings:
+                        keep.add("permission_mode")
+                    cli_options = {key: value for key, value in cli_options.items() if key in keep}
+    finally:
+        await _quiet_cleanup()
+
+
+async def _run_agent_session(
+    workspace_dir: Path, *, task: str | None, initial_goal: str | None, sandbox_mode: bool,
+    verify_api: bool, json_summary: bool, deep_think: bool, force_plan_start: bool,
+    goal_autopilot_enabled: bool, session_id: str | None, cli_options: dict[str, Any] | None,
+    output: Any, attachments: tuple[str, ...], config_file: str | Path | None,
+    pending_input: "PendingTerminalState | None", settings_reopen, stream_input: bool,
+    replay_history: bool, transcript: cli_transcript.Transcript | None,
+    usage_accumulators: dict[str, UsageAccumulator] | None, fresh: "FreshConversation | None",
+) -> int:
     session_start = datetime.now()
     # One CLI process is one agent session → one managed BrowserContext.
     # (ACP binds the key per session in ``_prompt``; CLI is a single session.)
@@ -2359,7 +2404,7 @@ async def run_agent(
     from box_agent.session_control import SessionService
     from box_agent.terminal_directories import normalize_directories
 
-    metadata = {}
+    metadata = fresh.settings if fresh is not None else {}
     session_service = SessionService()
     if session_id and session_service.exists(session_id):
         previous_log = session_service.open(session_id, cwd=workspace_dir)
@@ -2861,6 +2906,10 @@ async def run_agent(
                                  agent=terminal_settings.agent, model=agent_session.config.llm.model)
             resources = agent_session.plugin_session.resources
             tools = resources.tools
+            if fresh is not None and fresh.sandbox_id:
+                for tool in tools:
+                    if isinstance(tool, JupyterSandboxTool):
+                        tool.resume_kernel(fresh.sandbox_id)
             memory_mgr = resources.memory_manager
             memory_extractor = agent_session.memory_extractor
             skill_loader = agent_session.skill_loader
@@ -3227,7 +3276,7 @@ async def run_agent(
                     sandbox_mode=sandbox_mode, pending_input=pending_input,
                     settings_reopen=settings_reopen, attachments=attachments,
                     usage_accumulators=usage_accumulators, retry_indicator=retry_indicator,
-                    show_welcome=True, replay_history=session_open.resumed and replay_history,
+                    show_welcome=True, replay_history=session_open.resumed and replay_history, fresh=fresh,
                 )
 
             # 9. Setup prompt_toolkit session
@@ -3358,13 +3407,7 @@ async def run_agent(
                             continue
 
                         elif command == "/clear":
-                            # Clear message history but keep system prompt
-                            cleared_count = await _clear_cli_history(agent_session)
-                            print(f"{Colors.GREEN}✅ Cleared {cleared_count} messages, starting new session{Colors.RESET}\n")
-                            if sandbox_mode:
-                                print(f"{Colors.YELLOW}⚠️  Note: /clear does not clear sandbox state.{Colors.RESET}")
-                                print(f"{Colors.DIM}   Use /clear_all to clear both messages and sandbox.{Colors.RESET}\n")
-                            continue
+                            raise command_controller.new_conversation(raw_user_input)
 
                         elif command == "/clear_all":
                             # Clear both message history AND sandbox kernel
@@ -3626,7 +3669,10 @@ async def run_agent(
                     raise
                 attach_cleanup_error(primary_error, cleanup_error)
             finally:
-                await _quiet_cleanup()
+                try:
+                    await cleanup_mcp_connections()
+                except Exception:
+                    pass
     finally:
         from box_agent.session_assembly import close_owned_clients
         try:
@@ -4179,7 +4225,7 @@ async def _run_interactive_terminal(
     settings_reopen=None, attachments: tuple[str, ...] = (),
     usage_accumulators: dict[str, UsageAccumulator] | None = None,
     retry_indicator: "_RetryIndicator | None" = None,
-    show_welcome: bool = False, replay_history: bool = False,
+    show_welcome: bool = False, replay_history: bool = False, fresh: "FreshConversation | None" = None,
 ) -> int:
     from box_agent.cli_screen import TerminalDisplay, suspend_screen
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
@@ -4337,11 +4383,18 @@ async def _run_interactive_terminal(
 
     idle_input_task = None
     async with _terminal_scope(renderer, status_line, display), _terminal_title(write_title), balance:
+        if fresh is not None:
+            if fresh.account is not None:
+                balance.restore_account(fresh.account)
+            if renderer.modern_interactive:
+                display.clear_scrollback(terminal.session.output)
         refresh_welcome = None
         if show_welcome:
             refresh_welcome = await _print_terminal_header(session, settings, workspace_dir, session_id)
             if replay_history:
                 _replay_resumed_session(agent, renderer)
+        if fresh is not None:
+            renderer.render_command_echo(fresh.command)
         idle_title = _refresh_title()
         for path in attachments:
             try:
@@ -4419,28 +4472,16 @@ async def _run_interactive_terminal(
                         explicit_skill_invocation = outcome.explicit_skill_invocation
                     elif outcome.handled:
                         continue
-                    elif user_text in {"/clear", "/clear_all"}:
+                    elif user_text == "/clear":
+                        raise controller.new_conversation(submitted_text, account=balance.account_snapshot)
+                    elif user_text == "/clear_all":
                         count = await _clear_cli_history(session)
-                        if user_text == "/clear_all" and sandbox_mode:
+                        if sandbox_mode:
                             await JupyterSandboxTool.shutdown_all()
                         controller.last_prompt = None
                         controller.last_attachments = ()
                         controller._context_cache_key = None
-                        if user_text == "/clear" and renderer.modern_interactive:
-                            if renderer.transcript is not None:
-                                renderer.transcript.entries.clear()
-                            first_prompt = None
-                            idle_title = _refresh_title()
-                            display.clear_scrollback(terminal.session.output)
-                            if show_welcome:
-                                if refresh_welcome and display.mode == "fullscreen":
-                                    await refresh_welcome(reset=True)
-                                else:
-                                    refresh_welcome = await _print_terminal_header(
-                                        session, settings, workspace_dir, session_id)
-                            renderer.render_command_echo(submitted_text)
-                        else:
-                            print(f"Cleared {count} conversation messages")
+                        print(f"Cleared {count} conversation messages")
                         if status_line is not None:
                             status_line.trigger()
                         continue

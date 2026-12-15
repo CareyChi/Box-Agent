@@ -66,7 +66,7 @@ COMMAND_SPECS = (
     CommandSpec("/steer", "Deliver new instructions to the active run"),
     CommandSpec("/queue", "Show, clear, or remove queued messages"),
     CommandSpec("/retry", "Repeat the last user request"),
-    CommandSpec("/clear", "Clear conversation, preserving the original system prompt", ("/new", "/clear(new)")),
+    CommandSpec("/clear", "Start a new conversation, preserving the previous session", ("/new", "/clear(new)")),
     CommandSpec("/clear_all", "Clear conversation and sandbox state"),
     CommandSpec("/history", "Show conversation history"),
     CommandSpec("/stats", "Session statistics"),

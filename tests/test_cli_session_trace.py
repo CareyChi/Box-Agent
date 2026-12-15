@@ -285,7 +285,7 @@ async def test_cli_turns_use_one_configured_agent_session(
             assert self.turn_active
             yield event
 
-    inputs = iter(["first message", "/clear", "second message", "/exit"])
+    inputs = iter(["first message", "/clear_all", "second message", "/exit"])
 
     class Prompts:
         def __init__(self, *args, **kwargs):
@@ -714,7 +714,7 @@ async def test_cli_task_writes_native_lifecycle_llm_and_tool_records(cli_trace_s
 @pytest.mark.asyncio
 async def test_cli_interactive_turns_share_file_but_not_turn_ids(cli_trace_setup, monkeypatch):
     workspace, trace_dir = cli_trace_setup
-    inputs = iter(["/help", "first message", "/clear", "second message", "/exit"])
+    inputs = iter(["/help", "first message", "/clear_all", "second message", "/exit"])
 
     class Prompts:
         def __init__(self, *args, **kwargs):
@@ -735,6 +735,59 @@ async def test_cli_interactive_turns_share_file_but_not_turn_ids(cli_trace_setup
     assert len({record["turn_id"] for record in turns}) == 2
     assert len([record for record in records if record["event"] == "turn.end"]) == 2
     assert all(record["turn_id"] in {turn["turn_id"] for turn in turns} for record in records[1:])
+
+
+@pytest.mark.asyncio
+async def test_cli_clear_opens_separate_sessions_and_traces(cli_trace_setup, monkeypatch):
+    workspace, trace_dir = cli_trace_setup
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from box_agent.tools.jupyter_tool import JupyterSandboxTool
+
+    inputs = iter(["first message", "/clear", "second message", "/new", "third message", "/clear_all", "/exit"])
+    sessions = []
+    original = AgentSession.run_events
+    stopped = AsyncMock()
+    monkeypatch.setattr(JupyterSandboxTool, "_sessions", {"fixture-kernel": SimpleNamespace(stop=stopped)})
+    monkeypatch.setattr(JupyterSandboxTool, "_retired_sessions", {})
+
+    async def tools(*args, **kwargs):
+        sandbox = JupyterSandboxTool(workspace_dir=str(workspace))
+        if not sessions:
+            sandbox.resume_kernel("fixture-kernel")
+        return [EchoTool(), sandbox], None, None, None
+
+    async def tracked_events(self, *, options=None):
+        sandbox = next(tool for tool in self.agent.tools.values() if isinstance(tool, JupyterSandboxTool))
+        assert sandbox.has_live_kernel and sandbox.session_id == "fixture-kernel"
+        sessions.append((self, options.session_id, self.source_text))
+        assert options.inject_queue is self.inject_queue
+        async for event in original(self, options=options):
+            yield event
+
+    class Prompts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def prompt_async(self, *args, **kwargs):
+            return next(inputs)
+
+    monkeypatch.setattr(AgentSession, "run_events", tracked_events)
+    monkeypatch.setattr(cli, "PromptSession", Prompts)
+    monkeypatch.setattr(cli, "initialize_base_tools", tools)
+    assert await cli.run_agent(workspace, sandbox_mode=True, verify_api=False) == 0
+    stopped.assert_awaited_once()
+    assert len({id(session) for session, _, _ in sessions}) == 3
+    expected = {sid: text for _, sid, text in sessions}
+    assert list(expected.values()) == ["first message", "second message", "third message"]
+    files = list(trace_dir.glob("*.jsonl"))
+    assert len(files) == 3
+    for path in files:
+        records = read_records(path)
+        sid, = {record["session_id"] for record in records}
+        assert [r["data"]["content"] for r in records if r["event"] == "turn.input"] == [expected.pop(sid)]
+        assert sum(r["event"] == "turn.end" for r in records) == 1
+    assert not expected
 
 
 @pytest.mark.asyncio

@@ -19,6 +19,7 @@ import yaml
 def terminal_process(tmp_path):
     requests = []
     request_targets = []
+    request_sessions = []
     behavior = {"tool_path": None, "plan": False, "tool": None}
 
     class Provider(BaseHTTPRequestHandler):
@@ -28,6 +29,7 @@ def terminal_process(tmp_path):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(payload)
+            request_sessions.append(self.headers.get("X-RACCOON-Session-ID"))
             request_targets.append({"path": self.path, "authorization": self.headers.get("Authorization")})
             if self.headers.get("x-api-key"):
                 request_targets[-1]["api_key"] = self.headers["x-api-key"]
@@ -169,7 +171,7 @@ def terminal_process(tmp_path):
 
     yield {"run": run, "base": base, "env": environment, "cwd": root,
            "requests": requests, "request_targets": request_targets, "workspace": workspace, "home": home,
-           "behavior": behavior, "config": config}
+           "behavior": behavior, "config": config, "request_sessions": request_sessions}
     server.shutdown()
     server.server_close()
     thread.join(timeout=2)
@@ -317,12 +319,17 @@ assert status == 0
     pytest.param("modern", "/new", id="modern-new"),
     pytest.param("modern", "/clear_all", id="modern-clear_all"),
     pytest.param("legacy", "/clear", id="legacy-clear"),
+    pytest.param("legacy", "/new", id="legacy-new"),
     pytest.param("legacy", "/clear_all", id="legacy-clear_all"),
 ])
 def test_clear_preserves_selected_agent_policy_for_next_provider_request(terminal_process, adapter, command):
     from box_agent.agent_profiles import AgentProfile, AgentRegistry
+    from box_agent.session_control import SessionService
 
     case = terminal_process
+    # 仅给夹具内的回环地址启用私有部署关联头，外部服务不应收到这些字段。
+    case["env"].update(RACCOON_PRIVATE_DEPLOYMENT="true", RACCOON_PRIVATE_OFFICE_URL=yaml.safe_load(
+        case["config"].read_text(encoding="utf-8"))["api_base"])
     profile_marker = "SELECTED_AGENT_POLICY_CLEAR_5A"
     AgentRegistry(case["workspace"], home=case["home"]).save(AgentProfile(
         "clear-profile", instructions=profile_marker, execution_profile="standard"))
@@ -398,6 +405,24 @@ assert status == 0
     assert after_text.count(profile_marker) == 1
     assert [message for message in after if message["role"] == "system"] == [
         message for message in before if message["role"] == "system"]
+    original, current = case["request_sessions"]
+    assert original == "clear-consumer-" + adapter + command.replace("/", "-")
+    service = SessionService(case["home"] / "sessions")
+    if command == "/clear_all":
+        assert current == original
+        assert [info.session_id for info in service.list(workspace=case["workspace"])] == [original]
+    else:
+        assert current != original and re.fullmatch("cli-[0-9a-f]{32}", current)
+        assert service.info(original).title.startswith("request-before-clear")
+        assert service.info(current).title.startswith("request-after-clear")
+        assert service.latest(case["workspace"]) == current
+        if adapter == "modern" and command == "/new":
+            resumed = case["run"]("--resume", original, "-p", "return-to-original",
+                                  "--output-format", "json", input="")
+            assert resumed.returncode == 0, resumed.stderr
+            assert case["request_sessions"][-1] == original
+            restored = json.dumps(case["requests"][-1]["messages"])
+            assert "request-before-clear" in restored and "request-after-clear" not in restored
 
 
 def test_real_directory_resume_revalidates_grants_and_scopes_input(terminal_process, tmp_path):
@@ -1035,7 +1060,7 @@ def test_real_tasks_set_missing_json_keeps_the_session_usable(terminal_process):
 
 
 @pytest.mark.parametrize("command", ["/clear", "/clear_all"])
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives clear and same-ID resume")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY drives clear and resume")
 def test_real_clear_preserves_selected_agent_and_execution_in_following_requests(terminal_process, command):
     import pexpect
     from box_agent.agent_profiles import AgentProfile, AgentRegistry

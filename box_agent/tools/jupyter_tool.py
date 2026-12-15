@@ -1846,6 +1846,11 @@ class JupyterSandboxTool(Tool):
         """Return the active kernel session id, if one has been created."""
         return self._session_id
 
+    def resume_kernel(self, session_id: str) -> None:
+        """同一终端切换对话时恢复默认内核，不跨宿主的命名空间。"""
+        if self._session_key(session_id) in self._sessions:
+            self._session_id = session_id
+
     def _get_sandbox_env(self) -> SandboxEnvironment:
         """Get or create the shared sandbox environment."""
         key = self._sandbox_env_cache_key()
