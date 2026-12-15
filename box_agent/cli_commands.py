@@ -609,8 +609,7 @@ class CommandController:
             from box_agent.terminal_models import model_completion_ids
             return model_completion_ids(self.session.config, self.session)
         if command == "/effort":
-            from box_agent.terminal_models import effort_options
-            return [entry["id"] for entry in effort_options(self.session)]
+            return [entry["id"] for entry in self._config_options("effort")[1]]
         return {
             "/permissions": [*PERMISSION_MODES, *(f"default {mode}" for mode in PERMISSION_MODES)],
             "/context": ["all", "auto on", "auto off", "threshold ", "budget "],
@@ -771,11 +770,12 @@ class CommandController:
 
         current = getattr(self.settings, key)
         if key == "effort":
-            from box_agent.terminal_models import effort_options
+            from box_agent.terminal_models import effort_options, picker_effort_options
 
-            return ("Reasoning effort",
-                    [{"id": "default", "label": "Provider default"}, *effort_options(self.session)],
-                    current or "default")
+            options = picker_effort_options(
+                effort_options(self.session), enable_default_effort=self.settings.enable_default_effort,
+            )
+            return "Reasoning effort", options, current or "default"
         if key == "agent":
             return ("Main-session agent",
                     [{"id": profile.name, "label": f"{profile.name} — {profile.description}"}
@@ -827,7 +827,11 @@ class CommandController:
         if isinstance(value, bool):
             selected = not value
         else:
-            selected = await self._pick(*self._config_options(key))
+            title, options, current = self._config_options(key)
+            if key == "effort" and not options:
+                print("This model has no declared adjustable effort controls.")
+                return
+            selected = await self._pick(title, options, current)
             if selected is None:
                 return
         if key == "agent":
@@ -1126,8 +1130,8 @@ class CommandController:
             # vim 键位只在现代输入的交互终端生效（ui.md §5.7）
             if self.terminal.input_mode == "modern":
                 self.terminal.set_editor_mode(value)
-        elif key == "notification_channel":
-            # 通知通道在回合结束或权限对话时读取（ui.md §5.7）
+        elif key in {"notification_channel", "enable_default_effort"}:
+            # 通知与档位选择器在下次使用时读取当前值。
             pass
         else:
             raise ValueError(f"Unknown setting: {key}")
@@ -1330,7 +1334,9 @@ class CommandController:
                 else:
                     options = model_options(self.session.config, self.session)
                 current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
-                effort_choices = await model_picker_efforts(self.session, options)
+                effort_choices = await model_picker_efforts(
+                    self.session, options, enable_default_effort=self.settings.enable_default_effort,
+                )
                 current_effort = (self.settings.effort or "default") if effort_choices else None
                 selection = await self.terminal.choose_model(
                     "Model",
@@ -1362,23 +1368,24 @@ class CommandController:
                     self._report_switch("Set model to", result["model"], result, selection)
         elif command == "/effort":
             from box_agent.cli_settings import asaved_settings
-            from box_agent.terminal_models import effort_options, ensure_effort_catalog, set_effort
+            from box_agent.terminal_models import ensure_effort_catalog, set_effort
             if not args or args[0] != "default":
                 await ensure_effort_catalog(self.session)
-            options = [{"id": "default", "label": "Provider default"}, *effort_options(self.session)]
-            if len(options) == 1:
+            title, options, current = self._config_options("effort")
+            if not args and not options:
+                print("This model has no declared adjustable effort controls.")
+                return CommandOutcome()
+            if not args and len(options) == 1 and options[0]["id"] == "default":
                 print("This model has no declared adjustable effort controls; provider default remains available.")
             if args or not self._panels_available():
-                selected = args[0] if args else await self._pick("Reasoning effort", options, self.settings.effort or "default")
+                selected = args[0] if args else await self._pick(title, options, current)
                 if selected:
                     result = set_effort(self.session, selected)
                     self._report_switch("Set effort level to", result["effort"], result)
                     self.remember(effort=result["effort"])
             else:
                 selection = await self.terminal.choose_effort(
-                    "Reasoning effort",
-                    [(item["id"], item["label"]) for item in options],
-                    current=self.settings.effort or "default",
+                    title, [(item["id"], item["label"]) for item in options], current=current,
                 )
                 if selection is not None:
                     activation = (asaved_settings(

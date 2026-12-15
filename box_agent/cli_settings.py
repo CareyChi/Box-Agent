@@ -50,6 +50,7 @@ class CLISettings:
     notification_channel: str = "auto"
     tui: str = "fullscreen"
     compact_mode: CompactMode = DEFAULT_COMPACT_MODE
+    enable_default_effort: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent, str) or not self.agent.strip():
@@ -59,6 +60,8 @@ class CLISettings:
             raise ValueError("permission_mode must be default, acceptEdits, plan or full")
         if type(self.auto_compact) is not bool or type(self.verbose) is not bool:
             raise ValueError("auto_compact and verbose must be booleans")
+        if type(self.enable_default_effort) is not bool:
+            raise ValueError("enable_default_effort must be a boolean")
         if self.compact_mode not in COMPACT_MODES:
             raise ValueError("compact_mode must be normal, hybrid, claude or codex")
         if self.compact_threshold is not None and (

@@ -1174,7 +1174,7 @@ def format_selector_fragments(
     border_style: str = "class:promptborder",
     numbered: bool = True,
     effort_options: list[str] | None = None,
-    effort_index: int = 0,
+    effort_index: int | None = 0,
     effort_frame: int | None = None,
     model_height: int | None = None,
     max_rows: int = SELECTOR_MAX_ROWS,
@@ -3245,15 +3245,17 @@ class TerminalInput:
             bindings = KeyBindings()
             animation = EffortAnimation(self._theme.enabled)
 
-            def row_efforts(index: int) -> tuple[Sequence[tuple[str, str]], int]:
+            def row_efforts(index: int) -> tuple[Sequence[tuple[str, str]], int | None]:
                 # 以原始行值定位，筛选或重名模型不会串用档案。档位按 ID 而非下标继承。
                 choices = by_model.get(visible[index][0], ()) if visible else ()
-                position = next((i for i, (key, _) in enumerate(choices) if key == current_effort), 0)
+                # 隐藏默认项时，未选档位不能自动指向第一档，否则只切模型也会改 effort。
+                fallback = 0 if choices and choices[0][0] == "default" else None
+                position = next((i for i, (key, _) in enumerate(choices) if key == current_effort), fallback)
                 return choices, position
 
             def result_for(index: int, *, save_default: bool = True) -> ModelSelection:
                 choices, position = row_efforts(index)
-                effort = choices[position][0] if choices else None
+                effort = choices[position][0] if position is not None else "default" if choices else None
                 return ModelSelection(visible[index][0], effort, save_default)
 
             def refilter() -> None:
@@ -3281,7 +3283,7 @@ class TerminalInput:
                     numbered=True,
                     effort_options=[label for _, label in efforts],
                     effort_index=effort_index,
-                    effort_frame=animation.frame(efforts[effort_index][1] if efforts else ""),
+                    effort_frame=animation.frame(efforts[effort_index][1] if effort_index is not None else ""),
                     model_height=self.session.output.get_size().rows - 2,
                     footer=MODEL_KEY_HINT,
                 )
@@ -3316,7 +3318,11 @@ class TerminalInput:
                 efforts, position = row_efforts(selection)
                 if efforts:
                     step = -1 if event.key_sequence[-1].key == Keys.Left else 1
-                    current_effort = efforts[(position + step) % len(efforts)][0]
+                    if position is None:
+                        position = 0 if step > 0 else len(efforts) - 1
+                    else:
+                        position = (position + step) % len(efforts)
+                    current_effort = efforts[position][0]
                     event.app.invalidate()
 
             for digit in range(1, 10):

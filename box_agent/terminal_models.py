@@ -686,8 +686,15 @@ def _model_candidate(
     return PreparedModelSelection(session, client, old, profile, revision, owns_transport)
 
 
+def picker_effort_options(
+    options: list[dict[str, Any]], *, enable_default_effort: bool,
+) -> list[dict[str, Any]]:
+    """仅控制选择器的默认项，不改动模型声明的档位与请求校验。"""
+    return [{"id": "default", "label": "Provider default"}, *options] if enable_default_effort else options
+
+
 async def model_picker_efforts(
-    session: AgentSession, rows: list[dict[str, Any]],
+    session: AgentSession, rows: list[dict[str, Any]], *, enable_default_effort: bool = False,
 ) -> dict[str, list[tuple[str, str]]]:
     """按选择器行号预览各路由的档位，显示名称与提交值分离；不绑定到会话。"""
     client = _client(session)
@@ -716,8 +723,8 @@ async def model_picker_efforts(
             finally:
                 await candidate.aclose()
         if options:
-            choices[str(index)] = [("default", "Provider default"), *(
-                (item["id"], item["label"]) for item in options)]
+            visible = picker_effort_options(options, enable_default_effort=enable_default_effort)
+            choices[str(index)] = [(item["id"], item["label"]) for item in visible]
     return choices
 
 

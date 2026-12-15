@@ -66,7 +66,7 @@ class EffortAnimation:
 
 
 def effort_track(
-    labels: Sequence[str], *, selection: int, width: int, current: int | None = None,
+    labels: Sequence[str], *, selection: int | None, width: int, current: int | None = None,
     frame: int | None = None, targets: dict[tuple[int, int], int] | None = None,
 ) -> list[list[tuple[str, str]]]:
     """两端箭头、上排节点、下排名称。宽度不够时保留焦点附近的连续档位。"""
@@ -75,29 +75,32 @@ def effort_track(
     if not labels:
         return []
     width = min(86, max(1, width))
-    selection = min(max(0, selection), len(labels) - 1)
+    # 无显式档位时以第一档为裁剪锚点，但不高亮也不提交第一档。
+    anchor = min(max(0, selection or 0), len(labels) - 1)
+    selection = -1 if selection is None else anchor
     sizes = [calculate_display_width(label) + (2 if i == current else 0) for i, label in enumerate(labels)]
     # 两端箭头及留白各占两列，档位间至少一列，每个节点对准名称（不含 ✔）中心。
     start, end = 0, len(labels)
     spare = width - 4 - sum(sizes) - (len(labels) - 1)
     while spare < 0 and end - start > 1:
-        if selection - start > end - 1 - selection:
+        if anchor - start > end - 1 - anchor:
             spare += sizes[start] + 1
             start += 1
         else:
             end -= 1
             spare += sizes[end] + 1
 
-    focus = effort_label_fragments(labels[selection])[0][0]
+    focus = effort_label_fragments(labels[anchor])[0][0] if selection >= 0 else "class:inactive"
     arrow = "class:effort-high"
     if spare < 0:
-        text = truncate_with_ellipsis(labels[selection], width) if width > 1 else "…"
+        text = truncate_with_ellipsis(labels[anchor], width) if width > 1 else "…"
         center = calculate_display_width(text) // 2
         if targets is not None:
-            targets[0, center] = selection
-            targets.update({(1, i): selection for i in range(len(text))})
-        fragments = effort_label_fragments(text, frame=frame) if text == labels[selection] else [(focus, text)]
-        return [[("", " " * center), (focus, "◉")], fragments]
+            targets[0, center] = anchor
+            targets.update({(1, i): anchor for i in range(len(text))})
+        fragments = (effort_label_fragments(text, frame=frame)
+                     if selection >= 0 and text == labels[anchor] else [(focus, text)])
+        return [[("", " " * center), (focus, "◉" if selection >= 0 else "○")], fragments]
 
     rail = [(arrow, "◀")]
     names: list[tuple[str, str]] = []

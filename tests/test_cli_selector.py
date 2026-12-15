@@ -295,6 +295,54 @@ def test_model_selector_uses_focused_effort_labels_and_submits_row_ids(tmp_path,
         asyncio.run(exercise(pipe))
 
 
+def test_model_selector_hidden_default_keeps_effort_until_adjusted(tmp_path, monkeypatch):
+    frames = record_frames(monkeypatch)
+    values = [("0", "Alpha"), ("1", "Beta"), ("2", "Gamma")]
+    choices = {"0": [("low", "Low"), ("high", "High")], "1": [("off", "Off")]}
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+
+        async def start(current_effort="default"):
+            frames.clear()
+            pending = asyncio.create_task(terminal.choose_model(
+                "Model", values, current="0", effort_options=choices, current_effort=current_effort))
+            await wait_for_frame(frames, lambda frame: "Low" in frame)
+            assert "Provider default" not in frames[-1]
+            return pending
+
+        pending = await start()
+        assert "◉" not in frames[-1] and "○" in frames[-1]
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("0", "default", True)
+
+        pending = await start()
+        pipe.send_text("\x1b[C")
+        await wait_for_frame(frames, lambda frame: focused(frame, "Low"))
+        pipe.send_text("\x1b[D")
+        await wait_for_frame(frames, lambda frame: focused(frame, "High"))
+        pipe.send_text("s")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("0", "high", False)
+
+        pending = await start("withdrawn")
+        pipe.send_text("\x1b[D")
+        await wait_for_frame(frames, lambda frame: focused(frame, "High"))
+        pipe.send_text("\x1b[B")
+        await wait_for_frame(frames, lambda frame: "Off" in frame)
+        assert "◉" not in frames[-1]
+        pipe.send_text("\x1b[C")
+        await wait_for_frame(frames, lambda frame: focused(frame, "Off"))
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "off", True)
+
+        pending = await start("high")
+        pipe.send_text("2")
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "default", True)
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 def test_model_scrollbar_tracks_selection_filter_and_real_viewport(tmp_path, monkeypatch):
     frames = record_frames(monkeypatch)
     values = [(str(i), f"模型 {i} - {'unique' if i == 33 else 'internal'}-{i}") for i in range(34)]

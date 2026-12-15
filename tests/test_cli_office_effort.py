@@ -50,7 +50,7 @@ async def test_office_picker_uses_real_subset_and_preserves_wire_when_switching(
         assert models.uses_local_office_login(session)
         assert models.current_effort(session) == "default"
         rows = await models.gateway_model_options(session)
-        preview = await models.model_picker_efforts(session, rows)
+        preview = await models.model_picker_efforts(session, rows, enable_default_effort=True)
         names = ["low", "medium", "high", "xhigh", "max"]
         assert preview["0"] == [("default", "Provider default"), ("off", "Off"), *((v, v) for v in names)]
         assert preview["1"] == [("default", "Provider default"), ("low", "low"), ("max", "max")]

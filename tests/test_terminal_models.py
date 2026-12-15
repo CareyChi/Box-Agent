@@ -735,7 +735,7 @@ async def test_model_picker_keeps_live_efforts_when_local_profile_is_stale(tmp_p
         registry.write_text(json.dumps({"version": 1, "profiles": {"stale": profile}}))
         try:
             rows = await gateway_model_options(session)
-            preview = await model_picker_efforts(session, rows)
+            preview = await model_picker_efforts(session, rows, enable_default_effort=True)
             assert preview["2"] == [("default", "Provider default"), ("level_1", "Minimal"), ("level_5", "Deep")]
             assert session.session_llm.model == "fixture-retired"
             prepared = await prepare_model_selection(session, "fixture-chat-b", effort="level_5")
@@ -797,7 +797,7 @@ async def test_model_picker_separates_local_profiles_for_same_model(tmp_path, mo
         rows = model_options(session.config, session)
         preview = await model_picker_efforts(session, rows)
         assert [row["id"] for row in rows] == ["gpt-5", "catalog-model", "catalog-model"]
-        assert preview["1"] == [("default", "Provider default"), ("off", "Off"), ("level_1", "Standard")]
+        assert preview["1"] == [("off", "Off"), ("level_1", "Standard")]
         assert preview["2"] == [*preview["1"], ("level_5", "level_5")]
         assert session.session_llm.model == "gpt-5" and not cleanup._callbacks
         assert not raw._client.client.is_closed()

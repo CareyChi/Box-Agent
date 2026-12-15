@@ -1013,7 +1013,8 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_effort_command_uses_horizontal_selector_and_saves_default(tmp_path, monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_effort_command_uses_horizontal_selector_and_saves_default(tmp_path, monkeypatch, enabled):
     import box_agent.cli_commands as commands
     from box_agent.cli_input import ModelSelection
     from tests.test_terminal_models import make_session
@@ -1034,11 +1035,12 @@ async def test_effort_command_uses_horizontal_selector_and_saves_default(tmp_pat
         return next(selections)
 
     controller.terminal = SimpleNamespace(input_mode="modern", choose_effort=choose_effort)
+    controller.settings = CLISettings(enable_default_effort=enabled)
     try:
         await controller.dispatch("/effort")
         title, values, current = recorded[0]
         assert title == "Reasoning effort"
-        assert values[0] == ("default", "Provider default")
+        assert (("default", "Provider default") in values) is enabled
         assert ("high", "high") in values
         assert current == "default"
         assert session.reasoning_effort == "high"
@@ -1071,7 +1073,7 @@ async def test_effort_command_keeps_list_picker_outside_interactive_terminals(tm
         await controller.dispatch("/effort")
         title, values, current = terminal.choices[0]
         assert title == "Reasoning effort" and current == "default"
-        assert values[0] == ("default", "Provider default")
+        assert ("default", "Provider default") not in values
         assert session.reasoning_effort == "medium"
         assert not (tmp_path / "state" / "settings.json").exists()
     finally:
@@ -1079,7 +1081,8 @@ async def test_effort_command_keeps_list_picker_outside_interactive_terminals(tm
 
 
 @pytest.mark.asyncio
-async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_model(tmp_path, monkeypatch, enabled):
     from box_agent.cli_input import ModelSelection
     from tests.test_terminal_models import catalog_gateway, catalog_payload, gateway_session
 
@@ -1092,6 +1095,7 @@ async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_mod
         controller, writes = _controller(tmp_path)
         session, raw = gateway_session(tmp_path / "state", gateway, monkeypatch)
         controller.session = session
+        controller.settings = CLISettings(enable_default_effort=enabled)
         recorded = []
 
         async def choose_model(title, values, *, current=None, effort_options=None, current_effort=None):
@@ -1105,9 +1109,10 @@ async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_mod
             assert recorded[0][0] == "Model" and recorded[0][2] == "0"
             assert recorded[0][1] == [
                 ("0", "fixture-retired ✔"), ("1", "Fixture Chat A - fixture-chat-a"), ("2", "Fixture Chat B - fixture-chat-b")]
+            defaults = [("default", "Provider default")] if enabled else []
             assert recorded[0][3] == {
-                "1": [("default", "Provider default"), ("off", "Off"), ("level_1", "Light")],
-                "2": [("default", "Provider default"), ("level_1", "Minimal"), ("level_5", "Deep")],
+                "1": [*defaults, ("off", "Off"), ("level_1", "Light")],
+                "2": [*defaults, ("level_1", "Minimal"), ("level_5", "Deep")],
             }
             assert len(gateway.requests) == 1
             assert session.config.llm.model == "fixture-chat-b"
@@ -1125,7 +1130,7 @@ async def test_model_command_lists_gateway_catalog_and_switches_catalog_only_mod
             controller.terminal.choose_model = confirm_current
             await controller.dispatch("/model")
             assert session.raccoon_thinking_level is None
-            assert controller.choices("/effort") == []
+            assert controller.choices("/effort") == (["default"] if enabled else [])
             assert writes[-1] == {"model": "fixture-chat-b", "model_profile_revision": None, "effort": None}
         finally:
             await raw.aclose()
@@ -1336,6 +1341,64 @@ def test_config_toggle_saves_user_settings_and_reopens_on_config(tmp_path, monke
     assert writes[-1] == {"verbose": True}
     assert _saved_settings(tmp_path)["verbose"] is True
     assert ("verbose", "verbose  on") in terminal.panels[1][1][1].values
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [None, "default", "high"])
+async def test_default_effort_toggle_only_changes_picker_options(tmp_path, monkeypatch, saved):
+    from box_agent import terminal_models
+    from box_agent.cli_settings import load_settings, save_settings
+
+    terminal = _PanelTerminal([(1, "effort"), (1, "enable_default_effort"), (1, "effort"), None])
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+    save_settings({"effort": saved}, workspace=tmp_path)
+    controller.settings = load_settings(tmp_path)
+    monkeypatch.setattr(terminal_models, "ensure_effort_catalog", AsyncMock())
+    monkeypatch.setattr(terminal_models, "effort_options", lambda _: [{"id": "high", "label": "High"}])
+    await controller.dispatch("/config")
+    assert ("enable_default_effort", "启用默认effort  off") in terminal.panels[0][1][1].values
+    assert ("enable_default_effort", "启用默认effort  on") in terminal.panels[-1][1][1].values
+    assert terminal.choices == [
+        ("Reasoning effort", [("high", "High")], saved or "default"),
+        ("Reasoning effort", [("default", "Provider default"), ("high", "High")], saved or "default"),
+    ]
+    assert writes == [{"enable_default_effort": True}]
+    assert controller.settings == load_settings(tmp_path) == CLISettings(effort=saved, enable_default_effort=True)
+    await controller.dispatch("/settings set enable_default_effort false")
+    assert controller.settings == load_settings(tmp_path) == CLISettings(effort=saved)
+    assert _saved_settings(tmp_path) == {"effort": saved, "enable_default_effort": False}
+
+
+@pytest.mark.asyncio
+async def test_hidden_default_handles_empty_and_single_effort_without_fabricating_choices(tmp_path, monkeypatch, capsys):
+    from box_agent import terminal_models
+    from tests.test_terminal_models import make_session
+
+    terminal = _PanelTerminal()
+    terminal.choose_effort = AsyncMock(return_value=None)
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+    session, raw = make_session(tmp_path / "state")
+    controller.session = session
+    try:
+        high = next(item for item in terminal_models.effort_options(session) if item["id"] == "high")
+        monkeypatch.setattr(terminal_models, "effort_options", lambda _: [])
+        await controller.dispatch("/effort")
+        await controller._change_config("effort")
+        terminal.choose_effort.assert_not_called()
+        assert terminal.choices == [] and writes == []
+        output = capsys.readouterr().out
+        assert "no declared adjustable effort" in output and "provider default" not in output
+        monkeypatch.setattr(terminal_models, "effort_options", lambda _: [high])
+        await controller.dispatch("/effort")
+        terminal.choose_effort.assert_awaited_once_with("Reasoning effort", [("high", "high")], current="default")
+        assert not capsys.readouterr().out and not writes
+        # 手动输入仍可恢复默认，开关不能影响请求校验。
+        await controller.dispatch("/effort high")
+        assert session.reasoning_effort == "high"
+        await controller.dispatch("/effort default")
+        assert session.reasoning_effort is None
+    finally:
+        await raw.aclose()
 
 
 def test_config_enum_opens_selector_and_escape_keeps_value(tmp_path, monkeypatch):
