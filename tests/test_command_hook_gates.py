@@ -202,9 +202,11 @@ async def test_input_arriving_during_stop_is_applied_before_completion(tmp_path,
 
 
 async def test_parallel_children_have_independent_stop_counts_and_parent_identity(tmp_path):
-    capture = tmp_path / "child-events.jsonl"
+    # Concurrent processes can overwrite each other's appends on Windows.
+    # Each child runs its own hooks sequentially, so keep one log per child.
     command = command_script(tmp_path, "import json,sys\np=json.load(sys.stdin)\n"
-        f"with open({str(capture)!r}, 'a', encoding='utf-8') as f: f.write(json.dumps(p)+'\\n')\n"
+        f"path={str(tmp_path / 'child-events-')!r} + p['subAgentId'] + '.jsonl'\n"
+        "with open(path, 'a', encoding='utf-8') as f: f.write(json.dumps(p)+'\\n')\n"
         "sys.stderr.write('finish child evidence')\nsys.exit(2 if p['payload']['continuations'] < 2 else 0)\n")
     runtime = await runtime_at(tmp_path, definition("SubagentStop", command))
     child = SubAgentTool(llm=None, parent_tools={}, workspace_dir=str(runtime.workspace))
@@ -219,10 +221,15 @@ async def test_parallel_children_have_independent_stop_counts_and_parent_identit
         assert result.success and len(model.calls) == 3
 
     await asyncio.gather(run("one"), run("two"))
-    documents = [json.loads(line) for line in capture.read_text().splitlines()]
+    documents = [
+        json.loads(line)
+        for path in tmp_path.glob("child-events-*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
     assert len(documents) == 6
     for identifier in ("one", "two"):
         matching = [d for d in documents if d["subAgentId"] == identifier]
+        assert len({d["runId"] for d in matching}) == 1
         assert [d["payload"]["continuations"] for d in matching] == [0, 1, 2]
         assert {d["parentToolCallId"] for d in matching} == {"parent-call"}
         assert {d["event"] for d in matching} == {"SubagentStop"}
