@@ -602,13 +602,14 @@ class SessionLog:
             self._staged.append((event_type, data, ready))
         return ready
 
-    def events_of_type(self, event_type: str):
-        """Iterate detached events of one type without copying unrelated payloads."""
+    def events_of_type(self, event_type: str, *, active: bool = False):
+        """Iterate detached events, optionally excluding history discarded by rewinds."""
         if self._closed or self._failed:
             raise SessionLogDurabilityError("session log unavailable")
-        end = len(self._events)
+        events = self._active_events() if active else self._events
+        end = len(events)
         for index in range(end):
-            event = self._events[index]
+            event = events[index]
             if event["type"] == event_type:
                 yield deepcopy(event)
 

@@ -212,6 +212,7 @@ D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后�
 | 原生事件目录 | data字段或引用结构 | 生产/读取入口 |
 | --- | --- | --- |
 | `turn/start`、`turn/end` | start含turn；end含turn/reason，未真正派发的header可附undispatchedHeaderSeq | `Agent.run_events`（`box_agent/agent.py:1556`）、`SessionLog.append`（`box_agent/session_log.py:893`） |
+| `cli/turn-metrics` | 交互终端在 turn/end 后追加，`ignorable=true`。assistant_seq 指向原助手消息；中断等没有成功行时为空。record 只含 verb、duration（整秒）、at（原 HH:MM）、speed（整数 tok/s 或空）、cached/prompt（本轮可计算命中率的缓存读取/输入合计）。仅用于显示，按有效历史恢复，不进入请求或上下文。 | `box_agent/cli_turn_metrics.py` |
 | `turn/binding`、`history/revise` | binding含turn_id/prompt_fingerprint/input_fingerprint；revision含revision_id/previous_revision_id/restore_through_seq/target_turn_id/turn_id/prompt_fingerprint，可增reason及§4.1恢复事实 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`）、`revision_request`（`box_agent/session_history.py:66`）、`rewind_revision`（`box_agent/session_history.py:179`） |
 | `step/start`、`step/end` | turn/step；原生StepEnd事件中的执行计时不复制到这两个持久事件 | `Agent.run_events`（`box_agent/agent.py:1556`） |
 | `user/message` | Message字段直接位于data，显式保存source；可附input_facts、images、surface派生元数据及§4.1恢复事实 | `SessionLog.append_unlogged_messages`（`box_agent/session_log.py:1162`）、`SessionLog._append_surface_message`（`box_agent/session_log.py:1339`） |

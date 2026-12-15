@@ -539,6 +539,9 @@ class SessionService:
                     if not ended:
                         raise ValueError(f"No completed turn {through_turn}")
                     end = ended[-1]["seq"] + 1
+                    # 终端在收到已落盘的 turn/end 后追加展示数据，指定末轮的分支也要保留。
+                    if end < len(events) and events[end]["type"] == "cli/turn-metrics":
+                        end += 1
                 events = events[:end]
             elif starts and not any(event["type"] == "turn/end"
                                     and event["data"].get("turn") == starts[-1]["data"].get("turn")

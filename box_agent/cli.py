@@ -2178,6 +2178,8 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
         overrides.setdefault("plan_approval", plan_response)
         if plan_response is not None and plan_response.get("decision") == "approved":
             overrides["force_plan_start"] = False
+    log = getattr(session.agent, "session_log", None)
+    start_seq = log.event_count if isinstance(log, SessionLog) else None
     options = session.build_run_options(session_id=session_id, turn_id=turn_id, **overrides)
     # 事件生产任务在 start 内创建，必须在此绑定而非在消费事件时绑定。
     with ExitStack() as scope:
@@ -2229,6 +2231,12 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
             async for _ in event_payloads():
                 pass
         result = await handle.result()
+        if terminal_enabled and output is None and start_seq is not None and renderer.modern_interactive:
+            from box_agent.cli_turn_metrics import save_turn_record
+
+            if renderer.last_turn_record is not None:
+                await save_turn_record(session.agent, start_seq, renderer.last_turn_record,
+                                       completed=result.stop_reason == StopReason.END_TURN)
         if plan_response is not None and result.error is None:
             from box_agent.session_control import SessionService
             session._terminal_plan_response = None
@@ -3759,7 +3767,14 @@ def _replay_resumed_session(agent, renderer) -> None:
 
     if renderer is None:
         return
-    for message in getattr(agent, "messages", ()):
+    log = getattr(agent, "session_log", None)
+    records = renderer.restore_turn_metrics(log)
+    if records and log.has_event_type("compaction/start"):
+        # 模型只看到压缩后的上下文；恢复历史时按原消息序号显示完成行，不把摘要副本算作新轮次。
+        history = ((seq, message) for seq, message, _ in log.history_messages())
+    else:
+        history = ((getattr(message, "_surface_seq", None), message) for message in getattr(agent, "messages", ()))
+    for seq, message in history:
         role = getattr(message.role, "value", str(message.role))
         if role == "system":
             continue
@@ -3772,7 +3787,8 @@ def _replay_resumed_session(agent, renderer) -> None:
             renderer.render_user_echo(text, replayed=True)
         elif role == "assistant":
             renderer.render(ContentEvent(content=text), replayed=True)
-            renderer.render(DoneEvent(StopReason.END_TURN, ""), replayed=True)
+            renderer.render(DoneEvent(StopReason.END_TURN, ""), replayed=True,
+                            replay_record=records.get(seq))
 
 
 def _read_compaction_summary(session, compaction) -> str | None:
@@ -4256,6 +4272,8 @@ async def _run_interactive_terminal(
     # 累计器按会话 ID 保留：同一会话重开沿用旧累计，切到别的会话重新计数。
     controller.usage = _session_usage_accumulator(
         usage_accumulators, session_id, controller.usage)
+    if not (show_welcome and replay_history):
+        renderer.restore_turn_metrics(getattr(agent, "session_log", None))
     renderer.usage_reported = lambda usage, *, main=True: _accumulate_usage(
         controller.usage, usage, main=main)
     status_line = _create_status_line(
@@ -4376,6 +4394,8 @@ async def _run_interactive_terminal(
                             status_line.trigger()
                     if command in {"/rename", "/session", "/resume"}:
                         idle_title = _refresh_title()
+                    if command in {"/rewind", "/session"} and not outcome.resume:
+                        renderer.restore_turn_metrics(getattr(agent, "session_log", None))
                     if outcome.resume:
                         # 切换到未信任的工作区时先询问；拒绝则保持原工作区（ui.md §5.7）。
                         target = outcome.workspace

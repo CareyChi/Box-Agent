@@ -49,6 +49,12 @@ def prompt_cache_enabled(env: Any = None) -> bool:
     return value.strip().lower() not in {"0", "false", "off", "no"}
 
 
+def _cache_reads(usage: Any) -> tuple[int, bool]:
+    """缓存读取已计入输入，额外保留显式 0 与服务端缺省的区别。"""
+    value = getattr(usage, "cache_read_input_tokens", None)
+    return (value, True) if type(value) is int and value >= 0 else (0, False)
+
+
 def _has_cache_control(value: Any) -> bool:
     """True when any block already sets cache_control (a key, not message text)."""
     if isinstance(value, dict):
@@ -508,7 +514,7 @@ class AnthropicClient(LLMClientBase):
         if hasattr(response, "usage") and response.usage:
             input_tokens = response.usage.input_tokens or 0
             output_tokens = response.usage.output_tokens or 0
-            cache_read_tokens = getattr(response.usage, "cache_read_input_tokens", 0) or 0
+            cache_read_tokens, cache_reported = _cache_reads(response.usage)
             cache_creation_tokens = getattr(response.usage, "cache_creation_input_tokens", 0) or 0
             total_input_tokens = input_tokens + cache_read_tokens + cache_creation_tokens
             usage = TokenUsage(
@@ -519,6 +525,7 @@ class AnthropicClient(LLMClientBase):
                 output_tokens=output_tokens,
                 cache_creation_input_tokens=cache_creation_tokens,
                 cache_read_input_tokens=cache_read_tokens,
+                cache_read_input_tokens_reported=cache_reported,
             )
 
         return LLMResponse(
@@ -665,6 +672,7 @@ class AnthropicClient(LLMClientBase):
             input_tokens = 0
             output_tokens = 0
             cache_read_tokens = 0
+            cache_reported = False
             cache_create_tokens = 0
             current_tool_id = None
             current_tool_name = None
@@ -719,7 +727,7 @@ class AnthropicClient(LLMClientBase):
                                 provider_response_id = str(msg.id)
                             if hasattr(msg, "usage") and msg.usage:
                                 input_tokens = msg.usage.input_tokens or 0
-                                cache_read_tokens = getattr(msg.usage, "cache_read_input_tokens", 0) or 0
+                                cache_read_tokens, cache_reported = _cache_reads(msg.usage)
                                 cache_create_tokens = getattr(msg.usage, "cache_creation_input_tokens", 0) or 0
 
                         # ── Content block start ──
@@ -854,6 +862,7 @@ class AnthropicClient(LLMClientBase):
             output_tokens=output_tokens,
             cache_creation_input_tokens=cache_create_tokens,
             cache_read_input_tokens=cache_read_tokens,
+            cache_read_input_tokens_reported=cache_reported,
         )
 
         # Always-on diagnostics, symmetric with the OpenAI client, so the

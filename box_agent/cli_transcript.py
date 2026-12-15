@@ -30,6 +30,7 @@ from box_agent.events import AgentEvent, ContentEvent, ThinkingEvent, ToolCallRe
 
 if TYPE_CHECKING:
     from box_agent.cli_renderer import TerminalRenderer
+    from box_agent.cli_turn_metrics import TurnRecord
 
 ENTRY_USER = "user"
 ENTRY_SHELL_COMMAND = "shell_command"
@@ -67,6 +68,7 @@ class TranscriptEntry:
     at: float | None
     model: str
     summary: str | None = None
+    turn: TurnRecord | None = None
 
 
 class Transcript:
@@ -76,8 +78,8 @@ class Transcript:
         self.entries: list[TranscriptEntry] = []
 
     def record(self, kind: str, payload: Any, *, model: str, summary: str | None = None,
-               replayed: bool = False) -> None:
-        self.entries.append(TranscriptEntry(kind, payload, None if replayed else time.time(), model, summary))
+               replayed: bool = False, turn: TurnRecord | None = None) -> None:
+        self.entries.append(TranscriptEntry(kind, payload, None if replayed else time.time(), model, summary, turn))
 
 
 def recorded_event(event: AgentEvent) -> AgentEvent:
@@ -106,7 +108,7 @@ def _replay_entry(renderer: TerminalRenderer, entry: TranscriptEntry) -> None:
     elif entry.kind == ENTRY_SHELL_INTERRUPTED:
         renderer.render_shell_interrupted()
     else:
-        renderer.render(entry.payload, replayed=True)
+        renderer.render(entry.payload, replayed=True, replay_record=entry.turn)
         if entry.summary:
             renderer._emit_result_lines(entry.summary.splitlines(), token="inactive", expanded=True)
 
