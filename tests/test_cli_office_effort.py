@@ -1,5 +1,6 @@
 """共享 Office 登录的终端名称与网关实际参数。"""
 
+import asyncio
 import io
 import json
 import sys
@@ -72,6 +73,77 @@ async def test_office_picker_uses_real_subset_and_preserves_wire_when_switching(
         assert models.current_effort(session) == "default"
     finally:
         await raw.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_office_picker_initial_focus_is_local_to_the_model(tmp_path, office_login, monkeypatch, enabled):
+    from prompt_toolkit.input import create_pipe_input
+
+    from box_agent.cli_settings import CLISettings
+    from tests.test_cli_commands import _panel_controller, _saved_settings
+    from tests.test_cli_selector import focused, make_terminal, record_effort_frames, record_frames, wait_for_frame
+    from tests.test_terminal_models import raccoon_profile
+
+    payload = full_catalog()
+    for row, levels in zip(payload["data"]["categories"][1]["models"], [(1, 3, 5), (1, 2, 4, 5)]):
+        row["params"]["raccoon_thinking"]["display_levels"] = [
+            {"value": f"level_{n}", "label": f"Other {n}"} for n in levels
+        ]
+
+    async def catalog(client):
+        return models._catalog_chat_models(payload)
+
+    monkeypatch.setattr(models, "_request_model_catalog", catalog)
+    model_frames = record_frames(monkeypatch)
+    effort_frames = record_effort_frames(monkeypatch)
+    with create_pipe_input() as pipe:
+        controller, writes = _panel_controller(tmp_path, monkeypatch, make_terminal(tmp_path, pipe, columns=100))
+        session, raw = make_session(tmp_path / "state", model="fixture-chat-a", api_base=RACCOON_API_BASE,
+                                    api_key="box-agent-auth-json", auth_file=str(office_login))
+        controller.session = session
+        controller.settings = CLISettings(enable_default_effort=enabled)
+        try:
+            # 带本地档案的网关当前行，在切到 B 后并不再附带档案号。
+            profile = raccoon_profile("local", office_login)
+            profile["defaultModel"] = "fixture-chat-a"
+            registry = terminal_model_profile_path()
+            registry.parent.mkdir(parents=True, exist_ok=True)
+            registry.write_text(json.dumps({"version": 1, "profiles": {"local": profile}}))
+            models.set_model(session, "fixture-chat-a", profile_revision="local")
+            pending = asyncio.create_task(controller.dispatch("/effort"))
+            await wait_for_frame(effort_frames, lambda frame: focused(frame, "high"))
+            assert ("Provider default" in effort_frames[-1]) is enabled
+            assert not writes
+            pipe.send_text("\x1b[D\r")
+            await asyncio.wait_for(pending, 3)
+            assert _saved_settings(tmp_path)["effort"] == "low"
+
+            # A 已保存的 low 在 B 也可用，但 B 首次选中应落在自己的中间偏高档。
+            pending = asyncio.create_task(controller.dispatch("/model"))
+            await wait_for_frame(model_frames, lambda frame: focused(frame, "low"))
+            pipe.send_text("\x1b[B")
+            await wait_for_frame(model_frames, lambda frame: focused(frame, "xhigh"))
+            assert ("Provider default" in model_frames[-1]) is enabled
+            assert models.current_effort(session) == "low"
+            pipe.send_text("\r")
+            await asyncio.wait_for(pending, 3)
+            assert _saved_settings(tmp_path)["effort"] == writes[-1]["effort"] == "xhigh"
+            assert _saved_settings(tmp_path)["model"] == "fixture-chat-b"
+            assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_4"}
+
+            # 切回 A 恢复 A 的明确选择；s 不覆盖刚保存的 B。
+            model_frames.clear()
+            pending = asyncio.create_task(controller.dispatch("/model"))
+            await wait_for_frame(model_frames, lambda frame: focused(frame, "xhigh"))
+            pipe.send_text("\x1b[A")
+            await wait_for_frame(model_frames, lambda frame: focused(frame, "low"))
+            pipe.send_text("s")
+            await asyncio.wait_for(pending, 3)
+            assert writes[-1]["effort"] == "low" and _saved_settings(tmp_path)["effort"] == "xhigh"
+            assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "level_1"}
+        finally:
+            await raw.aclose()
 
 
 @pytest.mark.asyncio

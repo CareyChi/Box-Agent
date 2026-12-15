@@ -880,6 +880,24 @@ def picker_effort_options(
     return [{"id": "default", "label": "Provider default"}, *options] if enable_default_effort else options
 
 
+def picker_effort_focus(
+    options: list[dict[str, Any]], saved: str | None, *, enable_default_effort: bool,
+) -> str | None:
+    """确认前只解析焦点；有效偏好优先，否则复用请求层按实际能力解析的中间档。"""
+    choices = {item["id"]: item for item in options}
+    if saved is None:
+        saved = next((item["id"] for item in options if item.get("selected")), None)
+    saved = effort_id(choices, saved)
+    if saved in choices or (saved == "default" and enable_default_effort):
+        return saved
+    if middle := _middle_effort(choices):
+        return middle["id"]
+    if choices.keys() == {"off"}:
+        return "off"
+    # 未声明真实等级的原生开关不能强选兼容用的 low。
+    return "default" if enable_default_effort else None
+
+
 def model_picker_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """只排选择器视图；系列沿用首次出现顺序，同版本的变体紧随基础款。"""
     families: dict[str, int] = {}
@@ -908,8 +926,9 @@ def model_picker_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 async def model_picker_efforts(
     session: AgentSession, rows: list[dict[str, Any]], *, enable_default_effort: bool = False,
+    focus: dict[str, str | None] | None = None,
 ) -> dict[str, list[tuple[str, str]]]:
-    """按选择器行号预览各路由的档位，显示名称与提交值分离；不绑定到会话。"""
+    """按原行号预览各路由档位，将传入的逐行偏好解析为焦点；不绑定到会话。"""
     client = _client(session)
     tools = list(session.agent.tools.values())[:1]
     gateway = uses_model_catalog(session)
@@ -936,6 +955,10 @@ async def model_picker_efforts(
             finally:
                 await candidate.aclose()
         if options:
+            if focus is not None:
+                focus[str(index)] = picker_effort_focus(
+                    options, focus.get(str(index)), enable_default_effort=enable_default_effort,
+                )
             visible = picker_effort_options(options, enable_default_effort=enable_default_effort)
             choices[str(index)] = [(item["id"], item["label"]) for item in visible]
     return choices

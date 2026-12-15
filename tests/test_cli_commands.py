@@ -21,6 +21,7 @@ from box_agent.cli_settings import CLISettings, declared_values
 
 def _controller(tmp_path):
     controller = object.__new__(CommandController)
+    controller._picker_efforts = {}
     controller.workspace = tmp_path
     controller.settings = CLISettings()
     controller.session_id = "session-1"
@@ -986,7 +987,7 @@ async def test_model_command_uses_choose_model_for_effort_and_save_default(tmp_p
         await controller.dispatch("/model")
         assert recorded_calls[0][0] == "Model"
         assert ("high", "high") in recorded_calls[0][3]["0"]
-        assert recorded_calls[0][4] == "medium"
+        assert recorded_calls[0][4]["0"] == "medium"
         assert session.config.llm.model == "gpt-5"
         assert session.reasoning_effort == "high"
         assert controller.settings.effort == "high"
@@ -1042,7 +1043,7 @@ async def test_effort_command_uses_horizontal_selector_and_saves_default(tmp_pat
         assert title == "Reasoning effort"
         assert (("default", "Provider default") in values) is enabled
         assert ("high", "high") in values
-        assert current == "default"
+        assert current == "high"
         assert session.reasoning_effort == "high"
         assert controller.settings.effort == "high"
         assert _saved_settings(tmp_path)["effort"] == "high"
@@ -1355,14 +1356,17 @@ async def test_default_effort_toggle_only_changes_picker_options(tmp_path, monke
     save_settings({"effort": saved}, workspace=tmp_path)
     controller.settings = load_settings(tmp_path)
     monkeypatch.setattr(terminal_models, "ensure_effort_catalog", AsyncMock())
-    monkeypatch.setattr(terminal_models, "effort_options", lambda _: [{"id": "high", "label": "High"}])
+    monkeypatch.setattr(terminal_models, "effort_options", lambda _: [
+        {"id": "high", "label": "High", "source": "native_provider_parameters",
+         "effective": {"reasoning_effort": "high"}},
+    ])
     await controller.dispatch("/config")
     assert ("enable_default_effort", "启用默认effort  off") in terminal.panels[0][1][1].values
     assert ("enable_default_effort", "启用默认effort  on") in terminal.panels[-1][1][1].values
     assert terminal.choices == []
     assert terminal.choose_effort.await_args_list == [
-        call("Reasoning effort", [("high", "High")], current=saved or "default"),
-        call("Reasoning effort", [("default", "Provider default"), ("high", "High")], current=saved or "default"),
+        call("Reasoning effort", [("high", "High")], current="high"),
+        call("Reasoning effort", [("default", "Provider default"), ("high", "High")], current=saved or "high"),
     ]
     assert writes == [{"enable_default_effort": True}]
     assert controller.settings == load_settings(tmp_path) == CLISettings(effort=saved, enable_default_effort=True)
@@ -1372,10 +1376,10 @@ async def test_default_effort_toggle_only_changes_picker_options(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_config_effort_hidden_default_does_not_save_first_tier_on_enter(tmp_path, monkeypatch):
+async def test_config_effort_hidden_default_saves_middle_tier_on_enter(tmp_path, monkeypatch):
     from prompt_toolkit.input import create_pipe_input
 
-    from tests.test_cli_selector import make_terminal, record_effort_frames, wait_for_frame
+    from tests.test_cli_selector import focused, make_terminal, record_effort_frames, wait_for_frame
     from tests.test_terminal_models import make_session
 
     frames = record_effort_frames(monkeypatch)
@@ -1385,18 +1389,19 @@ async def test_config_effort_hidden_default_does_not_save_first_tier_on_enter(tm
         session, raw = make_session(tmp_path / "state")
         controller.session = session
         try:
-            for keys in ("\r", "\x1b", "\x1b[C\r"):
+            for keys in ("\x1b", "\r", "\x1b[C\r"):
                 frames.clear()
                 pending = asyncio.create_task(controller._change_config("effort"))
                 await wait_for_frame(frames, lambda frame: "Reasoning effort" in frame)
-                assert "◉" not in frames[-1]
+                assert focused(frames[-1], "high")
                 pipe.send_text(keys)
                 await asyncio.wait_for(pending, 2)
-                if keys.startswith("\x1b[C"):
-                    assert _saved_settings(tmp_path)["effort"] == session.reasoning_effort == "fast"
-                else:
+                if keys == "\x1b":
                     assert not writes and session.reasoning_effort is None
                     assert not (tmp_path / "state" / "settings.json").exists()
+                else:
+                    expected = "high" if keys == "\r" else "xhigh"
+                    assert _saved_settings(tmp_path)["effort"] == session.reasoning_effort == expected
         finally:
             await raw.aclose()
 
@@ -1422,7 +1427,7 @@ async def test_hidden_default_handles_empty_and_single_effort_without_fabricatin
         assert "no declared adjustable effort" in output and "provider default" not in output
         monkeypatch.setattr(terminal_models, "effort_options", lambda _: [high])
         await controller.dispatch("/effort")
-        terminal.choose_effort.assert_awaited_once_with("Reasoning effort", [("high", "high")], current="default")
+        terminal.choose_effort.assert_awaited_once_with("Reasoning effort", [("high", "high")], current="high")
         assert not capsys.readouterr().out and not writes
         # 手动输入仍可恢复默认，开关不能影响请求校验。
         await controller.dispatch("/effort high")
@@ -2320,7 +2325,8 @@ def _install_switch_services(monkeypatch):
     ])
     monkeypatch.setattr(models, "model_picker_efforts", AsyncMock(return_value={}))
     monkeypatch.setattr(models, "effort_options", lambda session: [
-        {"id": "high", "label": "high"}, {"id": "low", "label": "low"}])
+        {"id": name, "label": name, "source": "native_provider_parameters", "effective": {"reasoning_effort": name}}
+        for name in ("high", "low")])
     monkeypatch.setattr(models, "prepare_model_selection", prepare)
     monkeypatch.setattr(models, "set_model", lambda session, model, profile_revision=None: {
         "model": "effective-model", "profile_revision": profile_revision, "effort": "default"})

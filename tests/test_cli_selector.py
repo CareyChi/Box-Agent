@@ -266,6 +266,8 @@ def test_model_selector_uses_focused_effort_labels_and_submits_row_ids(tmp_path,
         pending = start()
         await wait_for_frame(frames, lambda frame: focused(frame, "Balanced"))
         pipe.send_text("\x1b[B")
+        await wait_for_frame(frames, lambda frame: focused(frame, "Thorough"))
+        pipe.send_text("\x1b[C")
         await wait_for_frame(frames, lambda frame: focused(frame, "Provider default"))
         pipe.send_text("\x1b[C")
         await wait_for_frame(frames, lambda frame: focused(frame, "Minimal"))
@@ -282,20 +284,20 @@ def test_model_selector_uses_focused_effort_labels_and_submits_row_ids(tmp_path,
         pending = start()
         await wait_for_frame(frames, lambda frame: focused(frame, "Balanced"))
         pipe.send_text("beta\x1b[D")
-        await wait_for_frame(frames, lambda frame: focused(frame, "Thorough"))
+        await wait_for_frame(frames, lambda frame: focused(frame, "Minimal"))
         pipe.send_text("\r")
-        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "level_5", True)
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "level_1", True)
 
         pending = start()
         await wait_for_frame(frames, lambda frame: focused(frame, "Balanced"))
         pipe.send_text("2")
-        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "default", True)
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "level_5", True)
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
 
 
-def test_model_selector_hidden_default_keeps_effort_until_adjusted(tmp_path, monkeypatch):
+def test_model_selector_hidden_default_focuses_middle_or_only_off(tmp_path, monkeypatch):
     frames = record_frames(monkeypatch)
     values = [("0", "Alpha"), ("1", "Beta"), ("2", "Gamma")]
     choices = {"0": [("low", "Low"), ("high", "High")], "1": [("off", "Off")]}
@@ -312,9 +314,9 @@ def test_model_selector_hidden_default_keeps_effort_until_adjusted(tmp_path, mon
             return pending
 
         pending = await start()
-        assert "◉" not in frames[-1] and "○" in frames[-1]
+        assert focused(frames[-1], "High")
         pipe.send_text("\r")
-        assert await asyncio.wait_for(pending, 2) == ModelSelection("0", "default", True)
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("0", "high", True)
 
         pending = await start()
         pipe.send_text("\x1b[C")
@@ -325,19 +327,17 @@ def test_model_selector_hidden_default_keeps_effort_until_adjusted(tmp_path, mon
         assert await asyncio.wait_for(pending, 2) == ModelSelection("0", "high", False)
 
         pending = await start("withdrawn")
+        assert focused(frames[-1], "High")
         pipe.send_text("\x1b[D")
-        await wait_for_frame(frames, lambda frame: focused(frame, "High"))
+        await wait_for_frame(frames, lambda frame: focused(frame, "Low"))
         pipe.send_text("\x1b[B")
-        await wait_for_frame(frames, lambda frame: "Off" in frame)
-        assert "◉" not in frames[-1]
-        pipe.send_text("\x1b[C")
         await wait_for_frame(frames, lambda frame: focused(frame, "Off"))
         pipe.send_text("\r")
         assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "off", True)
 
         pending = await start("high")
         pipe.send_text("2")
-        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "default", True)
+        assert await asyncio.wait_for(pending, 2) == ModelSelection("1", "off", True)
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
@@ -567,19 +567,20 @@ def test_model_selector_filter_ignores_the_current_item_mark(tmp_path, monkeypat
         asyncio.run(exercise(pipe))
 
 
-def test_effort_selector_hidden_default_never_selects_off_without_a_key(tmp_path, monkeypatch):
+def test_effort_selector_hidden_default_uses_middle_before_navigation(tmp_path, monkeypatch):
     frames = record_effort_frames(monkeypatch)
     values = [("off", "Off"), ("low", "low"), ("high", "high")]
 
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe)
-        for keys, expected in (("\r", None), ("s", None),
+        for keys, expected in (("\r", ModelSelection(value="high", save_default=True)),
+                               ("s", ModelSelection(value="high", save_default=False)),
                                ("\x1b[C\r", ModelSelection(value="off", save_default=True)),
-                               ("\x1b[Ds", ModelSelection(value="high", save_default=False))):
+                               ("\x1b[Ds", ModelSelection(value="low", save_default=False))):
             frames.clear()
             pending = asyncio.create_task(terminal.choose_effort("Reasoning effort", values, current="default"))
             await wait_for_frame(frames, lambda frame: "Off" in frame)
-            assert "◉" not in frames[-1]
+            assert focused(frames[-1], "high")
             pipe.send_text(keys)
             assert await asyncio.wait_for(pending, 2) == expected
 

@@ -1099,6 +1099,21 @@ class ModelSelection:
     save_default: bool = True
 
 
+def _effort_index(choices: Sequence[tuple[str, str]], current: str | None) -> int | None:
+    """优先使用请求层给出的焦点；仅传了档位列表的调用方按声明顺序取中间档。"""
+    ids = [key for key, _ in choices]
+    if current in ids:
+        return ids.index(current)
+    # 含 fast 的原生路由可能只有开关，没有真实档位，不能从别名反推可用等级。
+    if "fast" not in ids:
+        levels = [i for i, key in enumerate(ids) if key not in {"off", "default"}]
+        if levels:
+            return levels[len(levels) // 2]
+        if "off" in ids:
+            return ids.index("off")
+    return ids.index("default") if "default" in ids else None
+
+
 @dataclass(frozen=True)
 class PanelTab:
     """标签面板的一页：标题、选项列表或只读文本行，以及可选的分组。"""
@@ -1468,6 +1483,8 @@ class LegacyCommandInput:
             values = [(key, "".join(text for _, text in _model_label(label, sys.maxsize, "", model_rates.get(key))))
                       for key, label in values]
         selected = await self.choose(title, values, current)
+        if isinstance(current_effort, Mapping):
+            current_effort = current_effort.get(selected)
         return ModelSelection(selected, current_effort, False) if selected is not None else None
 
     @asynccontextmanager
@@ -3285,7 +3302,7 @@ class TerminalInput:
         *,
         current: str | None = None,
         effort_options: Mapping[str, Sequence[tuple[str, str]]] | list[str] | None = None,
-        current_effort: str | None = None,
+        current_effort: str | Mapping[str, str | None] | None = None,
         model_rates: Mapping[str, ModelRate] | None = None,
     ) -> ModelSelection | None:
         """按 ui.md §3.1 运行模型选择器：←/→ 调 effort、Enter 保存默认、s 仅本会话。"""
@@ -3306,14 +3323,17 @@ class TerminalInput:
             visible = list(values)
             bindings = KeyBindings()
             animation = EffortAnimation(self._theme.enabled)
+            # 草稿按未筛选的行 ID 隔离。换行时不能把上一模型的档位当成新模型的偏好。
+            focus = dict(current_effort) if isinstance(current_effort, Mapping) else {
+                current if current is not None else values[0][0]: current_effort,
+            }
 
             def row_efforts(index: int) -> tuple[Sequence[tuple[str, str]], int | None]:
-                # 以原始行值定位，筛选或重名模型不会串用档案。档位按 ID 而非下标继承。
-                choices = by_model.get(visible[index][0], ()) if visible else ()
-                # 隐藏默认项时，未选档位不能自动指向第一档，否则只切模型也会改 effort。
-                fallback = 0 if choices and choices[0][0] == "default" else None
-                position = next((i for i, (key, _) in enumerate(choices) if key == current_effort), fallback)
-                return choices, position
+                if not visible:
+                    return (), None
+                row = visible[index][0]
+                choices = by_model.get(row, ())
+                return choices, _effort_index(choices, focus.get(row))
 
             def result_for(index: int, *, save_default: bool = True) -> ModelSelection:
                 choices, position = row_efforts(index)
@@ -3378,7 +3398,6 @@ class TerminalInput:
             @bindings.add("left")
             @bindings.add("right")
             def adjust_effort(event) -> None:
-                nonlocal current_effort
                 efforts, position = row_efforts(selection)
                 if efforts:
                     step = -1 if event.key_sequence[-1].key == Keys.Left else 1
@@ -3386,7 +3405,7 @@ class TerminalInput:
                         position = 0 if step > 0 else len(efforts) - 1
                     else:
                         position = (position + step) % len(efforts)
-                    current_effort = efforts[position][0]
+                    focus[visible[selection][0]] = efforts[position][0]
                     event.app.invalidate()
 
             for digit in range(1, 10):
@@ -3465,10 +3484,7 @@ class TerminalInput:
         if not values:
             return None
         async with self.pause():
-            selection = next(
-                (index for index, item in enumerate(values) if item[0] == current),
-                0 if values[0][0] == "default" else None,
-            )
+            selection = _effort_index(values, current)
             bindings = KeyBindings()
             animation = EffortAnimation(self._theme.enabled)
 

@@ -467,6 +467,7 @@ class CommandController:
         self.session = session
         self.workspace = workspace
         self.settings = settings
+        self._picker_efforts: dict[tuple[str, str | None], str | None] = {}
         self.terminal = terminal
         self.renderer = renderer
         self.config_path = config_path
@@ -772,10 +773,9 @@ class CommandController:
         if key == "effort":
             from box_agent.terminal_models import effort_options, picker_effort_options
 
-            options = picker_effort_options(
-                effort_options(self.session), enable_default_effort=self.settings.enable_default_effort,
-            )
-            return "Reasoning effort", options, current or "default"
+            options = effort_options(self.session)
+            visible = picker_effort_options(options, enable_default_effort=self.settings.enable_default_effort)
+            return "Reasoning effort", visible, current
         if key == "agent":
             return ("Main-session agent",
                     [{"id": profile.name, "label": f"{profile.name} — {profile.description}"}
@@ -818,7 +818,7 @@ class CommandController:
         from box_agent.cli_settings import asaved_settings
 
         if key in {"model", "effort"}:
-            # 复用档位轨道的空焦点处理，避免通用列表在默认项隐藏时误选首档。
+            # 复用档位轨道的默认焦点，避免通用列表误选首档。
             await self.dispatch(f"/{key}")
             return
         value = getattr(self.settings, key)
@@ -1325,7 +1325,8 @@ class CommandController:
                 self._report_switch("Set model to", result["model"], result)
                 self.remember_model(result)
             else:
-                if uses_model_catalog(self.session):
+                gateway = uses_model_catalog(self.session)
+                if gateway:
                     options = await gateway_model_options(self.session)
                 else:
                     options = model_options(self.session.config, self.session)
@@ -1333,10 +1334,16 @@ class CommandController:
                     raise ValueError(RACCOON_ROUTE_DISABLED)
                 options = model_picker_order(options)
                 current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
+                # 设置文件只保存一对模型与档位；会话内切回旧模型时恢复它自己的选择。
+                # 网关只在当前行附带本地档案号，切走后仍须按真实模型 ID 找回它。
+                keys = [(item["id"], None if gateway else item.get("profile_revision")) for item in options]
+                if current is not None:
+                    self._picker_efforts[keys[int(current)]] = self.settings.effort
+                focus = {str(i): self._picker_efforts.get(key) for i, key in enumerate(keys)}
                 effort_choices = await model_picker_efforts(
                     self.session, options, enable_default_effort=self.settings.enable_default_effort,
+                    focus=focus,
                 )
-                current_effort = (self.settings.effort or "default") if effort_choices else None
                 rates = {str(index): item["rate"] for index, item in enumerate(options) if item.get("rate")}
                 selection = await self.terminal.choose_model(
                     "Model",
@@ -1344,7 +1351,7 @@ class CommandController:
                      for index, item in enumerate(options)],
                     current=current,
                     effort_options=effort_choices,
-                    current_effort=current_effort,
+                    current_effort=focus if effort_choices else None,
                     **({"model_rates": rates} if rates else {}),
                 )
                 if selection is not None:
@@ -1369,7 +1376,7 @@ class CommandController:
                     self._report_switch("Set model to", result["model"], result, selection)
         elif command == "/effort":
             from box_agent.cli_settings import asaved_settings
-            from box_agent.terminal_models import ensure_effort_catalog, set_effort
+            from box_agent.terminal_models import ensure_effort_catalog, picker_effort_focus, set_effort
             if not args or args[0] != "default":
                 await ensure_effort_catalog(self.session)
             title, options, current = self._config_options("effort")
@@ -1379,14 +1386,18 @@ class CommandController:
             if not args and len(options) == 1 and options[0]["id"] == "default":
                 print("This model has no declared adjustable effort controls; provider default remains available.")
             if args or not self._panels_available():
-                selected = args[0] if args else await self._pick(title, options, current)
+                selected = args[0] if args else await self._pick(title, options, current or "default")
                 if selected:
                     result = set_effort(self.session, selected)
                     self._report_switch("Set effort level to", result["effort"], result)
                     self.remember(effort=result["effort"])
             else:
+                focus = picker_effort_focus(
+                    [item for item in options if item["id"] != "default"], current,
+                    enable_default_effort=self.settings.enable_default_effort,
+                )
                 selection = await self.terminal.choose_effort(
-                    title, [(item["id"], item["label"]) for item in options], current=current,
+                    title, [(item["id"], item["label"]) for item in options], current=focus,
                 )
                 if selection is not None:
                     activation = (asaved_settings(
