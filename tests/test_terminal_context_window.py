@@ -295,7 +295,7 @@ def test_normal_prompt_rebinds_window_after_login_change(
     assert limits == [derive_context_token_limit(32768 if offline else 200_000, 2048)]
 
 
-def test_stale_profile_with_unsupported_effort_still_resolves_live_window(
+def test_headless_stale_profile_uses_live_window_and_middle_effort_without_saved_effort_warning(
         office_cli, office_login, tmp_path, monkeypatch, capsys):
     home = tmp_path / "state"
     profile = raccoon_profile("stale", office_login)
@@ -304,13 +304,16 @@ def test_stale_profile_with_unsupported_effort_still_resolves_live_window(
     registry = terminal_model_profile_path()
     registry.parent.mkdir(parents=True, exist_ok=True)
     registry.write_text(json.dumps({"version": 1, "profiles": {"stale": profile}}), encoding="utf-8")
-    (home / "settings.json").write_text('{"effort":"xhigh"}', encoding="utf-8")
+    saved = home / "settings.json"
+    saved.write_text('{"effort":"xhigh"}', encoding="utf-8")
     calls = []
+    bodies = []
 
     async def respond(client, request, **kwargs):
         calls.append(request.method)
         if request.method == "GET":
             return httpx.Response(200, json=full_catalog(), request=request)
+        bodies.append(json.loads(request.content))
         return completion(request)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", respond)
@@ -319,7 +322,12 @@ def test_stale_profile_with_unsupported_effort_still_resolves_live_window(
     captured = capsys.readouterr()
     assert code == 0, captured
     assert calls == ["GET", "POST"]
-    assert "using provider default" in captured.err
+    # 无头调用不恢复用户档位；档案只有 level_1，在线目录的五档中位为 level_3。
+    body, = bodies
+    assert body["model"] == "fixture-chat-a"
+    assert body["raccoon_thinking_level"] == "level_3" and "reasoning_effort" not in body
+    assert "using provider default" not in captured.err and "Unsupported effort" not in captured.err
+    assert json.loads(saved.read_text(encoding="utf-8")) == {"effort": "xhigh"}
     with closing(SessionService().open("default-context")) as log:
         limits = [entry["data"]["tokenLimit"] for entry in log.events if entry["type"] == "request/context"]
     assert limits == [derive_context_token_limit(400_000, 2048)]
