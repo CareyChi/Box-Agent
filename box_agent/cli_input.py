@@ -874,7 +874,7 @@ def _mode_label_fragments(
             suffix = "" if status_line_configured else " · ? for shortcuts"
         return [("class:inactive", DEFAULT_MODE_LABEL + suffix)]
     style, label = _MODE_LABELS[permission_mode]
-    fragments = [(style, label), ("class:inactive", " (shift+tab to cycle)")]
+    fragments = [(style, label), ("class:inactive", " (shift+tab)")]
     if busy:
         fragments.append(("class:inactive", " · esc to interrupt"))
     return fragments

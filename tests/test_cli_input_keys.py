@@ -518,7 +518,7 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:autoaccept", "⏵⏵ accept edits on"),
-            ("class:inactive", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab)"),
         ]
 
         # Shift+Tab -> plan
@@ -527,7 +527,7 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:planmode", "⏸ plan mode on"),
-            ("class:inactive", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab)"),
         ]
 
         # Shift+Tab -> default
@@ -570,7 +570,7 @@ def test_shift_tab_includes_full_mode_when_host_provides_it(tmp_path):
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:error", "⏵⏵ bypass permissions on"),
-            ("class:inactive", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab)"),
         ]
 
         await terminal.stop_reading()
@@ -816,7 +816,7 @@ def test_shift_tab_async_failure_keeps_input_responsive_and_mode_unchanged(tmp_p
             assert terminal._footer_fragments() == [
                 ("", "  "),
                 ("class:autoaccept", "⏵⏵ accept edits on"),
-                ("class:inactive", " (shift+tab to cycle)"),
+                ("class:inactive", " (shift+tab)"),
             ]
 
             pipe.send_text("still responsive\r")

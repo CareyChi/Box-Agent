@@ -256,7 +256,7 @@
 | ID | ui 条款 | 可复现操作步骤 | Claude Code 期望（仓库规范） | Box-Agent 实际结果、源码与测试证据 | 缺口 |
 | --- | --- | --- | --- | --- | --- |
 | X16-4.3-001 | 默认标签 | default 模式且无菜单时观察底栏。 | `? for shortcuts`，subtle。 | S：`cli_input.py:734 format_footer_line`；T：`test_cli_input_keys.py::test_shift_tab_cycles_host_modes_and_updates_footer_label`。 | V。 |
-| X16-4.3-002 | acceptEdits 标签 | 切换 acceptEdits。 | `⏵⏵ accept edits on` autoAccept，`(shift+tab to cycle)` subtle。 | S：`cli_input.py:86 _MODE_LABELS`、`:734 format_footer_line`；T：同上模式节点。 | V。 |
+| X16-4.3-002 | acceptEdits 标签 | 切换 acceptEdits。 | `⏵⏵ accept edits on` autoAccept，`(shift+tab)` subtle。 | S：`cli_input.py:86 _MODE_LABELS`、`:734 format_footer_line`；T：同上模式节点。 | V。 |
 | X16-4.3-003 | plan 标签 | 切换 plan。 | `⏸ plan mode on` planMode，括号 subtle。 | S：同上标签/底栏函数；T：同上模式节点。 | V。 |
 | X16-4.3-004 | full 标签 | 在明确允许 full 的会话切换。 | `⏵⏵ bypass permissions on` error，括号 subtle。 | S：`cli_input.py:86 _MODE_LABELS`；T：`test_cli_input_keys.py::test_shift_tab_includes_full_mode_when_host_provides_it`。 | V。 |
 | X16-4.3-005 | 自动压缩阈值 | 用夹具显示剩余 20%、19%。 | 仅不足 20% 时出现 `Context left until auto-compact: N%`，warning。 | S：`cli_input.py:754 format_footer_line`；T：`test_cli_input_keys.py::test_context_low_footer_messages`。 | 数据来自实际上下文服务；V。 |

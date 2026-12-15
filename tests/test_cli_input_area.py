@@ -133,19 +133,19 @@ def test_footer_left_line_follows_the_mode_and_run_state(tmp_path):
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:autoaccept", "⏵⏵ accept edits on"),
-            ("class:inactive", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab)"),
         ]
         state["mode"] = "plan"
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:planmode", "⏸ plan mode on"),
-            ("class:inactive", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab)"),
         ]
         state["mode"] = "full"
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:error", "⏵⏵ bypass permissions on"),
-            ("class:inactive", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab)"),
         ]
 
         # 运行中：default 显示 `esc to interrupt`，其他模式在标签后追加
@@ -159,7 +159,7 @@ def test_footer_left_line_follows_the_mode_and_run_state(tmp_path):
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:planmode", "⏸ plan mode on"),
-            ("class:inactive", " (shift+tab to cycle)"),
+            ("class:inactive", " (shift+tab)"),
             ("class:inactive", " · esc to interrupt"),
         ]
         terminal.set_busy(False)
