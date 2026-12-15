@@ -91,6 +91,7 @@ class CommandOutcome:
     command_invocation: dict[str, Any] | None = None
     explicit_skill_invocation: bool = False
     settings_reopen: SettingsReopen | None = None
+    replay_history: bool = False
 
 
 @dataclass(frozen=True)
@@ -199,8 +200,10 @@ class SettingsReopen:
 
 class SessionSwitch(Exception):
     def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None,
-                 *, previous_session=None, settings_reopen: SettingsReopen | None = None) -> None:
+                 *, previous_session=None, settings_reopen: SettingsReopen | None = None,
+                 replay_history: bool = False) -> None:
         self.session_id = session_id
+        self.replay_history = replay_history
         self.config_file = config_file
         self.workspace = workspace
         self.pending_input: PendingTerminalState | None = None
@@ -1755,7 +1758,8 @@ class CommandController:
                 selected = await self._pick("Resume session", choices, self.session_id)
             if selected:
                 info = self.sessions.info(selected)
-                return CommandOutcome(resume=info.session_id, workspace=Path(info.cwd))
+                return CommandOutcome(resume=info.session_id, workspace=Path(info.cwd),
+                                      replay_history=info.session_id != self.session_id)
             print("No saved session selected")
         elif action == "rename" and args:
             self.sessions.rename(self.log, " ".join(args))

@@ -3337,7 +3337,8 @@ async def run_agent(
                             if outcome.resume:
                                 raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
                                                     previous_session=agent_session,
-                                                    settings_reopen=outcome.settings_reopen)
+                                                    settings_reopen=outcome.settings_reopen,
+                                                    replay_history=outcome.replay_history)
                             if outcome.exit:
                                 break
                             if outcome.prompt is not None:
@@ -4404,7 +4405,8 @@ async def _run_interactive_terminal(
                             if not await _confirm_workspace_trust(target):
                                 continue
                         raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
-                                            previous_session=session, settings_reopen=outcome.settings_reopen)
+                                            previous_session=session, settings_reopen=outcome.settings_reopen,
+                                            replay_history=outcome.replay_history)
                     if outcome.exit:
                         break
                     if outcome.prompt is not None:
@@ -5126,7 +5128,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 )
             )
         except SessionSwitch as switch:
-            replay_history = False
+            replay_history = switch.replay_history
             if switch.session_id != session_id:
                 transcript = cli_transcript.Transcript()
             session_id = switch.session_id

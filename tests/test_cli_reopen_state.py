@@ -244,6 +244,37 @@ def test_session_usage_accumulator_resets_when_switching_to_another_session(star
     assert controllers[1].usage.last is None
 
 
+@pytest.mark.parametrize("command", ["/resume", "/session use", "/continue"])
+def test_explicit_resume_replays_target_metrics_once_even_after_reload(start_terminal, monkeypatch, command):
+    workspace, run = start_terminal
+    service = SessionService(Path(os.environ["BOX_AGENT_HOME"]) / "sessions")
+    log = service.open_or_create(RESUME_TARGET_ID, cwd=workspace, origin="cli").log
+    try:
+        log.append("user/message", {"role": "user", "content": "prior prompt"}, surface_op="append")
+        log.append("turn/start", {"turn": 1})
+        reply = log.append("assistant/message", {
+            "turn": 1, "step": 1, "message": {"role": "assistant", "content": "prior reply"},
+        }, surface_op="append")
+        log.append("turn/end", {"turn": 1, "reason": "completed"})
+        log.append("cli/turn-metrics", {
+            "assistant_seq": reply["seq"],
+            "record": dict(verb="Thought", at="09:14", duration=5, speed=53, cached=971, prompt=1000),
+        }, ignorable=True)
+    finally:
+        log.close()
+
+    monkeypatch.setattr(CommandController, "take_pending_input", lambda self: PendingTerminalState(
+        self.session_id, self.workspace.resolve(), (), (), "", None, ()))
+    if command == "/continue":
+        monkeypatch.setattr(SessionService, "latest", lambda self, workspace: RESUME_TARGET_ID)
+    else:
+        command = f"{command} {RESUME_TARGET_ID}"
+
+    _, _, output = run([], [command, "/hooks reload"])
+    assert output.count("prior reply") == 1
+    assert output.count("done 09:14 · 53 tok/s · Cache 97.1%") == 1
+
+
 def _create_session(workspace: Path, session_id: str) -> None:
     """在当前 BOX_AGENT_HOME 下建一个可被 /resume 选中的会话。"""
 

@@ -271,7 +271,7 @@
 ### 5.4 上下文与会话
 
 - `/context`（`all`、`auto on|off`、`threshold`、`budget`）、`/autocompact`、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接。
-- 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
+- 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；交互式恢复其他会话（含 `/session use`）时仅重放一次目标会话历史和已记录的完成行，同一会话内重开配置不重复重放。未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
 - `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话，沿用当前权限模式（切换工作区相同）；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。交互终端中无参数的 `/rewind` 打开回退菜单（§5.7）；命令与接口见interfaces§18。交互终端中无参数的 `/export` 打开选择器 `Export conversation`：`Copy to clipboard  Copy the conversation to your system clipboard`（输出 `  ⎿  Conversation copied to clipboard`）与 `Save to file  Save the conversation to a file in the current directory`。
 - `/clear(new)` 显示为单条命令，输入 `/clear` 或 `/new` 均清空对话；现代终端同时清掉可滚动记录和 Ctrl+O 详情，保留欢迎区并只回显本次命令。`/clear_all` 同时关闭 Python 沙箱；两者保留固定系统内容并恢复当前 Agent 快照。
 - `/workspace PATH` 在目标目录建立新会话并重新解析该项目的设置，旧会话保留。
