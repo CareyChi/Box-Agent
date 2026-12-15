@@ -137,10 +137,53 @@ def _require_idle(session: AgentSession) -> None:
         raise ValueError("Finish or interrupt the current turn before changing the model or effort")
 
 
+RACCOON_ROUTE_DISABLED = (
+    "Raccoon automatic routing is disabled. Choose a different model with /model or --model, "
+    "or enable it with /config set enable_raccoon_auto_route true "
+    "(box-agent settings set enable_raccoon_auto_route true)."
+)
+
+
+def _auto_route_enabled(session: AgentSession | None) -> bool:
+    return getattr(getattr(session, "_terminal_settings", None), "enable_raccoon_auto_route", False)
+
+
+def _auto_route_name(*names: str) -> bool:
+    return any("raccoon" in name.casefold() for name in names)
+
+
+def _auto_route_entry(entry: dict[str, Any]) -> bool:
+    return _auto_route_name(entry["model_name"], entry["description"])
+
+
+def raccoon_model_blocked(
+    session: AgentSession, *, client: LLMClient | None = None, model: str | None = None,
+) -> bool:
+    """只约束官方网关模型；档案名、服务商名和能力字段不属于模型名称。"""
+    if client is None:
+        client = _client(session)
+    if getattr(client, "api_base", None) != RACCOON_API_BASE or _auto_route_enabled(session):
+        return False
+    name = client.model if model is None else model
+    if _auto_route_name(name):
+        return True
+    catalog = cached_model_catalog(client) or ()
+    if not name:
+        return any(row.get("is_default") and _auto_route_entry(row) for row in catalog)
+    # 已保存 ID、显式 ID 与显示名指向同一个模型。精确 ID 的优先级与 --model 一致。
+    for row in catalog:
+        if row["model_name"] == name:
+            return _auto_route_entry(row)
+    return any(_auto_route_entry(row) and name.casefold() in (
+        row["model_name"].casefold(), row["description"].casefold(),
+    ) for row in catalog)
+
+
 def model_options(config: Config, session: AgentSession | None = None) -> list[dict[str, Any]]:
     current = session.agent.llm.model if session is not None else config.llm.model
     provider = config.llm.provider
     active_revision = getattr(session, "_terminal_model_profile_revision", None)
+    enabled = _auto_route_enabled(session)
     rows = []
     latest: dict[tuple[str, ...], dict[str, Any]] = {}
     for profile in _profiles():
@@ -150,6 +193,8 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
     for profile in latest.values():
         models = dict.fromkeys([profile["defaultModel"], *profile["raccoonThinkingModels"]])
         for model in models:
+            if not enabled and profile["apiBase"] == RACCOON_API_BASE and _auto_route_name(model):
+                continue
             label = profile["profileId"] + (" / Office login" if "_source_profile_revision" in profile else "")
             rows.append({
                 "id": model,
@@ -159,7 +204,9 @@ def model_options(config: Config, session: AgentSession | None = None) -> list[d
                 "profile_id": profile["profileId"],
                 "selected": model == current and profile["profileRevision"] == active_revision,
             })
-    if not any(row["selected"] for row in rows):
+    blocked = (raccoon_model_blocked(session) if session is not None
+               else config.llm.api_base == RACCOON_API_BASE and _auto_route_name(current))
+    if not blocked and not any(row["selected"] for row in rows):
         rows.insert(0, {
             "id": current, "label": current or "Gateway default", "provider": provider,
             "selected": True, "profile_revision": active_revision,
@@ -366,6 +413,13 @@ async def ensure_context_window(session: AgentSession, *, fetch: bool = True) ->
     _apply_current_window(session)
 
 
+def _visible_catalog(session: AgentSession, catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # 仅筛选视图，保留完整目录供识别别名、默认模型、上下文和档位使用。
+    if _auto_route_enabled(session):
+        return catalog
+    return [row for row in catalog if not _auto_route_entry(row)]
+
+
 async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
     """按网关实时目录列出模型；当前模型不在目录时单独排在最前。"""
     client = _client(session)
@@ -380,8 +434,8 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
                   else entry["model_name"]),
         "provider": provider, "selected": entry["model_name"] == current,
         "profile_revision": active_revision if entry["model_name"] == current else None,
-    } for entry in catalog]
-    if not any(row["selected"] for row in rows):
+    } for entry in _visible_catalog(session, catalog)]
+    if not any(row["selected"] for row in rows) and not raccoon_model_blocked(session):
         rows.insert(0, {
             "id": current, "label": current or "Gateway default", "provider": provider,
             "selected": True, "profile_revision": active_revision,
@@ -392,7 +446,8 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
 def model_completion_ids(config: Config, session: AgentSession) -> list[str]:
     """`/model` 参数补全：网关路由只用本次会话最近一次取到的目录，未取过时不补全。"""
     if uses_model_catalog(session):
-        return [entry["model_name"] for entry in cached_model_catalog(_client(session)) or ()]
+        catalog = cached_model_catalog(_client(session)) or []
+        return [entry["model_name"] for entry in _visible_catalog(session, catalog)]
     return [entry["id"] for entry in model_options(config, session)]
 
 
@@ -572,9 +627,11 @@ class PreparedModelSelection:
 
     def _validate(
         self, effort: str | None, effort_explicit: bool,
-        previous_selection: dict[str, str | None] | None,
+        previous_selection: dict[str, str | None] | None, *, restoring_interactive: bool = False,
     ) -> None:
         session, client, old = self._session, self._client, self._previous_client
+        if not restoring_interactive and raccoon_model_blocked(session, client=client):
+            raise ValueError(RACCOON_ROUTE_DISABLED)
         previous_effort = session.raccoon_thinking_level or session.reasoning_effort
         requested = previous_effort if effort is None else effort
         choices = {choice["id"]: choice for choice in _effort_options(client, list(session.agent.tools.values())[:1])}
@@ -807,6 +864,8 @@ async def _cli_model_candidate(
     route = _model_candidate(session, None if profile_revision else name, profile_revision, profiles=profiles)
     try:
         client = route._client
+        if raccoon_model_blocked(session, client=client, model=name):
+            raise ValueError(RACCOON_ROUTE_DISABLED)
         catalog = None
         if _local_office_client(client):
             catalog = cached_model_catalog(client)
@@ -830,6 +889,7 @@ async def prepare_model_selection(
     session: AgentSession, model: str | None = None, *, profile_revision: str | None = None,
     effort: str | None = None, effort_explicit: bool = False,
     previous_selection: dict[str, str | None] | None = None, model_explicit: bool = False,
+    restoring_interactive: bool = False,
 ) -> PreparedModelSelection:
     """Prepare a complete model/effort choice without changing the active session."""
     if model_explicit and model:
@@ -839,7 +899,7 @@ async def prepare_model_selection(
     try:
         if effort not in (None, "default"):
             await _ensure_office_efforts(prepared._client)
-        prepared._validate(effort, effort_explicit, previous_selection)
+        prepared._validate(effort, effort_explicit, previous_selection, restoring_interactive=restoring_interactive)
     except BaseException:
         await prepared.aclose()
         raise

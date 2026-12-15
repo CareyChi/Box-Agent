@@ -76,6 +76,7 @@ def test_config_rows_show_name_and_current_value():
         ("model", "model  default"),
         ("effort", "effort  high"),
         ("enable_default_effort", "启用默认effort  off"),
+        ("enable_raccoon_auto_route", "启用Raccoon自动路由模型(低性价比)  off"),
         ("agent", "agent  hybrid"),
         ("permission_mode", "permission_mode  default"),
         ("execution_profile", "execution_profile  standard"),

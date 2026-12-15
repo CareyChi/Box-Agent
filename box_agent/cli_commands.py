@@ -1124,12 +1124,14 @@ class CommandController:
             # vim 键位只在现代输入的交互终端生效（ui.md §5.7）
             if self.terminal.input_mode == "modern":
                 self.terminal.set_editor_mode(value)
-        elif key in {"notification_channel", "enable_default_effort"}:
-            # 通知与档位选择器在下次使用时读取当前值。
+        elif key in {"notification_channel", "enable_default_effort", "enable_raccoon_auto_route"}:
+            # 通知、选择器和模型校验在下次使用时读取当前值。
             pass
         else:
             raise ValueError(f"Unknown setting: {key}")
         self.remember(**{key: value})
+        if key == "enable_raccoon_auto_route":
+            self.session._terminal_settings = self.settings
 
     async def _tool(self, name: str, arguments: dict, *, display: bool = True) -> Any:
         tool = self.session.agent.tools.get(name)
@@ -1315,7 +1317,7 @@ class CommandController:
             from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import (
                 gateway_model_options, model_options, model_picker_efforts, prepare_model_selection,
-                set_model, uses_model_catalog,
+                RACCOON_ROUTE_DISABLED, set_model, uses_model_catalog,
             )
             revision = args[1] if len(args) > 1 else None
             if args:
@@ -1327,6 +1329,8 @@ class CommandController:
                     options = await gateway_model_options(self.session)
                 else:
                     options = model_options(self.session.config, self.session)
+                if not options:
+                    raise ValueError(RACCOON_ROUTE_DISABLED)
                 current = next((str(index) for index, item in enumerate(options) if item["selected"]), None)
                 effort_choices = await model_picker_efforts(
                     self.session, options, enable_default_effort=self.settings.enable_default_effort,

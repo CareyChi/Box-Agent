@@ -2171,9 +2171,11 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     terminal_enabled = getattr(session, "_terminal_settings", None) is not None
     plan_response = getattr(session, "_terminal_plan_response", None)
     if terminal_enabled:
-        from box_agent.terminal_models import ensure_turn_context_window
+        from box_agent.terminal_models import RACCOON_ROUTE_DISABLED, ensure_turn_context_window, raccoon_model_blocked
 
         await ensure_turn_context_window(session)
+        if raccoon_model_blocked(session, model=(command_invocation or {}).get("model")):
+            raise ValueError(RACCOON_ROUTE_DISABLED)
         overrides.setdefault("require_plan_approval", session.require_plan_approval)
         overrides.setdefault("plan_approval", plan_response)
         if plan_response is not None and plan_response.get("decision") == "approved":
@@ -2708,7 +2710,7 @@ async def run_agent(
                 from box_agent.context_control import configure_context
                 from box_agent.terminal_models import (
                     ModelCatalogUnavailable, current_effort, ensure_context_window, ensure_effort_catalog,
-                    prepare_model_selection, set_effort,
+                    RACCOON_ROUTE_DISABLED, prepare_model_selection, raccoon_model_blocked, set_effort,
                 )
                 from box_agent.cli_renderer import TerminalRenderer
 
@@ -2752,6 +2754,7 @@ async def run_agent(
                         effort=None if non_interactive else requested_effort,
                         effort_explicit=explicit_effort and not non_interactive, model_explicit=model_selector,
                         previous_selection=inherited_model_selection,
+                        restoring_interactive=not non_interactive and not model_selector and not profile_selector,
                     )
                     try:
                         receipt = prepared.commit()
@@ -2769,6 +2772,8 @@ async def run_agent(
                         catalog_failed = True
                     # 本地档案可能早于在线目录；在提示和首个请求前复用上下文窗口所需的那次刷新。
                     await ensure_context_window(agent_session, fetch=not catalog_failed)
+                    if raccoon_model_blocked(agent_session):
+                        raise ValueError(RACCOON_ROUTE_DISABLED)
                     result = set_effort(
                         agent_session, requested_effort if explicit_effort else "default",
                         warn_unsupported=lambda message: print(message, file=sys.stderr, flush=True),
@@ -2802,7 +2807,13 @@ async def run_agent(
                 if saved_effort and not effort_fallback:
                     # 已保存的 level_N 按当前路由还原到实际会话，状态栏和重开元数据保留终端名称。
                     terminal_settings = replace(terminal_settings, effort=current_effort(agent_session))
-                if verify_api:
+                if not non_interactive or not effort_applied:
+                    # 先识别目录中的正式名和网关默认模型，不能向被禁用的模型发送连通性探测。
+                    await ensure_context_window(agent_session, fetch=not catalog_failed)
+                blocked = raccoon_model_blocked(agent_session)
+                if blocked and (non_interactive or model_selector or profile_selector):
+                    raise ValueError(RACCOON_ROUTE_DISABLED)
+                if verify_api and not blocked:
                     if not startup_quiet:
                         print("Verifying the selected model...", end=" ", flush=True)
                     await _probe_llm_api(agent_session.agent.llm)
@@ -2814,9 +2825,6 @@ async def run_agent(
                 agent_session._profile_additional_instructions = terminal_options.get("append_system_prompt") or ""
                 await apply_agent_profile(agent_session, terminal_profile, apply_permissions=False, apply_execution=False)
                 set_execution_profile(agent_session, terminal_settings.execution_profile)
-                if not non_interactive or not effort_applied:
-                    # 仅目录请求已失败时跳过重试；本地不支持已存档位，不代表目录不可用。
-                    await ensure_context_window(agent_session, fetch=not catalog_failed)
                 configure_context(agent_session, auto_compact=terminal_settings.auto_compact,
                                   compact_mode=terminal_settings.compact_mode,
                                   compact_threshold=terminal_settings.compact_threshold,

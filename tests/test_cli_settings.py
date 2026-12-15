@@ -85,6 +85,7 @@ def test_project_cannot_enable_full_access_on_write_or_read(tmp_path):
     {"compact_threshold": 1.2}, {"auto_compact": "false"}, {"model": " "},
     {"permission_mode": "unknown"}, {"execution_profile": "max"}, {"verbose": 1},
     {"enable_default_effort": 1}, {"enable_default_effort": "false"}, {"enable_default_effort": None},
+    {"enable_raccoon_auto_route": 1}, {"enable_raccoon_auto_route": "false"}, {"enable_raccoon_auto_route": None},
     {"compact_mode": "unknown"}, {"compact_mode": None}, {"compact_mode": ["codex"]},
 ])
 def test_invalid_preference_values_are_rejected(values):
