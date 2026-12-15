@@ -5129,7 +5129,8 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
             )
         except SessionSwitch as switch:
             replay_history = switch.replay_history
-            if switch.session_id != session_id:
+            # 首个交互会话的 ID 在 run_agent 内生成；这里的 session_id 可能仍是 None。
+            if not switch.same_session:
                 transcript = cli_transcript.Transcript()
             session_id = switch.session_id
             if switch.config_file is not None:

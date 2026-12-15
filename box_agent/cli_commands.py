@@ -211,8 +211,11 @@ class SessionSwitch(Exception):
         self.settings_reopen = settings_reopen
         self.project_services = None
         self.extra_allowed_directories = ()
-        if (previous_session is not None and previous_session.agent.session_id == session_id
-                and (workspace is None or workspace.resolve() == previous_session.agent.workspace_dir.resolve())):
+        self.same_session = (
+            previous_session is not None and previous_session.agent.session_id == session_id
+            and (workspace is None or workspace.resolve() == previous_session.agent.workspace_dir.resolve())
+        )
+        if self.same_session:
             from .session_control import project_service_snapshot
             from .terminal_directories import session_directories
             self.project_services = project_service_snapshot(previous_session)

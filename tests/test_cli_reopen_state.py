@@ -244,6 +244,26 @@ def test_session_usage_accumulator_resets_when_switching_to_another_session(star
     assert controllers[1].usage.last is None
 
 
+def test_transcript_survives_first_reload_but_not_an_explicit_session_change(start_terminal, monkeypatch):
+    from box_agent import cli
+
+    workspace, run = start_terminal
+    _create_session(workspace, RESUME_TARGET_ID)
+    transcripts = []
+    original = cli.run_agent
+
+    async def spy(*args, **kwargs):
+        transcripts.append(kwargs["transcript"])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_agent", spy)
+    run([], ["round before reload", "/hooks reload", f"/resume {RESUME_TARGET_ID}"])
+    first, reloaded, restored = transcripts
+    assert any(entry.payload == "round before reload" for entry in first.entries)
+    assert reloaded is first
+    assert restored is not first
+
+
 @pytest.mark.parametrize("command", ["/resume", "/session use", "/continue"])
 def test_explicit_resume_replays_target_metrics_once_even_after_reload(start_terminal, monkeypatch, command):
     workspace, run = start_terminal
@@ -263,8 +283,6 @@ def test_explicit_resume_replays_target_metrics_once_even_after_reload(start_ter
     finally:
         log.close()
 
-    monkeypatch.setattr(CommandController, "take_pending_input", lambda self: PendingTerminalState(
-        self.session_id, self.workspace.resolve(), (), (), "", None, ()))
     if command == "/continue":
         monkeypatch.setattr(SessionService, "latest", lambda self, workspace: RESUME_TARGET_ID)
     else:
