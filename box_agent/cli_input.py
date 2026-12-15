@@ -13,7 +13,7 @@ from time import monotonic
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import Application, get_app
@@ -58,6 +58,9 @@ from box_agent.terminal_commands import (
 )
 from box_agent.tools.permissions import PermissionDecision
 from box_agent.utils import calculate_display_width, truncate_with_ellipsis
+
+if TYPE_CHECKING:
+    from box_agent.terminal_models import ModelRate
 
 
 KEYBINDINGS = {
@@ -1116,20 +1119,44 @@ def render_selector_lines(lines: list[list[tuple[str, str]]], *, width: int) -> 
     return result
 
 
-def _model_label(label: str, width: int, style: str) -> list[tuple[str, str]]:
-    """目录中正式名称居前，内部 ID 次要显示；窄屏给两者和当前标记各留空间。"""
+def _rate_fragments(rate: ModelRate | None, room: int) -> list[tuple[str, str]]:
+    """原价和现价成组显示。窄屏先省原价，再省整组，不截断数字或括号。"""
+    if rate is None:
+        return []
+    sale = rate.discount
+    if sale and calculate_display_width(f" ({rate.regular} → {sale})") <= room:
+        return [
+            ("class:model-sale", " ("), ("class:model-original", rate.regular),
+            ("class:inactive", " → "), ("class:model-sale", sale + ")"),
+        ]
+    label = f" ({sale or rate.regular})"
+    if calculate_display_width(label) > room:
+        return []
+    return [("class:model-sale" if sale else "class:model-rate", label)]
+
+
+def _model_label(
+    label: str, width: int, style: str, rate: ModelRate | None = None,
+) -> list[tuple[str, str]]:
+    """目录中正式名称居前，倍率不参与搜索或提交；内部 ID 次要显示。"""
     mark = f" {CURRENT_MARK}" if label.endswith(f" {CURRENT_MARK}") else ""
     bare = label.removesuffix(mark)
     name, sep, identifier = bare.rpartition(" - ")
-    room = width - len(mark)
+    if not sep:
+        name = bare
+    room = width - calculate_display_width(mark)
+    badge = _rate_fragments(rate, room - min(5, calculate_display_width(name)))
+    room -= sum(calculate_display_width(text) for _, text in badge)
     if not sep or room < 8:
-        parts = [(style, truncate_with_ellipsis(bare, room))]
+        short = name if badge else bare
+        parts = [(style, "…" if room == 1 and calculate_display_width(short) > 1
+                  else truncate_with_ellipsis(short, room)), *badge]
     else:
         budget = room - len(sep)
         name_room = max(budget // 2, budget - calculate_display_width(identifier))
         name = truncate_with_ellipsis(name, name_room)
         identifier = truncate_with_ellipsis(identifier, budget - calculate_display_width(name))
-        parts = [(style, name), ("class:inactive", sep + identifier)]
+        parts = [(style, name), *badge, ("class:inactive", sep + identifier)]
     if mark:
         parts.append(("class:success", mark))
     return parts
@@ -1138,6 +1165,7 @@ def _model_label(label: str, width: int, style: str) -> list[tuple[str, str]]:
 def _model_rows(
     visible: Sequence[tuple[str, str]], selection: int, width: int, height: int,
     lines: list[list[tuple[str, str]]], option_rows: dict[int, int] | None,
+    model_rates: Mapping[str, ModelRate] | None,
 ) -> None:
     """模型一行一个。滑块长度与可见比例一致，首尾分别贴齐轨道两端。"""
     total = len(visible)
@@ -1147,14 +1175,15 @@ def _model_rows(
     scroll = total > height and width >= 8
     thumb = max(1, min(height - 1, round(height * height / total)))
     top = round((height - thumb) * offset / (total - height)) if scroll else 0
-    for pos, (_, label) in enumerate(visible[offset:offset + height]):
+    for pos, (key, label) in enumerate(visible[offset:offset + height]):
         index = offset + pos
         active = index == selection
         style = "class:suggestion" if active else "class:text"
         prefix = ("❯ " if active else "  ") + f"{index + 1}. "
         line = [("[SetCursorPosition]", "")] if active else []
         line.append((style, prefix))
-        line.extend(_model_label(label, width - len(prefix) - (2 if scroll else 0), style))
+        rate = model_rates.get(key) if model_rates else None
+        line.extend(_model_label(label, width - len(prefix) - (2 if scroll else 0), style, rate))
         if scroll:
             used = sum(calculate_display_width(text) for _, text in line)
             line.append(("", " " * (width - used - 1)))
@@ -1177,6 +1206,7 @@ def format_selector_fragments(
     effort_index: int | None = 0,
     effort_frame: int | None = None,
     model_height: int | None = None,
+    model_rates: Mapping[str, ModelRate] | None = None,
     max_rows: int = SELECTOR_MAX_ROWS,
     groups: Mapping[str, str] | None = None,
     footer: str | None = None,
@@ -1224,7 +1254,7 @@ def format_selector_fragments(
         # 顶线一行；标题、筛选、轨道与折行后的提示均占用实际屏幕行。
         remaining = model_height - 1 - len(lines)
         footer_lines = footer_lines[:max(0, remaining - 1)]
-        _model_rows(visible, selection, inner_width, remaining - len(footer_lines), lines, option_rows)
+        _model_rows(visible, selection, inner_width, remaining - len(footer_lines), lines, option_rows, model_rates)
     else:
         total = len(visible)
         clamped = min(max(0, selection), total - 1)
@@ -1410,7 +1440,11 @@ class LegacyCommandInput:
             raise ValueError(f"Unknown selection: {selected}")
         return selected
 
-    async def choose_model(self, title, values, *, current=None, effort_options=None, current_effort=None):
+    async def choose_model(self, title, values, *, current=None, effort_options=None, current_effort=None,
+                           model_rates=None):
+        if model_rates:
+            values = [(key, "".join(text for _, text in _model_label(label, sys.maxsize, "", model_rates.get(key))))
+                      for key, label in values]
         selected = await self.choose(title, values, current)
         return ModelSelection(selected, current_effort, False) if selected is not None else None
 
@@ -3225,6 +3259,7 @@ class TerminalInput:
         current: str | None = None,
         effort_options: Mapping[str, Sequence[tuple[str, str]]] | list[str] | None = None,
         current_effort: str | None = None,
+        model_rates: Mapping[str, ModelRate] | None = None,
     ) -> ModelSelection | None:
         """按 ui.md §3.1 运行模型选择器：←/→ 调 effort、Enter 保存默认、s 仅本会话。"""
 
@@ -3285,6 +3320,7 @@ class TerminalInput:
                     effort_index=effort_index,
                     effort_frame=animation.frame(efforts[effort_index][1] if effort_index is not None else ""),
                     model_height=self.session.output.get_size().rows - 2,
+                    model_rates=model_rates,
                     footer=MODEL_KEY_HINT,
                 )
 

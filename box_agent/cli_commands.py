@@ -1336,6 +1336,7 @@ class CommandController:
                     self.session, options, enable_default_effort=self.settings.enable_default_effort,
                 )
                 current_effort = (self.settings.effort or "default") if effort_choices else None
+                rates = {str(index): item["rate"] for index, item in enumerate(options) if item.get("rate")}
                 selection = await self.terminal.choose_model(
                     "Model",
                     [(str(index), item["label"] + (" ✔" if item["selected"] else ""))
@@ -1343,6 +1344,7 @@ class CommandController:
                     current=current,
                     effort_options=effort_choices,
                     current_effort=current_effort,
+                    **({"model_rates": rates} if rates else {}),
                 )
                 if selection is not None:
                     chosen = options[int(selection.value)]

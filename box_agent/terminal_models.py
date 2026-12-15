@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -229,6 +230,56 @@ def uses_model_catalog(session: AgentSession) -> bool:
     return client.api_base == RACCOON_API_BASE and bool(client.auth_file)
 
 
+@dataclass(frozen=True)
+class ModelRate:
+    """只保留已验证的倍率，不将活动文案、时间表或账号信息带入选择器。"""
+
+    regular: str
+    sale: str | None = None
+    expires_at: float = 0
+
+    @property
+    def discount(self) -> str | None:
+        return self.sale if self.sale and time.time() < self.expires_at else None
+
+
+def _catalog_rate(item: dict[str, Any]) -> ModelRate | None:
+    """只用目录的实际倍率。活动自身的 multiplier 是折扣系数，不是最终倍率。"""
+    def number(key: str) -> float | int | None:
+        value = item.get(key)
+        return value if type(value) in (int, float) and 0 <= value < float("inf") else None
+
+    def label(value: float | int) -> str:
+        return str(abs(value)).removesuffix(".0") + "x"
+
+    base = number("billing_multiplier")
+    actual = number("billing_effective_multiplier")
+    if actual is None:
+        return ModelRate(label(base)) if base is not None else None
+    discounts = item.get("billing_discounts")
+    if base is None or actual >= base or not isinstance(discounts, list):
+        return ModelRate(label(actual))
+
+    now = datetime.now(timezone.utc)
+    timed = False
+    for discount in discounts:
+        if not isinstance(discount, dict) or not discount.get("end_at"):
+            continue
+        timed = True
+        if discount.get("active") is not True:
+            continue
+        try:
+            # 3.10 的 fromisoformat 还不识别 UTC 后缀 Z。
+            start = datetime.fromisoformat(str(discount.get("start_at")).replace("Z", "+00:00"))
+            end = datetime.fromisoformat(str(discount["end_at"]).replace("Z", "+00:00"))
+            if start <= now < end:
+                return ModelRate(label(base), label(actual), end.timestamp())
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    # 非限时价只显示实际倍率。已失效的活动不能让陈旧的优惠价继续显示。
+    return ModelRate(label(base if timed else actual))
+
+
 def _catalog_chat_models(payload: Any) -> list[dict[str, Any]]:
     """校验外部目录响应，保留 chat 类别全部模型与返回顺序，一个模型一行。"""
     if not isinstance(payload, dict):
@@ -264,6 +315,7 @@ def _catalog_chat_models(payload: Any) -> list[dict[str, Any]]:
         rows.append({
             "model_name": name, "description": description,
             "is_default": name == chat.get("default_model"),
+            "rate": _catalog_rate(item),
             "raccoon_thinking": params.get("raccoon_thinking"),
             # 只接纳合法整数能力；0 表示未声明，不能让单个错误字段破坏整个模型列表。
             **{key: params[key] for key, minimum in (("context_window", 4), ("max_tokens", 1))
@@ -460,6 +512,7 @@ async def gateway_model_options(session: AgentSession) -> list[dict[str, Any]]:
                   if entry["description"].strip() and entry["description"] != entry["model_name"]
                   else entry["model_name"]),
         "provider": provider, "selected": entry["model_name"] == current,
+        "rate": entry.get("rate"),
         "profile_revision": active_revision if entry["model_name"] == current else None,
     } for entry in _visible_catalog(session, catalog)]
     if not any(row["selected"] for row in rows) and not raccoon_model_blocked(session):
