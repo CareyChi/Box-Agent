@@ -1119,16 +1119,24 @@ def render_selector_lines(lines: list[list[tuple[str, str]]], *, width: int) -> 
     return result
 
 
-def _rate_fragments(rate: ModelRate | None, room: int) -> list[tuple[str, str]]:
+def _rate_fragments(
+    rate: ModelRate | None, room: int, *, name_style: str = "", full_room: int = 0,
+) -> list[tuple[str, str]]:
     """原价和现价成组显示。窄屏先省原价，再省整组，不截断数字或括号。"""
     if rate is None:
         return []
     sale = rate.discount
-    if sale and calculate_display_width(f" ({rate.regular} → {sale})") <= room:
-        return [
-            ("class:model-sale", " ("), ("class:model-original", rate.regular),
-            ("class:inactive", " → "), ("class:model-sale", sale + ")"),
-        ]
+    if sale:
+        sale_width = calculate_display_width(f" ({rate.regular} → {sale})")
+        if sale_width <= room:
+            original = [("class:model-original", rate.regular)]
+            # SGR 9 不能独立设置线色和线宽。仅在整行放得下时用模型名同色粗线补强两端。
+            if name_style and sale_width + 2 <= full_room:
+                original = [(name_style, "╺"), *original, (name_style, "╸")]
+            return [
+                ("class:model-sale", " ("), *original,
+                ("class:inactive", " → "), ("class:model-sale", sale + ")"),
+            ]
     label = f" ({sale or rate.regular})"
     if calculate_display_width(label) > room:
         return []
@@ -1137,6 +1145,7 @@ def _rate_fragments(rate: ModelRate | None, room: int) -> list[tuple[str, str]]:
 
 def _model_label(
     label: str, width: int, style: str, rate: ModelRate | None = None,
+    *, accent_discounts: bool = False,
 ) -> list[tuple[str, str]]:
     """目录中正式名称居前，倍率不参与搜索或提交；内部 ID 次要显示。"""
     mark = f" {CURRENT_MARK}" if label.endswith(f" {CURRENT_MARK}") else ""
@@ -1145,7 +1154,11 @@ def _model_label(
     if not sep:
         name = bare
     room = width - calculate_display_width(mark)
-    badge = _rate_fragments(rate, room - min(5, calculate_display_width(name)))
+    label_width = max(8 if sep else 0, calculate_display_width(bare))
+    badge = _rate_fragments(
+        rate, room - min(5, calculate_display_width(name)),
+        name_style=style if accent_discounts else "", full_room=room - label_width,
+    )
     room -= sum(calculate_display_width(text) for _, text in badge)
     if not sep or room < 8:
         short = name if badge else bare
@@ -1165,7 +1178,7 @@ def _model_label(
 def _model_rows(
     visible: Sequence[tuple[str, str]], selection: int, width: int, height: int,
     lines: list[list[tuple[str, str]]], option_rows: dict[int, int] | None,
-    model_rates: Mapping[str, ModelRate] | None,
+    model_rates: Mapping[str, ModelRate] | None, *, accent_discounts: bool,
 ) -> None:
     """模型一行一个。滑块长度与可见比例一致，首尾分别贴齐轨道两端。"""
     total = len(visible)
@@ -1183,7 +1196,9 @@ def _model_rows(
         line = [("[SetCursorPosition]", "")] if active else []
         line.append((style, prefix))
         rate = model_rates.get(key) if model_rates else None
-        line.extend(_model_label(label, width - len(prefix) - (2 if scroll else 0), style, rate))
+        line.extend(_model_label(
+            label, width - len(prefix) - (2 if scroll else 0), style, rate, accent_discounts=accent_discounts,
+        ))
         if scroll:
             used = sum(calculate_display_width(text) for _, text in line)
             line.append(("", " " * (width - used - 1)))
@@ -1207,6 +1222,7 @@ def format_selector_fragments(
     effort_frame: int | None = None,
     model_height: int | None = None,
     model_rates: Mapping[str, ModelRate] | None = None,
+    accent_discounts: bool = False,
     max_rows: int = SELECTOR_MAX_ROWS,
     groups: Mapping[str, str] | None = None,
     footer: str | None = None,
@@ -1254,7 +1270,10 @@ def format_selector_fragments(
         # 顶线一行；标题、筛选、轨道与折行后的提示均占用实际屏幕行。
         remaining = model_height - 1 - len(lines)
         footer_lines = footer_lines[:max(0, remaining - 1)]
-        _model_rows(visible, selection, inner_width, remaining - len(footer_lines), lines, option_rows, model_rates)
+        _model_rows(
+            visible, selection, inner_width, remaining - len(footer_lines), lines, option_rows, model_rates,
+            accent_discounts=accent_discounts,
+        )
     else:
         total = len(visible)
         clamped = min(max(0, selection), total - 1)
@@ -3321,6 +3340,7 @@ class TerminalInput:
                     effort_frame=animation.frame(efforts[effort_index][1] if effort_index is not None else ""),
                     model_height=self.session.output.get_size().rows - 2,
                     model_rates=model_rates,
+                    accent_discounts=self._theme.enabled,
                     footer=MODEL_KEY_HINT,
                 )
 
