@@ -118,14 +118,16 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
     policy = getattr(session, "context_policy", {})
     required = current_policy_messages(session)
     profile_context = bool(required)
-    if policy.get("auto_compact", True) and policy.get("compact_threshold") is None and not profile_context:
+    mode = policy.get("compact_mode", "normal")
+    if (mode == "normal" and policy.get("auto_compact", True)
+            and policy.get("compact_threshold") is None and not profile_context):
         return options
     delegate = options.compact_engine
     if delegate is None and options.kernel_services is not None:
         delegate = options.kernel_services.compact_engine
     engine = ControlledCompactEngine(
         auto_compact=policy.get("auto_compact", True), compact_threshold=policy.get("compact_threshold"),
-        delegate=delegate, policy_messages=required,
+        delegate=delegate, policy_messages=required, compact_mode=mode,
         threshold_state=getattr(session, "_context_threshold_state", None),
     )
     session._context_threshold_state = engine.threshold_state
@@ -390,6 +392,7 @@ async def _compact_session(
             delegate = PartialCompactEngine()
         result = await ControlledCompactEngine(
             policy_messages=current_policy_messages(session), delegate=delegate,
+            compact_mode=getattr(session, "context_policy", {}).get("compact_mode", "normal"),
         ).compact_if_needed(CompactionInput(
             history=tuple(effective), durable_history=tuple(agent.messages), token_limit=agent.token_limit,
             llm=llm, summary_llm=session.summary_llm, tools=agent.tools, force=True,

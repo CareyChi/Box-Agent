@@ -34,7 +34,9 @@ from ..schema.schema import RequestUsageSnapshot, TokenUsage
 from ..session_log import SessionLog, SessionLogDurabilityError, run_session_io, run_session_write
 from ..tools.base import Tool, ToolResult
 from ..tools.engine.contracts import ToolDefinitionView
-from .context_types import CompactedHistoryProjector, CompactionOutcome, CompactionPlan, RequestInputMeasurement
+from .context_types import (
+    CompactedHistoryProjector, CompactionOutcome, CompactionPlan, ContinuationPolicy, RequestInputMeasurement,
+)
 from .tool_messages import InvalidToolHistory, tool_message_groups
 from .hook_types import BeforeCompactDecision
 
@@ -178,9 +180,9 @@ _SUMMARY_REQUEST = (
 )
 
 
-def _summary_request(max_output_tokens: int) -> str:
+def _summary_request(max_output_tokens: int, instructions: str | None = None) -> str:
     return (
-        f"{_SUMMARY_REQUEST}\n\nKeep the entire output within {max_output_tokens} tokens, "
+        f"{instructions or _SUMMARY_REQUEST}\n\nKeep the entire output within {max_output_tokens} tokens, "
         "including the closing </summary> tag.\n\n"
         "REMINDER: Do NOT call any tools. Respond with plain text only — a <summary> block. "
         "Tool calls will be rejected and you will fail the task."
@@ -362,6 +364,7 @@ async def _create_summary(
     input_estimate: _SummaryInputEstimate | None = None,
     prefix_local_tokens: int | None = None,
     max_image_count: int | None = None,
+    instructions: str | None = None,
 ) -> str:
     """Append one instruction to the exact history so provider KV cache survives."""
 
@@ -390,7 +393,9 @@ async def _create_summary(
                 f"\n\nThe previous output reached its max_tokens limit of {truncated_at} and was cut off. "
                 f"Rewrite the complete summary, including </summary>, within {request_output} tokens."
             )
-        instruction = Message(role="user", source="runtime", content=_summary_request(request_output) + suffix)
+        instruction = Message(
+            role="user", source="runtime", content=_summary_request(request_output, instructions) + suffix,
+        )
         if instruction_index is None:
             summary_messages = [*messages, instruction]
             if summary_projector is not None:
@@ -968,6 +973,20 @@ def _estimate_context_from_latest_response(
     return _calibrated_context_estimate(messages, tools, llm=llm, calibration=calibration), "fallback"
 
 
+def _continuation_cut(messages: list[Message]) -> int:
+    """已结束的轮次交给摘要，未回答的输入及待消费的整组工具结果保留原位。"""
+    cut = 1
+    for group in tool_message_groups(messages, 1):
+        message = messages[group.start]
+        if message.is_model_response:
+            cut = group.start if message.tool_calls else group.stop
+    # 第一次工具调用紧跟本轮输入时，可原样保留该输入而不连带复制之前的工具轮。
+    if cut < len(messages) and messages[cut].tool_calls:
+        while cut > 1 and _is_real_user_message(messages[cut - 1]):
+            cut -= 1
+    return cut
+
+
 def _select_recent_messages(
     messages: list[Message],
     start: int = 1,
@@ -1182,6 +1201,8 @@ async def _fit_compacted_history(
     session_log: SessionLog | None, log_hint: str,
     required_history_projector: CompactedHistoryProjector | None = None,
     prefer_below: int | None = None,
+    continuation: ContinuationPolicy | None = None,
+    durable_history: tuple[Message, ...] | None = None,
 ) -> tuple[list[Message], int, CompactionDegradation | None, int]:
     """Rebuild and measure after each removal, keeping the summary and current user."""
     degradation: CompactionDegradation = {
@@ -1190,11 +1211,20 @@ async def _fit_compacted_history(
     }
     count_tokens = context_text_counter(llm)
     def archive():
+        if continuation is not None:
+            # 不从仅对本次请求可见的投影（如内联文件）提取持久化引用。
+            source = list(durable_history) if durable_history is not None else original
+            users = _collect_earlier_user_texts(source, cut, session_log)
+            selected = continuation.select_users(users, count_tokens, target)
+            return selected, [f"\n\n{text}" for text in selected], False
         texts = _collect_earlier_user_texts(original, cut, session_log)
         protected = bool(texts) and not any(_is_real_user_message(message) for message in original[cut:])
         entries = _earlier_user_entries(texts[:-1] if protected else texts, count_tokens, _EARLIER_USER_TOKEN_LIMIT)
         return texts, entries, protected
 
+    generated = summary
+    if continuation is not None:
+        summary = continuation.render(generated, list((durable_history or original)[1:cut]))
     earlier_users, earlier_entries, protected = archive()
     max_skill_bodies: int | None = None
     try:
@@ -1203,7 +1233,16 @@ async def _fit_compacted_history(
         can_limit_skills = False
 
     async def rebuild() -> tuple[list[Message], int]:
-        record = _summary_with_users(summary, earlier_users, earlier_entries, protected, log_hint)
+        if continuation is None:
+            record = _summary_with_users(summary, earlier_users, earlier_entries, protected, log_hint)
+        else:
+            # 单一可回放锚点，摘录按发生顺序置于交接摘要之前，不能成为新一轮用户输入。
+            record = _summary_with_users(summary, [], [], False, log_hint)
+            if earlier_entries:
+                excerpts = ("Previous user excerpts (oldest first; may be clipped or redacted). "
+                            "Later corrections take precedence." + "".join(earlier_entries))
+                record.content = excerpts + "\n\n" + str(record.content)
+                record.earlier_user_messages = earlier_users[-len(earlier_entries):]
         history = [original[0], record, *original[cut:]]
         state = _runtime_state_message(runtime_sections)
         if state is not None:
@@ -1223,7 +1262,7 @@ async def _fit_compacted_history(
         return history, tokens, None, cut
 
     for group in tool_message_groups(original, cut):
-        if tokens <= recent_target:
+        if continuation is not None or tokens <= recent_target:
             break
         if original[group.start].role != "assistant":
             continue
@@ -1231,6 +1270,11 @@ async def _fit_compacted_history(
         cut = group.stop
         earlier_users, earlier_entries, protected = archive()
         degradation["droppedRounds"] += int(original[group.start].is_model_response)
+        history, tokens = await rebuild()
+
+    if continuation is not None and tokens > target:
+        # 极窄窗口先舍弃可重新查阅的定位索引，不能因此挤掉用户输入和在途任务。
+        summary = continuation.render(generated, [])
         history, tokens = await rebuild()
 
     if tokens > target and can_limit_skills:
@@ -1241,6 +1285,22 @@ async def _fit_compacted_history(
             history, tokens = await rebuild()
             if tokens <= target:
                 break
+
+    if continuation is not None and tokens > target and earlier_entries:
+        # 在重投影的实际预算下找可放回的最长后缀。避免对大量短输入逐条重投影。
+        candidates = earlier_entries
+        low, high = 0, len(candidates) - 1
+        while low < high:
+            keep = (low + high + 1) // 2
+            earlier_entries = candidates[-keep:]
+            _, trial_tokens = await rebuild()
+            if trial_tokens <= target:
+                low = keep
+            else:
+                high = keep - 1
+        earlier_entries = candidates[-low:] if low else []
+        degradation["droppedEarlierUsers"] += len(candidates) - low
+        history, tokens = await rebuild()
 
     while tokens > target and earlier_entries:
         earlier_entries = earlier_entries[1:]
@@ -1544,6 +1604,7 @@ async def _maybe_summarize(
     require_summary: bool = False,
     partial_turns: int | None = None,
     partial_direction: str = "up_to",
+    continuation: ContinuationPolicy | None = None,
 ) -> CompactionOutcome:
     """Compact once when the complete next request exceeds its safe limit."""
     if skip_check:
@@ -1596,18 +1657,21 @@ async def _maybe_summarize(
         )
 
     try:
-        _, retained_indices = _select_recent_messages(messages, llm=llm)
+        if continuation is not None:
+            cut = _continuation_cut(messages)
+        else:
+            _, retained_indices = _select_recent_messages(messages, llm=llm)
+            cut = len(messages) if partial_turns is not None else min(retained_indices, default=len(messages))
     except InvalidToolHistory as exc:
         return CompactionOutcome(
             None, estimated, estimated, mode="blocked", error=str(exc), trigger_source=trigger_source,
         )
 
-    cut = len(messages) if partial_turns is not None else min(retained_indices, default=len(messages))
     manual = require_summary and partial_turns is None
-    if manual:
+    if manual and continuation is None:
         # 自动压缩保留近期窗口；显式 /compact 优先只保留当前请求及其完整工具组。
         cut = next((i for i in range(len(messages) - 1, cut, -1) if _is_real_user_message(messages[i])), cut)
-    if cut == 1:
+    if cut == 1 and continuation is None:
         first = next(tool_message_groups(messages, cut))
         if not messages[1].is_model_response or any(m.is_model_response for m in messages[first.stop:]):
             cut = first.stop
@@ -1663,6 +1727,12 @@ async def _maybe_summarize(
                 )
         else:
             resource_edits = ()
+
+    if continuation is not None and cut == 1:
+        if manual and estimated < token_limit:
+            return CompactionOutcome(messages, estimated, estimated, trigger_source=trigger_source)
+        return CompactionOutcome(None, estimated, estimated, mode="blocked", trigger_source=trigger_source,
+                                 error="No completed history to summarize; pending input was kept.")
 
     if before_summary is not None:
         await run_session_write(session_log, before_summary, estimated)
@@ -1734,6 +1804,7 @@ async def _maybe_summarize(
                 on_request=record_summary_input, input_estimate=input_estimate,
                 prefix_local_tokens=prefix_local_tokens if summary_retries == 0 else None,
                 max_image_count=summary_image_count_limit,
+                **({"instructions": continuation.instructions} if continuation is not None else {}),
             )
             if not summary.strip():
                 raise _SummaryOutputInvalid("summary provider returned empty content")
@@ -1800,6 +1871,13 @@ async def _maybe_summarize(
     if partial_turns is not None and (error is not None or head_truncated):
         return CompactionOutcome(None, estimated, estimated, mode="error",
                                  error=error or "Summary input was truncated", summary_calls=summary_calls)
+    if continuation is not None and (error is not None or (head_truncated and session_log is None)):
+        # 交接策略不得用原文拼接替代失败的摘要，或在没有恢复日志时丢失早期记录。
+        return CompactionOutcome(
+            None, estimated, estimated, mode="blocked", error=error or "Summary input was truncated",
+            summary_calls=summary_calls, summary_retries=summary_retries, summary_path=summary_path,
+            trigger_source=trigger_source, head_truncated=head_truncated,
+        )
     if error is not None:
         mode = "fallback"
         summary_path = "deterministic"
@@ -1818,6 +1896,7 @@ async def _maybe_summarize(
             messages, cut, summary, _runtime_state_sections(tools), llm=llm, budget_tools=budget_tools,
             target=target, projector=compacted_history_projector, calibration=calibration,
             prefer_below=estimated if manual and not head_truncated else None,
+            continuation=continuation, durable_history=durable_history,
             session_log=session_log, log_hint=_session_log_hint(session_log, tools),
             required_history_projector=required_history_projector,
         )

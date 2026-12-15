@@ -21,6 +21,15 @@ if TYPE_CHECKING:
 CompactedHistoryProjector = Callable[..., list[Message] | Awaitable[list[Message]]]
 
 
+@dataclass(frozen=True, slots=True)
+class ContinuationPolicy:
+    """摘要内容策略；不接触服务商、会话存储或工具执行。"""
+
+    instructions: str
+    render: Callable[[str, list[Message]], str]
+    select_users: Callable[[list[str], Callable[[str], int], int], list[str]]
+
+
 def project_ordered_history(
     messages: list[Message], project: Callable[[list[Message]], list[Message]],
 ) -> list[Message]:

@@ -23,6 +23,7 @@ class ControlledCompactEngine:
         delegate: CompactEnginePort | None = None,
         policy_messages: tuple[Message, ...] | None = None,
         threshold_state: ThresholdState | None = None,
+        compact_mode: str = "normal",
     ) -> None:
         if type(auto_compact) is not bool:
             raise ValueError("auto_compact must be a boolean")
@@ -33,6 +34,11 @@ class ControlledCompactEngine:
             raise ValueError("compact_threshold must be a ratio greater than 0 and at most 1")
         self.auto_compact = auto_compact
         self.compact_threshold = compact_threshold
+        # 显式注册的第三方引擎与局部回退引擎保留自己的边界和策略。
+        if compact_mode != "normal" and (delegate is None or type(delegate) is DefaultCompactEngine):
+            from .compact_strategies import continuation_policy
+
+            delegate = DefaultCompactEngine(continuation=continuation_policy(compact_mode))
         self.delegate = delegate or DefaultCompactEngine()
         self.policy_messages = policy_messages
         self.threshold_state = threshold_state or ThresholdState()

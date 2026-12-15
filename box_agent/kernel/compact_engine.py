@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 from .context_engine import _maybe_summarize
-from .context_types import CompactionInput, CompactionOutcome
+from .context_types import CompactionInput, CompactionOutcome, ContinuationPolicy
 
 
 class DefaultCompactEngine:
     """Preserve current summary, fallback, budgets and retained tool groups."""
 
+    def __init__(self, *, continuation: ContinuationPolicy | None = None) -> None:
+        self.continuation = continuation
+
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
         required = ({"required_history_projector": inputs.required_history_projector}
                     if inputs.required_history_projector is not None else {})
+        if self.continuation is not None:
+            required["continuation"] = self.continuation
         if inputs.before_compact_async is not None:
             required["before_compact_async"] = inputs.before_compact_async
         if inputs.resource_ledger is not None:
