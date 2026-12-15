@@ -34,21 +34,21 @@ def test_default_hybrid_has_no_model_or_effort_override(tmp_path):
 
 
 def test_compact_mode_preserves_existing_layers_and_explicit_session_choice(tmp_path):
-    from box_agent.cli_settings import DEFAULT_COMPACT_MODE
-
     workspace, home = tmp_path / "project", tmp_path / "home"
+    assert load_settings(workspace, home=home).compact_mode == "codex"
     path = save_settings({"auto_compact": False}, workspace=workspace, home=home)
     original = path.read_bytes()
-    assert load_settings(workspace, home=home).compact_mode == DEFAULT_COMPACT_MODE
+    assert load_settings(workspace, home=home).compact_mode == "codex"
     assert path.read_bytes() == original
     save_settings({"compact_mode": "normal"}, workspace=workspace, home=home)
+    assert load_settings(workspace, home=home).compact_mode == "normal"
     assert json.loads(path.read_text()) == {"auto_compact": False, "compact_mode": "normal"}
     save_settings({"compact_mode": "hybrid"}, workspace=workspace, home=home, scope="project")
     assert load_settings(workspace, home=home).compact_mode == "hybrid"
     save_settings({"compact_mode": "claude"}, workspace=workspace, home=home, scope="local")
     assert load_settings(workspace, home=home).compact_mode == "claude"
-    resumed = load_settings(workspace, home=home, session={"compact_mode": "codex"})
-    assert resumed.compact_mode == "codex" and not resumed.auto_compact
+    resumed = load_settings(workspace, home=home, session={"compact_mode": "normal"})
+    assert resumed.compact_mode == "normal" and not resumed.auto_compact
 
 
 def test_profile_defaults_do_not_override_explicit_default_permissions(tmp_path):

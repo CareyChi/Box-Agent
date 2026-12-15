@@ -280,7 +280,7 @@
   - Stats（只读）：当前工作目录会话日志的汇总——会话数、消息数、按模型的输入与输出 token、活跃天数与最近 7 天每日 token；没有数据时显示 `No stats yet`。
   - Status（只读）：版本、会话 ID、工作目录、主 Agent、模型、effort、权限模式、工具数、MCP 服务器及连接状态、生效的设置文件。
   - Config：布尔、枚举与模型项每项一行 `<名称>  <当前值>`，Enter 或 Space 修改：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器；修改立即保存为用户设置并生效，面板停留在 Config；Esc 关闭面板不撤销。
-  - `/config` → `Compact mode` 选择 `normal`（原策略）、`hybrid`（混合）、`claude` 或 `codex`。后两者为兼容策略，不启动外部 CLI。也可用 `/config set compact_mode hybrid` 切换、`/config get compact_mode` 查看；离线使用 `box-agent settings set compact_mode hybrid`。切换策略不改变自动压缩开关、阈值或 `/autocompact` 按模型保存的窗口。
+  - `/config` → `Compact mode` 选择 `normal`（原策略）、`hybrid`（混合）、`claude` 或 `codex`（默认）。后两者为兼容策略，不启动外部 CLI。也可用 `/config set compact_mode normal` 恢复原策略、`/config get compact_mode` 查看；离线使用 `box-agent settings set compact_mode normal`。切换策略不改变自动压缩开关、阈值或 `/autocompact` 按模型保存的窗口。
   - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。
 - `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。
 - `/context`：在会话中回显命令及 `⎿  Context usage`。左侧 10×10 色块网格（已用 `⛁`、空闲 `⛶`、末尾自动压缩预留 `⛝`），右侧依次为模型显示名、原始 ID、`已用/窗口 tokens (占比)`、空行、`Estimated tokens by category` 和同色图例。系统提示、系统工具、MCP 工具、MCP 服务指令、自定义 Agent、记忆文件、Skill、消息按实际请求投影估算，拆分不重复计算；预留和空闲不为负。下方列出当前压缩窗口、可用 MCP 工具/Agent/记忆文件/Skill 的数量；`/context all` 展开名称。窄终端图例排在网格下方。

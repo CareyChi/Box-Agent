@@ -486,11 +486,13 @@ async def test_legacy_entry_dispatches_local_commands_and_aliases(cli_trace_setu
     assert "Unknown command" not in output and "❌ Error" not in output
 
 
-async def test_cli_loads_compact_mode_before_first_turn(cli_trace_setup, monkeypatch):
+@pytest.mark.parametrize("saved, expected", [(None, "codex"), ("normal", "normal"), ("claude", "claude")])
+async def test_cli_loads_compact_mode_before_first_turn(cli_trace_setup, monkeypatch, saved, expected):
     from box_agent.cli_settings import save_settings
 
     workspace, _ = cli_trace_setup
-    save_settings({"compact_mode": "claude"}, workspace=workspace)
+    if saved is not None:
+        save_settings({"compact_mode": saved}, workspace=workspace)
     observed = []
     run_events = AgentSession.run_events
 
@@ -501,7 +503,7 @@ async def test_cli_loads_compact_mode_before_first_turn(cli_trace_setup, monkeyp
 
     monkeypatch.setattr(AgentSession, "run_events", capture_run)
     assert await run_task(workspace, cli_options={}, session_id="compact-mode-startup") == 0
-    assert observed == ["claude"]
+    assert observed == [expected]
 
 
 async def test_legacy_agent_and_context_share_initialized_run_state(cli_trace_setup, monkeypatch, capsys):
@@ -544,6 +546,7 @@ async def test_legacy_agent_and_context_share_initialized_run_state(cli_trace_se
     assert controller.session._terminal_settings is not None
     policy, options = observed[0]
     assert policy["auto_compact"] is False
+    assert policy["compact_mode"] == "codex"
     assert isinstance(options.compact_engine, ControlledCompactEngine)
     assert options.compact_engine.auto_compact is False
     output = capsys.readouterr().out
