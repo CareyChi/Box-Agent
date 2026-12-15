@@ -276,6 +276,10 @@ def _apply_catalog_capabilities(
     transport.raccoon_thinking_models = {
         entry["model_name"]: normalize_raccoon_thinking(entry.get("raccoon_thinking")) for entry in catalog
     }
+    # 网关默认模型不写进请求体；每次目录刷新都让选择器和请求构造共用当前默认行。
+    default = next((entry["model_name"] for entry in catalog if entry.get("is_default")), None)
+    if default is not None:
+        transport.raccoon_thinking_models[""] = transport.raccoon_thinking_models[default]
 
 
 async def _refresh_model_catalog(
@@ -424,7 +428,7 @@ def _thinking_capability(client: LLMClient, *, catalog_checked: bool = False) ->
 
 async def _ensure_office_efforts(client: LLMClient, *, active: AgentSession | None = None) -> None:
     """无头调用或首次 /effort 可能未打开过 /model，且所选模型仅在服务端目录中。"""
-    if (_local_office_client(client) and client.model and cached_model_catalog(client) is None
+    if (_local_office_client(client) and cached_model_catalog(client) is None
             and _thinking_capability(client, catalog_checked=True) is None):
         await _refresh_model_catalog(client, active=active)
 
@@ -517,6 +521,8 @@ def _bind(
         session.thinking_enabled = session.agent.thinking_enabled = True
     bound.bind(client)
     if default_options is not None and choice is None:
+        # 切到无可调档位的路由时，不能残留上个模型为中间档打开的思考开关。
+        session.thinking_enabled = session.agent.thinking_enabled = False
         bound.use_provider_default_effort()
     window = getattr(session, "_terminal_window", None)
     bound.context_window = window.window if window is not None else client.context_window
@@ -879,6 +885,11 @@ def set_effort(
         values = ", ".join(choices) or "no declared effort controls"
         if warn_unsupported is None:
             raise ValueError(f"Effort '{effort}' is unavailable for {client.model}: {values}")
+        if uses_model_catalog(session) and _thinking_capability(client) is None:
+            raise ModelCatalogUnavailable(
+                f"Cannot verify effort {requested[:80]!r} for model {client.model or 'gateway default'!r}: "
+                "model catalog has no valid effort metadata."
+            )
         choice = _middle_effort(choices)
         actual = "service default (no adjustable reasoning levels)"
         if choice is not None:
@@ -886,7 +897,7 @@ def set_effort(
             wire = choice["effective"].get("reasoning_effort")
             if wire and wire != actual:
                 actual += f" (request: {wire})"
-        warn_unsupported(f"Unsupported effort {requested[:80]!r} for model {client.model!r}. "
+        warn_unsupported(f"Unsupported effort {requested[:80]!r} for model {client.model or 'gateway default'!r}. "
                          f"Supported efforts: {values}. Using default effort: {actual} for this task.")
         effort = "default"
     if effort == "default":

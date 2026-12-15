@@ -184,7 +184,8 @@ async def test_imported_gateway_catalog_sets_real_level_without_mutating_baselin
 
 
 @pytest.mark.asyncio
-async def test_profile_switch_routes_and_tracks_transport_cleanup_and_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limit", [8000, 1024])
+async def test_profile_switch_routes_and_tracks_transport_cleanup_and_budget(tmp_path, monkeypatch, limit):
     monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path))
     session, original = make_session(tmp_path)
     cleanup = SessionCleanup()
@@ -194,13 +195,20 @@ async def test_profile_switch_routes_and_tracks_transport_cleanup_and_budget(tmp
     path.write_text(json.dumps({"version": 1, "profiles": {"small": {
         "profileId": "custom", "profileRevision": "small", "provider": "anthropic",
         "apiBase": "https://api.anthropic.com", "apiKey": "private-profile-key", "authFile": "",
-        "defaultModel": "claude-model", "contextWindow": 32000, "maxTokens": 8000,
+        "defaultModel": "claude-model", "contextWindow": 32000, "maxTokens": limit,
     }}}))
     try:
+        set_effort(session, "default")
+        assert session.thinking_enabled
         result = set_model(session, "claude-model", profile_revision="small")
         assert session.agent.llm.provider == LLMProvider.ANTHROPIC
         assert session.agent.llm.api_base == "https://api.anthropic.com"
-        assert session.agent.token_limit == derive_context_token_limit(32000, 8000)
+        assert session.agent.token_limit == derive_context_token_limit(32000, limit)
+        body = session.session_llm._delegate._client._request_body_params(
+            None, [], [], thinking_enabled=session.thinking_enabled,
+        )
+        assert ("thinking" in body) == (limit == 8000)
+        assert session.agent.thinking_enabled == session.thinking_enabled
         assert len(cleanup._callbacks) == 1
         assert "private-profile-key" not in json.dumps(result)
         assert session.summary_llm.model == "gpt-5"

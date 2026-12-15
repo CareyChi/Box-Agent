@@ -38,6 +38,9 @@ def effort_choices(
         return [{"id": item["value"], "label": item["label"],
                  "effective": {"raccoon_thinking_level": item["value"]}, "source": "raccoon_catalog",
                  "selected": raccoon_thinking_level == item["value"]} for item in levels]
+    # 只提供生成接口的自定义传输无法预览原生请求，不推断可调档位。
+    if not callable(getattr(client._client, "_request_body_params", None)):
+        return []
     rows, seen = [], set()
     for effort in REASONING_EFFORTS:
         try:

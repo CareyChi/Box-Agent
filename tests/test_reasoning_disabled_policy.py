@@ -75,6 +75,20 @@ async def test_endpoint_policy_changes_only_disabled_reasoning_wire(stream, poli
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gpt-6-sol", "gpt-6-luna/azure_L/qwb"])
+async def test_cli_default_preserves_required_none_only_with_native_chat_tools(model):
+    tool = {"type": "function", "function": {"name": "echo", "parameters": {"type": "object"}}}
+    async with wire_client(model=model) as (client, requests):
+        bound = SessionBoundLLM(client)
+        bound.use_provider_default_effort()
+        messages = [Message(role="user", content="hello")]
+        await bound.generate(messages, tools=[tool])
+        await bound.generate(messages)
+        assert requests[0]["reasoning_effort"] == "none"
+        assert "reasoning_effort" not in requests[1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("with_tools", [False, True])

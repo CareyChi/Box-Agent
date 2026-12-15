@@ -157,7 +157,8 @@ def office_cli(start_terminal, office_login, tmp_path, monkeypatch):
 
 def completion(request):
     body = json.loads(request.content)
-    chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": body["model"],
+    chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1,
+             "model": body.get("model", "fixture-chat-a"),
              "choices": [{"index": 0, "delta": {"content": "Verified."}, "finish_reason": "stop"}]}
     return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
                           content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
@@ -317,6 +318,7 @@ def test_headless_office_ambiguous_catalog_name_rejected_before_chat(
     (True, "--task", None, "level_3"),
     (True, "stream-json", None, "level_3"),
     (False, "-p", "default", "level_3"),
+    (True, "stream-json", "invalid", "level_3"),
     (False, "--task", "off", "off"),
     (True, "-p", "medium", "level_2"),
 ])
@@ -354,7 +356,7 @@ def test_headless_office_effort_is_only_selected_by_this_call(
         assert "reasoning_effort" not in body
         assert body["raccoon_thinking_level"] == wire
     assert json.loads(saved.read_text(encoding="utf-8")) == settings
-    if effort is None:
+    if effort in (None, "default", "invalid"):
         with closing(sessions.open("saved-effort")) as log:
             assert sessions.metadata(log)["effort"] == "xhigh"
 
@@ -481,6 +483,68 @@ async def test_default_effort_tracks_the_active_model_without_pinning_its_middle
         assert request_body(session)["extra_body"] == {"raccoon_thinking_level": "off"}
     finally:
         await raw.aclose()
+
+
+@pytest.mark.parametrize("effort,expected", [(None, "level_3"), ("xhigh", "level_4")])
+def test_headless_gateway_default_uses_default_chat_row_without_forcing_model(
+        office_cli, monkeypatch, capsys, effort, expected):
+    requests = []
+
+    async def respond(client, request, **kwargs):
+        if request.method == "GET":
+            return httpx.Response(200, json=full_catalog(), request=request)
+        requests.append(json.loads(request.content))
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    args = [*office_cli, "--model", ""]
+    if effort is not None:
+        args += ["--effort", effort]
+    monkeypatch.setattr(sys, "argv", args)
+    code = cli.main()
+    captured = capsys.readouterr()
+    assert code == 0, captured.out
+    assert "Unsupported effort" not in captured.err
+    body, = requests
+    assert "model" not in body, body.get("model")
+    assert body["raccoon_thinking_level"] == expected
+
+
+@pytest.mark.parametrize("failure", ["missing-model", "missing-grades", "malformed-grades"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_headless_office_unknown_capabilities_do_not_claim_an_effort_is_unsupported(
+        office_cli, monkeypatch, capsys, failure, explicit):
+    payload = full_catalog()
+    first = payload["data"]["categories"][1]["models"][0]
+    if failure != "missing-model":
+        first["model_name"] = "sn-fixture"
+        if failure == "missing-grades":
+            first["params"] = {}
+        else:
+            first["params"]["raccoon_thinking"]["display_levels"] = [{"value": "unknown"}]
+    calls = []
+
+    async def respond(client, request, **kwargs):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=payload, request=request)
+        assert "raccoon_thinking_level" not in json.loads(request.content)
+        return completion(request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+    args = [*office_cli, "--model", "sn-fixture"]
+    if explicit:
+        args += ["--effort", "high"]
+    monkeypatch.setattr(sys, "argv", args)
+    code = cli.main()
+    captured = capsys.readouterr()
+    assert "Unsupported effort" not in captured.err
+    if explicit:
+        assert code != 0 and calls == ["GET"], captured
+        assert "Cannot verify effort" in captured.err + captured.out
+    else:
+        assert code == 0 and calls == ["GET", "POST"], captured
+        assert json.loads(captured.out)["final_content"].strip() == "Verified."
 
 
 @pytest.mark.parametrize("failure", ["timeout", "invalid-json"])

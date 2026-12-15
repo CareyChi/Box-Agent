@@ -2774,7 +2774,7 @@ async def run_agent(
                         warn_unsupported=lambda message: print(message, file=sys.stderr, flush=True),
                     )
                     effort_applied = True
-                    effort_fallback = result["effort"] == "default" and requested_effort != "default"
+                    effort_fallback = result["effort"] == "default"
                     if explicit_effort and not effort_fallback:
                         terminal_settings = replace(terminal_settings, effort=result["effort"])
                 if explicit_effort and not effort_applied:

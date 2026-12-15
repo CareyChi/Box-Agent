@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from openai import AsyncOpenAI, BadRequestError, DefaultAsyncHttpxClient
+from openai import AsyncOpenAI, BadRequestError, DefaultAsyncHttpxClient, omit
 
 from ..auth import is_private_service_url
 from ..payload_privacy import redact_diagnostic_text
@@ -185,6 +185,12 @@ def _should_replay_reasoning_content(api_base: str, model: str | None) -> bool:
     return _is_sensenova_model(model) or "deepseek" in normalized_model
 
 
+def _chat_tools_require_none(params: dict[str, Any], model: str | None) -> bool:
+    """这两类模型的 Chat Completions 携带函数工具时必须显式关闭思考。"""
+    return bool(re.search(r"(?:^|/)gpt-6-(?:sol|luna)(?:$|[-/:])", (model or "").strip().casefold())
+                and any(tool.get("type") == "function" for tool in params.get("tools", [])))
+
+
 def _apply_legacy_thinking_params(
     params: dict[str, Any],
     *,
@@ -198,10 +204,7 @@ def _apply_legacy_thinking_params(
         "max" if _MAX_REASONING_EFFORT_MODELS.search(normalized_model)
         else _DEEP_THINK_REASONING_EFFORT
     )
-    if (
-        re.search(r"(?:^|/)gpt-6-(?:sol|luna)(?:$|[-/:])", normalized_model)
-        and any(tool.get("type") == "function" for tool in params.get("tools", []))
-    ):
+    if _chat_tools_require_none(params, model):
         # These models require Responses for reasoning with tools. Chat
         # Completions must explicitly disable reasoning, even when the user
         # left thinking off, because the provider defaults to medium.
@@ -268,9 +271,7 @@ def _apply_thinking_params(
         return
     name = (model or "").strip().casefold()
     # Chat Completions cannot reason with function tools on these models.
-    if re.search(r"(?:^|/)gpt-6-(?:sol|luna)(?:$|[-/:])", name) and any(
-        tool.get("type") == "function" for tool in params.get("tools", [])
-    ):
+    if _chat_tools_require_none(params, model):
         return
     if not thinking_enabled or effort == "fast":
         # These models cannot disable reasoning, even for a fast request.
@@ -599,6 +600,11 @@ def _repair_tool_call_arguments(
     return None
 
 
+def _sdk_chat_params(params: dict[str, Any]) -> dict[str, Any]:
+    # SDK 要求提供 model 关键字。网关代选时用 omit，HTTP 请求仍不含 model 字段。
+    return params if "model" in params else {**params, "model": omit}
+
+
 async def _await_if_needed(value: Any) -> Any:
     """Return awaitable SDK values and direct SDK values through one path."""
     if inspect.isawaitable(value):
@@ -797,8 +803,9 @@ class OpenAIClient(LLMClientBase):
         )
         unmanaged = capability is not None and capability.get("managed") is False
         if getattr(self, "_provider_default_effort", False):
-            # 服务商默认并不等于关闭思考；不代填 off、最低档或原生开关。
-            pass
+            # 未声明档位时不猜测等级，只保留原生接口强制要求的工具兼容参数。
+            if (unmanaged or not is_raccoon_gateway(self)) and _chat_tools_require_none(params, self.model):
+                params["reasoning_effort"] = "none"
         elif unified is not None:
             if unified:
                 # SDK merges this into the HTTP top level (no nested extra_body).
@@ -942,7 +949,7 @@ class OpenAIClient(LLMClientBase):
 
             try:
                 raw_response = await _await_if_needed(
-                    self.client.chat.completions.with_raw_response.create(**request_params)
+                    self.client.chat.completions.with_raw_response.create(**_sdk_chat_params(request_params))
                 )
                 log_llm_response_meta(
                     provider="openai",
@@ -1365,7 +1372,7 @@ class OpenAIClient(LLMClientBase):
                 log_llm_request(provider="openai", mode="stream", api_base=self.api_base, params=params)
                 try:
                     raw_response = await _await_if_needed(
-                        self.client.chat.completions.with_raw_response.create(**params)
+                        self.client.chat.completions.with_raw_response.create(**_sdk_chat_params(params))
                     )
                     provider_request_id = getattr(raw_response, "request_id", None) or request_id_from_headers(
                         getattr(raw_response, "headers", None)
