@@ -161,16 +161,46 @@ async def test_balance_drops_old_account_even_if_it_returns_late(office, monkeyp
 
     _mock_http(monkeypatch, respond)
     balance = OfficeBalance(office, lambda: displayed.append(balance.label))
-    async with balance:
-        await asyncio.wait_for(started.wait(), 3)
-        Path(office.agent.llm.auth_file).write_text(
-            '{"access_token":"rotated","office_identity":"org-b"}', encoding="utf-8")
-        release.set()
-        await _until(lambda: balance.label == "123")
-        assert "789" not in displayed
-        office.agent.llm.api_base = "https://example.com/v1"
-        balance.sync()
-        assert balance.label is None
+
+    async def switch_and_close():
+        async with balance:
+            await asyncio.wait_for(started.wait(), 3)
+            Path(office.agent.llm.auth_file).write_text(
+                '{"access_token":"rotated","office_identity":"org-b"}', encoding="utf-8")
+            release.set()
+            await _until(lambda: balance.label == "123")
+            assert "789" not in displayed
+            office.agent.llm.api_base = "https://example.com/v1"
+            balance.sync()
+            assert balance.label is None
+
+    # 切出共享登录会唤醒刷新任务；紧接着退出不得再次进入无限等待。
+    await asyncio.wait_for(switch_and_close(), 8)
+    assert balance._task.done()
+
+
+@pytest.mark.asyncio
+async def test_balance_exit_rejects_a_fetch_finishing_during_cancellation(office, monkeypatch):
+    started = asyncio.Event()
+
+    async def finishing_fetch(session, scope):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # 模拟旧版 asyncio.wait_for 在内部请求同时完成时返回结果而非抛出取消。
+            return 456
+
+    monkeypatch.setattr(terminal_balance, "_fetch", finishing_fetch)
+    balance = OfficeBalance(office, lambda: None)
+
+    async def close_while_fetching():
+        async with balance:
+            await started.wait()
+
+    await asyncio.wait_for(close_while_fetching(), 3)
+    assert balance._task.done()
+    assert balance.label == "—"
 
 
 @pytest.mark.asyncio

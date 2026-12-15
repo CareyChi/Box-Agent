@@ -82,11 +82,13 @@ class OfficeBalance:
 
     async def _watch(self) -> None:
         due = 0.0
-        while True:
+        while not self._closing:
             scope = self._scope
             if scope is not None and (self._refresh.is_set() or monotonic() >= due):
                 self._refresh.clear()
                 points = await _fetch(self._session, scope)
+                if self._closing:
+                    return
                 self.sync()
                 if self._scope == scope:
                     self._show(str(points) if points is not None else "—")
@@ -100,10 +102,13 @@ class OfficeBalance:
                 self.sync()
 
     async def __aenter__(self) -> OfficeBalance:
+        self._closing = False
         self.sync()
         self._task = asyncio.create_task(self._watch())
         return self
 
     async def __aexit__(self, *exc) -> None:
+        # Python 3.10 的 wait_for 在内层任务同时完成时可能吞掉取消，不能仅靠 cancel 退出。
+        self._closing = True
         self._task.cancel()
         await asyncio.gather(self._task, return_exceptions=True)
