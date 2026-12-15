@@ -810,28 +810,22 @@ class CommandController:
         raise ValueError(f"Unknown setting: {key}")
 
     async def _change_config(self, key: str) -> None:
-        """Config 标签：布尔值直接切换，枚举值弹出选择器，模型进入模型选择器。
+        """Config 标签：布尔值直接切换，枚举值弹出选择器，模型和档位复用各自的命令。
 
-        修改立即保存为用户设置并生效；取消选择器时不做改动。
+        修改立即保存为用户设置并生效；选择仅本会话时不保存，取消时不做改动。
         """
 
         from box_agent.cli_settings import asaved_settings
 
-        if key == "model":
-            await self.dispatch("/model")
+        if key in {"model", "effort"}:
+            # 复用档位轨道的空焦点处理，避免通用列表在默认项隐藏时误选首档。
+            await self.dispatch(f"/{key}")
             return
-        if key == "effort":
-            from box_agent.terminal_models import ensure_effort_catalog
-            await ensure_effort_catalog(self.session)
         value = getattr(self.settings, key)
         if isinstance(value, bool):
             selected = not value
         else:
-            title, options, current = self._config_options(key)
-            if key == "effort" and not options:
-                print("This model has no declared adjustable effort controls.")
-                return
-            selected = await self._pick(title, options, current)
+            selected = await self._pick(*self._config_options(key))
             if selected is None:
                 return
         if key == "agent":

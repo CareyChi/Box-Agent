@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 import yaml
@@ -1350,6 +1350,7 @@ async def test_default_effort_toggle_only_changes_picker_options(tmp_path, monke
     from box_agent.cli_settings import load_settings, save_settings
 
     terminal = _PanelTerminal([(1, "effort"), (1, "enable_default_effort"), (1, "effort"), None])
+    terminal.choose_effort = AsyncMock(return_value=None)
     controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
     save_settings({"effort": saved}, workspace=tmp_path)
     controller.settings = load_settings(tmp_path)
@@ -1358,15 +1359,46 @@ async def test_default_effort_toggle_only_changes_picker_options(tmp_path, monke
     await controller.dispatch("/config")
     assert ("enable_default_effort", "启用默认effort  off") in terminal.panels[0][1][1].values
     assert ("enable_default_effort", "启用默认effort  on") in terminal.panels[-1][1][1].values
-    assert terminal.choices == [
-        ("Reasoning effort", [("high", "High")], saved or "default"),
-        ("Reasoning effort", [("default", "Provider default"), ("high", "High")], saved or "default"),
+    assert terminal.choices == []
+    assert terminal.choose_effort.await_args_list == [
+        call("Reasoning effort", [("high", "High")], current=saved or "default"),
+        call("Reasoning effort", [("default", "Provider default"), ("high", "High")], current=saved or "default"),
     ]
     assert writes == [{"enable_default_effort": True}]
     assert controller.settings == load_settings(tmp_path) == CLISettings(effort=saved, enable_default_effort=True)
     await controller.dispatch("/settings set enable_default_effort false")
     assert controller.settings == load_settings(tmp_path) == CLISettings(effort=saved)
     assert _saved_settings(tmp_path) == {"effort": saved, "enable_default_effort": False}
+
+
+@pytest.mark.asyncio
+async def test_config_effort_hidden_default_does_not_save_first_tier_on_enter(tmp_path, monkeypatch):
+    from prompt_toolkit.input import create_pipe_input
+
+    from tests.test_cli_selector import make_terminal, record_effort_frames, wait_for_frame
+    from tests.test_terminal_models import make_session
+
+    frames = record_effort_frames(monkeypatch)
+    with create_pipe_input() as pipe:
+        terminal = make_terminal(tmp_path, pipe, columns=32)
+        controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+        session, raw = make_session(tmp_path / "state")
+        controller.session = session
+        try:
+            for keys in ("\r", "\x1b", "\x1b[C\r"):
+                frames.clear()
+                pending = asyncio.create_task(controller._change_config("effort"))
+                await wait_for_frame(frames, lambda frame: "Reasoning effort" in frame)
+                assert "◉" not in frames[-1]
+                pipe.send_text(keys)
+                await asyncio.wait_for(pending, 2)
+                if keys.startswith("\x1b[C"):
+                    assert _saved_settings(tmp_path)["effort"] == session.reasoning_effort == "fast"
+                else:
+                    assert not writes and session.reasoning_effort is None
+                    assert not (tmp_path / "state" / "settings.json").exists()
+        finally:
+            await raw.aclose()
 
 
 @pytest.mark.asyncio
