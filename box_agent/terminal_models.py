@@ -883,6 +883,7 @@ def picker_effort_options(
 def model_picker_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """只排选择器视图；系列沿用首次出现顺序，同版本的变体紧随基础款。"""
     families: dict[str, int] = {}
+    versions: dict[tuple[str, tuple[str, ...]], int] = {}
 
     def key(row: dict[str, Any]) -> tuple:
         if row.get("pinned"):
@@ -895,12 +896,12 @@ def model_picker_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             stem = re.sub(r"[ ._-]+v$", "", stem)
         family = re.sub(r"[ ._-]+", "", stem) or name
         rank = families.setdefault(family, len(families))
-        if not match or not stem:
-            return (rank, (), False)
-        # 逐段比较数字，5.10 在 5.3 之后；不把外部名称转为浮点数或超长整数。
-        parts = (p.lstrip("0") or "0" for p in re.findall(r"\d+", match.group()))
-        version = tuple((len(p), p) for p in parts)
-        return (rank, version, bool(name[match.end():].strip(" ._-")))
+        # 版本按首次出现顺序归组，区分 5.1 与 5.10，不逆转目录或本机配置的偏好。
+        parts = re.findall(r"\d+", match.group()) if match and stem else []
+        version = tuple(p.lstrip("0") or "0" for p in parts)
+        position = versions.setdefault((family, version), len(versions))
+        variant = bool(match and name[match.end():].strip(" ._-"))
+        return (rank, position, variant)
 
     return sorted(rows, key=key)
 

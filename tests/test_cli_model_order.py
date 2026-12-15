@@ -17,10 +17,15 @@ def test_picker_groups_version_siblings_without_merging_similar_names():
         "Orbit-2.10", "Aero4-Plus", "Orbit-X-2.3", "Orbit 2.3 Lite", "AERO-4",
         "orbit_v2_3", "Orbit2.3-Pro", "Orbit-2", "Orbit-2-Mini", "Aero4-Plus",
     ]
-    rows = [{"id": name, "profile_revision": i} for i, name in enumerate(names)]
+    rows = [{"id": name, "display_name": name, "profile_revision": i} for i, name in enumerate(names)]
     ordered = models.model_picker_order(rows)
-    assert [r["profile_revision"] for r in ordered] == [7, 8, 5, 3, 6, 0, 4, 1, 9, 2]
+    assert [r["profile_revision"] for r in ordered] == [0, 5, 3, 6, 7, 8, 4, 1, 9, 2]
     assert [r["id"] for r in rows] == names
+
+
+def test_local_profiles_keep_preferred_version_order_and_group_related_variants():
+    rows = [{"id": name} for name in ("Orbit-5", "Orbit-4", "Other", "Orbit-5-Lite")]
+    assert models.model_picker_order(rows) == [rows[0], rows[3], rows[1], rows[2]]
 
 
 def test_picker_preserves_unknown_names_and_pins_out_of_catalog_current():
