@@ -230,10 +230,11 @@ async def test_balance_periodic_refresh_hides_failed_values_and_rejects_redirect
 async def test_no_credit_request_for_non_office_logins(office, monkeypatch, change):
     vars(office.agent.llm).update(change)
     _mock_http(monkeypatch, lambda _: pytest.fail("unexpected balance request"))
-    async with OfficeBalance(office, lambda: None) as balance:
+    async with OfficeBalance(office, lambda: None, session_id="session-a") as balance:
         balance.sync(force=True)
         await asyncio.sleep(0)
         assert balance.label is None
+        assert balance.consumed_label is None
         assert not balance._watch_login
 
 
@@ -295,3 +296,156 @@ async def test_context_meter_reprojects_changed_tools_after_command_not_per_fram
     for _ in range(3):
         assert "6K / 100K" in _text(controller.footer())
     assert projections == [2_000, 6_000]
+
+
+def _consumed(points, status="settled"):
+    return httpx.Response(200, json={"code": 0, "data": {
+        "total_points_consumed": points, "status": status, "available_points": 999,
+    }})
+
+
+@pytest.mark.parametrize("color", [True, False])
+def test_session_columns_hold_under_long_cjk_notices_and_variable_meter_values(color):
+    context = {"context_window": 300_000, "estimated_tokens": 6_700}
+    for width in range(1, 133):
+        positions = {}
+        for spent, hit, display, available, options in (
+            ("—", None, "—", "—", {"context": None}),
+            ("0", 0.0, "0%", "0", {"context": context, "notice": "账户变更" * 41}),
+            ("123456", 100.0, "100%", "123456789", {"context": context, "busy": True}),
+            ("1234567", 97.113, "97.1%", "74", {"context": context, "notice": "A" * 160}),
+            ("2", 60.0, "60%", "1", {"context": context, "context_remaining_percent": 12}),
+        ):
+            rows = _text(format_footer_line(
+                width=width, color=color, session_metrics=(spent, hit), office_points=available, **options,
+            )).splitlines()
+            assert all(get_cwidth(row) <= width for row in rows)
+            for icon, label, minimum in (
+                ("($) ", spent if len(spent) <= 6 else "1.2M", 10),
+                ("▤✓ ", display, 8),
+            ):
+                if width < minimum:
+                    continue
+                cells = [(index, get_cwidth(row.split(icon)[0])) for index, row in enumerate(reversed(rows))
+                         if icon + label in row]
+                assert len(cells) == 1
+                assert positions.setdefault(icon, cells) == cells
+        if width >= 60:
+            assert positions == {"($) ": [(0, width - (66 if width >= 100 else 60))],
+                                 "▤✓ ": [(0, width - (54 if width >= 100 else 48))]}
+    outside = _text(format_footer_line(context=context, session_metrics=(None, 57.36)))
+    assert "▤✓ 57.4%" in outside and "($)" not in outside and "✦" not in outside
+
+
+@pytest.mark.asyncio
+async def test_session_footer_uses_delayed_settlement_without_polling_on_redraw(office, monkeypatch, tmp_path):
+    account, sessions = [], []
+    monkeypatch.setattr(terminal_balance, "_SETTLEMENT_DELAYS", (0.02, 0.04))
+
+    def respond(request):
+        assert request.method == "GET"
+        assert request.headers["Authorization"] == "Bearer fixture"
+        if request.url.path.endswith("/balance"):
+            account.append(request.url)
+            return _response(871 if len(account) == 1 else 700)
+        assert str(request.url) == "https://xiaohuanxiong.com/api/web/desktop/v1/sessions/local-a/points-consumed"
+        sessions.append(request.url)
+        if len(sessions) == 1:
+            return _consumed(0, "")
+        return _consumed(0 if len(sessions) == 2 else 2)
+
+    _mock_http(monkeypatch, respond)
+
+    class Output(DummyOutput):
+        def get_size(self):
+            return Size(rows=20, columns=110)
+
+    with create_pipe_input() as pipe:
+        terminal = TerminalInput(workspace=tmp_path, history_path=tmp_path / "history", commands={},
+                                 input=pipe, output=Output(), theme="plain", todo_panel_formatter=lambda _: [])
+        app = terminal.session.app
+        balance = OfficeBalance(office, app.invalidate, session_id="local-a")
+        cache = None
+        terminal.configure_host(
+            context_info=lambda: {"context_window": 300_000, "estimated_tokens": 6_700},
+            office_points=lambda: balance.label, session_metrics=lambda: (balance.consumed_label, cache),
+        )
+
+        def frame():
+            screen = app.renderer._last_screen
+            if screen is None:
+                return ""
+            return "\n".join("".join(screen.data_buffer[y][x].char for x in range(110))
+                             for y in range(screen.height))
+
+        async with balance:
+            draft = asyncio.create_task(terminal.read())
+            try:
+                pipe.send_text("输入中")
+                await _until(lambda: sessions and "✦ 871" in frame() and "输入中" in frame())
+                assert "($) —" in frame() and "▤✓ —" in frame()
+                cache = 97.11
+                balance.sync(force=True)
+                await _until(lambda: "($) 2 " in frame() and "▤✓ 97.1%" in frame() and len(sessions) == 4)
+                for _ in range(20):
+                    assert "($) 2 " in _text(terminal._footer_fragments())
+                await asyncio.sleep(0.1)
+                assert len(sessions) == 4 and len(account) == 2
+                assert "✦ 700" in frame() and "6.7K / 300K" in frame()
+                pipe.send_text("\r")
+                assert await asyncio.wait_for(draft, 3) == "输入中"
+            finally:
+                draft.cancel()
+                await asyncio.gather(draft, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_session_spent_discards_late_result_on_account_change_and_reopen(office, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    seen = []
+
+    async def respond(request):
+        if request.url.path.endswith("/balance"):
+            return _response(555)
+        if request.headers.get("X-Org-Code") == "org-b":
+            assert request.headers["authorization"] == "Bearer second"
+            return _consumed(0 if "/session-a/" in request.url.path else 18)
+        started.set()
+        await release.wait()
+        return _consumed(75)
+
+    _mock_http(monkeypatch, respond)
+    balance = OfficeBalance(office, lambda: seen.append(balance.consumed_label), session_id="session-a")
+    async with balance:
+        await asyncio.wait_for(started.wait(), 3)
+        Path(office.agent.llm.auth_file).write_text(
+            '{"access_token":"second","office_identity":"org-b"}', encoding="utf-8")
+        release.set()
+        await _until(lambda: balance.consumed_label == "0")
+        assert "75" not in seen
+    async with OfficeBalance(office, lambda: None, session_id="session-b") as other:
+        assert other.consumed_label == "—"
+        await _until(lambda: other.consumed_label == "18")
+        office.agent.llm.api_base = "https://example.com/v1"
+        other.sync()
+        assert other.consumed_label is None
+
+
+@pytest.mark.asyncio
+async def test_session_spent_validates_reply_and_keeps_session_id_in_one_path_component(office, monkeypatch):
+    responses = iter((
+        httpx.Response(302, headers={"Location": "https://example.com/moved"}),
+        httpx.Response(200, json={"code": 1, "data": {"total_points_consumed": 3, "status": "settled"}}),
+        _response(999), _consumed(0, ""), _consumed(-3), _consumed(True), _consumed("0"), _consumed(0),
+    ))
+
+    def respond(request):
+        assert str(request.url) == (
+            "https://xiaohuanxiong.com/api/web/desktop/v1/sessions/a%2Fb%3Fc%23d/points-consumed")
+        return next(responses)
+
+    _mock_http(monkeypatch, respond)
+    balance = OfficeBalance(office, lambda: None)
+    balance.sync()
+    for expected in (None, None, None, None, None, None, None, 0):
+        assert await terminal_balance._fetch_consumed(office, balance._scope, "a/b?c#d") == expected

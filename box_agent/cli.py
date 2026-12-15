@@ -4298,7 +4298,7 @@ async def _run_interactive_terminal(
         terminal.session.app.invalidate()
         return mode
 
-    balance = OfficeBalance(session, lambda: terminal.session.app.invalidate())
+    balance = OfficeBalance(session, lambda: terminal.session.app.invalidate(), session_id=session_id)
     terminal.configure_host(
         unavailable_commands=await controller.command_filter(),
         permission_mode=lambda: controller.settings.permission_mode,
@@ -4306,6 +4306,7 @@ async def _run_interactive_terminal(
         cycle_permission_mode=_cycle_permission_mode,
         context_info=controller.context_info,
         office_points=lambda: balance.label,
+        session_metrics=lambda: (balance.consumed_label, getattr(renderer, "session_cache_percent", None)),
         queued_messages=lambda: tuple(controller.queued),
         pop_queued_message=controller.pop_queued_message,
         tasks_provider=controller.todo_snapshot,

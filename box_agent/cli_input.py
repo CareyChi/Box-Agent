@@ -42,7 +42,7 @@ from box_agent import cli_clipboard, cli_editor, cli_theme
 from box_agent.api.input import UserInput
 from box_agent.cli_effort import EffortAnimation, effort_track
 from box_agent.cli_history_search import HistorySearch
-from box_agent.cli_meter import footer_meter
+from box_agent.cli_meter import SessionMetrics, footer_meter_rows, row_width
 from box_agent.cli_permissions import (
     apply_permission_decision,
     has_existing_permission_grant,
@@ -780,8 +780,8 @@ def _truncate_fragments(fragments: list[tuple[str, str]], max_width: int) -> lis
     ellipsis = "…"
     ellipsis_w = calculate_display_width(ellipsis)
     if max_width <= ellipsis_w:
-        return [(fragments[0][0], truncate_with_ellipsis(
-            "".join(text for _, text in fragments), max_width))]
+        # 只剩一列时取首字可能是双宽汉字，直接显示省略号。
+        return [(fragments[0][0], ellipsis)] if max_width == ellipsis_w else []
     budget = max_width - ellipsis_w
     result: list[tuple[str, str]] = []
     used = 0
@@ -888,6 +888,7 @@ def format_footer_line(
     *,
     context: Mapping[str, Any] | None = None,
     office_points: str | None = None,
+    session_metrics: SessionMetrics | None = None,
     color: bool = False,
     notice: str | None = None,
     context_remaining_percent: int | None = None,
@@ -931,15 +932,17 @@ def format_footer_line(
             warning = f"Context low ({pct}% remaining) · Run /compact to compact & continue"
         right = [("class:warning", warning)]
 
-    meter = footer_meter(context, office_points, width=width, color=color)
-    if meter:
-        # 紧张提示独立放在上面，确保进度条、分隔符和积分始终锚定右下角。
-        warning_line = [*_truncate_fragments(right, width), ("", "\n")] if right else []
-        meter_w = sum(calculate_display_width(text) for _, text in meter)
-        gap = width - meter_w - sum(calculate_display_width(text) for _, text in left)
-        if gap >= 2:
-            return [*warning_line, *left, ("", " " * gap), *meter]
-        return [*warning_line, *_truncate_fragments(left, width), ("", "\n" + " " * (width - meter_w)), *meter]
+    rows = footer_meter_rows(context, office_points, session_metrics, width=width, color=color)
+    if rows:
+        # 紧张提示独立放在上面；窄屏下按整栏换行，保持右对齐。
+        result = [*_truncate_fragments(right, width), ("", "\n")] if right else []
+        result.extend(_truncate_fragments(left, width))
+        for index, row in enumerate(rows):
+            start = width - row_width(row)
+            gap = start - row_width(left)
+            result.append(("", " " * gap if index == 0 and gap >= 2 else "\n" + " " * start))
+            result.extend(row)
+        return result
     if not right:
         return _truncate_fragments(left, width)
 
@@ -1541,6 +1544,7 @@ class TerminalInput:
         self._cycle_permission_mode = cycle_permission_mode
         self._context_info = context_info
         self._office_points: Callable[[], str | None] | None = None
+        self._session_metrics: Callable[[], SessionMetrics] | None = None
         self._queued_messages = queued_messages
         self._pop_queued_message = pop_queued_message
         self._tasks_provider = tasks_provider
@@ -1593,6 +1597,7 @@ class TerminalInput:
         cycle_permission_mode: Callable[[], Any] | None = None,
         context_info: Callable[[], Mapping[str, Any] | None] | None = None,
         office_points: Callable[[], str | None] | None = None,
+        session_metrics: Callable[[], SessionMetrics] | None = None,
         queued_messages: Callable[[], Iterable[str]] | None = None,
         pop_queued_message: Callable[[], str | None] | None = None,
         tasks_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
@@ -1617,6 +1622,8 @@ class TerminalInput:
             self._context_info = context_info
         if office_points is not None:
             self._office_points = office_points
+        if session_metrics is not None:
+            self._session_metrics = session_metrics
         if queued_messages is not None:
             self._queued_messages = queued_messages
         if pop_queued_message is not None:
@@ -1929,6 +1936,7 @@ class TerminalInput:
             mode,
             context=info,
             office_points=self._office_points() if self._office_points else None,
+            session_metrics=self._session_metrics() if self._session_metrics else None,
             color=self._theme.enabled,
             notice=self._notice,
             context_remaining_percent=remaining,

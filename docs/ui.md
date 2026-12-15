@@ -150,6 +150,7 @@
   - `full`：`⏵⏵ bypass permissions on (shift+tab)`，`error` 色
   - 括号部分为 `inactive` 色。运行中 `default` 显示 `⏸ manual mode on · esc to interrupt`，其他模式在标签后追加 ` · esc to interrupt`。
 - 右侧常驻上下文占用进度条，条内为当前占比，条右空一格后左对齐显示 `6.7K / 300K`，余白补在用量文字右侧，不移动进度条和积分。用量取当前请求上下文的校准估算（不是累计消耗），分母取当前模型实际选定的窗口，不扣除自动压缩预留。只在本地 Office 登录时在最右侧显示 `✦` 和可用积分；启动、回合结束、手动压缩后和每 30 秒异步向官方余额接口刷新，未取得有效余额时显示 `—`。各栏定宽，窄窗口换行，仍放不下时优先保留百分比。
+- 进度条左侧为定宽会话统计：橙色硬币 `($)` 后是本地 Office 登录的**本会话累计已结算积分**，橙色叠层勾选 `▤✓` 后是**本会话缓存命中率**（按有可用统计的输入 token 加权，最多一位小数）。纯文本终端使用等宽字形替代位图。无数据用 `—`，不把未结算的零当作实际零；会话积分直接读取官方会话接口，不用账户余额差值。随账户余额刷新，回合结束后额外限次补查以等待延迟结算。窄屏按栏换行，长数字缩写，不挤动相邻栏位。
 - 剩余预算不足 20% 时另显示 `Context left until auto-compact: N%`（关闭自动压缩时为 `Context low (N% remaining) · Run /compact to compact & continue`），`warning` 色。
 - 临时替换左侧一行的提示：按 Ctrl+C、Ctrl+D 首次后 `ctrl+c again to exit` / `ctrl+d again to exit`；shell 模式 `! for shell mode`（`bashBorder` 色）；长粘贴折叠后 `paste again to expand`。
 - `?` 快捷键面板（`inactive` 色）三列：
