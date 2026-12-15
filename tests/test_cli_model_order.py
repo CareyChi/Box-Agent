@@ -8,7 +8,7 @@ from prompt_toolkit.input import create_pipe_input
 
 from box_agent import terminal_models as models
 from tests.test_cli_commands import _controller
-from tests.test_cli_selector import make_terminal, record_frames, wait_for_frame
+from tests.test_cli_selector import focused, make_terminal, record_frames, wait_for_frame
 from tests.test_terminal_models import catalog_payload, make_session, request_body
 
 
@@ -35,7 +35,10 @@ def test_picker_preserves_unknown_names_and_pins_out_of_catalog_current():
 
 
 @pytest.mark.asyncio
-async def test_model_picker_uses_display_name_keeps_focus_and_applies_filtered_row(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("adjust", "expected_level"), [(False, "level_5"), (True, "level_1")])
+async def test_model_picker_uses_display_name_keeps_focus_and_applies_filtered_row(
+    tmp_path, monkeypatch, adjust, expected_level,
+):
     frames = record_frames(monkeypatch)
     payload = catalog_payload()
     chat = payload["data"]["categories"][1]
@@ -62,11 +65,15 @@ async def test_model_picker_uses_display_name_keeps_focus_and_applies_filtered_r
             assert "3. GLM-5.4 - id-b" in frames[-1]
             assert controller.choices("/model") == ["id-a", "id-b", "id-c", "id-d"]
             pipe.send_text("flash")
-            await wait_for_frame(frames, lambda frame: "Filter: flash" in frame and "Deep" in frame)
-            pipe.send_text("\x1b[D\r")
+            # 两个可调档时预选偏高档 Deep；左移一步才是 Minimal。
+            await wait_for_frame(frames, lambda frame: "Filter: flash" in frame and focused(frame, "Deep"))
+            if adjust:
+                pipe.send_text("\x1b[D")
+                await wait_for_frame(frames, lambda frame: focused(frame, "Minimal"))
+            pipe.send_text("\r")
             await asyncio.wait_for(pending, 3)
             body = request_body(session)
             assert body["model"] == "id-d"
-            assert body["extra_body"]["raccoon_thinking_level"] == "level_5"
+            assert body["extra_body"]["raccoon_thinking_level"] == expected_level
     finally:
         await raw.aclose()
