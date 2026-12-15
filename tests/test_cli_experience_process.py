@@ -1440,11 +1440,15 @@ def test_real_pty_workspace_switch_reloads_project_and_restores_old_session(term
         child.expect("Box Agent")
         child.expect_exact("? for shortcuts")
         assert _read_status_panel(child, "Agent: original", "Model: fixture-model") == original_id
+        # /resume 会回放旧回复；等本轮的带编号回复，避免把上个工作区的请求当成恢复后的请求。
+        terminal_process["behavior"]["number_replies"] = True
+        reply = len(terminal_process["requests"]) + 1
         child.send("restore-old-session-marker\r")
-        child.expect("Hello from fixture")
+        child.expect_exact(f"Hello from fixture #{reply}")
         restored = json.dumps(terminal_process["requests"][-1]["messages"])
+        assert "restore-old-session-marker" in restored
         assert "original-workspace-only-marker" in restored and "new-workspace-only-marker" not in restored
-        time.sleep(0.3)
+        child.expect(r"· done \d\d:\d\d")
         child.send("/exit\r")
         child.expect(pexpect.EOF)
         child.close()
