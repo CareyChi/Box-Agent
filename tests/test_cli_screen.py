@@ -717,6 +717,57 @@ def test_fullscreen_submit_never_flushes_a_collapsed_transcript(tmp_path, monkey
         asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("draft,expected,reverse", [
+    ("a中b文z", "中b文", False),
+    ("a中b\n文z", "中b\n文", True),
+])
+def test_right_click_copies_only_input_selection(tmp_path, monkeypatch, draft, expected, reverse):
+    import asyncio
+    from box_agent import terminal_utilities
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("BOX_AGENT_DISABLE_ALTERNATE_SCREEN", raising=False)
+    monkeypatch.delenv("BOX_AGENT_DISABLE_MOUSE", raising=False)
+    output = RecordingOutput(18, 50)
+    copied = []
+
+    async def copy(text):
+        copied.append(text)
+        return {"copied": True, "characters": len(text)}
+
+    monkeypatch.setattr(terminal_utilities, "copy_text", copy)
+
+    async def exercise():
+        app = terminal.session.app
+        buffer = terminal.session.default_buffer
+        with terminal.display.running():
+            pending = asyncio.create_task(terminal.read(busy=True))
+            pipe.send_text(f"\x1b[200~{draft}\x1b[201~")
+            await _until(lambda: any("文z" in line for line in _frame(app)))
+            rows = _frame(app)
+            first = next(i for i, row in enumerate(rows, 1) if "❯ a中" in row)
+            last = next(i for i, row in enumerate(rows, 1) if "文z" in row)
+            # 从“中”之前拖到“文”之后，第二例反向跨行拖选。鼠标坐标按显示列计。
+            start, end = f"4;{first}", f"{9 if first == last else 5};{last}"
+            if reverse:
+                start, end = end, start
+            pipe.send_text(f"\x1b[<0;{start}M\x1b[<32;{end}M\x1b[<0;{end}m")
+            await _until(lambda: buffer.selection_state is not None)
+            assert buffer.document.selection_range() == (1, len(draft) - 1)
+            assert not copied
+            before = buffer.document
+            pipe.send_text(f"\x1b[<2;{start}M\x1b[<2;{start}m")
+            await _until(lambda: any(f"Copied {len(expected)} characters" in line for line in _frame(app)))
+            assert copied == [expected]
+            assert buffer.document == before
+            pipe.send_text("\r")
+            assert await asyncio.wait_for(pending, 3) == draft
+
+    with create_pipe_input() as pipe:
+        terminal = _make_input(tmp_path, monkeypatch, pipe, output)
+        asyncio.run(exercise())
+
+
 def test_fullscreen_prompt_selector_and_editor_share_a_single_screen(tmp_path, monkeypatch, capsys):
     import asyncio
     from box_agent import cli_editor, terminal_utilities

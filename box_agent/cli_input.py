@@ -37,6 +37,7 @@ from prompt_toolkit.layout.containers import ConditionalContainer
 from prompt_toolkit.layout.controls import FormattedTextControl, SearchBufferControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.processors import Processor, Transformation, TransformationInput
+from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 
 from box_agent import cli_clipboard, cli_editor, cli_theme
 from box_agent.api.input import UserInput
@@ -60,6 +61,8 @@ from box_agent.tools.permissions import PermissionDecision
 from box_agent.utils import calculate_display_width, truncate_with_ellipsis
 
 if TYPE_CHECKING:
+    from prompt_toolkit.key_binding.key_bindings import NotImplementedOrNone
+
     from box_agent.terminal_models import ModelRate
 
 
@@ -1721,8 +1724,35 @@ class TerminalInput:
         prepare_dialog(app)
         return app
 
+    def _bind_input_copy(self, control: BufferControl) -> None:
+        """只接管输入框内有选区的右键，其他定位、拖选仍由 prompt_toolkit 处理。"""
+        original = control.mouse_handler
+        copying = False
+
+        def mouse_handler(mouse_event: MouseEvent) -> NotImplementedOrNone:
+            nonlocal copying
+            event = mouse_event.event_type
+            if event is MouseEventType.MOUSE_DOWN:
+                copying = False
+                if (mouse_event.button is MouseButton.RIGHT
+                        and get_app().layout.current_control is control):
+                    # 默认按下会清空选区。只从不可变的 Document 取文本，不修改 Buffer。
+                    _, data = control.buffer.document.cut_selection()
+                    if data.text:
+                        copying = True
+                        self._copy_selection(data.text)
+                        return None
+            elif copying and event in (MouseEventType.MOUSE_MOVE, MouseEventType.MOUSE_UP):
+                # 部分终端松开时不报告按键；不能让这次松开被当成双击选词。
+                if event is MouseEventType.MOUSE_UP:
+                    copying = False
+                return None
+            return original(mouse_event)
+
+        control.mouse_handler = mouse_handler
+
     def _copy_selection(self, text: str) -> None:
-        """拖选松开后异步写入剪贴板，只在成功时显示字符数。"""
+        """异步复制选中文字到剪贴板，只在成功时显示字符数。"""
         from box_agent.terminal_utilities import copy_text
 
         def clear() -> None:
@@ -2091,6 +2121,7 @@ class TerminalInput:
         # 历史搜索的匹配由 cli_history_search 写入输入框，不使用 prompt_toolkit 的搜索预览
         buffer_window.content.preview_search = to_filter(False)
         control = buffer_window.content
+        self._bind_input_copy(control)
         control.input_processors = [*(control.input_processors or []),
                                     _PlaceholderProcessor(self._placeholder_fragments)]
 
