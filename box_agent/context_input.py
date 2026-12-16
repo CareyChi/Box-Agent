@@ -141,6 +141,7 @@ class DefaultContextEngine:
         self._input_allowed_directories = input_allowed_directories
         self._memory_lookup = None
         self._memory_owner = memory_owner
+        self._relative_input_limit_enabled = False
         self._memory_history = None
         self._system_without_memory: Message | None = None
         self._local_memory_refresh = None
@@ -183,6 +184,10 @@ class DefaultContextEngine:
         self.llm = llm
         self.thinking_enabled = thinking_enabled
         self._request_image_count_limit = None
+
+    def enable_relative_input_limit(self) -> None:
+        """内核已给出完整的活动请求输入预算，不重复套用旧 80% 规则。"""
+        self._relative_input_limit_enabled = True
 
     def limit_request_images(self, limit: int) -> None:
         """Use the provider's reported limit for the rest of this run."""
@@ -549,7 +554,8 @@ class DefaultContextEngine:
         defer_image_changes: bool = False,
     ) -> PreparedContext:
         """Project ordinary reference material using the offered tools unchanged."""
-        token_limit = bound_context_token_limit(self.llm, token_limit)
+        if not self._relative_input_limit_enabled:
+            token_limit = bound_context_token_limit(self.llm, token_limit)
         restore = getattr(self.references.runtime, "restore_deferred_records", None) if self.references else None
         if callable(restore):
             restore()

@@ -53,6 +53,7 @@ class CLISettings:
     notification_channel: str = "auto"
     tui: str = "fullscreen"
     compact_mode: CompactMode = DEFAULT_COMPACT_MODE
+    relative_context_budget: bool = False
     enable_default_effort: bool = False
     enable_raccoon_auto_route: bool = False
     enable_todo: bool = False
@@ -74,6 +75,8 @@ class CLISettings:
             raise ValueError("enable_todo must be a boolean")
         if self.summary_model not in SUMMARY_MODELS:
             raise ValueError("summary_model must be local or session")
+        if type(self.relative_context_budget) is not bool:
+            raise ValueError("relative_context_budget must be a boolean")
         if self.compact_mode not in COMPACT_MODES:
             raise ValueError("compact_mode must be normal, hybrid, claude or codex")
         if self.compact_threshold is not None and (

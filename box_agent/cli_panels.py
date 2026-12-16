@@ -51,7 +51,7 @@ CONFIG_KEYS = (
     "model", "effort", "enable_default_effort", "enable_raccoon_auto_route",
     "agent", "permission_mode", "execution_profile", "theme",
     "auto_compact", "compact_mode", "summary_model", "verbose", "editor_mode", "notification_channel", "enable_todo",
-    "compact_threshold", "token_budget", "tui", "model_profile_revision",
+    "compact_threshold", "token_budget", "relative_context_budget", "tui", "model_profile_revision",
 )
 
 # Config 标签里的显示名称；其余项按设置键显示。
@@ -61,6 +61,7 @@ CONFIG_LABELS = {
     "permission_mode": "本次权限模式",
     "compact_threshold": "自动压缩阈值",
     "token_budget": "上下文 Token 预算",
+    "relative_context_budget": "实验性 90% 延后压缩（按实际窗口调节输出）",
     "tui": "终端显示模式",
     "model_profile_revision": "模型配置版本",
     "enable_raccoon_auto_route": "启用Raccoon自动路由模型(低性价比)",

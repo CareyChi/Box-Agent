@@ -854,7 +854,7 @@ def _context_remaining(info: Mapping[str, Any] | None) -> tuple[int | None, bool
     auto_compact = bool(info.get("auto_compact", True))
     if (meter := info.get("footer_meter")) is not None:
         used, trigger = meter
-        return max(0, round(100 * (1 - used / trigger))), auto_compact
+        return (max(0, round(100 * (1 - used / trigger))) if trigger else 0), auto_compact
     if info.get("remaining_percent") is not None:
         return max(0, int(info["remaining_percent"])), auto_compact
     if "estimated_tokens" in info and "input_limit" in info:

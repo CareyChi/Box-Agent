@@ -18,6 +18,7 @@ from .kernel.context_engine import (
     request_input_tokens,
 )
 from .kernel.context_types import CompactionInput, project_ordered_history
+from .kernel.relative_budget import RelativeContextBudget
 from .llm.capabilities import bound_context_token_limit, model_context_window
 from .schema import Message
 from .session_history import effective_events
@@ -116,6 +117,50 @@ def _terminal_summary_model(session: Any) -> SummaryModel | None:
     return getattr(settings, "summary_model", "session") if settings is not None else None
 
 
+def terminal_relative_budget(session: Any) -> tuple[RelativeContextBudget | None, str | None]:
+    """只为窗口来源可验证、可按请求限输出的固定 Office 路由启用实验策略。"""
+    settings = getattr(session, "_terminal_settings", None)
+    if not getattr(settings, "relative_context_budget", False):
+        return None, None
+    policy = getattr(session, "context_policy", {})
+    if policy.get("compact_threshold") is not None:
+        return None, "explicit compact_threshold is in use"
+    from .kernel.context_engine import _counting_identity, accepts_request_output_tokens
+    from .terminal_auth import RACCOON_API_BASE
+
+    llm = getattr(session, "session_llm", None)
+    window = getattr(session, "_terminal_window", None)
+    if (window is None or window.source != "catalog"
+            or getattr(llm, "api_base", None) != RACCOON_API_BASE
+            or getattr(llm, "model", None) != "sn-deepseek-v4-1-flash-1214-p"
+            or not accepts_request_output_tokens(llm, allow_kwargs=False)):
+        return None, "this model route lacks verified support"
+    declared_window = model_context_window(llm)
+    physical_window = getattr(window, "maximum", None)
+    if declared_window is None or type(physical_window) is not int or physical_window < window.window:
+        return None, "the model did not declare a context window"
+    maximum = getattr(llm, "max_output_tokens", None)
+    if type(maximum) is not int or maximum <= 0:
+        return None, "the model did not declare a valid output limit"
+    route = _counting_identity(llm)
+    if route is None:
+        return None, "the provider route is not pinned"
+    previous = getattr(session, "_terminal_compact_engine", None)
+    old = getattr(previous, "relative_budget", None)
+    known_window = known_input_limit = None
+    if old is not None and old.route == route:
+        known_window = min((value for value in (old.known_window, previous.relative_reported_window)
+                            if value is not None), default=None)
+        known_input_limit = min((value for value in (old.known_input_limit, previous.relative_reported_input_limit)
+                                 if value is not None), default=None)
+    budget = RelativeContextBudget(
+        min(window.window, declared_window), configured_input_limit=policy.get("token_budget"),
+        route=route, known_window=known_window,
+        known_input_limit=known_input_limit,
+    )
+    return budget, None
+
+
 def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptions:
     from .agent_profiles import current_policy_messages, profile_run_options
 
@@ -143,12 +188,18 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
     delegate = options.compact_engine
     if delegate is None and options.kernel_services is not None:
         delegate = options.kernel_services.compact_engine
+    relative = terminal_relative_budget(session)[0] if terminal else None
+    last_engine = getattr(session, "_terminal_compact_engine", None)
+    threshold_state = getattr(session, "_context_threshold_state", None)
+    if last_engine is not None and bool(last_engine.relative_budget) != bool(relative):
+        threshold_state = None
     engine = ControlledCompactEngine(
         auto_compact=policy.get("auto_compact", True), compact_threshold=policy.get("compact_threshold"),
         delegate=delegate, policy_messages=required, compact_mode=mode,
-        threshold_state=getattr(session, "_context_threshold_state", None),
+        threshold_state=threshold_state,
         stage_terminal_automatic=terminal,
         summary_model=_terminal_summary_model(session) if terminal else None,
+        relative_budget=relative,
     )
     session._context_threshold_state = engine.threshold_state
     if terminal:
@@ -210,6 +261,15 @@ def terminal_context_meter(session: Any, estimated: int) -> tuple[int, int]:
     llm = getattr(session, "session_llm", None) or getattr(agent, "llm", None)
     limit = bound_context_token_limit(llm, agent.token_limit)
     policy = getattr(session, "context_policy", {})
+    relative, _ = terminal_relative_budget(session)
+    if relative is not None:
+        limit = max(0, relative.input_limit())
+        if limit > 0 and policy.get("auto_compact", True):
+            soft = relative.soft_limit(limit)
+            state = getattr(session, "_context_threshold_state", None)
+            if estimated < soft or not getattr(state, "suspended", False):
+                limit = soft
+        return estimated, limit
     ratio = policy.get("compact_threshold")
     if ratio is not None and policy.get("auto_compact", True) and any(
         message.is_model_response for message in agent.messages

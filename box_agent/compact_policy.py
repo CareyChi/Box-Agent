@@ -10,12 +10,14 @@ from .kernel.compact_engine import DefaultCompactEngine
 from .kernel.context_engine import request_input_tokens
 from .kernel.context_types import CompactionInput, CompactionOutcome
 from .kernel.ports import CompactEnginePort
+from .kernel.relative_budget import RelativeContextBudget
 from .schema import Message
 
 
 @dataclass
 class ThresholdState:
     suspended: bool = False
+    relative_pending: bool = False
 
 
 def compaction_trigger_tokens(input_limit: int, ratio: float) -> int:
@@ -32,6 +34,7 @@ class ControlledCompactEngine:
         compact_mode: str = "normal",
         summary_model: str | None = None,
         stage_terminal_automatic: bool = False,
+        relative_budget: RelativeContextBudget | None = None,
     ) -> None:
         if type(auto_compact) is not bool:
             raise ValueError("auto_compact must be a boolean")
@@ -43,6 +46,11 @@ class ControlledCompactEngine:
         self.auto_compact = auto_compact
         self.compact_threshold = compact_threshold
         self.stage_terminal_automatic = stage_terminal_automatic
+        self.relative_budget = relative_budget
+        self.relative_reported_window: int | None = None
+        self.relative_reported_input_limit: int | None = None
+        self.relative_soft_attempted = False
+        self.relative_first_projection = True
         # 自定义引擎仍由宿主负责；内置引擎区分摘要来源和内容策略。
         if delegate is None or type(delegate) is DefaultCompactEngine:
             from .compact_strategies import continuation_policy, local_continuation_policy
@@ -69,11 +77,31 @@ class ControlledCompactEngine:
     ) -> None:
         """重投影后更新阈值和用量，不再触发第二次压缩。"""
         self.observe_terminal_input(estimated, request_limit)
+        if self.relative_budget is not None:
+            if self.auto_compact:
+                soft = self.relative_budget.soft_limit(request_limit, self.relative_reported_window)
+                if self.relative_soft_attempted:
+                    self.relative_soft_attempted = False
+                    self.threshold_state.relative_pending = estimated >= soft
+                    if estimated >= soft:
+                        self.threshold_state.suspended = True
+                if not self.threshold_state.suspended or estimated < soft:
+                    self.observe_terminal_input(estimated, soft)
+            return
         if self.auto_compact and self.compact_threshold is not None and has_model_response:
             trigger = compaction_trigger_tokens(history_limit(), self.compact_threshold)
             estimate = count_threshold_input()
             if not self.threshold_state.suspended or estimate < trigger:
                 self.observe_terminal_input(estimate, trigger)
+
+    def observe_terminal_output(self, total: int) -> None:
+        """只标记已完成请求积累的用量，不在流中或空闲时发起压缩。"""
+        budget = self.relative_budget
+        if budget is not None and self.auto_compact and total >= budget.soft_limit(
+            budget.input_limit(self.relative_reported_window, self.relative_reported_input_limit),
+            self.relative_reported_window,
+        ):
+            self.threshold_state.relative_pending = True
 
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
         if self.stage_terminal_automatic and not inputs.require_summary:
@@ -102,13 +130,22 @@ class ControlledCompactEngine:
 
                 inputs = replace(inputs, required_history_projector=preserve_profile)
             early = False
-            if self.compact_threshold is not None:
-                estimate = request_input_tokens(
-                    list(inputs.main_request_history or inputs.history),
-                    inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
-                    llm=inputs.llm, calibration=inputs.calibration,
-                )
-                trigger = compaction_trigger_tokens(inputs.token_limit, self.compact_threshold)
+            relative = self.relative_budget if self.terminal_meter is not None else None
+            if relative is not None or self.compact_threshold is not None:
+                if relative is not None:
+                    estimate, effective_input_limit = self.terminal_meter
+                    trigger = relative.soft_limit(effective_input_limit, self.relative_reported_window)
+                    deferred_due = self.relative_first_projection and self.threshold_state.relative_pending
+                    self.relative_first_projection = False
+                    self.threshold_state.relative_pending = estimate >= trigger
+                else:
+                    deferred_due = True
+                    estimate = request_input_tokens(
+                        list(inputs.main_request_history or inputs.history),
+                        inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
+                        llm=inputs.llm, calibration=inputs.calibration,
+                    )
+                    trigger = compaction_trigger_tokens(inputs.token_limit, self.compact_threshold)
                 if estimate < trigger:
                     self.threshold_state.suspended = False
                 eligible = (
@@ -116,14 +153,19 @@ class ControlledCompactEngine:
                     and not self.threshold_state.suspended
                     and any(message.is_model_response for message in inputs.history)
                 )
-                if eligible and self.stage_terminal_automatic and self.terminal_meter is not None:
+                meter_uses_soft = eligible or (relative is not None and not inputs.force
+                                               and not self.threshold_state.suspended)
+                if meter_uses_soft and self.stage_terminal_automatic and self.terminal_meter is not None:
                     self.observe_terminal_input(estimate, trigger)
-                early = eligible and estimate >= trigger
+                early = eligible and deferred_due and estimate >= trigger
                 if early:
+                    self.relative_soft_attempted = relative is not None
                     inputs = replace(inputs, force=True, skip_check=False)
             result = await self.delegate.compact_if_needed(inputs)
             if early:
                 self.threshold_state.suspended = result.messages is None or result.estimated_after >= trigger
+                if (relative is not None and self.threshold_state.suspended and self.terminal_meter is not None):
+                    self.observe_terminal_input(estimate, effective_input_limit)
                 if (can_retain_original and result.messages is not None
                         and (result.blocked or result.estimated_after >= result.estimated_before)):
                     self.threshold_state.suspended = True
@@ -132,12 +174,17 @@ class ControlledCompactEngine:
                         error="Early compaction did not reduce context; the original request still fits its budget.",
                     )
             return result
-        estimate = request_input_tokens(
-            list(inputs.main_request_history or inputs.history),
-            inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
-            llm=inputs.llm, calibration=inputs.calibration,
-        )
-        if inputs.force or estimate >= inputs.token_limit:
+        if self.relative_budget is not None and self.terminal_meter is not None:
+            estimate, input_limit = self.terminal_meter
+            exceeds_budget = estimate > input_limit
+        else:
+            estimate = request_input_tokens(
+                list(inputs.main_request_history or inputs.history),
+                inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
+                llm=inputs.llm, calibration=inputs.calibration,
+            )
+            exceeds_budget = estimate >= inputs.token_limit
+        if inputs.force or exceeds_budget:
             return CompactionOutcome(
                 None, estimate, estimate, mode="blocked", error_code="AUTO_COMPACT_DISABLED",
                 error="Automatic compaction is disabled. Run /compact or enable /compact auto on before continuing.",

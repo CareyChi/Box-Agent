@@ -296,6 +296,9 @@
   - `/config` → `启用默认effort`（默认关闭）：开启后，`/model` 的档位轨道、`/effort` 和设置中的档位列表才显示 `Provider default`。也可用 `/config set enable_default_effort true` 开启。关闭不改变已保存或生效的档位，仍可输入 `/effort default` 恢复默认。`Provider default` 按当前模型实际可用的思考等级取中间档（偶数取较高一档，不含关闭项），切换模型或档案后重新计算，不把解析出的等级保存为固定偏好。没有可用等级时交给服务商决定。Config 中的 effort 复用 `/effort` 选择器，Enter 保存，s 仅本会话，Esc 取消。没有匹配的已选档位时，预选对应模型的实际中间档（仅可关闭时选 `off`），直接确认即提交所示档位；手动选择可见的 `Provider default` 仍使用动态默认。
   - `/config` → `摘要模型`：`跟随主会话`（默认）复用当前模型和实际思考档位，`本地摘要` 不调用摘要模型。也可用 `/config set summary_model session` 或 `/config set summary_model local`，保存后下次压缩生效。选择本地摘要不关闭正常模型对话或独立记忆设置。
   - `/config` → `Compact mode` 选择 `normal`（原策略）、`hybrid`（混合）、`claude` 或 `codex`（默认）。后两者为兼容策略，不启动外部 CLI。也可用 `/config set compact_mode normal` 恢复原策略、`/config get compact_mode` 查看；离线使用 `box-agent settings set compact_mode normal`。切换策略不改变自动压缩开关、阈值或 `/autocompact` 按模型保存的窗口。
+  - 实验性 90% 延后压缩默认关闭：可在设置界面切换，或 /config set relative_context_budget true。当前仅用于已验证的官方小浣熊 DeepSeek V4.1 Flash 1214 固定路由，必须有真实模型目录窗口且适配器支持按请求设置输出上限。其他路由、未知容量和显式旧版 compact_threshold 保留原策略；/status 显示原因。
+  - 用量到达所选/已知窗口的 90% 只标记待压缩，不中断当前输出，不为软线在一轮内多次重写历史，也不会在空闲时单独请求摘要。下一次用户提问时优先处理待压缩；候选未通过验证且原请求仍可发送则保留原上下文。对下一次请求确实放不下的情况，仍允许原有受控压缩或明确报告无法发送。
+  - 不设额外百分比硬线。发请求时使用模型/服务商实际窗口、组包余量以及已配置输入预算等真实限制，确需调整单次输出上限时明确提示；低占用保留完整输出。手动压缩、摘要模型独立窗口、附件字节上限、SDK 与 ACP 不变。
   - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。
 - `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。
 - `/context`：在会话中回显命令及 `⎿  Context usage`。左侧 10×10 色块网格（已用 `⛁`、空闲 `⛶`、末尾自动压缩预留 `⛝`），右侧依次为模型显示名、原始 ID、`已用/窗口 tokens (占比)`、空行、`Estimated tokens by category` 和同色图例。系统提示、系统工具、MCP 工具、MCP 服务指令、自定义 Agent、记忆文件、Skill、消息按实际请求投影估算，拆分不重复计算；预留和空闲不为负。下方列出当前压缩窗口、可用 MCP 工具/Agent/记忆文件/Skill 的数量；`/context all` 展开名称。窄终端图例排在网格下方。

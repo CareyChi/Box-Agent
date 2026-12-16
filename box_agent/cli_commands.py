@@ -787,6 +787,7 @@ class CommandController:
         """Status 标签的内容：会话、模型、权限、工具、MCP 与生效的设置文件。"""
 
         from box_agent import __version__
+        from box_agent.context_control import terminal_relative_budget
         from box_agent.settings_store import read_settings_layers
         from box_agent.terminal_mcp import mcp_status
 
@@ -801,7 +802,7 @@ class CommandController:
                 {"name": row["name"], "state": row["state"], "tool_count": row["toolCount"]}
                 for row in project.list()["servers"]
             ]
-        return status_lines(
+        lines = status_lines(
             version=__version__, session_id=self.session_id, workspace=str(self.workspace),
             agent=self.settings.agent, model=self.session.config.llm.model,
             provider=self.session.config.llm.provider,
@@ -809,6 +810,16 @@ class CommandController:
             tool_count=len(self.session.agent.tools), mcp_servers=servers,
             settings_files=files,
         )
+        budget, unavailable = terminal_relative_budget(self.session)
+        if budget is not None:
+            hard = max(0, budget.input_limit())
+            auto = getattr(self.session, "context_policy", {}).get("auto_compact", True)
+            soft = f"{budget.soft_limit(hard):,}" if auto else "已关闭自动压缩"
+            lines.append(f"90% 延后压缩：实际触发参考 {soft}；"
+                         f"当前安全输入上限 {hard:,}（仅按真实窗口及配置；允许越过软线）")
+        elif unavailable is not None:
+            lines.append(f"90% 延后压缩未生效，使用旧预算：{unavailable}")
+        return lines
 
     def _config_options(self, key: str) -> tuple[str, list[dict[str, str]], str | None]:
         """Config 标签里枚举项的选择器标题、选项与当前值。"""
@@ -1269,7 +1280,7 @@ class CommandController:
             effective = await asyncio.to_thread(load_settings, self.workspace)
             self.settings = validate_settings({key: effective.enable_todo}, current=self.settings)
             return
-        elif key == "summary_model":
+        elif key in {"summary_model", "relative_context_budget"}:
             if self.session.turn_active or self.session.run_handle.is_active:
                 raise RuntimeError("Change context settings after the active turn has finished")
         elif key in {"notification_channel", "enable_default_effort", "enable_raccoon_auto_route"}:
@@ -1278,8 +1289,9 @@ class CommandController:
         else:
             raise ValueError(f"Unknown setting: {key}")
         self.remember(**{key: value})
-        if key in {"enable_raccoon_auto_route", "summary_model"}:
+        if key in {"enable_raccoon_auto_route", "summary_model", "relative_context_budget"}:
             self.session._terminal_settings = self.settings
+            self._context_cache_key = None
 
     async def _tool(self, name: str, arguments: dict, *, display: bool = True) -> Any:
         tool = self.session.agent.tools.get(name)

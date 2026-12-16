@@ -816,6 +816,23 @@ async def _run_agent_loop_impl(
 
         compact_engine = DefaultCompactEngine()
     context_engine = _services.context_engine
+    relative_budget = getattr(compact_engine, "relative_budget", None)
+    accept_relative_limit = getattr(context_engine, "enable_relative_input_limit", None)
+    if relative_budget is not None:
+        if (relative_budget.matches(llm) and callable(accept_relative_limit)
+                and accepts_request_output_tokens(llm, allow_kwargs=False)):
+            accept_relative_limit()
+            token_limit = relative_budget.input_limit()
+            if token_limit < 1:
+                msg = "The current context window leaves no room for model input and output."
+                yield ErrorEvent(message=msg, is_fatal=True, error_code="CONTEXT_INPUT_BUDGET_EXCEEDED",
+                                 error_category="context_length")
+                yield DoneEvent(stop_reason=StopReason.ERROR, final_content=msg)
+                return
+        else:
+            # 插件上下文或不支持逐请求限制输出的客户端继续旧策略。
+            compact_engine.relative_budget = relative_budget = None
+    relative_cap_notice = False
     calibration = getattr(context_engine, "token_calibration", None) or ContextTokenCalibration()
     compaction_state = getattr(context_engine, "compaction_state", None) or ContextCompactionState()
     if context_engine is not None:
@@ -1600,6 +1617,8 @@ async def _run_agent_loop_impl(
 
     # One extra iteration lets the model answer the step-budget wrap-up notice.
     for step in range(max_steps + 1):
+        if relative_budget is not None:
+            token_limit = max(1, relative_budget.input_limit(reactive_window, reactive_input_cap))
         terminal_compacted_at_step = False
         step_budget_exhausted = step == max_steps
         if resource_ledger is not None:
@@ -2140,6 +2159,16 @@ async def _run_agent_loop_impl(
                 yield await cancellation_done_event()
                 return
 
+            relative_output_room = None
+            if relative_budget is not None:
+                relative_output_room = relative_budget.output_room(projected_input_tokens(projection), reactive_window)
+                if relative_output_room < 1:
+                    msg = "The projected request leaves no room for output in the model context window."
+                    yield ErrorEvent(message=msg, is_fatal=True, error_code="CONTEXT_INPUT_BUDGET_EXCEEDED",
+                                     error_category="context_length")
+                    yield DoneEvent(stop_reason=StopReason.ERROR, final_content=msg)
+                    return
+
             # Only the accepted projection may publish new durable context.
             if materialized_messages:
                 messages.extend(materialized_messages)
@@ -2169,7 +2198,18 @@ async def _run_agent_loop_impl(
             declared_window = model_context_window(llm)
             windows = [value for value in (declared_window, reactive_window) if value is not None]
             window = min(windows, default=None) if request_output_override else None
-            if window is not None and request_max_output is not None:
+            if relative_output_room is not None:
+                # 明示的延后压缩模式按真实余量调整本次 API 上限；不修改持久设置或中断流式输出。
+                configured = request_max_output or 1
+                output_override = min(configured, relative_output_room)
+                if output_override < configured and not relative_cap_notice:
+                    relative_cap_notice = True
+                    yield ErrorEvent(
+                        message=f"Relative context budget reduced this request's output limit to {output_override:,} "
+                                f"tokens (configured: {configured:,}).",
+                        is_fatal=False, error_code="RELATIVE_CONTEXT_OUTPUT_LIMIT",
+                    )
+            elif window is not None and request_max_output is not None:
                 input_tokens = (
                     projected_input_tokens(projection) if context_engine is not None
                     else request_input_tokens(provider_request_messages, budget_tools_by_name, llm=llm,
@@ -2207,7 +2247,11 @@ async def _run_agent_loop_impl(
                     "step": step + 1,
                     "provider": request_provider,
                     "model": request_model,
-                    "tokenLimit": token_limit,
+                    "tokenLimit": projection_input_limit if relative_budget is not None else token_limit,
+                    **({"relativeBudget": {"hardInputLimit": projection_input_limit,
+                                           "softInputLimit": relative_budget.soft_limit(
+                                               projection_input_limit, reactive_window,
+                                           )}} if relative_budget is not None else {}),
                     **({"reactiveRetry": reactive_request_retry} if reactive_request_retry else {}),
                     **(
                         {
@@ -2606,18 +2650,30 @@ async def _run_agent_loop_impl(
                         request_reserve = max(extra_tokens + transient_tokens, projected_tokens - history_tokens)
                         tightened_limit = max(fixed_tokens + 768, (projected_tokens - request_reserve) * 4 // 5)
                         reactive_input_limit = token_limit
-                        if reactive_window is not None:
+                        if relative_budget is not None:
+                            compact_engine.relative_reported_window = reactive_window
+                            compact_engine.relative_reported_input_limit = reactive_input_cap
+                            reactive_input_limit = min(token_limit, relative_budget.input_limit(
+                                reactive_window, reactive_input_cap,
+                            ))
+                        elif reactive_window is not None:
                             output_reserve = min(
                                 configured_max_output if type(configured_max_output) is int else 0,
                                 OUTPUT_RESERVE_CAP_TOKENS,
                             )
                             observed_room = reactive_window - output_reserve - REQUEST_INPUT_HEADROOM_TOKENS
                             reactive_input_limit = min(reactive_input_limit, observed_room)
-                        if reactive_input_cap is not None:
+                        if reactive_input_cap is not None and relative_budget is None:
                             # Input-only limits exclude output, so only the request headroom applies.
                             reactive_input_limit = min(
                                 reactive_input_limit, reactive_input_cap - REQUEST_INPUT_HEADROOM_TOKENS,
                             )
+                        if relative_budget is not None and reactive_input_limit < 1:
+                            msg = "The provider's reported context window leaves no room for safe input and output."
+                            yield ErrorEvent(message=msg, is_fatal=True, error_code="CONTEXT_INPUT_BUDGET_EXCEEDED",
+                                             error_category="context_length", error_details=error_details)
+                            yield DoneEvent(stop_reason=StopReason.ERROR, final_content=msg)
+                            return
                         reactive_input_limit = max(1, reactive_input_limit)
                         if reactive_window is not None or reactive_input_cap is not None:
                             tightened_limit = min(tightened_limit, reactive_input_limit - request_reserve)
@@ -2756,6 +2812,8 @@ async def _run_agent_loop_impl(
             api_total_tokens = response.usage.total_tokens
             api_prompt_tokens = response.usage.prompt_tokens
             calibration.record(llm, reported_input_tokens(response.usage), request_local_input_tokens)
+            if relative_budget is not None:
+                compact_engine.observe_terminal_output(response.usage.context_tokens)
             yield TokenUsageEvent(total_tokens=api_total_tokens)
 
         # ── Hook: LLM response ─────────────────────────────
@@ -3122,7 +3180,8 @@ async def _run_agent_loop_impl(
                 boosted = min(boost, boost_cap)
                 if not stream_dropped and hasattr(llm, "set_ephemeral_max_output_tokens"):
                     if accepts_request_output_tokens(llm, allow_kwargs=False):
-                        pending_output_boost = boosted
+                        # 相对模式的路由已按目录输出能力限制；不能在重试时越过其上限。
+                        pending_output_boost = boosted if relative_budget is None else None
                     else:
                         llm.set_ephemeral_max_output_tokens(boosted)
                 _log.warning(
