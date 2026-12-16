@@ -2292,6 +2292,7 @@ async def run_agent(
     settings_reopen=None,
     stream_input: bool = False,
     replay_history: bool = True,
+    settings_reload: bool = False,
     transcript: cli_transcript.Transcript | None = None,
     usage_accumulators: dict[str, UsageAccumulator] | None = None,
 ) -> int:
@@ -2323,7 +2324,7 @@ async def run_agent(
                     session_id=session_id, cli_options=cli_options, output=output, attachments=attachments,
                     config_file=config_file, pending_input=pending_input, settings_reopen=settings_reopen,
                     stream_input=stream_input, replay_history=replay_history, transcript=transcript,
-                    usage_accumulators=usage_accumulators, fresh=fresh,
+                    usage_accumulators=usage_accumulators, fresh=fresh, settings_reload=settings_reload,
                 )
             except SessionSwitch as switch:
                 if switch.fresh is None:
@@ -2331,7 +2332,7 @@ async def run_agent(
                 fresh = switch.fresh
                 session_id, config_file = switch.session_id, switch.config_file
                 initial_goal, force_plan_start, verify_api = None, False, False
-                settings_reopen, attachments, replay_history = None, (), False
+                settings_reopen, attachments, replay_history, settings_reload = None, (), False, False
                 # 仅在实际丢弃待发输入时由新屏提示数量，单独的 /retry 记录无需打断欢迎区。
                 pending_input = switch.pending_input
                 if pending_input and not (pending_input.queued or pending_input.attachments or pending_input.draft):
@@ -2357,6 +2358,7 @@ async def _run_agent_session(
     pending_input: "PendingTerminalState | None", settings_reopen, stream_input: bool,
     replay_history: bool, transcript: cli_transcript.Transcript | None,
     usage_accumulators: dict[str, UsageAccumulator] | None, fresh: "FreshConversation | None",
+    settings_reload: bool = False,
 ) -> int:
     session_start = datetime.now()
     # One CLI process is one agent session → one managed BrowserContext.
@@ -2476,8 +2478,9 @@ async def _run_agent_session(
         cli_options is not None and not task and not stream_input and output is None
         and cli_panels.interactive_panels()
     )
+    quiet_settings_reload = modern_interactive and settings_reload
     startup_quiet = quiet or (
-        modern_interactive and not (terminal_settings and terminal_settings.verbose)
+        modern_interactive and (quiet_settings_reload or not (terminal_settings and terminal_settings.verbose))
     )
 
     try:
@@ -2731,30 +2734,32 @@ async def _run_agent_session(
             ) if terminal_settings else None,
             state={"project_service_snapshot": (cli_options or {}).get("project_service_snapshot")},
         )
-        agent_session = await AgentSession.open(
-            config=config, agent_factory=Agent,
-            **({"runtime": terminal_runtime} if terminal_runtime is not None else {}),
-            options=session_options,
-            host=HostBindings(
-                llm_client=llm_client, session_log=session_log,
-                prompt_suffix=(
-                    "Before delivery, combine the key acceptance checks into one minimal verification pass. "
-                    "Reuse previous passing evidence when it still applies. Once critical workflows, explicit "
-                    "requirements, and necessary safety checks pass, stop testing. Run targeted follow-up checks "
-                    "only for a specific defect, missing necessary evidence, or a change that affects previously "
-                    "verified behavior. For visual tasks, check representative frames and key animation and "
-                    "interaction states rather than sweeping every viewport size or frame. Always run tests "
-                    "explicitly required by the user or project and any necessary safety checks."
-                    if terminal_settings and terminal_settings.reduce_test_tasks else None
+        # 只让本次初始化及其后台 MCP 加载继承静默；后续显式操作照常报告。
+        with quiet_mcp_output() if quiet_settings_reload else nullcontext():
+            agent_session = await AgentSession.open(
+                config=config, agent_factory=Agent,
+                **({"runtime": terminal_runtime} if terminal_runtime is not None else {}),
+                options=session_options,
+                host=HostBindings(
+                    llm_client=llm_client, session_log=session_log,
+                    prompt_suffix=(
+                        "Before delivery, combine the key acceptance checks into one minimal verification pass. "
+                        "Reuse previous passing evidence when it still applies. Once critical workflows, explicit "
+                        "requirements, and necessary safety checks pass, stop testing. Run targeted follow-up checks "
+                        "only for a specific defect, missing necessary evidence, or a change that affects previously "
+                        "verified behavior. For visual tasks, check representative frames and key animation and "
+                        "interaction states rather than sweeping every viewport size or frame. Always run tests "
+                        "explicitly required by the user or project and any necessary safety checks."
+                        if terminal_settings and terminal_settings.reduce_test_tasks else None
+                    ),
+                    base_tools_factory=partial(initialize_base_tools, quiet=True) if startup_quiet else initialize_base_tools,
+                    workspace_tools_factory=add_workspace_tools,
+                    output=quiet_output if startup_quiet else print,
                 ),
-                base_tools_factory=partial(initialize_base_tools, quiet=True) if startup_quiet else initialize_base_tools,
-                workspace_tools_factory=add_workspace_tools,
-                output=quiet_output if startup_quiet else print,
-            ),
-            thinking_enabled=deep_think, env_context=cli_env_context,
-            session_id=logical_session_id,
-            force_plan_start=force_plan_start,
-        )
+                thinking_enabled=deep_think, env_context=cli_env_context,
+                session_id=logical_session_id,
+                force_plan_start=force_plan_start,
+            )
         try:
             from box_agent.session_log import run_session_write
             await run_session_write(session_log, session_service.record_metadata, session_log,
@@ -3300,6 +3305,7 @@ async def _run_agent_session(
                     settings_reopen=settings_reopen, attachments=attachments,
                     usage_accumulators=usage_accumulators, retry_indicator=retry_indicator,
                     show_welcome=True, replay_history=session_open.resumed and replay_history, fresh=fresh,
+                    settings_reload=quiet_settings_reload and session_open.resumed,
                 )
 
             # 9. Setup prompt_toolkit session
@@ -4248,6 +4254,7 @@ async def _run_interactive_terminal(
     usage_accumulators: dict[str, UsageAccumulator] | None = None,
     retry_indicator: "_RetryIndicator | None" = None,
     show_welcome: bool = False, replay_history: bool = False, fresh: "FreshConversation | None" = None,
+    settings_reload: bool = False,
 ) -> int:
     from box_agent.cli_screen import TerminalDisplay, suspend_screen
     from box_agent.cli_commands import COMMANDS, CommandController, SessionSwitch
@@ -4415,6 +4422,14 @@ async def _run_interactive_terminal(
             refresh_welcome = await _print_terminal_header(session, settings, workspace_dir, session_id)
             if replay_history:
                 _replay_resumed_session(agent, renderer)
+            elif settings_reload and display.mode == "fullscreen":
+                # 新的备用屏重画已提交的对话，不给进程内的详情记录重复记账。
+                # 经典模式的原终端滚动历史未被清掉，不需要重放。
+                details, renderer.transcript = renderer.transcript, None
+                try:
+                    _replay_resumed_session(agent, renderer)
+                finally:
+                    renderer.transcript = details
         if fresh is not None:
             renderer.render_command_echo(fresh.command)
         idle_title = _refresh_title()
@@ -5174,6 +5189,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     settings_reopen = None
     failed_reopen = None
     replay_history = True
+    settings_reload = False
     transcript = cli_transcript.Transcript()
     # 会话累计器按会话 ID 保留：同一会话重开沿用旧累计，切到别的会话重新计数。
     usage_accumulators: dict[str, UsageAccumulator] = {}
@@ -5200,13 +5216,15 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                     settings_reopen=settings_reopen,
                     stream_input=args.input_format == "stream-json",
                     replay_history=replay_history,
+                    settings_reload=settings_reload,
                     transcript=transcript,
                     usage_accumulators=usage_accumulators,
                 )
             )
         except SessionSwitch as switch:
             # 只重载原会话的工具不需要额外的模型探测请求。
-            verify_api = not args.no_verify_api and not (switch.same_session and switch.reload_tools)
+            settings_reload = switch.same_session and switch.reload_tools
+            verify_api = not args.no_verify_api and not settings_reload
             replay_history = switch.replay_history
             # 首个交互会话的 ID 在 run_agent 内生成；这里的 session_id 可能仍是 None。
             if not switch.same_session:
@@ -5244,6 +5262,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
         from box_agent.settings_store import SettingsConflictError
 
         failed_reopen, settings_reopen = settings_reopen, None
+        settings_reload = False
         if failed_reopen.pending_input is not None and failed_reopen.pending_input.reopen_notice:
             # 恢复原会话时保留输入，但不能宣告已回滚的设置生效。
             from dataclasses import replace
