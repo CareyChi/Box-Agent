@@ -218,6 +218,27 @@ def clean_endpoint(text: str) -> str:
     return text
 
 
+def _validate_extensions(key: str, value: Any) -> None:
+    """只在用户确认修改时检查格式，不导入用户配置的模块。"""
+    if key == "hooks":
+        if not isinstance(value, list) or any(
+            not isinstance(name, str) or "." not in name or not all(part.isidentifier() for part in name.split("."))
+            for name in value
+        ):
+            raise ValueError("请输入包含完整模块及类名的列表，如 [\"example.MyHook\"]")
+    if key == "plugins":
+        from .plugins.cua.config import CuaConfig
+        from .plugins.repl.config import ReplConfig
+
+        try:
+            if "cua" in value:
+                CuaConfig.model_validate(value["cua"])
+            if "repl" in value:
+                ReplConfig.model_validate(value["repl"])
+        except ValidationError:
+            raise ValueError("内置插件配置无效，请检查 cua 或 repl 字段") from None
+
+
 @dataclass(frozen=True)
 class Configuration:
     path: Path
@@ -269,6 +290,7 @@ class Configuration:
                 raise ValueError("密钥只能在用户配置目录中写入")
         if option.choices and value not in option.choices and not (option.nullable and value is None):
             raise ValueError("该选项不受支持")
+        _validate_extensions(key, value)
         # 复制修改路径，避免改变 YAML 锚点引用的其他对象。
         data = dict(self.raw)
         node = data

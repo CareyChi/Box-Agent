@@ -869,23 +869,28 @@ class CommandController:
         user = read_settings_file(settings_path(self.workspace))
         legacy = read_settings_file(legacy_settings_path())
         return {
-            "default_permission": user.get("permission_mode", legacy.get("permission_mode")),
+            "default_permission": (user.get("permission_mode") or legacy.get("permission_mode")),
             "status_line": "statusLine" in user,
         }
 
     async def _default_permission_panel(self) -> None:
         from box_agent.cli_config_panel import confirm_save
-        from box_agent.cli_settings import asave_settings
+        from box_agent.cli_settings import asave_settings, reset_user_permission_default
 
-        mode = await self.terminal.choose("默认权限模式 · 仅影响新会话", [
+        mode = await self.terminal.choose("默认权限模式 · 下次启动时使用，不改变当前会话", [
             ("default", "default · 常规审批"),
             ("acceptEdits", "acceptEdits · 自动批准工作区编辑"),
             ("plan", "plan · 先批准计划"),
             ("full", "full · 绕过文件与命令审批"),
-        ], self._user_defaults()["default_permission"])
+            ("inherit", "恢复继承 · 移除用户设置覆盖"),
+        ], self._user_defaults()["default_permission"] or "inherit")
         if mode is None:
             return
-        if mode == "full" and not await confirm_save(self.terminal, "新会话将默认绕过文件与命令审批，确认启用？"):
+        if mode == "inherit":
+            if await confirm_save(self.terminal, "移除用户覆盖？将重新使用下层默认权限，可能包含 full"):
+                await reset_user_permission_default(self.workspace)
+            return
+        if mode == "full" and not await confirm_save(self.terminal, "下次启动将默认绕过文件与命令审批，确认启用？"):
             return
         await asave_settings({"permission_mode": mode}, workspace=self.workspace)
 

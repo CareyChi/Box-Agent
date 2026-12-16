@@ -306,6 +306,15 @@ async def asaved_settings(values: Mapping[str, Any], *, workspace: str | Path,
         raise
 
 
+async def reset_user_permission_default(workspace: str | Path) -> None:
+    """移除用户覆盖而不写无效的 null；旧用户层与项目层维持原优先级。"""
+    def reset(current: dict[str, Any]) -> dict[str, Any]:
+        current.pop("permission_mode", None)
+        return current
+
+    await run_session_io(update_settings, reset, workspace=workspace)
+
+
 async def asave_settings(values: Mapping[str, Any], *, workspace: str | Path,
                          scope: str = "user", home: Path | None = None) -> Path:
     async with asaved_settings(values, workspace=workspace, scope=scope, home=home) as path:

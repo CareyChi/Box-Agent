@@ -279,3 +279,26 @@ async def test_real_secret_prompt_does_not_echo_or_record_history(tmp_path):
         assert await asyncio.wait_for(task, timeout=4) == "secret-choice"
         assert "secret-choice" not in "".join(screen) and "never-prefill" not in "".join(screen)
         assert not history.exists() or not history.read_bytes()
+
+@pytest.mark.asyncio
+async def test_inherited_permission_removes_only_user_override(tmp_path, monkeypatch):
+    terminal = Dialog("default_permission_mode", choices=["inherit", "cancel"])
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+    save_settings({"permission_mode": "plan", "verbose": True}, workspace=tmp_path)
+    await controller.dispatch("/settings")
+    assert load_settings(tmp_path).permission_mode == "plan"
+    controller.terminal = Dialog("default_permission_mode", choices=["inherit", "save"])
+    await controller.dispatch("/config")
+    assert not writes and _saved_settings(tmp_path) == {"verbose": True}
+    assert load_settings(tmp_path, profile={"permission_mode": "acceptEdits"}).permission_mode == "acceptEdits"
+
+
+@pytest.mark.parametrize("key,value", [
+    ("hooks", ["not-a-class"]), ("plugins", {"repl": {"trusted_local_code": "private"}}),
+    ("plugins", {"cua": {"runtime": {"mode": "external", "enabled": True}}}),
+])
+def test_extension_validation_before_persistence(config_file, key, value):
+    original = config_file.read_bytes()
+    with pytest.raises(ValueError) as exc:
+        Configuration.read(config_file).save(key, value)
+    assert config_file.read_bytes() == original and "private" not in str(exc.value)
