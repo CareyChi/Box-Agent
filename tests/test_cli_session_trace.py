@@ -460,7 +460,9 @@ async def test_legacy_entry_dispatches_local_commands_and_aliases(cli_trace_setu
 
     class Prompts:
         def __init__(self, *args, **kwargs):
-            pass
+            assert kwargs.get("auto_suggest") is None
+            assert kwargs["history"] is not None
+            assert kwargs["completer"] is not None
 
         async def prompt_async(self, *args, **kwargs):
             return next(inputs)

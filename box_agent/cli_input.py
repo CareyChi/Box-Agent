@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.application.run_in_terminal import in_terminal
-from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
@@ -1599,7 +1598,6 @@ class TerminalInput:
         self._bindings = self._key_bindings()
         self.session = PromptSession(
             history=self._chat_history,
-            auto_suggest=AutoSuggestFromHistory(),
             completer=_SlashAwareCompleter(
                 completer,
                 self._menu,

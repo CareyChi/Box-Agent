@@ -201,6 +201,32 @@ def test_up_pops_last_queued_message_when_input_empty(tmp_path):
         asyncio.run(exercise(pipe))
 
 
+def test_plain_input_never_suggests_history_but_arrows_still_recall_it(tmp_path):
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        buffer = terminal.session.default_buffer
+        prefix = "执行 SVG"
+        previous = prefix + " 动画的历史任务"
+        buffer.history.append_string(previous)
+        pending = asyncio.create_task(terminal.read())
+        await wait_until(lambda: buffer.working_index == 1)
+        pipe.send_text(prefix)
+        await wait_until(lambda: buffer.text == prefix)
+        if buffer.auto_suggest is not None:
+            assert await buffer.auto_suggest.get_suggestion_async(buffer, buffer.document) is None
+        assert buffer.suggestion is None
+        pipe.send_text("\x1b[C\t!")
+        await wait_until(lambda: buffer.text.endswith("!"))
+        assert buffer.text == prefix + "!"
+        pipe.send_text("\x1b[A")
+        await wait_until(lambda: buffer.text == previous)
+        pipe.send_text("\x1b[B\r")
+        assert await asyncio.wait_for(pending, 2) == prefix + "!"
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
 def test_up_down_multiline_moves_lines_then_history(tmp_path):
     async def exercise(pipe):
         terminal = make_terminal(tmp_path, pipe, commands={})

@@ -35,7 +35,6 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from prompt_toolkit import PromptSession
-from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
@@ -779,7 +778,6 @@ def print_help():
   {Colors.BRIGHT_CYAN}Ctrl+J{Colors.RESET}     - Insert newline (also Ctrl+Enter)
   {Colors.BRIGHT_CYAN}Tab{Colors.RESET}        - Auto-complete commands
   {Colors.BRIGHT_CYAN}↑/↓{Colors.RESET}        - Browse command history
-  {Colors.BRIGHT_CYAN}→{Colors.RESET}          - Accept auto-suggestion
 
 {Colors.BOLD}{Colors.BRIGHT_YELLOW}Usage:{Colors.RESET}
   - Enter your task directly, Agent will help you complete it
@@ -3318,13 +3316,11 @@ async def _run_agent_session(
                 """Insert a newline"""
                 event.current_buffer.insert_text("\n")
 
-            # Create prompt session with history and auto-suggest
             # Use FileHistory for persistent history across sessions (stored in user's home directory)
             history_file = state_path('.history')
             history_file.parent.mkdir(parents=True, exist_ok=True)
             session = PromptSession(
                 history=FileHistory(str(history_file)),
-                auto_suggest=AutoSuggestFromHistory(),
                 completer=command_completer,
                 style=prompt_style,
                 key_bindings=kb,
