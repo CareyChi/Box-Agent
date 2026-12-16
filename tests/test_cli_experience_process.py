@@ -213,7 +213,7 @@ def _read_config_panel(child, *rows, footer="? for shortcuts"):
     child.send("/config\r")
     for row in rows:
         _expect_panel_value(child, row)
-    child.expect_exact("Esc to cancel")
+    child.expect_exact("Esc close")
     child.send("\x1b")
     child.expect_exact(footer)
 
