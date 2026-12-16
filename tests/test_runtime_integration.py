@@ -90,6 +90,130 @@ async def complete_turn(session, text):
     return events
 
 
+@pytest.mark.parametrize("auto,ratio,seed_history", [
+    (True, None, False), (True, 0.75, False), (True, 0.75, True), (False, 0.75, True),
+])
+async def test_live_terminal_meter_reads_the_kernel_budget_and_drops_it_at_turn_end(
+    tmp_path, monkeypatch, auto, ratio, seed_history,
+):
+    from dataclasses import replace
+
+    from box_agent.compact_policy import ControlledCompactEngine
+    from box_agent.context_control import context_status, terminal_context_meter
+    from box_agent.context_input import DefaultContextEngine
+    from box_agent.kernel.context_engine import request_input_tokens
+
+    monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    model = ScenarioModel(completed_rounds=12)
+    projections, decisions, received = [], [], []
+    log = SessionLog.create(tmp_path / "logs", session_id="live-meter", cwd=tmp_path)
+    session = await open_session(tmp_path, log, model)
+    try:
+        if seed_history:
+            await complete_turn(session, "Initial work.")
+        session._terminal_settings = object()
+        configure_context(session, auto_compact=auto, compact_threshold=ratio, token_budget=60_000)
+
+        prepare = DefaultContextEngine.aprepare_request
+        compact = ControlledCompactEngine.compact_if_needed
+        stream = model.generate_stream
+
+        async def project(engine, history, **kwargs):
+            view = await prepare(engine, history, **kwargs)
+            # 请求专用的开销和必须预留的引用预算模拟非零动态余量。
+            view = replace(view, total_input_tokens=view.total_input_tokens + 3_000,
+                           required_reference_tokens=view.required_reference_tokens + 5_000)
+            projections.append(view)
+            return view
+
+        async def decide(engine, inputs):
+            decisions.append(inputs)
+            return await compact(engine, inputs)
+
+        async def generate(*args, **kwargs):
+            # 刻意传入不同的空闲估算；实际运行时应读取本次请求的成对数据。
+            received.append(terminal_context_meter(session, 123_456))
+            async for part in stream(*args, **kwargs):
+                yield part
+
+        monkeypatch.setattr(DefaultContextEngine, "aprepare_request", project)
+        monkeypatch.setattr(ControlledCompactEngine, "compact_if_needed", decide)
+        monkeypatch.setattr(model, "generate_stream", generate)
+        await complete_turn(session, "Do a short follow-up.")
+        assert len(received) == len(decisions) == len(projections) == 1
+        if auto and ratio and seed_history:
+            inputs, = decisions
+            assert inputs.token_limit < 60_000 - 5_000
+            estimated = request_input_tokens(list(inputs.main_request_history), inputs.estimate_tools,
+                                             llm=inputs.llm, calibration=inputs.calibration)
+            assert received == [(estimated, int(inputs.token_limit * ratio))]
+        else:
+            assert received == [(projections[0].total_input_tokens, 60_000)]
+
+        status = context_status(session)
+        expected_idle_limit = int(60_000 * ratio) if auto and ratio else 60_000
+        assert terminal_context_meter(session, status["estimated_tokens"]) == (
+            status["estimated_tokens"], expected_idle_limit,
+        )
+        configure_context(session, auto_compact=False, compact_threshold=0.25, token_budget=50_000)
+        assert terminal_context_meter(session, status["estimated_tokens"]) == (status["estimated_tokens"], 50_000)
+        assert status["context_window"] == 200_000
+    finally:
+        await session.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("reject_candidate", [False, True])
+async def test_terminal_meter_rechecks_soft_trigger_after_compaction_without_compacting_again(
+    tmp_path, monkeypatch, reject_candidate,
+):
+    from dataclasses import replace
+
+    from box_agent.context_control import terminal_context_meter
+    from box_agent.context_input import DefaultContextEngine
+
+    monkeypatch.delenv("BOX_AGENT_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    log = SessionLog.create(tmp_path / "logs", session_id="meter-soft-limit", cwd=tmp_path)
+    model = ScenarioModel()
+    session = await open_session(tmp_path, log, model)
+    try:
+        for index in range(9):
+            await complete_turn(session, f"Review module {index}.")
+        session._terminal_settings = object()
+        configure_context(session, compact_threshold=0.26)
+        received = []
+        stream = model.generate_stream
+        preview = DefaultContextEngine.apreview_request
+
+        async def capture(*args, **kwargs):
+            received.append((kwargs.get("call_kind", ""), *terminal_context_meter(session, 0)))
+            async for part in stream(*args, **kwargs):
+                yield part
+
+        async def reject(engine, history, **kwargs):
+            view = await preview(engine, history, **kwargs)
+            return replace(view, blocked_reason="Fixture rejects the compacted projection", budget_blocked=True)
+
+        if reject_candidate:
+            monkeypatch.setattr(DefaultContextEngine, "apreview_request", reject)
+        monkeypatch.setattr(model, "generate_stream", capture)
+        events = await complete_turn(session, "Finish the requested review.")
+        summary, main = received
+        assert summary[0] == "context_summary" and summary[1] >= summary[2] == 20_800
+        assert main[0] != "context_summary"
+        if reject_candidate:
+            assert main[2] == 80_000 and main[1] >= summary[1]
+            assert not any(isinstance(event, SummarizationEvent) for event in events)
+        else:
+            assert main[1] < main[2] == 20_800
+            assert len([event for event in events if isinstance(event, SummarizationEvent)]) == 1
+    finally:
+        await session.aclose()
+        log.close()
+
+
 @pytest.mark.parametrize("mode", ["manual", "auto"])
 @pytest.mark.parametrize("summary_failure", [False, True])
 async def test_managed_execution_keeps_profile_and_task_across_compaction_and_reopen(tmp_path, monkeypatch, mode, summary_failure):

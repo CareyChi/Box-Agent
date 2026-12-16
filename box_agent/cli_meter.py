@@ -45,6 +45,8 @@ def footer_meter(
     """按固定栏宽排布；极窄时优先保留会话积分与缓存，再保留账户余额。"""
     used = context.get("estimated_tokens") if context else None
     window = context.get("context_window") if context else None
+    if context and (request_meter := context.get("footer_meter")) is not None:
+        used, window = request_meter
     known = type(used) is int and used >= 0 and type(window) is int and window > 0
     show_context = known or (metrics is not None and metrics != (None, None))
     if not show_context and office_points is None:

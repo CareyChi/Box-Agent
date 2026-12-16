@@ -80,6 +80,28 @@ def test_meter_fill_and_narrow_terminal_degradation():
     assert "✦ 0" in missing and "%" not in missing
 
 
+def test_footer_uses_same_actual_threshold_for_label_bar_and_warning():
+    from box_agent.cli_input import _context_remaining
+
+    opts = {"width": 120, "session_metrics": ("2", 97.1), "office_points": "460"}
+    info = {"context_window": 400_000, "estimated_tokens": 140_200, "input_limit": 304_000,
+            "trigger_tokens": 304_000, "footer_meter": (140_200, 304_000)}
+    row = _text(format_footer_line(context=info, **opts))
+    assert "140.2K / 304K" in row and "46.1%" in row and "400K" not in row
+    assert _context_remaining(info) == (54, True)
+
+    live = dict(info, footer_meter=(150_000, 152_000))
+    remaining, auto = _context_remaining(live)
+    row2 = _text(format_footer_line(
+        context=live, context_remaining_percent=remaining, auto_compact=auto, **opts,
+    ))
+    assert (remaining, auto) == (1, True)
+    assert "150K / 152K" in row2 and "98.7%" in row2
+    assert [get_cwidth(row.split(token)[0]) for token in ("($)", "▤✓", "✦")] == [61, 71, 111]
+    assert [get_cwidth(row2.split(token)[0]) for token in ("($)", "▤✓", "✦")] == [61, 71, 111]
+    assert _context_remaining(dict(info, auto_compact=False)) == (54, False)
+
+
 @pytest.fixture
 def office(tmp_path, monkeypatch):
     auth = tmp_path / "auth.json"

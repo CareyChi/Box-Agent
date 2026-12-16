@@ -12,7 +12,7 @@ from typing import Any, Literal
 from .agent import AgentRunOptions
 from .cli_settings import CLISettings, CompactMode
 from .context_input import DefaultContextEngine
-from .compact_policy import ControlledCompactEngine, ThresholdState as _ThresholdState
+from .compact_policy import ControlledCompactEngine, ThresholdState as _ThresholdState, compaction_trigger_tokens
 from .kernel.context_engine import (
     _is_real_user_message, _local_message_tokens, _summary_observer, context_text_counter, partial_compaction_boundary,
     request_input_tokens,
@@ -129,6 +129,9 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
             services = replace(services, summary_llm=None)
         options = replace(options, kernel_services=services,
                           summary_llm=None if options.summary_llm is implicit_summary else options.summary_llm)
+    if not terminal and hasattr(session, "_terminal_compact_engine"):
+        # 模型切换的首轮过渡没有终端阈值观测器，不能复用上一轮的请求数据。
+        session._terminal_compact_engine = None
     if (not terminal and mode == "normal" and policy.get("auto_compact", True)
             and policy.get("compact_threshold") is None and not profile_context):
         return options
@@ -142,6 +145,8 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
         stage_terminal_automatic=terminal,
     )
     session._context_threshold_state = engine.threshold_state
+    if terminal:
+        session._terminal_compact_engine = engine
     services = options.kernel_services
     if services is not None:
         services = replace(services, compact_engine=engine)
@@ -185,6 +190,28 @@ def context_status(session: Any) -> dict[str, Any]:
         "trigger_tokens": int(agent.token_limit * (policy.get("compact_threshold") or 1)),
         "usage": latest_usage.reported_usage() if latest_usage else None,
     }
+
+
+def terminal_context_meter(session: Any, estimated: int) -> tuple[int, int]:
+    """给页脚提供同一口径的已用与阈值；空闲时显示下一次请求的本地估算。"""
+    # /compact 也会标记 turn_active，但它没有可复用的上一轮主请求投影。
+    if getattr(session, "_active_run_task", None) is not None:
+        engine = getattr(session, "_terminal_compact_engine", None)
+        if engine is not None and engine.terminal_meter is not None:
+            return engine.terminal_meter
+
+    agent = session.agent
+    llm = getattr(session, "session_llm", None) or getattr(agent, "llm", None)
+    limit = bound_context_token_limit(llm, agent.token_limit)
+    policy = getattr(session, "context_policy", {})
+    ratio = policy.get("compact_threshold")
+    if ratio is not None and policy.get("auto_compact", True) and any(
+        message.is_model_response for message in agent.messages
+    ):
+        trigger = compaction_trigger_tokens(limit, ratio)
+        if estimated < trigger or not getattr(getattr(session, "_context_threshold_state", None), "suspended", False):
+            limit = trigger
+    return estimated, limit
 
 
 def context_breakdown(session: Any, *, details: Callable[..., None] | None = None) -> dict[str, int]:

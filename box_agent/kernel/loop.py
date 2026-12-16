@@ -1526,6 +1526,12 @@ async def _run_agent_loop_impl(
         return event
 
     stage_terminal_compaction = getattr(compact_engine, "stage_terminal_automatic", False)
+    observe_terminal_input = (
+        getattr(compact_engine, "observe_terminal_input", None) if stage_terminal_compaction else None
+    )
+    observe_reprepared_terminal_input = (
+        getattr(compact_engine, "observe_reprepared_terminal_input", None) if stage_terminal_compaction else None
+    )
     terminal_compacted_at_step = False
 
     def has_compactable_history() -> bool:
@@ -1855,6 +1861,21 @@ async def _run_agent_loop_impl(
                     projection.messages, budget_tools_by_name, llm=llm, calibration=calibration,
                 )
 
+            def projection_history_limit(view, projected_tokens, input_limit):
+                estimated_history, _ = _estimate_context_from_latest_response(
+                    messages,
+                    budget_tools_by_name,
+                    api_total_tokens=api_total_tokens,
+                    api_prompt_tokens=api_prompt_tokens,
+                    llm=llm,
+                    calibration=calibration,
+                )
+                request_reserve = max(
+                    extra_tokens + transient_tokens,
+                    projected_tokens - estimated_history,
+                ) + getattr(view, "required_reference_tokens", 0)
+                return max(1, input_limit - request_reserve)
+
             async def preflight_compacted(history, *, input_limit=token_limit):
                 if not callable(getattr(context_engine, "apreview_request", None)):
                     return "The context engine cannot preview terminal compaction."
@@ -1885,6 +1906,9 @@ async def _run_agent_loop_impl(
                         # Never use the shortened preview as the live binding.
                         projection = await prepare_request(messages)
                         cannot_compact_request = bool(projection.blocked_reason and not projection.budget_blocked)
+            observed_projection = projection
+            if observe_terminal_input is not None:
+                observe_terminal_input(projected_input_tokens(projection), token_limit)
             # A blocked projection means the complete request is over budget.
             # Compact at a slightly tighter history limit to leave room for
             # provider-side framing, then always rebind/reproject the live
@@ -1939,19 +1963,7 @@ async def _run_agent_loop_impl(
             elif cannot_compact_request:
                 result = CompactionOutcome(None, 0, 0)
             else:
-                estimated_history, _ = _estimate_context_from_latest_response(
-                    messages,
-                    budget_tools_by_name,
-                    api_total_tokens=api_total_tokens,
-                    api_prompt_tokens=api_prompt_tokens,
-                    llm=llm,
-                    calibration=calibration,
-                )
-                request_reserve = max(
-                    extra_tokens + transient_tokens,
-                    projected_input_tokens(projection) - estimated_history,
-                ) + getattr(projection, "required_reference_tokens", 0)
-                compaction_limit = max(1, token_limit - request_reserve)
+                compaction_limit = projection_history_limit(projection, projected_input_tokens(projection), token_limit)
                 for compaction_attempt in range(MAX_CONTEXT_COMPACTION_ATTEMPTS):
                     if cancelled():
                         yield await cancellation_done_event()
@@ -2083,6 +2095,18 @@ async def _run_agent_loop_impl(
             materialized_messages = ()
             history_edits = ()
             if context_engine is not None:
+                if observe_reprepared_terminal_input is not None and projection is not observed_projection:
+                    # 使用新投影重算提前阈值，只刷新页脚，不再次发起压缩。
+                    measured = projected_input_tokens(projection)
+                    observe_reprepared_terminal_input(
+                        measured, projection_input_limit,
+                        has_model_response=any(message.is_model_response for message in messages),
+                        history_limit=lambda: projection_history_limit(projection, measured, projection_input_limit),
+                        count_threshold_input=lambda: request_input_tokens(
+                            list(projection.messages), budget_tools_by_name, llm=llm, calibration=calibration,
+                        ),
+                    )
+                    observed_projection = projection
                 request_messages = projection.context_messages
                 provider_request_messages = projection.messages
                 skill_references = projection.references
@@ -2590,6 +2614,8 @@ async def _run_agent_loop_impl(
                         reactive_input_limit = max(1, reactive_input_limit)
                         if reactive_window is not None or reactive_input_cap is not None:
                             tightened_limit = min(tightened_limit, reactive_input_limit - request_reserve)
+                            if observe_terminal_input is not None:
+                                observe_terminal_input(projected_tokens, reactive_input_limit)
                         tightened_limit = max(1, min(tightened_limit, history_token_limit))
                         result, summarization_event = await compact_context(
                             tightened_limit, force=True, estimate_tools=budget_tools_by_name,

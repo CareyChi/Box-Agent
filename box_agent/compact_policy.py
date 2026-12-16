@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 import inspect
 
@@ -15,6 +16,11 @@ from .schema import Message
 @dataclass
 class ThresholdState:
     suspended: bool = False
+
+
+def compaction_trigger_tokens(input_limit: int, ratio: float) -> int:
+    """显式提前压缩与页脚共用取整方式。"""
+    return max(1, int(input_limit * ratio))
 
 
 class ControlledCompactEngine:
@@ -44,6 +50,23 @@ class ControlledCompactEngine:
         self.delegate = delegate or DefaultCompactEngine()
         self.policy_messages = policy_messages
         self.threshold_state = threshold_state or ThresholdState()
+        self.terminal_meter: tuple[int, int] | None = None
+
+    def observe_terminal_input(self, estimated: int, limit: int) -> None:
+        """记录内核本次完整请求预检的统计口径；不修改判定或投影。"""
+        self.terminal_meter = estimated, limit
+
+    def observe_reprepared_terminal_input(
+        self, estimated: int, request_limit: int, *, has_model_response: bool,
+        history_limit: Callable[[], int], count_threshold_input: Callable[[], int],
+    ) -> None:
+        """重投影后更新阈值和用量，不再触发第二次压缩。"""
+        self.observe_terminal_input(estimated, request_limit)
+        if self.auto_compact and self.compact_threshold is not None and has_model_response:
+            trigger = compaction_trigger_tokens(history_limit(), self.compact_threshold)
+            estimate = count_threshold_input()
+            if not self.threshold_state.suspended or estimate < trigger:
+                self.observe_terminal_input(estimate, trigger)
 
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
         if self.stage_terminal_automatic and not inputs.require_summary:
@@ -78,12 +101,17 @@ class ControlledCompactEngine:
                     inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
                     llm=inputs.llm, calibration=inputs.calibration,
                 )
-                trigger = max(1, int(inputs.token_limit * self.compact_threshold))
+                trigger = compaction_trigger_tokens(inputs.token_limit, self.compact_threshold)
                 if estimate < trigger:
                     self.threshold_state.suspended = False
-                early = (not inputs.force and (inputs.skip_check or estimate < inputs.token_limit)
-                         and estimate >= trigger and not self.threshold_state.suspended
-                         and any(message.is_model_response for message in inputs.history))
+                eligible = (
+                    not inputs.force and (inputs.skip_check or estimate < inputs.token_limit)
+                    and not self.threshold_state.suspended
+                    and any(message.is_model_response for message in inputs.history)
+                )
+                if eligible and self.stage_terminal_automatic and self.terminal_meter is not None:
+                    self.observe_terminal_input(estimate, trigger)
+                early = eligible and estimate >= trigger
                 if early:
                     inputs = replace(inputs, force=True, skip_check=False)
             result = await self.delegate.compact_if_needed(inputs)

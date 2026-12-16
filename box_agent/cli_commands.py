@@ -734,16 +734,21 @@ class CommandController:
     def context_info(self) -> dict[str, Any]:
         """返回缓存的上下文状态，供输入框下方状态行消费。"""
 
-        from box_agent.context_control import context_status
+        from box_agent.context_control import context_status, terminal_context_meter
 
         agent = self.session.agent
-        cache_key = (len(agent.messages), agent.api_total_tokens, agent.token_limit,
-                     getattr(self.session, "_terminal_window", None),
+        llm = getattr(self.session, "session_llm", None) or getattr(agent, "llm", None)
+        latest_message = agent.messages[-1] if agent.messages else None
+        cache_key = (id(agent), id(llm), getattr(llm, "model", None), len(agent.messages), id(latest_message),
+                     agent.api_total_tokens, agent.token_limit, getattr(self.session, "_terminal_window", None),
                      self.settings.auto_compact, self.settings.compact_threshold, self.settings.token_budget)
         if cache_key != self._context_cache_key:
             self._context_cache = context_status(self.session)
             self._context_cache_key = cache_key
-        return self._context_cache
+        return {
+            **self._context_cache,
+            "footer_meter": terminal_context_meter(self.session, self._context_cache["estimated_tokens"]),
+        }
 
     def footer(self) -> list[tuple[str, str]]:
         info = self.context_info()
