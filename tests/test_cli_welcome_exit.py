@@ -445,13 +445,18 @@ def test_nested_config_changes_and_theme_refresh_the_same_welcome_line(cli_fixtu
         with redirect_stdout(header):
             return await original_header(*args, **kwargs)
 
-    async def change_in_panel(controller, initial):
+    async def change_in_panel(controller, key):
+        assert key == "model"
         controller.session.config.llm.model, controller.session.reasoning_effort = next(changes)
         controller.renderer.set_theme("dark", color=True)
 
     class InspectTerminal(cli_input.TerminalInput):
         def __init__(self, **kwargs):
             super().__init__(**kwargs, input=pipe, output=DummyOutput())
+
+        async def show_panel(self, title, tabs, *, initial=0):
+            # 进入设置修改模型再退出，让真实面板返回本轮命令结果。
+            return None if initial == 1 else (1, "model")
 
         async def read(self, **kwargs):
             seen.append(header._entries[0].display_text(100).splitlines()[1])
@@ -460,7 +465,7 @@ def test_nested_config_changes_and_theme_refresh_the_same_welcome_line(cli_fixtu
     monkeypatch.setattr(cli, "_print_terminal_header", show_header)
     monkeypatch.setattr(cli_input, "TerminalInput", InspectTerminal)
     monkeypatch.setattr(CommandController, "_panels_available", lambda self: True)
-    monkeypatch.setattr(CommandController, "_settings_panel", change_in_panel)
+    monkeypatch.setattr(CommandController, "_change_config", change_in_panel)
     monkeypatch.setattr(sys, "argv", [
         "box-agent", "--config", str(config), "--workspace", str(workspace), "--no-verify-api", "--no-sandbox",
     ])

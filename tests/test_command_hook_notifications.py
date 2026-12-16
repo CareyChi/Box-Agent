@@ -30,10 +30,23 @@ def read_model(path, call_id):
     ])
 
 
+def parallel_capture_command(tmp_path):
+    # Windows 多进程向同一文件追加会相互覆盖；每个运行单独记录，保留事件原序。
+    return command_script(tmp_path, "import json,sys\np=json.load(sys.stdin)\n"
+        f"path={str(tmp_path / 'events-')!r} + p['runId'] + '.jsonl'\n"
+        "with open(path, 'a', encoding='utf-8') as f: f.write(json.dumps(p)+'\\n')\n")
+
+
+def parallel_documents(tmp_path):
+    return [
+        json.loads(line)
+        for path in tmp_path.glob("events-*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
 async def test_parent_and_parallel_children_keep_permission_notification_identity(files, tmp_path):
-    capture = tmp_path / "events.jsonl"
-    command = command_script(tmp_path, "import json,sys\np=json.load(sys.stdin)\n"
-        f"with open({str(capture)!r}, 'a', encoding='utf-8') as f: f.write(json.dumps(p)+'\\n')\n")
+    command = parallel_capture_command(tmp_path)
     hooks = {}
     for event in ("PreToolUse", "Notification", "PostToolUse", "Stop", "SubagentStop"):
         hooks.update(definition(event, command))
@@ -73,7 +86,8 @@ async def test_parent_and_parallel_children_keep_permission_notification_identit
     finally:
         invocation_tool_rules.reset(token)
         await runtime.close()
-    documents = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
+    documents = parallel_documents(tmp_path)
+    assert len(documents) == 12
     notifications = [doc for doc in documents if doc["event"] == "Notification"]
     assert len(notifications) == len(negotiator.requests) == 3 and fallback_calls == []
     assert len({doc["runId"] for doc in notifications}) == 3
@@ -147,9 +161,7 @@ async def test_batch_native_permission_gate_has_only_confirmed_post_hooks(files,
 
 
 async def test_parallel_batch_invocations_keep_context_without_event_queues(files, tmp_path):
-    capture = tmp_path / "parallel-batch-events.jsonl"
-    command = command_script(tmp_path, "import json,sys\np=json.load(sys.stdin)\n"
-        f"with open({str(capture)!r}, 'a', encoding='utf-8') as f: f.write(json.dumps(p)+'\\n')\n")
+    command = parallel_capture_command(tmp_path)
     hooks = {}
     for event in ("PreToolUse", "Notification", "PostToolUse"):
         hooks.update(definition(event, command))
@@ -169,7 +181,7 @@ async def test_parallel_batch_invocations_keep_context_without_event_queues(file
         await runtime.close()
     assert all(result.success for result in results)
     assert len(negotiator.requests) == 2
-    documents = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
+    documents = parallel_documents(tmp_path)
     assert len(documents) == 6
     assert len({document["runId"] for document in documents}) == 2
     assert len({document["subAgentId"] for document in documents}) == 2
