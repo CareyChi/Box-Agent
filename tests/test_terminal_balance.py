@@ -28,7 +28,7 @@ def test_meter_uses_selected_window_and_preserves_columns_at_each_width(color):
     # 可用输入预算、压缩线、累计总量不应充当当前上下文窗口。
     context = {"estimated_tokens": 6_700, "context_window": 300_000,
                "input_limit": 267_000, "trigger_tokens": 220_000, "maximum_window": 1_000_000}
-    for width in (140, 121, 120, 116, 115, 103, 102, 96, 94, 93, 80):
+    for width in (140, 121, 120, 116, 115, 112, 111, 103, 102, 96, 94, 93, 90, 89, 80, 71, 70):
         line = _text(format_footer_line(context=context, office_points="—", width=width, color=color))
         assert "\n" not in line
         assert "2.2%" in line and "6.7K / 300K" in line and "✦ —" in line
@@ -42,18 +42,20 @@ def test_meter_uses_selected_window_and_preserves_columns_at_each_width(color):
             (1_048_576, 1_048_576, "1000000000", "1M / 1M"),
         ):
             info = dict(context, estimated_tokens=used, context_window=window)
-            for options, minimum in (
-                ({"busy": True}, 90),
-                ({"exit_prompt": "ctrl+c again to exit"}, None),
-                ({"notice": "报错" * 100}, None),
-                ({"context_remaining_percent": 5}, 112),
+            for options in (
+                {"busy": True},
+                {"exit_prompt": "ctrl+c again to exit"},
+                {"notice": "报错" * 100},
+                {"context_remaining_percent": 5},
             ):
                 row = _text(format_footer_line("full", context=info, office_points=points, width=width,
                                                color=color, **options))
                 assert "\n" not in row and get_cwidth(row) <= width
-                if minimum is not None:
+                if "busy" in options or "context_remaining_percent" in options:
                     assert row.startswith("  ⏵⏵ bypass ")
-                    assert ("permissions(shift+tab)" in row) == (width >= minimum)
+                    assert ("permissions(shift+tab)" in row) == (width >= 71)
+                    assert (" · esc to interrupt" in row) == ("busy" in options and width >= 90)
+                    assert ("Context left" in row) == ("context_remaining_percent" in options and width >= 112)
                 assert (get_cwidth(row.split(label)[0]), get_cwidth(row.split("✦")[0])) == positions
                 assert " ✦ " in row
 
@@ -70,7 +72,8 @@ def test_meter_fill_and_narrow_terminal_degradation():
         assert "\n" not in row and get_cwidth(row) <= width
         if width >= 10:
             assert row.startswith("  ⏸ manual")
-            assert ("manual mode ·" in row) == (width >= 70)
+            assert ("manual mode" in row) == (width >= 52)
+            assert (" · ? for shortcuts" in row) == (width >= 70)
         if width >= 50:
             assert "25%" in row and "50K / 200K" in row and "✦ 460" in row
     missing = _text(format_footer_line(context={"estimated_tokens": 5, "input_limit": 100}, office_points="0"))
@@ -375,8 +378,32 @@ def test_footer_preserves_right_fields_and_restores_middle_without_a_second_row(
             assert "shift+tab" not in row and "esc to interrupt" not in row and "Context low" not in row
         elif width >= get_cwidth(short) + 2:
             restored = True
-            assert ("manual mode ·" if mode == "default" else "(shift+tab)") in row
+            assert ("manual mode" if mode == "default" else "(shift+tab)") in row
     assert restored
+
+
+@pytest.mark.parametrize("mode,label,mode_width,hint_width", [
+    ("default", "⏸ manual mode", 72, 91),
+    ("acceptEdits", "⏵⏵ accept edits(shift+tab)", 85, 108),
+    ("plan", "⏸ plan mode(shift+tab)", 81, 104),
+    ("full", "⏵⏵ bypass permissions(shift+tab)", 91, 114),
+])
+def test_footer_hides_only_the_trailing_hint_before_shortening_the_mode(mode, label, mode_width, hint_width):
+    for width in range(mode_width - 1, hint_width + 1):
+        kwargs = dict(width=width, context={"context_window": 300_000, "estimated_tokens": 6_700},
+                      session_metrics=("2", 97.1), office_points="460")
+        busy = _text(format_footer_line(mode, busy=True, **kwargs))
+        idle = _text(format_footer_line(mode, **kwargs))
+        assert get_cwidth(busy) == get_cwidth(idle) == width
+        left, metrics = busy.split("($)")
+        assert metrics == idle.split("($)")[1]
+        if width < mode_width:
+            assert left.rstrip() == "  " + " ".join(label.split()[:2])
+        else:
+            assert left.rstrip() == "  " + label + (" · esc to interrupt" if width >= hint_width else "")
+            assert idle.split("($)")[0].rstrip() == "  " + label + (
+                " · ? for shortcuts" if mode == "default" and width >= 90 else ""
+            )
 
 
 @pytest.mark.parametrize("spent,display", [
@@ -455,16 +482,16 @@ async def test_live_footer_resize_at_exact_fit_preserves_draft_and_restores_curr
             def footer():
                 return next((line for line in frame().splitlines() if "bypass" in line), "")
 
-            for width, busy, full in (
-                (90, False, False), (91, False, True), (113, True, False), (114, True, True),
-                (120, True, True), (80, True, False), (60, True, False),
+            for width, busy in (
+                (90, False), (91, False), (114, True), (113, True), (91, True),
+                (90, True), (113, True), (114, True), (120, True), (80, True), (60, True),
             ):
                 output.columns = width
                 terminal.set_busy(busy)
                 await _until(lambda: "✦ 460" in footer() and get_cwidth(footer()) == width - 4
-                             and ("shift+tab" in footer()) == full)
+                             and ("shift+tab" in footer()) == (width >= 91))
                 assert footer().startswith("  ⏵⏵ bypass ")
-                assert ("esc to interrupt" in footer()) == (busy and full)
+                assert (" · esc to interrupt" in footer()) == (busy and width >= 114)
                 assert all(word in footer() for word in ("($) 2 ", "▤✓ 97.1%", "6.7K / 300K", "✦ 460"))
                 assert footer() == _text(terminal._footer_fragments()).rstrip()
                 if width >= 100:

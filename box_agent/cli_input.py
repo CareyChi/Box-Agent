@@ -867,21 +867,15 @@ def _context_remaining(info: Mapping[str, Any] | None) -> tuple[int | None, bool
     return None, auto_compact
 
 
-def _mode_label_fragments(
-    permission_mode: str, *, busy: bool, status_line_configured: bool
-) -> list[tuple[str, str]]:
-    """底部提示行左侧常驻的权限模式标签（ui.md §4.3）。"""
+def _mode_label_fragments(permission_mode: str, hint: str = "") -> list[tuple[str, str]]:
+    """权限模式标签与可独立收起的尾部操作提示（ui.md §4.3）。"""
 
     if permission_mode not in _MODE_LABELS:
-        if busy:
-            suffix = " · esc to interrupt"
-        else:
-            suffix = "" if status_line_configured else " · ? for shortcuts"
-        return [("class:inactive", DEFAULT_MODE_LABEL + suffix)]
+        return [("class:inactive", DEFAULT_MODE_LABEL + hint)]
     style, label = _MODE_LABELS[permission_mode]
     fragments = [(style, label), ("class:inactive", "(shift+tab)")]
-    if busy:
-        fragments.append(("class:inactive", " · esc to interrupt"))
+    if hint:
+        fragments.append(("class:inactive", hint))
     return fragments
 
 
@@ -909,6 +903,11 @@ def format_footer_line(
     折叠粘贴）整体替换这一行；运行中在标签后追加 ` · esc to interrupt`。
     """
 
+    hint = " · esc to interrupt" if busy else ""
+    if not busy and permission_mode not in _MODE_LABELS and not status_line_configured:
+        hint = " · ? for shortcuts"
+
+    mode_start: int | None = None
     left: list[tuple[str, str]] = [("", "  ")]
     if notice is not None:
         left = [("class:error", " ".join(notice.splitlines()))]
@@ -922,8 +921,8 @@ def format_footer_line(
         if insert_mode:
             # vim 模式的 INSERT 字样固定在左侧最前（ui.md §5.7）
             left.extend([("class:subtle", VIM_INSERT_LABEL), ("", "  ")])
-        left.extend(_mode_label_fragments(
-            permission_mode, busy=busy, status_line_configured=status_line_configured))
+        mode_start = len(left)
+        left.extend(_mode_label_fragments(permission_mode, hint))
 
     right: list[tuple[str, str]] = []
     if context_remaining_percent is not None and context_remaining_percent < 20:
@@ -941,11 +940,18 @@ def format_footer_line(
     available = width - row_width(right) - (2 if right else 0)
     if notice is not None and right:
         # 长错误提示只使用正常左栏空间，不挤动右侧统计。
-        mode = _mode_label_fragments(permission_mode, busy=busy, status_line_configured=status_line_configured)
+        mode = _mode_label_fragments(permission_mode, hint)
         if available >= 2 + row_width(mode):
             left = _truncate_fragments(left, available)
+    if mode_start is not None and row_width(left) > available:
+        # 先收起分隔点和尾部提示；长警告仍放不下时，优先保留完整模式和右侧统计。
+        if hint:
+            left[mode_start:] = _mode_label_fragments(permission_mode)
+        if len(right) > len(meter) and row_width(left) > available:
+            right = meter
+            available = width - row_width(right) - (2 if right else 0)
     if row_width(left) > available:
-        # 只折叠短标和会话统计间的提示，不因运行中追加 Esc 提示而丢掉整个计量区。
+        # 完整模式仍放不下才使用短标。
         style, label = _MODE_LABELS.get(permission_mode, ("class:inactive", DEFAULT_MODE_LABEL))
         short = " ".join(label.split()[:2])
         short_width = calculate_display_width(short)
