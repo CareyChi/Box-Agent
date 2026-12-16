@@ -1170,6 +1170,8 @@ class CommandController:
         elif key == "enable_todo":
             from .cli_settings import load_settings
 
+            if value and not getattr(self.session, "_terminal_todo_allowed", True):
+                raise ValueError("Todo tools are disabled by tools.enable_todo in config.yaml")
             # 项目及本机设置优先于用户层；关闭面板时只为有效值的变化重载一次。
             effective = await asyncio.to_thread(load_settings, self.workspace)
             self.settings = validate_settings({key: effective.enable_todo}, current=self.settings)
@@ -1187,6 +1189,8 @@ class CommandController:
         tool = self.session.agent.tools.get(name)
         if tool is None:
             if name in {"todo_read", "todo_write"}:
+                if not getattr(self.session, "_terminal_todo_allowed", True):
+                    raise ValueError("Todo tools are disabled by tools.enable_todo in config.yaml")
                 if not self.settings.enable_todo:
                     raise ValueError("Todo tools are disabled; use /config set enable_todo true")
                 raise ValueError("Todo tools are unavailable; check tools.enable_todo and session tool restrictions")

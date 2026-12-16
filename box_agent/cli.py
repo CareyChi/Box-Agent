@@ -2462,7 +2462,10 @@ async def _run_agent_session(
         }
         config.tools.allow_full_access = terminal_settings.permission_mode == "full"
         # 旧配置模板会自动写入 true；它只代表宿主允许，不等于用户打开终端开关。
-        config.tools.enable_todo = config.tools.enable_todo and terminal_settings.enable_todo
+        todo_allowed = config.tools.enable_todo
+        if not todo_allowed:
+            terminal_settings = replace(terminal_settings, enable_todo=False)
+        config.tools.enable_todo = terminal_settings.enable_todo
 
     quiet = (bool(task) or stream_input) and not (terminal_settings and terminal_settings.verbose)
     # 现代输入的交互终端（与面板同一判定）在未开启 verbose 时不输出启动状态行（ui.md §4.2）。
@@ -2771,6 +2774,7 @@ async def _run_agent_session(
                 agent_session.session_llm = llm_client
                 agent_session._terminal_base_client = llm_client._delegate
                 agent_session._terminal_settings = terminal_settings
+                agent_session._terminal_todo_allowed = todo_allowed
                 agent_session._terminal_started_with_full_permissions = (
                     terminal_settings.permission_mode == "full"
                     and (terminal_options.get("permission_mode") == "full"
@@ -4741,13 +4745,20 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
         else:
             raise ValueError("agents: list | show NAME | default NAME | create NAME FILE | import FILE | export NAME FILE")
     elif args.command == "settings":
-        if action in {"list", "show", "get"}:
-            selected = load_settings(workspace)
+        from dataclasses import replace
+        from box_agent.config import ToolsConfig
+
+        if action in {"list", "show", "get"} or (action == "set" and values[:1] == ["enable_todo"]):
             tools = _load_config_yaml(config_path).get("tools") if config_path.is_file() else None
             if tools is not None and not isinstance(tools, dict):
                 raise ValueError("tools must be a YAML mapping")
+            todo_allowed = ToolsConfig(enable_todo=(tools or {}).get("enable_todo", True)).enable_todo
+        if action in {"list", "show", "get"}:
+            selected = load_settings(workspace)
             settings = load_settings(workspace, profile=AgentRegistry(workspace).get(selected.agent).to_dict(),
                                      yaml_permission=(config_path, tools.get("permission_mode") if tools else None))
+            if not todo_allowed:
+                settings = replace(settings, enable_todo=False)
         if action in {"list", "show"} and not values:
             print_value(declared_values(settings))
         elif action == "get" and len(values) == 1:
@@ -4763,6 +4774,8 @@ def _local_terminal_command(args, workspace: Path, config_path: Path) -> int | N
         elif action == "set" and len(values) >= 2:
             key, value, scope = parse_settings_assignment(values)
             validate_settings({key: value})
+            if key == "enable_todo" and value and not todo_allowed:
+                raise ValueError("Todo tools are disabled by tools.enable_todo in config.yaml")
             if key == "agent":
                 profile = AgentRegistry(workspace).get(value)
                 validate_agent_settings_scope(profile.to_dict(), scope=scope)

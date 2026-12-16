@@ -1352,6 +1352,17 @@ async def test_todo_switch_persists_and_reloads_only_for_an_effective_change(tmp
     assert not (await controller.dispatch("/status")).resume
 
 
+@pytest.mark.asyncio
+async def test_todo_switch_explains_host_restriction_and_rolls_back(tmp_path, monkeypatch):
+    terminal = _PanelTerminal([(1, "enable_todo")])
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session._terminal_todo_allowed = False
+    with pytest.raises(ValueError, match="tools.enable_todo"):
+        await controller.dispatch("/config")
+    assert not controller.settings.enable_todo
+    assert not (tmp_path / "state" / "settings.json").exists()
+
+
 def test_config_toggle_saves_user_settings_and_reopens_on_config(tmp_path, monkeypatch):
     terminal = _PanelTerminal([(1, "verbose"), None])
     controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)

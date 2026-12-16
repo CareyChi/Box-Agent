@@ -30,6 +30,25 @@ def _write_config(path: Path, api_key: str = "sk-test-key") -> None:
     )
 
 
+def test_offline_todo_setting_respects_host_restriction(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    path = tmp_path / "config.yaml"
+    get = SimpleNamespace(command="settings", arguments=["get", "enable_todo"])
+    enable = SimpleNamespace(command="settings", arguments=["set", "enable_todo", "true"])
+    assert cli._local_terminal_command(get, tmp_path, path) == 0
+    assert json.loads(capsys.readouterr().out) is False
+    assert cli._local_terminal_command(enable, tmp_path, path) == 0
+    capsys.readouterr()
+    assert cli._local_terminal_command(get, tmp_path, path) == 0
+    assert json.loads(capsys.readouterr().out) is True
+    path.write_text("tools: {enable_todo: false}", encoding="utf-8")
+    assert cli._local_terminal_command(get, tmp_path, path) == 0
+    assert json.loads(capsys.readouterr().out) is False
+    with pytest.raises(ValueError, match="tools.enable_todo"):
+        cli._local_terminal_command(enable, tmp_path, path)
+
+
 def test_permission_config_comment_and_offline_settings(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     monkeypatch.setenv("BOX_AGENT_HOME", str(home))
