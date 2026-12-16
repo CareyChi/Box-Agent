@@ -29,6 +29,11 @@ class RelativeContextBudget:
         return max(0, self.window_for(reported_window)
                    - REQUEST_INPUT_HEADROOM_TOKENS - input_tokens)
 
+    def summary_window(self, reported_window: int | None = None, reported_input_limit: int | None = None):
+        provider_input_limit = min((cap for cap in (self.known_input_limit, reported_input_limit)
+                                    if cap is not None), default=None)
+        return self.route, self.window_for(reported_window), provider_input_limit
+
     def input_limit(self, reported_window: int | None = None, reported_input_limit: int | None = None) -> int:
         # 协议必须至少允许一个输出 token，不另设人为的输出或输入硬线。
         limit = self.output_room(0, reported_window) - 1

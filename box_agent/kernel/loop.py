@@ -74,6 +74,7 @@ from .context_engine import (
     reported_input_tokens,
     request_input_tokens,
     request_output_room,
+    observe_summary_window,
 )
 from .context_types import (
     CompactionInput, CompactionOutcome, ContextCompactionState, InitialContextTransition,
@@ -817,11 +818,13 @@ async def _run_agent_loop_impl(
         compact_engine = DefaultCompactEngine()
     context_engine = _services.context_engine
     relative_budget = getattr(compact_engine, "relative_budget", None)
-    accept_relative_limit = getattr(context_engine, "enable_relative_input_limit", None)
+    accept_relative_limit = getattr(context_engine, "set_relative_input_limit", None)
+    if callable(accept_relative_limit):
+        accept_relative_limit(False)
     if relative_budget is not None:
         if (relative_budget.matches(llm) and callable(accept_relative_limit)
                 and accepts_request_output_tokens(llm, allow_kwargs=False)):
-            accept_relative_limit()
+            accept_relative_limit(True)
             token_limit = relative_budget.input_limit()
             if token_limit < 1:
                 msg = "The current context window leaves no room for model input and output."
@@ -1310,6 +1313,7 @@ async def _run_agent_loop_impl(
         history_token_limit, *, force=False, estimate_tools=None, skip_check=False, request_headroom_tokens=None,
         main_projection=None, rejected_request_input=None,
     ):
+        nonlocal token_limit, reactive_window, reactive_input_cap
         # Context may project effective rules before estimation and summary.
         # Older custom contexts retain the identity projection.
         project_history = getattr(context_engine, "project_history", None)
@@ -1397,7 +1401,16 @@ async def _run_agent_loop_impl(
             resource_ledger=resource_ledger, resource_store=result_storage,
         )
         try:
-            result = await compact_engine.compact_if_needed(inputs)
+            bounds = (relative_budget.summary_window(reactive_window, reactive_input_cap)
+                      if relative_budget is not None else (None,))
+            with observe_summary_window(*bounds) as limits:
+                result = await compact_engine.compact_if_needed(inputs)
+            if limits is not None and (limits.reported_window is not None or limits.reported_input_limit is not None):
+                reactive_window = limits.reported_window or reactive_window
+                reactive_input_cap = limits.reported_input_limit or reactive_input_cap
+                compact_engine.relative_reported_window = reactive_window
+                compact_engine.relative_reported_input_limit = reactive_input_cap
+                token_limit = max(1, relative_budget.input_limit(reactive_window, reactive_input_cap))
         except _CompactionThrashing as exc:
             await run_session_write(session_log, end_failed_compaction, "thrashing", _COMPACTION_THRASHING_MESSAGE)
             _log.warning("context compaction stopped after rapid refills session=%s", session_id)
@@ -1848,7 +1861,10 @@ async def _run_agent_loop_impl(
                     preview_needed = bool(protected_input_images)
             preview_prepare = getattr(context_engine, "apreview_request", None)
 
-            async def prepare_request(history, *, input_limit=token_limit, preview=False):
+            async def prepare_request(history, *, input_limit=None, preview=False):
+                input_limit = token_limit if input_limit is None else input_limit
+                if relative_budget is not None:
+                    input_limit = min(input_limit, token_limit)
                 prepare_view = preview_prepare if preview or protected_input_images else (
                     (preview_prepare or prepare) if preview_needed else prepare
                 )
@@ -1902,7 +1918,10 @@ async def _run_agent_loop_impl(
                 ) + getattr(view, "required_reference_tokens", 0)
                 return max(1, input_limit - request_reserve)
 
-            async def preflight_compacted(history, *, input_limit=token_limit):
+            async def preflight_compacted(history, *, input_limit=None):
+                input_limit = token_limit if input_limit is None else input_limit
+                if relative_budget is not None:
+                    input_limit = min(input_limit, token_limit)
                 if not callable(getattr(context_engine, "apreview_request", None)):
                     return "The context engine cannot preview terminal compaction."
                 # Most summary candidates already include this bootstrap from
@@ -2700,7 +2719,8 @@ async def _run_agent_loop_impl(
                         if result.messages is not None and not result.blocked:
                             append_tool_descriptions(messages)
                             if context_engine is not None:
-                                projection_input_limit = reactive_input_limit
+                                projection_input_limit = (min(reactive_input_limit, token_limit)
+                                                          if relative_budget is not None else reactive_input_limit)
                                 projection = await prepare_request(messages, input_limit=projection_input_limit)
                             if context_engine is None or not projection.blocked_reason:
                                 reactive_request_retry = reactive_compaction_attempts

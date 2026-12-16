@@ -185,9 +185,9 @@ class DefaultContextEngine:
         self.thinking_enabled = thinking_enabled
         self._request_image_count_limit = None
 
-    def enable_relative_input_limit(self) -> None:
-        """内核已给出完整的活动请求输入预算，不重复套用旧 80% 规则。"""
-        self._relative_input_limit_enabled = True
+    def set_relative_input_limit(self, enabled: bool) -> None:
+        """只有相对模式由内核给出完整预算；其他回合保留旧约束。"""
+        self._relative_input_limit_enabled = enabled
 
     def limit_request_images(self, limit: int) -> None:
         """Use the provider's reported limit for the rest of this run."""

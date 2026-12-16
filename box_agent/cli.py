@@ -2179,7 +2179,7 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     with ExitStack() as scope:
         if terminal_enabled:
             from box_agent.context_control import context_run_options, observe_summary_requests
-            options = context_run_options(session, options)
+            options = context_run_options(session, options, relative_user_boundary=not synthetic_continuation)
             renderer = session.agent._cli_renderer
             if renderer.modern_interactive:
                 scope.enter_context(observe_summary_requests(session_id, turn_id, renderer.set_summary_active))

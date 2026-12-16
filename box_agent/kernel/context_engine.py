@@ -10,8 +10,9 @@ import math
 import re
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, Callable, Final
 from uuid import uuid4
@@ -345,6 +346,43 @@ async def _summary_request_phase(session_id: str, turn_id: str) -> AsyncIterator
         notify(False)
 
 
+@dataclass
+class SummaryWindow:
+    route: tuple[str, str, str]
+    window: int
+    input_limit: int | None = None
+    reported_window: int | None = None
+    reported_input_limit: int | None = None
+
+    def tighten(self, details: dict[str, Any]) -> bool:
+        changed = False
+        window = details.get("contextWindowTokens")
+        if type(window) is int and 0 < window < self.window:
+            self.window = self.reported_window = window
+            changed = True
+        limit = details.get("inputLimitTokens")
+        if type(limit) is int and limit > 0 and (self.input_limit is None or limit < self.input_limit):
+            self.input_limit = self.reported_input_limit = limit
+            changed = True
+        return changed
+
+
+_same_route_summary_window: ContextVar[SummaryWindow | None] = ContextVar(
+    "same_route_summary_window", default=None,
+)
+
+
+@contextmanager
+def observe_summary_window(route: tuple[str, str, str] | None, window: int = 0, input_limit: int | None = None):
+    """只在这一次压缩调用中复用同一服务商、模型上得到的真实限制。"""
+    limits = SummaryWindow(route, window, input_limit) if route is not None else None
+    token = _same_route_summary_window.set(limits)
+    try:
+        yield limits
+    finally:
+        _same_route_summary_window.reset(token)
+
+
 async def _create_summary(
     llm,
     messages: list[Message],
@@ -383,6 +421,11 @@ async def _create_summary(
     if input_estimate is None:
         input_estimate = _SummaryInputEstimate(summary_llm, calibration, require_snapshot=False)
     window = model_context_window(summary_llm)
+    known_input_limit = None
+    limits = _same_route_summary_window.get()
+    if limits is not None and limits.route == _counting_identity(summary_llm):
+        known_input_limit = limits.input_limit
+        window = min(window, limits.window) if window is not None else limits.window
     supports_override = accepts_request_output_tokens(summary_llm)
     budget_tools = {tool.name: tool for tool in tools} if tools else None
     request_output = output_tokens
@@ -425,6 +468,8 @@ async def _create_summary(
             minimum = min(SMALL_TASK_MAX_OUTPUT_TOKENS, output_tokens) if supports_override else output_tokens
             input_limit = window - REQUEST_INPUT_HEADROOM_TOKENS - minimum
             overflow_message = "Summary input leaves insufficient output room in the context window"
+        if known_input_limit is not None:
+            input_limit = min(input_limit, known_input_limit - REQUEST_INPUT_HEADROOM_TOKENS)
         if input_tokens > input_limit:
             # Without a projector, removing a group subtracts exactly its local cost.
             # A projector may change overlays after each cut and must run again.
@@ -1869,6 +1914,14 @@ async def _maybe_summarize(
                     summary_calls=summary_calls, summary_retries=summary_retries,
                     summary_path=summary_path, head_truncated=head_truncated,
                 )
+            limits = _same_route_summary_window.get()
+            if (not local_overflow and input_overflow and limits is not None
+                    and limits.route == _counting_identity(summary_client) and limits.tighten(details)
+                    and summary_path != "independent" and summary_retries < _SHARED_SUMMARY_RETRY_LIMIT):
+                # 首先按新上限重算本次可用输出，不为能够保留的缓存前缀立即删头。
+                summary_retries += 1
+                checking_trimmed_source = True
+                continue
             if summary_path == "independent":
                 error, error_type = str(exc), type(exc).__name__
                 break

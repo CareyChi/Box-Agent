@@ -15,7 +15,7 @@ from .context_input import DefaultContextEngine
 from .compact_policy import ControlledCompactEngine, ThresholdState as _ThresholdState, compaction_trigger_tokens
 from .kernel.context_engine import (
     _is_real_user_message, _local_message_tokens, _summary_observer, context_text_counter, partial_compaction_boundary,
-    request_input_tokens,
+    request_input_tokens, observe_summary_window,
 )
 from .kernel.context_types import CompactionInput, project_ordered_history
 from .kernel.relative_budget import RelativeContextBudget
@@ -147,11 +147,12 @@ def terminal_relative_budget(session: Any) -> tuple[RelativeContextBudget | None
         return None, "the provider route is not pinned"
     previous = getattr(session, "_terminal_compact_engine", None)
     old = getattr(previous, "relative_budget", None)
-    known_window = known_input_limit = None
+    known_window, known_input_limit = getattr(session, "_relative_manual_summary_limits", {}).get(route, (None, None))
     if old is not None and old.route == route:
-        known_window = min((value for value in (old.known_window, previous.relative_reported_window)
+        known_window = min((value for value in (known_window, old.known_window, previous.relative_reported_window)
                             if value is not None), default=None)
-        known_input_limit = min((value for value in (old.known_input_limit, previous.relative_reported_input_limit)
+        known_input_limit = min((value for value in (known_input_limit, old.known_input_limit,
+                                                   previous.relative_reported_input_limit)
                                  if value is not None), default=None)
     budget = RelativeContextBudget(
         min(window.window, declared_window), configured_input_limit=policy.get("token_budget"),
@@ -161,7 +162,8 @@ def terminal_relative_budget(session: Any) -> tuple[RelativeContextBudget | None
     return budget, None
 
 
-def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptions:
+def context_run_options(session: Any, options: AgentRunOptions, *,
+                        relative_user_boundary: bool = True) -> AgentRunOptions:
     from .agent_profiles import current_policy_messages, profile_run_options
 
     options = profile_run_options(session, options)
@@ -199,7 +201,7 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
         threshold_state=threshold_state,
         stage_terminal_automatic=terminal,
         summary_model=_terminal_summary_model(session) if terminal else None,
-        relative_budget=relative,
+        relative_budget=relative, relative_user_boundary=relative_user_boundary,
     )
     session._context_threshold_state = engine.threshold_state
     if terminal:
@@ -401,11 +403,22 @@ async def compact_session(
         from .project_instructions import bind_project_instructions
 
         runtime = getattr(session, "project_instructions", None)
-        if runtime is None:
-            return await _compact_session(session, instructions=instructions, turns=turns, direction=direction)
-        await runtime.snapshot_for_request()
-        with bind_project_instructions(runtime):
-            return await _compact_session(session, instructions=instructions, turns=turns, direction=direction)
+        budget, _ = terminal_relative_budget(session)
+        bounds = budget.summary_window() if budget is not None else (None,)
+        with observe_summary_window(*bounds) as limits:
+            try:
+                if runtime is None:
+                    return await _compact_session(session, instructions=instructions, turns=turns, direction=direction)
+                await runtime.snapshot_for_request()
+                with bind_project_instructions(runtime):
+                    return await _compact_session(session, instructions=instructions, turns=turns, direction=direction)
+            finally:
+                if limits is not None and (limits.reported_window is not None or limits.reported_input_limit is not None):
+                    learned = getattr(session, "_relative_manual_summary_limits", {})
+                    old_window, old_input = learned.get(limits.route, (None, None))
+                    learned[limits.route] = (limits.reported_window or old_window,
+                                              limits.reported_input_limit or old_input)
+                    session._relative_manual_summary_limits = learned
     finally:
         session.turn_active = False
 

@@ -174,11 +174,58 @@ async def test_soft_trigger_defers_until_next_user_query_and_suspends_failed_sum
     assert calls == [False, False, False]
     first.observe_terminal_output(370_000)
     assert state.relative_pending
+    # 自动续跑不是用户的新输入，保留 pending 而不加一次有费用的摘要。
+    continuation = ControlledCompactEngine(delegate=Reject(), stage_terminal_automatic=True,
+                                           threshold_state=state, relative_budget=budget,
+                                           relative_user_boundary=False)
+    continuation.observe_terminal_input(366_000, 398_975)
+    await continuation.compact_if_needed(inputs)
+    assert calls == [False, False, False, False] and state.relative_pending
     # 下一条用户输入前可以尝试；失败仍可物理发出原请求，不反复摘要。
     following = ControlledCompactEngine(delegate=Reject(), stage_terminal_automatic=True,
                                         threshold_state=state, relative_budget=budget)
     for total, trigger in ((367_000, 398_975), (368_000, 398_975), (359_900, 360_000)):
         following.observe_terminal_input(total, 398_975)
-        await following.compact_if_needed(inputs)
+        result = await following.compact_if_needed(inputs)
+        assert not result.blocked
         assert following.terminal_meter == (total, trigger)
-    assert calls == [False, False, False, True, False, False]
+    assert calls == [False, False, False, False, True, False, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_route,provider_input_limit,expected", [
+    (True, None, 27_198),
+    (False, 300_000, 37_198),
+    (True, 300_000, None),
+])
+async def test_summary_wire_honors_known_limits_only_for_matching_route(same_route, provider_input_limit, expected):
+    from box_agent.kernel.context_engine import _create_summary, _SummaryInputBudgetExceeded, observe_summary_window
+    from box_agent.schema import StreamEvent
+
+    sent = []
+
+    class Route:
+        api_base = RACCOON_API_BASE
+        model = MODEL if same_route else "different-summary-model"
+        provider = LLMProvider.OPENAI
+        context_window = 400_000
+        max_output_tokens = 100_000
+
+        async def generate_stream(self, *, max_output_tokens=None, **kwargs):
+            sent.append(max_output_tokens)
+            yield StreamEvent(type="text", delta="<summary>Restored state.</summary>")
+            yield StreamEvent(type="finish", finish_reason="stop")
+
+    class Estimate:
+        def estimate(self, messages, tools, **kwargs):
+            return 361_778, 361_778
+
+    with observe_summary_window(("openai", RACCOON_API_BASE, MODEL), 390_000, provider_input_limit):
+        args = (Route(), [Message(role="system", content="test")], 1)
+        if expected is None:
+            with pytest.raises(_SummaryInputBudgetExceeded):
+                await _create_summary(*args, client_is_capped=True, input_estimate=Estimate())
+            assert not sent
+        else:
+            assert await _create_summary(*args, client_is_capped=True, input_estimate=Estimate())
+            assert sent == [expected]

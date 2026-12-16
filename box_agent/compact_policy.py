@@ -35,6 +35,7 @@ class ControlledCompactEngine:
         summary_model: str | None = None,
         stage_terminal_automatic: bool = False,
         relative_budget: RelativeContextBudget | None = None,
+        relative_user_boundary: bool = True,
     ) -> None:
         if type(auto_compact) is not bool:
             raise ValueError("auto_compact must be a boolean")
@@ -50,7 +51,7 @@ class ControlledCompactEngine:
         self.relative_reported_window: int | None = None
         self.relative_reported_input_limit: int | None = None
         self.relative_soft_attempted = False
-        self.relative_first_projection = True
+        self.relative_first_projection = relative_user_boundary
         # 自定义引擎仍由宿主负责；内置引擎区分摘要来源和内容策略。
         if delegate is None or type(delegate) is DefaultCompactEngine:
             from .compact_strategies import continuation_policy, local_continuation_policy
@@ -166,8 +167,10 @@ class ControlledCompactEngine:
                 self.threshold_state.suspended = result.messages is None or result.estimated_after >= trigger
                 if (relative is not None and self.threshold_state.suspended and self.terminal_meter is not None):
                     self.observe_terminal_input(estimate, effective_input_limit)
-                if (can_retain_original and result.messages is not None
-                        and (result.blocked or result.estimated_after >= result.estimated_before)):
+                optional_rejection = (relative is not None and result.blocked and result.provider_error is None
+                                      and estimate <= effective_input_limit)
+                if (optional_rejection or (can_retain_original and result.messages is not None
+                        and (result.blocked or result.estimated_after >= result.estimated_before))):
                     self.threshold_state.suspended = True
                     return replace(
                         result, messages=None, plan=None, mode="none", still_over_limit=None,
