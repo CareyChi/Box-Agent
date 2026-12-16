@@ -58,6 +58,8 @@ class CLISettings:
     enable_raccoon_auto_route: bool = False
     enable_todo: bool = False
     summary_model: SummaryModel = "session"
+    enable_enhanced_logging: bool = True
+    reduce_test_tasks: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent, str) or not self.agent.strip():
@@ -73,6 +75,10 @@ class CLISettings:
             raise ValueError("enable_raccoon_auto_route must be a boolean")
         if type(self.enable_todo) is not bool:
             raise ValueError("enable_todo must be a boolean")
+        if type(self.enable_enhanced_logging) is not bool:
+            raise ValueError("enable_enhanced_logging must be a boolean")
+        if type(self.reduce_test_tasks) is not bool:
+            raise ValueError("reduce_test_tasks must be a boolean")
         if self.summary_model not in SUMMARY_MODELS:
             raise ValueError("summary_model must be local or session")
         if type(self.conservative_compaction_reserve) is not bool:
@@ -191,10 +197,11 @@ def load_settings(
         if _layer_updates and layer.scope in _layer_updates else layer.values, scope=layer.scope,
     )) for layer in read_settings_layers(workspace, home=home)]
     layers.extend([
-        # 恢复会话时，自动路由、待办工具和压缩预留开关以当前设置为准，不沿用旧快照。
+        # 恢复会话时，这些开关以当前设置为准，不沿用旧快照。
         ("session", {key: value for key, value in (session or {}).items()
                      if key in SETTING_KEYS and key not in {
-                         "enable_raccoon_auto_route", "enable_todo", "conservative_compaction_reserve",
+                         "enable_raccoon_auto_route", "enable_todo", "enable_enhanced_logging", "reduce_test_tasks",
+                         "conservative_compaction_reserve",
                      }}),
         ("overrides", {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None}),
     ])

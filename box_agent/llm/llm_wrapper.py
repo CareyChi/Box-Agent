@@ -20,7 +20,7 @@ from .base import LLMClientBase, closing_llm_stream
 from .reasoning import ReasoningEffort, parse_reasoning_effort, parse_raccoon_thinking_level
 from .think_tag_splitter import split_inline_think, unwrap_think_tags
 from .token_estimator import estimate_text_tokens
-from .token_meter import record_usage
+from .token_meter import publish_call_usage, record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -457,6 +457,7 @@ class LLMClient:
                 "timing": timing,
             },
         )
+        await publish_call_usage(session_id, turn_id, llm_call_id, call_kind, response.usage)
         return response
 
     async def generate_stream(
@@ -532,7 +533,6 @@ class LLMClient:
                     elif event.type == "thinking":
                         thinking_content += event.delta or ""
                     elif event.type == "finish":
-                        finish_seen = True
                         record_usage(event.usage)
                         emit_session_trace(
                             "llm.response",
@@ -556,6 +556,9 @@ class LLMClient:
                                 ),
                             },
                         )
+                        if not finish_seen:
+                            finish_seen = True
+                            await publish_call_usage(session_id, turn_id, llm_call_id, call_kind, event.usage)
                     yield event
         except BaseException as exc:
             emit_session_trace(

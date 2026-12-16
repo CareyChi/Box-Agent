@@ -75,6 +75,8 @@
 | `effort` | 非空字符串或 null；由选定模型校验。本机 Office 共享登录的托管档位使用 `low`、`medium`、`high`、`xhigh`、`max`；已有的 `level_1` 至 `level_5` 按对应名称恢复，不改写原设置文件。其他路由保留原值。 |
 | `permission_mode` | `default`、`acceptEdits`、`plan`、`full`；项目与本机层不能保存 full，也不能经项目选择的 Agent 默认值间接启用 full |
 | `auto_compact`、`verbose` | 布尔值 |
+| `enable_enhanced_logging` | 布尔值，默认 `true`。交互终端与无头模式在本轮模型响应后额外记录 `usage/call`（§4）。关闭仅停止追加此事件，原有记录不变。 |
+| `reduce_test_tasks` | 布尔值，默认 `false`。仅开启时给终端内置系统提示词追加开发后的精简测试指引。两个开关互不依赖，恢复会话时均读取当前设置，不取旧会话快照。 |
 | `enable_todo` | 布尔值，默认 `false`。交互终端与无头调用均须显式开启才能注册 `todo_read` 和 `todo_write`。会话恢复使用当前设置。旧 YAML 的 `tools.enable_todo` 只限定可用范围，不能代替终端开关；ACP 与 SDK 仍由宿主配置控制。 |
 | `enable_raccoon_auto_route` | 布尔值，默认 `false`。控制终端及无头模式能否选用小浣熊官方网关的 Raccoon 自动路由模型。恢复会话时以当前设置为准，不沿用历史开关。 |
 | `enable_default_effort` | 布尔值，默认 `false`。只控制交互式档位选择器是否显示 `Provider default`，不改变 `effort` 或无头请求的默认行为。 |
@@ -219,6 +221,7 @@ D69：候选临时减少摘要输入不等于完成资源变换。摘要cut后�
 | 原生事件目录 | data字段或引用结构 | 生产/读取入口 |
 | --- | --- | --- |
 | `turn/start`、`turn/end` | start含turn；end含turn/reason，未真正派发的header可附undispatchedHeaderSeq | `Agent.run_events`（`box_agent/agent.py:1556`）、`SessionLog.append`（`box_agent/session_log.py:893`） |
+| `usage/call` | 启用增强日志后，终端在本轮每次模型响应结束、执行后续工具前追加，`ignorable=true`。数据为 `schemaVersion:1`、`turn_id`、`call_id`、`call_kind`（`main` 主请求、`context_summary` 同轮压缩摘要）、单次 `input_tokens`（总输入）、`cached_input_tokens`（命中输入）、`cache_creation_input_tokens`（缓存写入）、`output_tokens`。缓存包含在总输入中；未知为 null，明确上报的 0 保留。按轮次、类型分组，按请求 ID 去重；主请求命中率只对有命中数和正输入的记录求命中总和 / 输入总和，不叠加助手消息或轮末汇总。不含异步记忆、子代理及轮外请求，不影响重放。 | `box_agent/cli_turn_metrics.py` |
 | `cli/turn-metrics` | 交互终端在 turn/end 后追加，`ignorable=true`。assistant_seq 指向原助手消息；中断等没有成功行时为空。record 只含 verb、duration（整秒）、at（原 HH:MM）、speed（整数 tok/s 或空）、cached/prompt（本轮可计算命中率的缓存读取/输入合计）。仅用于显示，按有效历史恢复，不进入请求或上下文。 | `box_agent/cli_turn_metrics.py` |
 | `turn/binding`、`history/revise` | binding含turn_id/prompt_fingerprint/input_fingerprint；revision含revision_id/previous_revision_id/restore_through_seq/target_turn_id/turn_id/prompt_fingerprint，可增reason及§4.1恢复事实 | `BoxACPAgent._prompt`（`box_agent/acp/__init__.py:3710`）、`revision_request`（`box_agent/session_history.py:66`）、`rewind_revision`（`box_agent/session_history.py:179`） |
 | `step/start`、`step/end` | turn/step；原生StepEnd事件中的执行计时不复制到这两个持久事件 | `Agent.run_events`（`box_agent/agent.py:1556`） |

@@ -90,6 +90,15 @@ def test_openai_missing_or_invalid_cache_details_remain_unknown(details):
     assert "cached_tokens" not in usage.reported_usage()
 
 
+def test_openai_total_only_and_explicit_zero_have_distinct_component_coverage():
+    missing = _token_usage_from_openai({"total_tokens": 0})
+    explicit = _token_usage_from_openai({"prompt_tokens": 0, "completion_tokens": 0})
+    counters = {"prompt_tokens", "completion_tokens"}
+    assert missing.reported_usage() == explicit.reported_usage()
+    assert missing.model_fields_set.isdisjoint(counters)
+    assert explicit.model_fields_set.issuperset(counters)
+
+
 def test_openai_explicit_zero_cache_read_is_reported():
     usage = _token_usage_from_openai({
         "prompt_tokens": 1200, "completion_tokens": 30, "total_tokens": 1230,

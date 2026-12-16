@@ -6,9 +6,43 @@ from dataclasses import asdict, dataclass, field
 import re
 from typing import Any
 
+from box_agent.llm.token_meter import observe_call_usage
+from box_agent.schema import TokenUsage
 from box_agent.session_log import SessionLog, run_session_write
 
 _EVENT = "cli/turn-metrics"
+
+
+def observe_turn_usage(log: SessionLog, session_id: str, turn_id: str):
+    """在模型响应交给工具循环前落盘；不从累计计量反推单次用量。"""
+
+    async def save(call_id: str, call_kind: str, usage: TokenUsage | None) -> None:
+        # 旧用量字段缺省会读出 0。只导出本次响应实际具备的分量。
+        if usage is None:
+            usage = TokenUsage()
+        fields = usage.model_fields_set
+        data = {
+            "schemaVersion": 1,
+            "turn_id": turn_id,
+            "call_id": call_id,
+            "call_kind": call_kind,
+            "input_tokens": usage.prompt_tokens if "prompt_tokens" in fields else None,
+            "cached_input_tokens": (
+                usage.cache_read_input_tokens if usage.cache_read_input_tokens_reported else None
+            ),
+            "cache_creation_input_tokens": (
+                usage.cache_creation_input_tokens if "cache_creation_input_tokens" in fields else None
+            ),
+            "output_tokens": usage.completion_tokens if "completion_tokens" in fields else None,
+        }
+
+        def write() -> None:
+            log.append("usage/call", data, ignorable=True)
+            log.flush()
+
+        await run_session_write(log, write)
+
+    return observe_call_usage(session_id, turn_id, save)
 
 
 @dataclass

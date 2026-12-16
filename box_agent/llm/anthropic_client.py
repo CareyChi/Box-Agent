@@ -55,6 +55,26 @@ def _cache_reads(usage: Any) -> tuple[int, bool]:
     return (value, True) if type(value) is int and value >= 0 else (0, False)
 
 
+def _anthropic_usage(source: Any, output: int | None) -> TokenUsage:
+    """保留分量的缺省状态；原有输入总数仍含缓存读取和写入。"""
+    raw_input = getattr(source, "input_tokens", None)
+    read, reported = _cache_reads(source)
+    written = getattr(source, "cache_creation_input_tokens", None)
+    if type(written) is not int or written < 0:
+        written = None
+    prompt = (raw_input or 0) + read + (written or 0)
+    return TokenUsage(
+        **({"prompt_tokens": prompt} if raw_input is not None or prompt else {}),
+        **({"completion_tokens": output} if output is not None else {}),
+        **({"cache_creation_input_tokens": written} if written is not None else {}),
+        total_tokens=prompt + (output or 0),
+        input_tokens=raw_input or 0,
+        output_tokens=output or 0,
+        cache_read_input_tokens=read,
+        cache_read_input_tokens_reported=reported,
+    )
+
+
 def _has_cache_control(value: Any) -> bool:
     """True when any block already sets cache_control (a key, not message text)."""
     if isinstance(value, dict):
@@ -512,21 +532,7 @@ class AnthropicClient(LLMClientBase):
         # Anthropic usage includes: input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens
         usage = None
         if hasattr(response, "usage") and response.usage:
-            input_tokens = response.usage.input_tokens or 0
-            output_tokens = response.usage.output_tokens or 0
-            cache_read_tokens, cache_reported = _cache_reads(response.usage)
-            cache_creation_tokens = getattr(response.usage, "cache_creation_input_tokens", 0) or 0
-            total_input_tokens = input_tokens + cache_read_tokens + cache_creation_tokens
-            usage = TokenUsage(
-                prompt_tokens=total_input_tokens,
-                completion_tokens=output_tokens,
-                total_tokens=total_input_tokens + output_tokens,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cache_creation_input_tokens=cache_creation_tokens,
-                cache_read_input_tokens=cache_read_tokens,
-                cache_read_input_tokens_reported=cache_reported,
-            )
+            usage = _anthropic_usage(response.usage, response.usage.output_tokens)
 
         return LLMResponse(
             content=text_content,
@@ -643,12 +649,6 @@ class AnthropicClient(LLMClientBase):
         tool_calls: list[ToolCall] = []
         finish_reason = "stop"
 
-        # Token tracking
-        input_tokens = 0
-        output_tokens = 0
-        cache_read_tokens = 0
-        cache_create_tokens = 0
-
         # Track current tool_use block being streamed
         current_tool_id: str | None = None
         current_tool_name: str | None = None
@@ -669,11 +669,8 @@ class AnthropicClient(LLMClientBase):
             thinking_content = ""
             tool_calls = []
             finish_reason = "stop"
-            input_tokens = 0
-            output_tokens = 0
-            cache_read_tokens = 0
-            cache_reported = False
-            cache_create_tokens = 0
+            input_usage = None
+            output_tokens = None
             current_tool_id = None
             current_tool_name = None
             current_tool_json = ""
@@ -725,10 +722,7 @@ class AnthropicClient(LLMClientBase):
                             msg = event.message
                             if provider_response_id is None and getattr(msg, "id", None):
                                 provider_response_id = str(msg.id)
-                            if hasattr(msg, "usage") and msg.usage:
-                                input_tokens = msg.usage.input_tokens or 0
-                                cache_read_tokens, cache_reported = _cache_reads(msg.usage)
-                                cache_create_tokens = getattr(msg.usage, "cache_creation_input_tokens", 0) or 0
+                            input_usage = getattr(msg, "usage", None)
 
                         # ── Content block start ──
                         elif event.type == "content_block_start":
@@ -807,7 +801,7 @@ class AnthropicClient(LLMClientBase):
                             if hasattr(event, "delta") and hasattr(event.delta, "stop_reason"):
                                 finish_reason = event.delta.stop_reason or "stop"
                             if hasattr(event, "usage") and event.usage:
-                                output_tokens = getattr(event.usage, "output_tokens", 0) or 0
+                                output_tokens = getattr(event.usage, "output_tokens", None)
             except Exception as exc:
                 await stream_stack.aclose()
                 log_llm_error_meta(provider="anthropic", mode="stream", exc=exc)
@@ -852,18 +846,7 @@ class AnthropicClient(LLMClientBase):
             else:
                 break
 
-        # Build final usage
-        total_input = input_tokens + cache_read_tokens + cache_create_tokens
-        usage = TokenUsage(
-            prompt_tokens=total_input,
-            completion_tokens=output_tokens,
-            total_tokens=total_input + output_tokens,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cache_creation_input_tokens=cache_create_tokens,
-            cache_read_input_tokens=cache_read_tokens,
-            cache_read_input_tokens_reported=cache_reported,
-        )
+        usage = _anthropic_usage(input_usage, output_tokens)
 
         # Always-on diagnostics, symmetric with the OpenAI client, so the
         # upstream stop_reason is visible in box-agent-stderr.log for

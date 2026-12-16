@@ -27,17 +27,48 @@ summarization calls.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
+
+from ..schema import TokenUsage
+
 
 __all__ = [
     "TokenAccumulator",
     "start_token_meter",
     "reset_token_meter",
     "get_token_meter",
+    "observe_call_usage",
+    "publish_call_usage",
     "record_usage",
 ]
+
+
+# 逐请求观察与总量计量分开，避免把会话外的后台任务计入前台轮次。
+_CallObserver = Callable[[str, str, TokenUsage | None], Awaitable[None]]
+_OBSERVER: ContextVar[tuple[str, str, _CallObserver] | None] = ContextVar(
+    "box_agent_call_usage_observer", default=None
+)
+
+
+@contextmanager
+def observe_call_usage(session_id: str, turn_id: str, callback: _CallObserver) -> Iterator[None]:
+    token = _OBSERVER.set((session_id, turn_id, callback))
+    try:
+        yield
+    finally:
+        _OBSERVER.reset(token)
+
+
+async def publish_call_usage(
+    session_id: str, turn_id: str, call_id: str, call_kind: str, usage: TokenUsage | None,
+) -> None:
+    active = _OBSERVER.get()
+    if active is not None and active[:2] == (session_id, turn_id) and call_kind in {"", "main", "context_summary"}:
+        await active[2](call_id, call_kind or "main", usage)
 
 
 @dataclass

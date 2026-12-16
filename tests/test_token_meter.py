@@ -146,6 +146,39 @@ class _FakeUnderlying:
             yield event
 
 
+async def test_enhanced_logging_tracks_only_this_turn_and_one_record_per_call(tmp_path):
+    from contextlib import closing
+
+    from box_agent.cli_turn_metrics import observe_turn_usage
+    from box_agent.session_log import SessionLog
+
+    client = _make_client()
+    finish = StreamEvent(type="finish", finish_reason="stop", usage=TokenUsage(
+        prompt_tokens=13, completion_tokens=0, total_tokens=13,
+        cache_read_input_tokens_reported=True, cache_read_input_tokens=0, cache_creation_input_tokens=4,
+    ))
+    client._client = _FakeUnderlying(LLMResponse(content="summary", finish_reason="stop"), [finish, finish])
+    headers = {"session_id": "s", "turn_id": "t"}
+    with closing(SessionLog.create(tmp_path / "logs", session_id="s", cwd=tmp_path)) as log:
+        with observe_turn_usage(log, "s", "t"):
+            async for _ in client.generate_stream([], **headers):
+                pass
+            await client.generate([], session_id="s", turn_id="other")
+            await client.generate([], session_id="other", turn_id="t")
+            await client.generate([], call_kind="memory_extract", **headers)
+            await client.generate([], call_kind="subagent_step", **headers)
+            await client.generate([], call_kind="context_summary", **headers)
+        await client.generate([], **headers)
+        main, summary = [event["data"] for event in log.events_of_type("usage/call")]
+        assert main["call_kind"] == "main" and summary["call_kind"] == "context_summary"
+        assert main["call_id"] != summary["call_id"]
+        assert main["input_tokens"] == 13 and main["output_tokens"] == 0
+        assert main["cached_input_tokens"] == 0 and main["cache_creation_input_tokens"] == 4
+        assert all(summary[key] is None for key in (
+            "input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens",
+        ))
+
+
 async def test_generate_records_usage():
     client = _make_client()
     client._client = _FakeUnderlying(

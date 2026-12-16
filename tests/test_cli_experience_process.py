@@ -265,6 +265,35 @@ def test_real_headless_todo_opt_in_and_resume(terminal_process):
     check(False)
 
 
+def test_real_headless_enhanced_logging_and_testing_prompt_are_independent_on_resume(terminal_process):
+    case = terminal_process
+    prompts = []
+    for index, (logging, reduced) in enumerate(((True, False), (False, False), (False, True), (True, False))):
+        if index:
+            (case["home"] / "settings.json").write_text(json.dumps({
+                "enable_enhanced_logging": logging, "reduce_test_tasks": reduced,
+            }), encoding="utf-8")
+        result = case["run"]("--resume" if index else "--session-id", "logging-switch",
+                             "-p", "hello", "--output-format", "json", input="")
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["session_id"] == "logging-switch"
+        prompt = "".join(m["content"] for m in case["requests"][-1]["messages"] if m["role"] == "system")
+        # Windows 恢复会话时已有的路径大小写归一化与这两个开关无关。
+        workspace = str(case["workspace"])
+        prompts.append(prompt.replace(workspace, os.path.normcase(workspace)))
+        path, = (case["home"] / "sessions").glob("*/session.jsonl")
+        events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        calls = [row["data"] for row in events if row["type"] == "usage/call"]
+        assert len(calls) == (2 if index == 3 else 1)
+        assert len([row for row in events if row["type"] == "assistant/message"]) == index + 1
+    assert prompts[0] == prompts[1] == prompts[3]
+    directive = "Avoid repeatedly testing minor details"
+    assert directive not in prompts[0] and prompts[2].count(directive) == 1
+    assert len({call["turn_id"] for call in calls}) == 2
+    assert all(call["input_tokens"] == 32 and call["cached_input_tokens"] == 16
+               and call["cache_creation_input_tokens"] is None and call["output_tokens"] == 5 for call in calls)
+
+
 def test_real_headless_original_and_piped_prompt(terminal_process):
     result = terminal_process["run"]("--agent", "original", "-p", "summarize", "--output-format", "json", input="piped material")
     assert result.returncode == 0, result.stderr

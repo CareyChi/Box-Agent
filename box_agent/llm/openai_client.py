@@ -663,8 +663,9 @@ def _token_usage_from_openai(provider_usage: Any) -> TokenUsage:
     ):
         reasoning_tokens = None
     usage = TokenUsage(
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion or 0,
+        # 没有依据的分量保留为未赋值：旧接口仍取默认 0，增强记录可识别缺省。
+        **({"prompt_tokens": prompt} if prompt is not None else {}),
+        **({"completion_tokens": completion} if completion is not None else {}),
         total_tokens=total,
         input_tokens=prompt_tokens - cached_tokens,
         output_tokens=completion or 0,

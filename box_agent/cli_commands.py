@@ -49,6 +49,7 @@ from box_agent.cli_settings import (
     NOTIFICATION_CHANNELS,
     PERMISSION_MODES,
     TUI_MODES,
+    CLISettings,
     SettingsActivation,
     cyclable_permission_modes as _cyclable_permission_modes,
     declared_values,
@@ -976,8 +977,9 @@ class CommandController:
         async with asaved_settings({key: selected}, workspace=self.workspace, activation=activation):
             await self.apply_setting(key, selected, activation=activation)
 
-    def _todo_outcome(self, previous: bool) -> CommandOutcome:
-        if previous == self.settings.enable_todo:
+    def _reload_outcome(self, previous: CLISettings) -> CommandOutcome:
+        if (previous.enable_todo == self.settings.enable_todo
+                and previous.reduce_test_tasks == self.settings.reduce_test_tasks):
             return CommandOutcome()
         # 复用原会话的重载边界，一起更新工具注册、延迟搜索、提示词和子代理权限。
         return CommandOutcome(resume=self.session_id, reload_tools=True)
@@ -988,7 +990,7 @@ class CommandController:
         from box_agent.cli_input import PanelTab
         from box_agent.session_stats import collect_session_stats
 
-        previous_todo = self.settings.enable_todo
+        previous_settings = self.settings
         stats = None
 
         async def load_stats() -> list[str]:
@@ -1008,7 +1010,7 @@ class CommandController:
             ]
             selected = await self.terminal.show_panel("Settings", tabs, initial=initial)
             if selected is None:
-                return self._todo_outcome(previous_todo)
+                return self._reload_outcome(previous_settings)
             initial = selected[0]
             await self._change_config(selected[1])
 
@@ -1272,14 +1274,16 @@ class CommandController:
             # vim 键位只在现代输入的交互终端生效（ui.md §5.7）
             if self.terminal.input_mode == "modern":
                 self.terminal.set_editor_mode(value)
-        elif key == "enable_todo":
+        elif key in {"enable_todo", "enable_enhanced_logging", "reduce_test_tasks"}:
             from .cli_settings import load_settings
 
-            if value and not getattr(self.session, "_terminal_todo_allowed", True):
+            if key == "enable_todo" and value and not getattr(self.session, "_terminal_todo_allowed", True):
                 raise ValueError("Todo tools are disabled by tools.enable_todo in config.yaml")
             # 项目及本机设置优先于用户层；关闭面板时只为有效值的变化重载一次。
             effective = await asyncio.to_thread(load_settings, self.workspace)
-            self.settings = validate_settings({key: effective.enable_todo}, current=self.settings)
+            self.settings = validate_settings({key: getattr(effective, key)}, current=self.settings)
+            if key == "enable_enhanced_logging":
+                self.session._terminal_settings = self.settings
             return
         elif key in {"summary_model", "conservative_compaction_reserve"}:
             if self.session.turn_active or self.session.run_handle.is_active:
@@ -1611,7 +1615,7 @@ class CommandController:
                     return CommandOutcome()
                 if key == "model" and value is None:
                     return await self._reset_model(scope)
-                previous_todo = self.settings.enable_todo
+                previous_settings = self.settings
                 activation = SettingsActivation()
                 async with asaved_settings({key: value}, workspace=self.workspace, scope=scope,
                                            activation=activation) as path:
@@ -1620,8 +1624,8 @@ class CommandController:
                     else:
                         await self.apply_setting(key, value)
                 print(f"Saved {path}")
-                if key == "enable_todo":
-                    return self._todo_outcome(previous_todo)
+                if key in {"enable_todo", "reduce_test_tasks"}:
+                    return self._reload_outcome(previous_settings)
             else:
                 raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project|--local]]")
         elif command == "/permissions":

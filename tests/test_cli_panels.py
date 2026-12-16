@@ -89,6 +89,8 @@ def test_config_rows_show_name_and_current_value():
         ("editor_mode", "Editor mode  normal"),
         ("notification_channel", "Local notifications  auto"),
         ("enable_todo", "启用Todo工具  off"),
+        ("enable_enhanced_logging", "启用增强日志  on"),
+        ("reduce_test_tasks", "减少测试任务  off"),
         ("compact_threshold", "自动压缩阈值  default"),
         ("token_budget", "上下文 Token 预算  default"),
         ("conservative_compaction_reserve", "启用保守压缩预留  off"),

@@ -28,7 +28,7 @@ def _messages():
             ])]
 
 
-async def _client(limit, captured, cache_reads=None):
+async def _client(limit, captured, cache_reads=None, cache_writes=4):
     async def handle(request):
         body = json.loads(request.content)
         captured.append((len(request.content), body))
@@ -36,7 +36,7 @@ async def _client(limit, captured, cache_reads=None):
                    "model": "claude-test", "content": [], "stop_reason": None,
                    "stop_sequence": None, "usage": {"input_tokens": 12, "output_tokens": 1}}
         if cache_reads is not None:
-            message["usage"].update(cache_read_input_tokens=cache_reads, cache_creation_input_tokens=4)
+            message["usage"].update(cache_read_input_tokens=cache_reads, cache_creation_input_tokens=cache_writes)
         if body.get("stream"):
             events = [
                 {"type": "message_start", "message": message},
@@ -64,9 +64,9 @@ async def _client(limit, captured, cache_reads=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("reads", [None, 0, 48])
-async def test_anthropic_usage_marks_only_reported_cache_reads(stream, reads):
-    client = await _client(None, [], cache_reads=reads)
+@pytest.mark.parametrize(("reads", "writes"), [(None, None), (0, 0), (0, 4), (48, 4)])
+async def test_anthropic_usage_marks_only_reported_cache_reads(stream, reads, writes):
+    client = await _client(None, [], cache_reads=reads, cache_writes=writes)
     messages = [Message(role="user", content="Continue")]
     try:
         if stream:
@@ -75,7 +75,10 @@ async def test_anthropic_usage_marks_only_reported_cache_reads(stream, reads):
             result = await client.generate(messages)
         reported = result.usage.reported_usage()
         assert reported.get("cached_tokens") == reads
-        assert reported["prompt_tokens"] == (12 if reads is None else 16 + reads)
+        assert reported["prompt_tokens"] == 12 + (reads or 0) + (writes or 0)
+        assert ("cache_creation_input_tokens" in result.usage.model_fields_set) == (writes is not None)
+        assert result.usage.cache_creation_input_tokens == (writes or 0)
+        assert "cache_creation_input_tokens" not in reported
     finally:
         await client.client.close()
 

@@ -26,6 +26,16 @@ def test_todo_switch_follows_current_settings_not_session_metadata(tmp_path):
     assert load_settings(workspace, home=home, session={"enable_todo": True}).enable_todo is False
 
 
+@pytest.mark.parametrize(("key", "default"), [("enable_enhanced_logging", True), ("reduce_test_tasks", False)])
+def test_usage_and_testing_switches_use_current_settings_on_resume(tmp_path, key, default):
+    workspace, home = tmp_path / "project", tmp_path / "home"
+    assert getattr(load_settings(workspace, home=home, session={key: not default}), key) is default
+    save_settings({key: not default}, workspace=workspace, home=home)
+    assert getattr(load_settings(workspace, home=home, session={key: default}), key) is not default
+    save_settings({key: default}, workspace=workspace, home=home, scope="local")
+    assert getattr(load_settings(workspace, home=home), key) is default
+
+
 def test_development_yaml_cannot_enable_full_access(tmp_path):
     home = tmp_path / "user"
     workspace = tmp_path / "project"
@@ -152,6 +162,8 @@ def test_project_cannot_enable_full_access_on_write_or_read(tmp_path):
     {"compact_threshold": 1.2}, {"auto_compact": "false"}, {"model": " "},
     {"permission_mode": "unknown"}, {"execution_profile": "max"}, {"verbose": 1},
     {"enable_default_effort": 1}, {"enable_default_effort": "false"}, {"enable_default_effort": None},
+    {"enable_enhanced_logging": 1}, {"enable_enhanced_logging": "false"}, {"enable_enhanced_logging": None},
+    {"reduce_test_tasks": 1}, {"reduce_test_tasks": "false"}, {"reduce_test_tasks": None},
     {"enable_todo": 1}, {"enable_todo": "false"}, {"enable_todo": None},
     {"enable_raccoon_auto_route": 1}, {"enable_raccoon_auto_route": "false"}, {"enable_raccoon_auto_route": None},
     {"compact_mode": "unknown"}, {"compact_mode": None}, {"compact_mode": ["codex"]},

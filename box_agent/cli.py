@@ -2179,6 +2179,10 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     with ExitStack() as scope:
         if terminal_enabled:
             from box_agent.context_control import context_run_options, observe_summary_requests
+            if isinstance(log, SessionLog) and session._terminal_settings.enable_enhanced_logging:
+                from box_agent.cli_turn_metrics import observe_turn_usage
+
+                scope.enter_context(observe_turn_usage(log, session_id, turn_id))
             options = context_run_options(session, options)
             renderer = session.agent._cli_renderer
             if renderer.modern_interactive:
@@ -2733,6 +2737,12 @@ async def _run_agent_session(
             options=session_options,
             host=HostBindings(
                 llm_client=llm_client, session_log=session_log,
+                prompt_suffix=(
+                    "After development, focus testing on the overall structure and critical workflows. "
+                    "Avoid repeatedly testing minor details. Still run all tests explicitly required "
+                    "by the user or project and verify fixes for known failures."
+                    if terminal_settings and terminal_settings.reduce_test_tasks else None
+                ),
                 base_tools_factory=partial(initialize_base_tools, quiet=True) if startup_quiet else initialize_base_tools,
                 workspace_tools_factory=add_workspace_tools,
                 output=quiet_output if startup_quiet else print,
@@ -2888,6 +2898,10 @@ async def _run_agent_session(
                                   compact_threshold=terminal_settings.compact_threshold,
                                   token_budget=terminal_settings.token_budget)
                 resolved_metadata = terminal_settings.to_dict()
+                # 这些开关以当前配置为准，不进入会话快照。
+                resolved_metadata.pop("enable_enhanced_logging")
+                resolved_metadata.pop("reduce_test_tasks")
+                resolved_metadata.pop("conservative_compaction_reserve")
                 if model_reset:
                     resolved_metadata["model_reset_pending"] = False
                 if (effort_fallback or (non_interactive and not explicit_effort)) and not model_reset:

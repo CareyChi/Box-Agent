@@ -51,6 +51,7 @@ CONFIG_KEYS = (
     "model", "effort", "enable_default_effort", "enable_raccoon_auto_route",
     "agent", "permission_mode", "execution_profile", "theme",
     "auto_compact", "compact_mode", "summary_model", "verbose", "editor_mode", "notification_channel", "enable_todo",
+    "enable_enhanced_logging", "reduce_test_tasks",
     "compact_threshold", "token_budget", "conservative_compaction_reserve", "tui", "model_profile_revision",
 )
 
@@ -58,6 +59,8 @@ CONFIG_KEYS = (
 CONFIG_LABELS = {
     "enable_default_effort": "启用默认effort",
     "enable_todo": "启用Todo工具",
+    "enable_enhanced_logging": "启用增强日志",
+    "reduce_test_tasks": "减少测试任务",
     "permission_mode": "本次权限模式",
     "compact_threshold": "自动压缩阈值",
     "token_budget": "上下文 Token 预算",

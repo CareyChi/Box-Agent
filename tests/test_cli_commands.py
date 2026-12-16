@@ -1353,6 +1353,26 @@ async def test_todo_switch_persists_and_reloads_only_for_an_effective_change(tmp
 
 
 @pytest.mark.asyncio
+async def test_logging_switch_is_live_and_only_prompt_changes_reload(tmp_path, monkeypatch):
+    terminal = _PanelTerminal([(1, "enable_enhanced_logging"), None])
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session._terminal_todo_allowed = False
+    assert not (await controller.dispatch("/config")).resume
+    assert ("enable_enhanced_logging", "启用增强日志  off") in terminal.panels[-1][1][1].values
+    assert not controller.session._terminal_settings.enable_enhanced_logging
+    assert not (await controller.dispatch("/settings set enable_enhanced_logging true")).resume
+    assert controller.session._terminal_settings.enable_enhanced_logging
+    controller.terminal = _PanelTerminal([(1, "reduce_test_tasks"), None])
+    outcome = await controller.dispatch("/config")
+    assert outcome.resume == "session-1" and outcome.reload_tools
+    assert ("reduce_test_tasks", "减少测试任务  on") in controller.terminal.panels[-1][1][1].values
+    assert not (await controller.dispatch("/config set reduce_test_tasks true")).resume
+    assert (await controller.dispatch("/config set reduce_test_tasks false")).reload_tools
+    assert _saved_settings(tmp_path) == {"enable_enhanced_logging": True, "reduce_test_tasks": False}
+    assert writes == []
+
+
+@pytest.mark.asyncio
 async def test_todo_switch_explains_host_restriction_and_rolls_back(tmp_path, monkeypatch):
     terminal = _PanelTerminal([(1, "enable_todo")])
     controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)

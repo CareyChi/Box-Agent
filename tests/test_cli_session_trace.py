@@ -714,6 +714,40 @@ async def test_cli_task_writes_native_lifecycle_llm_and_tool_records(cli_trace_s
 
 
 @pytest.mark.asyncio
+async def test_enhanced_usage_precedes_tool_and_matches_trace_without_changing_messages(cli_trace_setup, monkeypatch):
+    workspace, trace_dir = cli_trace_setup
+    before_tool = []
+    execute = EchoTool.execute
+
+    def events():
+        path, = (trace_dir.parent / "sessions").glob("*/session.jsonl")
+        return read_records(path)
+
+    async def inspect_log(self, text=""):
+        before_tool.extend(event for event in events() if event["type"] == "usage/call")
+        return await execute(self, text)
+
+    monkeypatch.setattr(EchoTool, "execute", inspect_log)
+    assert await run_task(workspace, cli_options={}, session_id="usage-before-tool") == 0
+    calls = [event for event in events() if event["type"] == "usage/call"]
+    responses = [row for row in read_records(next(trace_dir.glob("*.jsonl"))) if row["event"] == "llm.response"]
+    assert len(calls) == len(responses) == 2
+    assert before_tool == [calls[0]]
+    for call, response in zip(calls, responses, strict=True):
+        usage = response["data"]["usage"]
+        assert call["ignorable"] is True
+        assert call["data"] == {
+            "schemaVersion": 1, "call_kind": "main", "turn_id": response["turn_id"],
+            "call_id": response["llm_call_id"], "input_tokens": usage["prompt_tokens"],
+            "output_tokens": usage["completion_tokens"], "cached_input_tokens": None,
+            "cache_creation_input_tokens": None,
+        }
+    assert [event["data"]["message"]["usage"] for event in events() if event["type"] == "assistant/message"] == [
+        response["data"]["usage"] for response in responses
+    ]
+
+
+@pytest.mark.asyncio
 async def test_cli_interactive_turns_share_file_but_not_turn_ids(cli_trace_setup, monkeypatch):
     workspace, trace_dir = cli_trace_setup
     inputs = iter(["/help", "first message", "/clear_all", "second message", "/exit"])
