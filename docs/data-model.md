@@ -78,6 +78,7 @@
 | `enable_todo` | 布尔值，默认 `false`。交互终端与无头调用均须显式开启才能注册 `todo_read` 和 `todo_write`。会话恢复使用当前设置。旧 YAML 的 `tools.enable_todo` 只限定可用范围，不能代替终端开关；ACP 与 SDK 仍由宿主配置控制。 |
 | `enable_raccoon_auto_route` | 布尔值，默认 `false`。控制终端及无头模式能否选用小浣熊官方网关的 Raccoon 自动路由模型。恢复会话时以当前设置为准，不沿用历史开关。 |
 | `enable_default_effort` | 布尔值，默认 `false`。只控制交互式档位选择器是否显示 `Provider default`，不改变 `effort` 或无头请求的默认行为。 |
+| `summary_model` | 终端摘要来源：`session`（跟随主会话，默认）或 `local`（本地摘要）。未指定时不改写旧配置文件。与下面的内容策略、模型选择、压缩阈值分别保存。 |
 | `compact_mode` | 终端上下文压缩策略：`normal`（Box-Agent 原有机制）、`hybrid`（混合）、`claude`（Claude Code 兼容）、`codex`（Codex 兼容，终端默认值）。各配置层与恢复的会话均未指定时才使用默认值，不回写旧文件。 |
 | `compact_threshold` | 大于0且不大于1的数字或 null；布尔值不作为数字 |
 | `token_budget` | 正整数或 null；布尔值不作为整数 |

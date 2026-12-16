@@ -1344,9 +1344,11 @@ async def _run_agent_loop_impl(
                 main_request = (*main_request, transient_message)
         else:
             main_request = tuple(main_projection.messages)
-        # Request-only tool follow-ups and embedded Skill references are priced
-        # in the main request, but must not be forwarded to the summary.
-        share_prefix = transient_message is None and not getattr(main_projection, "input_tokens", 0)
+        # 临时记忆、纠正消息、工具跟进和内嵌技能引用只属于主请求，不写进持久摘要。
+        share_prefix = (
+            not request_context_messages and transient_message is None
+            and not getattr(main_projection, "input_tokens", 0)
+        )
 
         async def before_compact_async(payload):
             return await _services.hook_run_gate.before_compact(replace(
@@ -1356,7 +1358,7 @@ async def _run_agent_loop_impl(
 
         inputs = CompactionInput(
             history=tuple(effective_messages), durable_history=tuple(messages), token_limit=history_token_limit,
-            llm=llm, api_total_tokens=api_total_tokens,
+            llm=llm, api_total_tokens=api_total_tokens, thinking_enabled=thinking_enabled,
             session_id=session_id, turn_id=turn_id, title=title,
             api_prompt_tokens=api_prompt_tokens, tools=tools,
             summary_llm=(initial_context_transition.summary_llm
@@ -1469,7 +1471,7 @@ async def _run_agent_loop_impl(
                     "headTruncated": result.head_truncated, "degradation": result.degradation,
                     "estimatedBefore": est_before, "estimatedAfter": result.estimated_after,
                     "summaryRetries": result.summary_retries, "summaryPath": result.summary_path,
-                    "error": result.error,
+                    "summaryCalls": result.summary_calls, "error": result.error,
                     **({"resource_shedding": resource_metrics} if resource_metrics is not None else {}),
                 })
                 session_log.flush()
@@ -1518,8 +1520,13 @@ async def _run_agent_loop_impl(
         return event
 
     async def publish_compaction(result: CompactionOutcome):
+        # 本地摘要本身不应附带另一次模型记忆提取；常规轮次的记忆策略不变。
+        local_checkpoint = (
+            stage_terminal_compaction and result.mode == "summary"
+            and result.summary_path == "deterministic" and result.summary_calls == 0
+        )
         snapshot = (list(messages) if memory_extractor and result.messages is not None
-                    and result.mode != "resource_shedding" else None)
+                    and result.mode != "resource_shedding" and not local_checkpoint else None)
         event = await run_session_write(session_log, commit_compaction, result)
         if snapshot is not None and event is not None:
             asyncio.create_task(memory_extractor.maybe_extract(snapshot, "pre_summarize", turn_id=memory_turn_id))

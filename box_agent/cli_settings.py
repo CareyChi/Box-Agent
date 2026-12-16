@@ -25,6 +25,8 @@ PERMISSION_MODES = ("default", "acceptEdits", "plan", "full")
 CompactMode = Literal["normal", "hybrid", "claude", "codex"]
 COMPACT_MODES: tuple[CompactMode, ...] = get_args(CompactMode)
 DEFAULT_COMPACT_MODE: CompactMode = "codex"
+SummaryModel = Literal["local", "session"]
+SUMMARY_MODELS: tuple[SummaryModel, ...] = get_args(SummaryModel)
 EDITOR_MODES = ("normal", "vim")
 TUI_MODES = ("fullscreen", "default")
 NOTIFICATION_CHANNELS = ("auto", "terminal_bell", "iterm2", "kitty", "ghostty", "notifications_disabled")
@@ -54,6 +56,7 @@ class CLISettings:
     enable_default_effort: bool = False
     enable_raccoon_auto_route: bool = False
     enable_todo: bool = False
+    summary_model: SummaryModel = "session"
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent, str) or not self.agent.strip():
@@ -69,6 +72,8 @@ class CLISettings:
             raise ValueError("enable_raccoon_auto_route must be a boolean")
         if type(self.enable_todo) is not bool:
             raise ValueError("enable_todo must be a boolean")
+        if self.summary_model not in SUMMARY_MODELS:
+            raise ValueError("summary_model must be local or session")
         if self.compact_mode not in COMPACT_MODES:
             raise ValueError("compact_mode must be normal, hybrid, claude or codex")
         if self.compact_threshold is not None and (

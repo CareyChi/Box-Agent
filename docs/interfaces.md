@@ -617,6 +617,8 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 ## 11. 分层设置服务
 
+终端 `summary_model` 取 `session | local`。默认 `session` 以当前轮的模型绑定及实际 `thinking_enabled` 发起 `context_summary`，不单独选择另一客户端，也不将摘要指令追加到用户日志。`local` 使用已过滤的持久化历史生成交接，成功的 `compaction/end` 记录 `mode="summary", summaryPath="deterministic", summaryCalls=0`。显式宿主引擎、模型过渡协议以及非终端会话保持独立。详见[上下文交接策略](compaction-strategies.md)。
+
 终端设置 `compact_mode` 取 `normal | hybrid | claude | codex`，与主 Agent、模型、自动压缩开关相互独立。终端在启动和切换时将生效值传给 `configure_context`，供手动及自动压缩从 `session.context_policy["compact_mode"]` 读取。未指定策略的 Agent 切换保留当前值；不向非终端会话强加新字段。
 
 文件、键及顺序见 [data-model.md](data-model.md) §3.1，命令语法见 [ui.md](ui.md) §5.2。L06 保留 `cli_settings.CLISettings`、`load_settings`、`settings_path`、`prepare_settings`、`save_settings`、`saved_settings` 的已有调用方式，范围参数新增 `local`。新用户路径为 `<home>/settings.json`，旧用户文件继续只读参与合并。 四个原始层API继续原样返回，不在文件服务中筛掉legacy_user；Hook用户命名空间按§13选择兼容后备，permissions的既有追加去重语义保持（D53）。

@@ -84,6 +84,7 @@ def test_config_rows_show_name_and_current_value():
         ("theme", "theme  auto"),
         ("auto_compact", "auto_compact  off"),
         ("compact_mode", "Compact mode  hybrid"),
+        ("summary_model", "摘要模型  跟随主会话"),
         ("verbose", "verbose  off"),
         ("editor_mode", "Editor mode  normal"),
         ("notification_channel", "Local notifications  auto"),

@@ -10,14 +10,14 @@ import json
 from typing import Any, Literal
 
 from .agent import AgentRunOptions
-from .cli_settings import CLISettings, CompactMode
+from .cli_settings import CLISettings, CompactMode, SummaryModel
 from .context_input import DefaultContextEngine
 from .compact_policy import ControlledCompactEngine, ThresholdState as _ThresholdState, compaction_trigger_tokens
 from .kernel.context_engine import (
     _is_real_user_message, _local_message_tokens, _summary_observer, context_text_counter, partial_compaction_boundary,
     request_input_tokens,
 )
-from .kernel.context_types import CompactionInput, CompactionOutcome, project_ordered_history
+from .kernel.context_types import CompactionInput, project_ordered_history
 from .llm.capabilities import bound_context_token_limit, model_context_window
 from .schema import Message
 from .session_history import effective_events
@@ -111,6 +111,11 @@ def observe_summary_requests(session_id: str, turn_id: str, notify: Callable[[bo
         _summary_observer.reset(token)
 
 
+def _terminal_summary_model(session: Any) -> SummaryModel | None:
+    settings = getattr(session, "_terminal_settings", None)
+    return getattr(settings, "summary_model", "session") if settings is not None else None
+
+
 def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptions:
     from .agent_profiles import current_policy_messages, profile_run_options
 
@@ -143,6 +148,7 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
         delegate=delegate, policy_messages=required, compact_mode=mode,
         threshold_state=getattr(session, "_context_threshold_state", None),
         stage_terminal_automatic=terminal,
+        summary_model=_terminal_summary_model(session) if terminal else None,
     )
     session._context_threshold_state = engine.threshold_state
     if terminal:
@@ -322,7 +328,7 @@ async def compact_session(
         raise RuntimeError("Finish the active turn before compacting")
     if not isinstance(instructions, str):
         raise ValueError("Compaction instructions must be text")
-    if getattr(session, "_terminal_settings", None) is not None:
+    if _terminal_summary_model(session) == "session":
         from .terminal_models import ensure_terminal_request_model
 
         await ensure_terminal_request_model(session)
@@ -386,14 +392,15 @@ async def _compact_session(
         effective = project_ordered_history(agent.messages, context.project_history)
         source_seqs = tuple(message._surface_seq for message in agent.messages[1:])
 
-        def summary_projector(history: list[Message], summary_llm: Any) -> list[Message]:
-            projected = context.prepare_summary(history, summary_llm)
-            if instructions.strip():
-                tail = projected[-1]
-                projected = [*projected[:-1], tail.model_copy(update={
-                    "content": str(tail.content) + "\n\nAdditional preservation instructions:\n" + instructions.strip(),
-                })]
-            return projected
+        summary_model = _terminal_summary_model(session)
+        summary_llm = session.summary_llm
+        if summary_model is not None and summary_llm is getattr(session, "_terminal_implicit_summary_llm", None):
+            summary_llm = None
+        # 和正常请求一样过滤已撤销的项目指令和旧身份的记忆；图片单独走摘要投影。
+        share = summary_model == "session" and (summary_llm is None or summary_llm is llm)
+        prefix = context._project_request_history(agent.messages) if share and turns is None else effective
+        has_images = context.image_context is not None and bool(context.image_context.images)
+        needs_projection = has_images if share else bool(instructions.strip())
 
         async def compacted_projector(history: list[Message], *, max_skill_bodies: int | None = None) -> list[Message]:
             if agent.mcp_tool_exposure is not None and agent.mcp_tool_exposure.stable_prefix:
@@ -410,41 +417,22 @@ async def _compact_session(
         async def before_compact_async(payload):
             return await command_hooks.before_compact({**payload, "reason": "manual"})
 
-        delegate = None
-        if turns is not None:
-            from .kernel.context_engine import _maybe_summarize
-
-            class PartialCompactEngine:
-                async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
-                    return await _maybe_summarize(
-                        inputs.llm, list(inputs.history), inputs.token_limit, inputs.api_total_tokens,
-                        inputs.skip_check, inputs.session_id, tools=inputs.tools, summary_llm=inputs.summary_llm,
-                        before_summary=inputs.before_summary, session_log=inputs.session_log, force=inputs.force,
-                        estimate_tools=inputs.estimate_tools, summary_input_token_limit=inputs.summary_input_token_limit,
-                        summary_projector=inputs.summary_projector,
-                        compacted_history_projector=inputs.compacted_history_projector,
-                        compaction_source_projector=inputs.compaction_source_projector,
-                        calibration=inputs.calibration, summary_tools=inputs.summary_tools,
-                        durable_history=inputs.durable_history,
-                        required_history_projector=inputs.required_history_projector,
-                        before_compact_async=inputs.before_compact_async, require_summary=True,
-                        partial_turns=turns, partial_direction=direction,
-                    )
-
-            delegate = PartialCompactEngine()
+        mode = getattr(session, "context_policy", {}).get("compact_mode", "normal")
         result = await ControlledCompactEngine(
-            policy_messages=current_policy_messages(session), delegate=delegate,
-            compact_mode=getattr(session, "context_policy", {}).get("compact_mode", "normal"),
+            policy_messages=current_policy_messages(session), summary_model=summary_model,
+            compact_mode=mode if turns is None else "normal",
         ).compact_if_needed(CompactionInput(
             history=tuple(effective), durable_history=tuple(agent.messages), token_limit=agent.token_limit,
-            llm=llm, summary_llm=session.summary_llm, tools=agent.tools, force=True,
-            session_id=log.header["id"] if log is not None else "",
+            llm=llm, summary_llm=summary_llm, tools=agent.tools, force=True,
+            thinking_enabled=session.thinking_enabled, partial_turns=turns, partial_direction=direction,
+            summary_focus=instructions.strip(), allow_resource_shedding=not share and summary_model != "local",
+            session_id=log.header["id"] if log is not None else getattr(agent, "session_id", ""),
             session_log=log, before_summary=before_summary,
             estimate_tools={tool.name: tool for tool in context.prepared_tools.definitions},
             summary_tools=context.prepared_tools.definitions,
-            summary_request_history=None if instructions.strip() else tuple(effective),
-            main_request_history=tuple(effective),
-            summary_input_token_limit=agent.token_limit, summary_projector=summary_projector,
+            summary_request_history=None if needs_projection else tuple(prefix),
+            main_request_history=tuple(prefix),
+            summary_input_token_limit=agent.token_limit, summary_projector=context.prepare_summary,
             compacted_history_projector=compacted_projector,
             compaction_source_projector=context.compaction_source, calibration=agent._context_token_calibration,
             before_compact_async=before_compact_async if command_hooks is not None else None,

@@ -34,6 +34,7 @@ from box_agent.cli_panels import (
     THEMES,
     UsageAccumulator,
     config_rows,
+    SUMMARY_MODEL_LABELS,
     context_view,
     copy_receipt,
     interactive_panels,
@@ -834,6 +835,8 @@ class CommandController:
         if key == "execution_profile":
             return ("Execution profile",
                     [{"id": name, "label": name} for name in ("fast", "standard", "deep")], current)
+        if key == "summary_model":
+            return "摘要模型", [{"id": name, "label": label} for name, label in SUMMARY_MODEL_LABELS.items()], current
         if key == "compact_mode":
             descriptions = {
                 "normal": "Box-Agent original",
@@ -1266,13 +1269,16 @@ class CommandController:
             effective = await asyncio.to_thread(load_settings, self.workspace)
             self.settings = validate_settings({key: effective.enable_todo}, current=self.settings)
             return
+        elif key == "summary_model":
+            if self.session.turn_active or self.session.run_handle.is_active:
+                raise RuntimeError("Change context settings after the active turn has finished")
         elif key in {"notification_channel", "enable_default_effort", "enable_raccoon_auto_route"}:
             # 通知、选择器和模型校验在下次使用时读取当前值。
             pass
         else:
             raise ValueError(f"Unknown setting: {key}")
         self.remember(**{key: value})
-        if key == "enable_raccoon_auto_route":
+        if key in {"enable_raccoon_auto_route", "summary_model"}:
             self.session._terminal_settings = self.settings
 
     async def _tool(self, name: str, arguments: dict, *, display: bool = True) -> Any:

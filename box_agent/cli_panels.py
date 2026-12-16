@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CONFIG_KEYS",
+    "SUMMARY_MODEL_LABELS",
     "CONFIG_LABELS",
     "EXPORT_CHOICES",
     "THEMES",
@@ -49,7 +50,7 @@ EXPORT_CHOICES = [
 CONFIG_KEYS = (
     "model", "effort", "enable_default_effort", "enable_raccoon_auto_route",
     "agent", "permission_mode", "execution_profile", "theme",
-    "auto_compact", "compact_mode", "verbose", "editor_mode", "notification_channel", "enable_todo",
+    "auto_compact", "compact_mode", "summary_model", "verbose", "editor_mode", "notification_channel", "enable_todo",
     "compact_threshold", "token_budget", "tui", "model_profile_revision",
 )
 
@@ -64,9 +65,12 @@ CONFIG_LABELS = {
     "model_profile_revision": "模型配置版本",
     "enable_raccoon_auto_route": "启用Raccoon自动路由模型(低性价比)",
     "compact_mode": "Compact mode",
+    "summary_model": "摘要模型",
     "editor_mode": "Editor mode",
     "notification_channel": "Local notifications",
 }
+
+SUMMARY_MODEL_LABELS = {"local": "本地摘要", "session": "跟随主会话"}
 
 GRID_SIZE = 10
 NARROW_COLUMNS = 60
@@ -162,7 +166,9 @@ def config_rows(
     """会话值与用户级启动默认值分列显示。"""
     rows = []
     for key in CONFIG_KEYS:
-        rows.append((key, f"{CONFIG_LABELS.get(key, key)}  {setting_value(getattr(settings, key))}"))
+        value = getattr(settings, key)
+        display = SUMMARY_MODEL_LABELS[value] if key == "summary_model" else setting_value(value)
+        rows.append((key, f"{CONFIG_LABELS.get(key, key)}  {display}"))
         if key == "permission_mode":
             rows.append(("default_permission_mode", f"默认权限模式  {default_permission or '继承'}"))
     rows.append(("statusLine", f"自定义状态行  {setting_value(status_line)}"))

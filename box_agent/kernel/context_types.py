@@ -29,6 +29,8 @@ class ContinuationPolicy:
     instructions: str
     render: Callable[[str, list[Message]], tuple[str, tuple[SummaryReference, ...]]]
     select_users: Callable[[list[str], Callable[[str], int], int], list[str]]
+    # 本地交接只接收已过滤的待替换前缀，不得再次发送模型请求。
+    local_summary: Callable[[list[Message], str], str] | None = None
 
 
 def project_ordered_history(
@@ -124,6 +126,10 @@ class CompactionInput:
     resource_store: Any = None
     require_summary: bool = False
     allow_resource_shedding: bool = True
+    thinking_enabled: bool = False
+    summary_focus: str = ""
+    partial_turns: int | None = None
+    partial_direction: str = "up_to"
 
 
 @dataclass(frozen=True, slots=True)

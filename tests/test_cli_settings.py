@@ -155,6 +155,7 @@ def test_project_cannot_enable_full_access_on_write_or_read(tmp_path):
     {"enable_todo": 1}, {"enable_todo": "false"}, {"enable_todo": None},
     {"enable_raccoon_auto_route": 1}, {"enable_raccoon_auto_route": "false"}, {"enable_raccoon_auto_route": None},
     {"compact_mode": "unknown"}, {"compact_mode": None}, {"compact_mode": ["codex"]},
+    {"summary_model": "other"}, {"summary_model": None}, {"summary_model": ["local"]},
 ])
 def test_invalid_preference_values_are_rejected(values):
     with pytest.raises(ValueError):

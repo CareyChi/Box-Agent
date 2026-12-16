@@ -8,8 +8,9 @@ from .context_types import CompactionInput, CompactionOutcome, ContinuationPolic
 class DefaultCompactEngine:
     """Preserve current summary, fallback, budgets and retained tool groups."""
 
-    def __init__(self, *, continuation: ContinuationPolicy | None = None) -> None:
+    def __init__(self, *, continuation: ContinuationPolicy | None = None, follow_main: bool = False) -> None:
         self.continuation = continuation
+        self.follow_main = follow_main
 
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
         required = ({"required_history_projector": inputs.required_history_projector}
@@ -22,6 +23,13 @@ class DefaultCompactEngine:
             required.update(resource_ledger=inputs.resource_ledger, resource_store=inputs.resource_store)
         if inputs.require_summary:
             required["require_summary"] = True
+        if inputs.partial_turns is not None:
+            required.update(partial_turns=inputs.partial_turns, partial_direction=inputs.partial_direction)
+        if inputs.summary_focus:
+            required["summary_focus"] = inputs.summary_focus
+        if self.follow_main and (inputs.summary_llm is None or inputs.summary_llm is inputs.llm):
+            # 从执行本轮的调用绑定取值，包含调用级覆盖和供应商的实际默认档位。
+            required["summary_thinking_enabled"] = inputs.thinking_enabled
         return await _maybe_summarize(
             inputs.llm, list(inputs.history), inputs.token_limit,
             inputs.api_total_tokens, inputs.skip_check, inputs.session_id,

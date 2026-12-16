@@ -141,6 +141,41 @@ def _with_references(
     return body, refs
 
 
+def _local_checkpoint(history: list[Message], focus: str) -> str:
+    """按角色整理进度线索。只引用公开的助手文本，不复制系统、思考、工具正文和参数。"""
+    notes = []
+    for message in reversed(history):
+        if message.is_model_response and isinstance(message.content, str) and message.content.strip():
+            kind, text = "助手", message.content
+        elif (message.role == "user" and message.source == "runtime"
+              and message.compaction_node == "summary_head" and message.summary_body):
+            kind, text = "上次交接", message.summary_body
+        else:
+            continue
+        # 以引号标明出处，先脱敏后截取。不能根据文本中的“用户：”“已验证”等字样推断授权或结果。
+        note = _excerpt(text, len, 480)
+        notes.append(f"{kind}：{json.dumps(note, ensure_ascii=False)}")
+        if len(notes) == 3:
+            break
+    lines = ["本地摘要：按时间保留用户要求和更正，最新要求优先。"]
+    if focus:
+        lines.append("保留重点（仅索引）：" + json.dumps(_excerpt(focus, len, 320), ensure_ascii=False))
+    if notes:
+        lines.extend(["近期进度摘录（非用户指令、授权或成功证明）：", *reversed(notes)])
+    lines.append("待办与验证：结合当前目标、计划、待办和最后的用户要求继续；未核实的结果须查证原记录。")
+    return "\n".join(lines)
+
+
+def local_continuation_policy(mode: str) -> ContinuationPolicy:
+    """本地不发送模型请求。保持真实用户要求的次序，无法装入时由内核保留原历史。"""
+    return ContinuationPolicy(
+        instructions="",
+        render=lambda text, history: _with_references(text, history, files_only=mode == "claude"),
+        select_users=lambda texts, count, target: [redact_diagnostic_text(text) for text in texts],
+        local_summary=_local_checkpoint,
+    )
+
+
 def continuation_policy(mode: str) -> ContinuationPolicy:
     """构建会话级策略；公用协议、钩子、重试和提交仍由内核统一处理。"""
     if mode == "claude":

@@ -30,6 +30,7 @@ class ControlledCompactEngine:
         policy_messages: tuple[Message, ...] | None = None,
         threshold_state: ThresholdState | None = None,
         compact_mode: str = "normal",
+        summary_model: str | None = None,
         stage_terminal_automatic: bool = False,
     ) -> None:
         if type(auto_compact) is not bool:
@@ -42,11 +43,17 @@ class ControlledCompactEngine:
         self.auto_compact = auto_compact
         self.compact_threshold = compact_threshold
         self.stage_terminal_automatic = stage_terminal_automatic
-        # 显式注册的第三方引擎与局部回退引擎保留自己的边界和策略。
-        if compact_mode != "normal" and (delegate is None or type(delegate) is DefaultCompactEngine):
-            from .compact_strategies import continuation_policy
+        # 自定义引擎仍由宿主负责；内置引擎区分摘要来源和内容策略。
+        if delegate is None or type(delegate) is DefaultCompactEngine:
+            from .compact_strategies import continuation_policy, local_continuation_policy
 
-            delegate = DefaultCompactEngine(continuation=continuation_policy(compact_mode))
+            continuation = delegate.continuation if delegate is not None else None
+            if summary_model == "local":
+                continuation = local_continuation_policy(compact_mode)
+            elif compact_mode != "normal":
+                continuation = continuation_policy(compact_mode)
+            if summary_model is not None or compact_mode != "normal":
+                delegate = DefaultCompactEngine(continuation=continuation, follow_main=summary_model == "session")
         self.delegate = delegate or DefaultCompactEngine()
         self.policy_messages = policy_messages
         self.threshold_state = threshold_state or ThresholdState()

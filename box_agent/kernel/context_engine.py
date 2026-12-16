@@ -365,6 +365,8 @@ async def _create_summary(
     prefix_local_tokens: int | None = None,
     max_image_count: int | None = None,
     instructions: str | None = None,
+    summary_focus: str = "",
+    thinking_enabled: bool = False,
 ) -> str:
     """Append one instruction to the exact history so provider KV cache survives."""
 
@@ -393,6 +395,8 @@ async def _create_summary(
                 f"\n\nThe previous output reached its max_tokens limit of {truncated_at} and was cut off. "
                 f"Rewrite the complete summary, including </summary>, within {request_output} tokens."
             )
+        if summary_focus:
+            suffix += "\n\nAdditional preservation instructions:\n" + summary_focus
         instruction = Message(
             role="user", source="runtime", content=_summary_request(request_output, instructions) + suffix,
         )
@@ -443,7 +447,7 @@ async def _create_summary(
     async with _summary_request_phase(session_id, turn_id), closing_llm_stream(summary_llm.generate_stream(
         messages=summary_messages,
         tools=list(tools) if tools else None,
-        thinking_enabled=False,
+        thinking_enabled=thinking_enabled,
         **({"max_output_tokens": request_output} if supports_override else {}),
         session_id=session_id,
         turn_id=turn_id,
@@ -1288,6 +1292,10 @@ async def _fit_compacted_history(
             if tokens <= target:
                 break
 
+    # 本地摘要没有另一个模型可替用户提炼约束。真实输入和当前任务状态必须完整保留，
+    # 超出预算时让调用方拒绝候选，不静默删掉前面的禁令或后续撤销。
+    if continuation is not None and continuation.local_summary is not None:
+        return history, tokens, degradation if any(degradation.values()) else None, cut
     if continuation is not None and tokens > target and earlier_entries:
         # 在重投影的实际预算下找可放回的最长后缀。避免对大量短输入逐条重投影。
         candidates = earlier_entries
@@ -1608,11 +1616,14 @@ async def _maybe_summarize(
     partial_direction: str = "up_to",
     continuation: ContinuationPolicy | None = None,
     allow_resource_shedding: bool = True,
+    summary_focus: str = "",
+    summary_thinking_enabled: bool | None = None,
 ) -> CompactionOutcome:
     """Compact once when the complete next request exceeds its safe limit."""
     if skip_check:
         return CompactionOutcome(None, 0, 0)
 
+    local_summary = continuation.local_summary if continuation is not None else None
     full_history = messages
     partial_durable = durable_history
     partial_prefix: list[Message] = []
@@ -1627,6 +1638,10 @@ async def _maybe_summarize(
         partial_suffix = messages[boundary:] if partial_direction == "up_to" else []
         messages = [messages[0], *selected]
         durable_history = None
+        if partial_durable is not None and local_summary is not None:
+            # 局部摘要只从选区内的持久消息抽取，不把其他区间或临时投影混入交接。
+            chosen = partial_durable[1:boundary] if partial_direction == "up_to" else partial_durable[boundary:]
+            durable_history = (partial_durable[0], *chosen)
         summary_request_history = None
         main_request_history = tuple(messages)
         resource_ledger = None
@@ -1660,7 +1675,12 @@ async def _maybe_summarize(
         )
 
     try:
-        if continuation is not None:
+        if partial_turns is not None and (summary_thinking_enabled is not None or local_summary is not None):
+            # 局部替换不能把待答输入或待消费的工具结果降为历史摘要。
+            if any(_is_real_user_message(m) or m.tool_calls for m in messages[_continuation_cut(messages):]):
+                return CompactionOutcome(None, estimated, estimated, mode="blocked", trigger_source=trigger_source,
+                                         error="The selected range contains pending input or tool results.")
+        if continuation is not None and partial_turns is None:
             cut = _continuation_cut(messages)
         else:
             _, retained_indices = _select_recent_messages(messages, llm=llm)
@@ -1740,8 +1760,12 @@ async def _maybe_summarize(
     if before_summary is not None:
         await run_session_write(session_log, before_summary, estimated)
 
-    summary_client = summary_llm or llm
-    summary_client = cap_auxiliary_client(summary_client, _summary_output_tokens(summary_client))
+    # 使用本轮已经解析完毕的绑定，避免重新构造客户端时丢失默认档、凭据域或请求上下文。
+    # None 表示宿主沿用原有独立摘要行为；False 是主请求显式关闭思考。
+    summary_client = llm
+    if local_summary is None and summary_thinking_enabled is None:
+        summary_client = summary_llm or llm
+        summary_client = cap_auxiliary_client(summary_client, _summary_output_tokens(summary_client))
     summary_route = _usage_route(summary_client)
     same_route = summary_client is llm or (summary_route is not None and summary_route == _usage_route(llm))
     main_body_limit = getattr(llm, "max_request_body_bytes", None)
@@ -1754,13 +1778,16 @@ async def _maybe_summarize(
     main_local = None
     main_prefix = main_request_history if main_request_history is not None else summary_request_history
     main_request = list(main_prefix) if main_prefix is not None else messages
-    if same_route and input_estimate.measurement is None:
+    if local_summary is None and same_route and input_estimate.measurement is None:
         # Capture the main projection before summary-specific rewrites. Carry
         # the unrounded measurement through retries so rounding never accumulates.
         main_local = _fallback_context_estimate(main_request, budget_tools, llm=llm)
         input_estimate.anchor(main_request, budget_tools, main_local)
     attempt_source = messages
-    if (summary_request_history is not None and same_route
+    if local_summary is not None:
+        # 只整理切点之前本来就能回放的消息，不把一次性上下文、工具附加内容写进摘要。
+        attempt_source = list((durable_history or messages)[:cut])
+    elif (summary_request_history is not None and same_route
             and image_input_support(summary_client) == image_input_support(llm)
             and getattr(summary_client, "max_request_body_bytes", None) == main_body_limit):
         attempt_source = list(summary_request_history)
@@ -1791,10 +1818,13 @@ async def _maybe_summarize(
     truncated_at = None
     error: str | None = None
     error_type: str | None = None
-    summary_path = "shared"
+    summary_path = "deterministic" if local_summary is not None else "shared"
     checking_trimmed_source = False
     mode = "summary"
-    while True:
+    if local_summary is not None:
+        summary = local_summary(attempt_source, summary_focus)
+        record_summary_input(attempt_source)
+    while local_summary is None:
         last_summary_request = []
         try:
             summary_calls += 1
@@ -1807,6 +1837,8 @@ async def _maybe_summarize(
                 on_request=record_summary_input, input_estimate=input_estimate,
                 prefix_local_tokens=prefix_local_tokens if summary_retries == 0 else None,
                 max_image_count=summary_image_count_limit,
+                **({"summary_focus": summary_focus} if summary_focus else {}),
+                **({"thinking_enabled": summary_thinking_enabled} if summary_thinking_enabled is not None else {}),
                 **({"instructions": continuation.instructions} if continuation is not None else {}),
             )
             if not summary.strip():
@@ -1863,6 +1895,10 @@ async def _maybe_summarize(
                     checking_trimmed_source = False
                     summary_retries += 1
                     continue
+            if summary_thinking_enabled is not None:
+                # 跟随当前轮的有限重试耗尽后，不能另换系统提示、移除工具再冷启动一次。
+                error, error_type = str(exc), type(exc).__name__
+                break
             summary_path = "independent"
             summary_retries += 1
             strict, truncated_at, summary_tools = True, None, None
@@ -1899,7 +1935,8 @@ async def _maybe_summarize(
             messages, cut, summary, _runtime_state_sections(tools), llm=llm, budget_tools=budget_tools,
             target=target, projector=compacted_history_projector, calibration=calibration,
             prefer_below=estimated if manual and not head_truncated else None,
-            continuation=continuation, durable_history=durable_history,
+            continuation=continuation,
+            durable_history=tuple(attempt_source) if local_summary is not None else durable_history,
             session_log=session_log, log_hint=_session_log_hint(session_log, tools),
             required_history_projector=required_history_projector,
         )

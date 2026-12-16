@@ -1885,6 +1885,25 @@ def test_settings_reject_invalid_editor_mode_and_notification_channel(tmp_path, 
         load_settings(tmp_path)
 
 
+def test_config_summary_model_picker_persists_and_cancels(tmp_path, monkeypatch):
+    from box_agent.cli_settings import load_settings
+
+    terminal = _PanelTerminal([(1, "summary_model"), (1, "summary_model"), None], choices=["local", None])
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session.turn_active = False
+    controller.session.run_handle = SimpleNamespace(is_active=False)
+    asyncio.run(controller.dispatch("/config"))
+    assert terminal.choices[0] == ("摘要模型", [("local", "本地摘要"), ("session", "跟随主会话")], "session")
+    assert terminal.choices[1][2] == "local"
+    assert ("summary_model", "摘要模型  本地摘要") in terminal.panels[-1][1][1].values
+    assert controller.settings.summary_model == load_settings(tmp_path).summary_model == "local"
+    assert controller.session._terminal_settings.summary_model == "local"
+    assert writes == [{"summary_model": "local"}]
+    assert _saved_settings(tmp_path) == {"summary_model": "local"}
+    asyncio.run(controller.dispatch("/config set summary_model session"))
+    assert controller.session._terminal_settings.summary_model == load_settings(tmp_path).summary_model == "session"
+
+
 def test_config_compact_mode_picker_saves_and_cancel_keeps_active_choice(tmp_path, monkeypatch):
     from box_agent.cli_settings import load_settings
 

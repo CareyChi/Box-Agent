@@ -270,7 +270,7 @@
 
 ### 5.4 上下文与会话
 
-- `/context`（`all`、`auto on|off`、`threshold`、`budget`）、`/autocompact`、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。自动压缩达到原边界时先尝试可重建资源卸载，足够则不调用摘要模型；手动compact仍执行请求的摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接。
+- `/context`（`all`、`auto on|off`、`threshold`、`budget`）、`/autocompact`、`/compact [重点说明]`（别名 `/summary`）、`/budget`、`/tokens`、`/usage`、`/cost`、`/cache`。关闭自动压缩后超出安全预算时明确阻止请求，不静默截断。手动压缩保留固定系统内容、工具调用配对、Goal、Plan、Todo、最新用户消息与当前 Agent 策略。token 预算不扩大模型声明的上下文窗口。用量只显示服务商实际报告的数据。终端自动压缩不先改写已经提交的工具结果；手动压缩仍按所选来源生成摘要。资源卸载与后台空读限制保留原始可取回内容，细则见interfaces§19。 仅卸载正文的压缩事件显示实际卸载及0次摘要，不显示不存在的完整摘要链接。
 - 恢复：`--continue`、`--resume [ID 或唯一前缀]`、`/resume`、`/continue`；交互式恢复其他会话（含 `/session use`）时仅重放一次目标会话历史和已记录的完成行，同一会话内重开配置不重复重放。未知或不唯一的前缀报错；恢复时传入不匹配的工作区报错。`--session-id ID` 显式新建。
 - `/session new|use|rename|fork|rewind|export`、`/rename`、`/branch [NEW_ID]`、`/rewind [TURNS]`、`/export FILE [markdown|json]`。切换先关闭旧会话再打开新会话，沿用当前权限模式（切换工作区相同）；`/rewind [TURNS]`默认只回退会话记录与Agent状态。新增`/rewind list`与`/rewind code|conversation|both [TURNS]`，交互终端自动捕获本程序文件工具的工作区写入，返回覆盖范围、冲突与恢复状态；shell/外部程序写入不声称可恢复，外部修改冲突不得覆盖。交互终端中无参数的 `/rewind` 打开回退菜单（§5.7）；命令与接口见interfaces§18。交互终端中无参数的 `/export` 打开选择器 `Export conversation`：`Copy to clipboard  Copy the conversation to your system clipboard`（输出 `  ⎿  Conversation copied to clipboard`）与 `Save to file  Save the conversation to a file in the current directory`。
 - `/clear(new)` 显示为单条命令，输入 `/clear` 或 `/new` 均新建独立会话，旧会话仍可用 `/resume` 恢复。新会话沿用工作区、Agent 快照、模型、effort 和 Python 沙箱，不继承历史、会话积分、缓存统计或临时授权；账户余额仍按当前账号显示。现代终端清掉可滚动记录和 Ctrl+O 详情，保留欢迎区并只回显本次命令。`/clear_all` 仍在原会话内清空对话并关闭 Python 沙箱，保留固定系统内容并恢复当前 Agent 快照。
@@ -294,6 +294,7 @@
   - `/config` → `启用Todo工具`（默认关闭）：打开后允许模型读取和更新待办。也可用 `/config set enable_todo true` 或 `box-agent settings set enable_todo true`。面板关闭时在原会话重载工具；不清空历史待办，不影响计划和后台任务。原配置 `tools.enable_todo: false` 仍限制启用。
   - `/config` → `启用Raccoon自动路由模型(低性价比)`（默认关闭）：小浣熊官方网关的模型正式名或内部 ID 包含 `Raccoon`（忽略大小写）时，只有开启才在模型选择器和补全中出现，直接选择和无头调用遵循同一规则。可用 `/config set enable_raccoon_auto_route true` 开启。关闭不覆盖已选模型；当前模型被禁用时仍可进入交互界面，须先换模型或重新开启才能继续请求。无可信目录默认项时不使用空模型发起请求。手动压缩与自动压缩遵循同一限制；切换后不再用已禁用的旧模型生成摘要。
   - `/config` → `启用默认effort`（默认关闭）：开启后，`/model` 的档位轨道、`/effort` 和设置中的档位列表才显示 `Provider default`。也可用 `/config set enable_default_effort true` 开启。关闭不改变已保存或生效的档位，仍可输入 `/effort default` 恢复默认。`Provider default` 按当前模型实际可用的思考等级取中间档（偶数取较高一档，不含关闭项），切换模型或档案后重新计算，不把解析出的等级保存为固定偏好。没有可用等级时交给服务商决定。Config 中的 effort 复用 `/effort` 选择器，Enter 保存，s 仅本会话，Esc 取消。没有匹配的已选档位时，预选对应模型的实际中间档（仅可关闭时选 `off`），直接确认即提交所示档位；手动选择可见的 `Provider default` 仍使用动态默认。
+  - `/config` → `摘要模型`：`跟随主会话`（默认）复用当前模型和实际思考档位，`本地摘要` 不调用摘要模型。也可用 `/config set summary_model session` 或 `/config set summary_model local`，保存后下次压缩生效。选择本地摘要不关闭正常模型对话或独立记忆设置。
   - `/config` → `Compact mode` 选择 `normal`（原策略）、`hybrid`（混合）、`claude` 或 `codex`（默认）。后两者为兼容策略，不启动外部 CLI。也可用 `/config set compact_mode normal` 恢复原策略、`/config get compact_mode` 查看；离线使用 `box-agent settings set compact_mode normal`。切换策略不改变自动压缩开关、阈值或 `/autocompact` 按模型保存的窗口。
   - Usage（只读）：本会话累计与最近一次响应的输入、输出、缓存读取 token，只用服务商实际报告的数据；不估算金额。
 - `/theme`：选择器列出 `auto`、`dark`、`light`、`plain`，当前项标 `✔`；Enter 应用并保存，Esc 保持原主题。
