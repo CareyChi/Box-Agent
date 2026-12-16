@@ -14,6 +14,7 @@ from .settings_store import (
     read_settings_file,
     read_settings_layers,
     settings_path,
+    settings_write_path,
     update_settings,
     write_json,
 )
@@ -175,6 +176,8 @@ def load_settings(
     if profile and profile.get("name"):
         values["agent"] = profile["name"]
     origins = {key: "profile" for key in values}
+    if _layer_updates and "project" in _layer_updates:
+        settings_write_path(workspace, scope="project", home=home)
     layers = [(layer.scope, _terminal_values(
         _updated_values(layer.values, _layer_updates[layer.scope], scope=layer.scope)
         if _layer_updates and layer.scope in _layer_updates else layer.values, scope=layer.scope,
@@ -223,7 +226,7 @@ def prepare_settings(
     scope: str = "user", home: Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     validate_settings(values)
-    path = settings_path(workspace, scope=scope, home=home)
+    path = settings_write_path(workspace, scope=scope, home=home)
     current = read_settings_file(legacy_settings_path(home=home) if scope == "user" and not path.exists() else path)
     return path, _updated_values(current, values, scope=scope)
 

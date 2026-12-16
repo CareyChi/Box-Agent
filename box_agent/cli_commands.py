@@ -784,7 +784,9 @@ class CommandController:
         from box_agent.settings_store import read_settings_layers
         from box_agent.terminal_mcp import mcp_status
 
-        files = [layer.path for layer in read_settings_layers(self.workspace) if layer.path.exists()]
+        files = list(dict.fromkeys(
+            layer.path for layer in read_settings_layers(self.workspace) if layer.path.exists()
+        ))
         servers = mcp_status(self.session.config)
         project = getattr(self.session, "project_mcp", None)
         if project is not None:

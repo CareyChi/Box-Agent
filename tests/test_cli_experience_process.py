@@ -1192,6 +1192,29 @@ def test_real_composite_agent_switch_and_resume_keep_the_selected_binding(termin
         assert "before-composite-agent-switch" in json.dumps(request["messages"])
 
 
+def test_real_home_workspace_accepts_user_full_without_double_loading(terminal_process, tmp_path):
+    case = terminal_process
+    home = tmp_path / ".box-agent"
+    home.mkdir()
+    user = home / "settings.json"
+    user.write_text('{"permission_mode":"full"}', encoding="utf-8")
+    env = dict(case["env"])
+    env.pop("BOX_AGENT_HOME")
+    result = subprocess.run(
+        [sys.executable, "-m", "box_agent.cli", "--config", str(case["config"]),
+         "--no-verify-api", "--no-sandbox", "-p", "home-start", "--output-format", "json"],
+        cwd=tmp_path, env=env, input="", capture_output=True, text=True, encoding="utf-8", timeout=35,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["completed"]
+    assert len(case["requests"]) == 1
+    log, = (home / "sessions").glob("*/session.jsonl")
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert any(event.get("type") == "cli/metadata" and event["data"].get("permission_mode") == "full"
+               for event in events)
+    assert json.loads(user.read_text(encoding="utf-8")) == {"permission_mode": "full"}
+
+
 def test_real_resume_prefix_preserves_history_and_unknown_resume_fails(terminal_process):
     missing_latest = terminal_process["run"]("--continue", "-p", "never sent", "--output-format", "json", input="")
     assert missing_latest.returncode == 1

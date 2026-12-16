@@ -621,6 +621,8 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 文件、键及顺序见 [data-model.md](data-model.md) §3.1，命令语法见 [ui.md](ui.md) §5.2。L06 保留 `cli_settings.CLISettings`、`load_settings`、`settings_path`、`prepare_settings`、`save_settings`、`saved_settings` 的已有调用方式，范围参数新增 `local`。新用户路径为 `<home>/settings.json`，旧用户文件继续只读参与合并。 四个原始层API继续原样返回，不在文件服务中筛掉legacy_user；Hook用户命名空间按§13选择兼容后备，permissions的既有追加去重语义保持（D53）。
 
+当用户和项目的设置目录重合时，四层视图保留项目层及其路径，但该层的 values 为空。项目范围的预览与写入不得指向用户设置文件。
+
 共享文件服务提供带 `scope/path/values` 的原始层视图，以及针对一个范围的原子读取、合并和写入；不把 CLISettings 或终端权限枚举传入 ACP。终端适配器筛选并校验已声明键，未知持久字段原样保留。显式写入非法范围、未知终端键、非法已知值或项目/本机 full 权限时，在修改文件前报错。
 
 共享入口位于 `box_agent.settings_store`：

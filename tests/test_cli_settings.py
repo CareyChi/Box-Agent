@@ -79,6 +79,64 @@ def test_project_cannot_indirectly_select_full_access_agent(tmp_path):
     assert settings.permission_mode == "full"
 
 
+def test_start_in_home_does_not_reinterpret_user_full_as_project(tmp_path, monkeypatch):
+    from box_agent.settings_store import read_settings_layers
+
+    home = tmp_path / ".box-agent"
+    monkeypatch.setenv("BOX_AGENT_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    user = save_settings({"permission_mode": "full", "theme": "dark"}, workspace=".")
+    original = user.read_bytes()
+    layers = read_settings_layers(".")
+    assert [layer.scope for layer in layers] == ["legacy_user", "user", "project", "local"]
+    assert layers[1].values["permission_mode"] == "full"
+    assert layers[2].values == {}
+    assert load_settings(".").permission_mode == "full"
+    assert load_settings(".", overrides={"permission_mode": "default"}).permission_mode == "default"
+    local = save_settings({"permission_mode": "plan"}, workspace=".", scope="local")
+    assert load_settings(".").permission_mode == "plan"
+    local.write_text('{"permission_mode":"full"}')
+    with pytest.raises(ValueError, match="Full access"):
+        load_settings(".")
+    assert user.read_bytes() == original
+
+
+def test_project_updates_cannot_change_user_settings_in_home(tmp_path):
+    from box_agent.cli_settings import prepare_settings
+    from box_agent.settings_store import update_settings
+
+    home = tmp_path / ".box-agent"
+    kwargs = {"workspace": tmp_path, "home": home, "scope": "project"}
+    with pytest.raises(ValueError, match="overlap user settings"):
+        update_settings(lambda _: {"theme": "light"}, **kwargs)
+    assert not home.exists()
+    user = save_settings({"theme": "dark", "model": "unchanged"}, workspace=tmp_path, home=home)
+    original = user.read_bytes()
+    with pytest.raises(ValueError, match="overlap user settings"):
+        prepare_settings({"theme": "plain"}, **kwargs)
+    with pytest.raises(ValueError, match="overlap user settings"):
+        save_settings({"model": None}, **kwargs)
+    with pytest.raises(ValueError, match="overlap user settings"):
+        load_settings(tmp_path, home=home, _layer_updates={"project": {"model": None}})
+    assert user.read_bytes() == original
+
+
+def test_project_link_to_user_file_is_not_a_trusted_layer(tmp_path):
+    home, workspace = tmp_path / "state", tmp_path / "project"
+    user = save_settings({"permission_mode": "full"}, workspace=workspace, home=home)
+    project = settings_path(workspace, scope="project", home=home)
+    project.parent.mkdir(parents=True)
+    try:
+        project.symlink_to(user)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    with pytest.raises(ValueError, match="Full access"):
+        load_settings(workspace, home=home)
+    with pytest.raises(ValueError, match="overlap user settings"):
+        save_settings({"theme": "plain"}, workspace=workspace, home=home, scope="project")
+    assert project.is_symlink()
+
+
 def test_project_cannot_enable_full_access_on_write_or_read(tmp_path):
     with pytest.raises(ValueError, match="Full access"):
         save_settings({"permission_mode": "full"}, workspace=tmp_path, scope="project")

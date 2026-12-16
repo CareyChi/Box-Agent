@@ -76,10 +76,30 @@ def _decode(path: Path, content: bytes) -> dict[str, Any]:
 
 
 def read_settings_layers(workspace: str | Path, *, home: Path | None = None) -> tuple[SettingsLayer, ...]:
-    paths = [("legacy_user", legacy_settings_path(home=home))]
-    paths.extend((scope, settings_path(workspace, scope=scope, home=home))
-                 for scope in ("user", "project", "local"))
-    return tuple(SettingsLayer(scope, path, read_settings_file(path)) for scope, path in paths)
+    user = settings_path(workspace, home=home)
+    project = settings_path(workspace, scope="project", home=home)
+    legacy = legacy_settings_path(home=home)
+    local = settings_path(workspace, scope="local", home=home)
+    # 主目录启动时同一份设置只属于用户层，项目层保留空位。
+    # 只比较所在目录，其他项目中的文件链接仍须按项目权限校验。
+    shared = project.parent.resolve() == user.parent.resolve()
+    return (
+        SettingsLayer("legacy_user", legacy, read_settings_file(legacy)),
+        SettingsLayer("user", user, read_settings_file(user)),
+        SettingsLayer("project", project, {} if shared else read_settings_file(project)),
+        SettingsLayer("local", local, read_settings_file(local)),
+    )
+
+
+def settings_write_path(workspace: str | Path, *, scope: str, home: Path | None = None) -> Path:
+    """预览与落盘共用边界，避免借项目层写入用户全局配置。"""
+    path = settings_path(workspace, scope=scope, home=home)
+    path = path.parent.resolve() / path.name
+    if scope == "project":
+        user = settings_path(workspace, home=home)
+        if path.parent == user.parent.resolve() or path.resolve() == user.resolve():
+            raise ValueError("Project settings overlap user settings; use user or local scope instead")
+    return path
 
 
 def _file_identity(stat: os.stat_result) -> tuple[int, ...]:
@@ -196,8 +216,7 @@ def update_settings(
     scope: str = "user", home: Path | None = None,
 ) -> SettingsWrite:
     """Run a field update under the destination lock, preserving legacy first-write values."""
-    path = settings_path(workspace, scope=scope, home=home)
-    path = path.parent.resolve() / path.name
+    path = settings_write_path(workspace, scope=scope, home=home)
     with _settings_lock(path):
         previous, _ = _snapshot(path)
         current = (_decode(path, previous) if previous is not None else

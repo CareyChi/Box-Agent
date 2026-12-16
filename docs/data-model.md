@@ -65,6 +65,8 @@
 
 从低到高读取 `<home>/config/cli-settings.json`、`<home>/settings.json`、工作区 `.box-agent/settings.json`、工作区 `.box-agent/settings.local.json`。缺失文件为空层；文件必须为 UTF-8 JSON 对象。每层保留来源、路径与原始字段，已知字段值非法时报错，未知字段读取时保留但不作为终端设置执行。显式 `settings set` 只能写入下表已声明的键，未知键报错。模型服务商仍使用 YAML，L06 不新增服务商配置键。
 
+当工作区的 .box-agent 目录就是用户设置目录（例如从用户主目录启动）时，同一份 settings.json 只计入用户层，不再作为项目配置重复校验。此时项目层为空，不能通过项目范围改写用户文件；独立的 settings.local.json 仍按本机层生效，不能授予 full。
+
 | 键 | 类型与语义 |
 | --- | --- |
 | `agent` | 非空字符串；保留 `claudecode` → `clawcode` 别名 |
