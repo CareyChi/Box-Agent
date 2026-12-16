@@ -2179,7 +2179,7 @@ async def _run_session_turn(session: AgentSession, **overrides: Any) -> str:
     with ExitStack() as scope:
         if terminal_enabled:
             from box_agent.context_control import context_run_options, observe_summary_requests
-            options = context_run_options(session, options, relative_user_boundary=not synthetic_continuation)
+            options = context_run_options(session, options)
             renderer = session.agent._cli_renderer
             if renderer.modern_interactive:
                 scope.enter_context(observe_summary_requests(session_id, turn_id, renderer.set_summary_active))
@@ -2262,6 +2262,7 @@ async def _clear_cli_history(session: AgentSession) -> int:
     directories = getattr(session, "directory_permissions", None)
     async with (directories.prepare_reload() if directories is not None else nullcontext()):
         count = session.agent.clear_history()
+    session._context_threshold_state = None
     await restore_current_policy(session)
     session.source_text = bind_user_source_text(session.agent.tools, "", "")
     return count

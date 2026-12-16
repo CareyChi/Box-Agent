@@ -1,6 +1,6 @@
-"""Explicit relative budget for verified terminal foreground routes."""
+"""Window-relative limits for terminal foreground requests."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .context_engine import REQUEST_INPUT_HEADROOM_TOKENS, _counting_identity
 from ..llm.capabilities import model_context_window
@@ -13,11 +13,17 @@ class RelativeContextBudget:
     route: tuple[str, str, str] | None = None
     known_window: int | None = None
     known_input_limit: int | None = None
+    minimum_output_tokens: int = 1
+    # 网关可省略模型名。只认这一次绑定的客户端，不虚构路由或跨客户端共享校准。
+    unpinned_client: object | None = field(default=None, repr=False, compare=False)
 
     def matches(self, llm) -> bool:
         window = model_context_window(llm)
         output = getattr(llm, "max_output_tokens", None)
-        return (self.route is not None and _counting_identity(llm) == self.route
+        if self.route is None and (self.unpinned_client is None
+                                   or getattr(llm, "_delegate", llm) is not self.unpinned_client):
+            return False
+        return (_counting_identity(llm) == self.route
                 and window is not None and window >= self.window
                 and type(output) is int and output > 0)
 
@@ -35,8 +41,8 @@ class RelativeContextBudget:
         return self.route, self.window_for(reported_window), provider_input_limit
 
     def input_limit(self, reported_window: int | None = None, reported_input_limit: int | None = None) -> int:
-        # 协议必须至少允许一个输出 token，不另设人为的输出或输入硬线。
-        limit = self.output_room(0, reported_window) - 1
+        # 留出协议要求的最少输出，不另设人为的百分比硬线。
+        limit = self.output_room(0, reported_window) - self.minimum_output_tokens
         for provider_limit in (self.known_input_limit, reported_input_limit):
             if provider_limit is not None:
                 limit = min(limit, provider_limit - REQUEST_INPUT_HEADROOM_TOKENS)

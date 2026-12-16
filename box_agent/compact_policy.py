@@ -35,7 +35,6 @@ class ControlledCompactEngine:
         summary_model: str | None = None,
         stage_terminal_automatic: bool = False,
         relative_budget: RelativeContextBudget | None = None,
-        relative_user_boundary: bool = True,
     ) -> None:
         if type(auto_compact) is not bool:
             raise ValueError("auto_compact must be a boolean")
@@ -51,7 +50,6 @@ class ControlledCompactEngine:
         self.relative_reported_window: int | None = None
         self.relative_reported_input_limit: int | None = None
         self.relative_soft_attempted = False
-        self.relative_first_projection = relative_user_boundary
         # 自定义引擎仍由宿主负责；内置引擎区分摘要来源和内容策略。
         if delegate is None or type(delegate) is DefaultCompactEngine:
             from .compact_strategies import continuation_policy, local_continuation_policy
@@ -83,7 +81,6 @@ class ControlledCompactEngine:
                 soft = self.relative_budget.soft_limit(request_limit, self.relative_reported_window)
                 if self.relative_soft_attempted:
                     self.relative_soft_attempted = False
-                    self.threshold_state.relative_pending = estimated >= soft
                     if estimated >= soft:
                         self.threshold_state.suspended = True
                 if not self.threshold_state.suspended or estimated < soft:
@@ -98,11 +95,11 @@ class ControlledCompactEngine:
     def observe_terminal_output(self, total: int) -> None:
         """只标记已完成请求积累的用量，不在流中或空闲时发起压缩。"""
         budget = self.relative_budget
-        if budget is not None and self.auto_compact and total >= budget.soft_limit(
-            budget.input_limit(self.relative_reported_window, self.relative_reported_input_limit),
-            self.relative_reported_window,
-        ):
-            self.threshold_state.relative_pending = True
+        if budget is not None and self.auto_compact:
+            self.threshold_state.relative_pending = total >= budget.soft_limit(
+                budget.input_limit(self.relative_reported_window, self.relative_reported_input_limit),
+                self.relative_reported_window,
+            )
 
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
         if self.stage_terminal_automatic and not inputs.require_summary:
@@ -136,18 +133,20 @@ class ControlledCompactEngine:
                 if relative is not None:
                     estimate, effective_input_limit = self.terminal_meter
                     trigger = relative.soft_limit(effective_input_limit, self.relative_reported_window)
-                    deferred_due = self.relative_first_projection and self.threshold_state.relative_pending
-                    self.relative_first_projection = False
-                    self.threshold_state.relative_pending = estimate >= trigger
+                    # 这里只有下一次真实请求的完整投影：上一响应和它的工具组均已闭合。
+                    # 不在流中或空闲时压缩；同一轮的工具续跑也不必再等一条用户输入。
+                    # 未固定模型的网关不能复用计数校准；不可让下一次低估覆盖实测越线。
+                    due = self.threshold_state.relative_pending or estimate >= trigger
+                    self.threshold_state.relative_pending = False
                 else:
-                    deferred_due = True
                     estimate = request_input_tokens(
                         list(inputs.main_request_history or inputs.history),
                         inputs.estimate_tools if inputs.estimate_tools is not None else inputs.tools,
                         llm=inputs.llm, calibration=inputs.calibration,
                     )
                     trigger = compaction_trigger_tokens(inputs.token_limit, self.compact_threshold)
-                if estimate < trigger:
+                    due = estimate >= trigger
+                if not due:
                     self.threshold_state.suspended = False
                 eligible = (
                     not inputs.force and (inputs.skip_check or estimate < inputs.token_limit)
@@ -158,24 +157,26 @@ class ControlledCompactEngine:
                                                and not self.threshold_state.suspended)
                 if meter_uses_soft and self.stage_terminal_automatic and self.terminal_meter is not None:
                     self.observe_terminal_input(estimate, trigger)
-                early = eligible and deferred_due and estimate >= trigger
+                early = eligible and due
                 if early:
                     self.relative_soft_attempted = relative is not None
                     inputs = replace(inputs, force=True, skip_check=False)
             result = await self.delegate.compact_if_needed(inputs)
             if early:
                 self.threshold_state.suspended = result.messages is None or result.estimated_after >= trigger
-                if (relative is not None and self.threshold_state.suspended and self.terminal_meter is not None):
-                    self.observe_terminal_input(estimate, effective_input_limit)
-                optional_rejection = (relative is not None and result.blocked and result.provider_error is None
-                                      and estimate <= effective_input_limit)
+                # 软线只接受完整的压缩结果，不用裁头摘要或失败兜底替换仍然可发的历史。
+                optional_rejection = (relative is not None and result.provider_error is None
+                                      and estimate <= effective_input_limit
+                                      and (result.blocked or result.head_truncated or result.mode == "fallback"))
                 if (optional_rejection or (can_retain_original and result.messages is not None
                         and (result.blocked or result.estimated_after >= result.estimated_before))):
                     self.threshold_state.suspended = True
-                    return replace(
+                    result = replace(
                         result, messages=None, plan=None, mode="none", still_over_limit=None,
-                        error="Early compaction did not reduce context; the original request still fits its budget.",
+                        error="Early compaction was not applied; the original request still fits its budget.",
                     )
+                if relative is not None and self.threshold_state.suspended:
+                    self.observe_terminal_input(estimate, effective_input_limit)
             return result
         if self.relative_budget is not None and self.terminal_meter is not None:
             estimate, input_limit = self.terminal_meter

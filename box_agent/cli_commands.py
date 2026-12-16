@@ -742,7 +742,8 @@ class CommandController:
         latest_message = agent.messages[-1] if agent.messages else None
         cache_key = (id(agent), id(llm), getattr(llm, "model", None), len(agent.messages), id(latest_message),
                      agent.api_total_tokens, agent.token_limit, getattr(self.session, "_terminal_window", None),
-                     self.settings.auto_compact, self.settings.compact_threshold, self.settings.token_budget)
+                     self.settings.auto_compact, self.settings.compact_threshold, self.settings.token_budget,
+                     self.settings.conservative_compaction_reserve)
         if cache_key != self._context_cache_key:
             self._context_cache = context_status(self.session)
             self._context_cache_key = cache_key
@@ -815,10 +816,10 @@ class CommandController:
             hard = max(0, budget.input_limit())
             auto = getattr(self.session, "context_policy", {}).get("auto_compact", True)
             soft = f"{budget.soft_limit(hard):,}" if auto else "已关闭自动压缩"
-            lines.append(f"90% 延后压缩：实际触发参考 {soft}；"
+            lines.append(f"90% 自动压缩：实际触发参考 {soft}；"
                          f"当前安全输入上限 {hard:,}（仅按真实窗口及配置；允许越过软线）")
         elif unavailable is not None:
-            lines.append(f"90% 延后压缩未生效，使用旧预算：{unavailable}")
+            lines.append(f"90% 自动压缩未生效，使用原有预算：{unavailable}")
         return lines
 
     def _config_options(self, key: str) -> tuple[str, list[dict[str, str]], str | None]:
@@ -1280,16 +1281,25 @@ class CommandController:
             effective = await asyncio.to_thread(load_settings, self.workspace)
             self.settings = validate_settings({key: effective.enable_todo}, current=self.settings)
             return
-        elif key in {"summary_model", "relative_context_budget"}:
+        elif key in {"summary_model", "conservative_compaction_reserve"}:
             if self.session.turn_active or self.session.run_handle.is_active:
                 raise RuntimeError("Change context settings after the active turn has finished")
+            if key == "conservative_compaction_reserve":
+                from .cli_settings import load_settings
+
+                # 以实际配置层为准，不向可恢复的会话写入该全局开关的旧值。
+                effective = await asyncio.to_thread(load_settings, self.workspace)
+                self.settings = validate_settings({key: effective.conservative_compaction_reserve}, current=self.settings)
+                self.session._terminal_settings = self.settings
+                self._context_cache_key = None
+                return
         elif key in {"notification_channel", "enable_default_effort", "enable_raccoon_auto_route"}:
             # 通知、选择器和模型校验在下次使用时读取当前值。
             pass
         else:
             raise ValueError(f"Unknown setting: {key}")
         self.remember(**{key: value})
-        if key in {"enable_raccoon_auto_route", "summary_model", "relative_context_budget"}:
+        if key in {"enable_raccoon_auto_route", "summary_model"}:
             self.session._terminal_settings = self.settings
             self._context_cache_key = None
 

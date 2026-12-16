@@ -169,8 +169,7 @@ async def test_denials_recorded_in_live_turn_without_rendering_including_hidden_
     pending = deque()
     monkeypatch.setattr(cli_rules_panel, "_RECENT_DENIALS", pending)
 
-    def context_options(session, options, *, relative_user_boundary):
-        assert relative_user_boundary is True
+    def context_options(session, options):
         return options
 
     monkeypatch.setattr("box_agent.context_control.context_run_options", context_options)

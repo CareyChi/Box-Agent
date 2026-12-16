@@ -2181,7 +2181,7 @@ async def _run_agent_loop_impl(
             relative_output_room = None
             if relative_budget is not None:
                 relative_output_room = relative_budget.output_room(projected_input_tokens(projection), reactive_window)
-                if relative_output_room < 1:
+                if relative_output_room < relative_budget.minimum_output_tokens:
                     msg = "The projected request leaves no room for output in the model context window."
                     yield ErrorEvent(message=msg, is_fatal=True, error_code="CONTEXT_INPUT_BUDGET_EXCEEDED",
                                      error_category="context_length")
@@ -2218,7 +2218,7 @@ async def _run_agent_loop_impl(
             windows = [value for value in (declared_window, reactive_window) if value is not None]
             window = min(windows, default=None) if request_output_override else None
             if relative_output_room is not None:
-                # 明示的延后压缩模式按真实余量调整本次 API 上限；不修改持久设置或中断流式输出。
+                # 按真实余量调整本次 API 上限；不修改持久设置或中断流式输出。
                 configured = request_max_output or 1
                 output_override = min(configured, relative_output_room)
                 if output_override < configured and not relative_cap_notice:

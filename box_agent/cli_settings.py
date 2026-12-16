@@ -53,7 +53,7 @@ class CLISettings:
     notification_channel: str = "auto"
     tui: str = "fullscreen"
     compact_mode: CompactMode = DEFAULT_COMPACT_MODE
-    relative_context_budget: bool = False
+    conservative_compaction_reserve: bool = False
     enable_default_effort: bool = False
     enable_raccoon_auto_route: bool = False
     enable_todo: bool = False
@@ -75,8 +75,8 @@ class CLISettings:
             raise ValueError("enable_todo must be a boolean")
         if self.summary_model not in SUMMARY_MODELS:
             raise ValueError("summary_model must be local or session")
-        if type(self.relative_context_budget) is not bool:
-            raise ValueError("relative_context_budget must be a boolean")
+        if type(self.conservative_compaction_reserve) is not bool:
+            raise ValueError("conservative_compaction_reserve must be a boolean")
         if self.compact_mode not in COMPACT_MODES:
             raise ValueError("compact_mode must be normal, hybrid, claude or codex")
         if self.compact_threshold is not None and (
@@ -191,9 +191,11 @@ def load_settings(
         if _layer_updates and layer.scope in _layer_updates else layer.values, scope=layer.scope,
     )) for layer in read_settings_layers(workspace, home=home)]
     layers.extend([
-        # 恢复会话时，自动路由和待办工具开关以当前设置为准，不沿用旧快照。
+        # 恢复会话时，自动路由、待办工具和压缩预留开关以当前设置为准，不沿用旧快照。
         ("session", {key: value for key, value in (session or {}).items()
-                     if key in SETTING_KEYS and key not in {"enable_raccoon_auto_route", "enable_todo"}}),
+                     if key in SETTING_KEYS and key not in {
+                         "enable_raccoon_auto_route", "enable_todo", "conservative_compaction_reserve",
+                     }}),
         ("overrides", {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None}),
     ])
     for scope, layer in layers:
@@ -223,6 +225,8 @@ def _updated_values(current: dict[str, Any], values: Mapping[str, Any], *, scope
     """合并后的文件内容：已知字段按属性名校验后写回声明的键，未知字段原样保留。"""
 
     merged = {setting_key(key): value for key, value in current.items()}
+    # 旧实验的 true 表示 90%，false 曾是默认值；二者均不代表主动选择保守预留。
+    merged.pop("relative_context_budget", None)
     _terminal_values(merged, scope=scope)
     _overlay(merged, {setting_key(key): value for key, value in values.items()})
     merged.update(_terminal_values(merged, scope=scope))

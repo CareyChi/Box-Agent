@@ -202,8 +202,13 @@ async def test_breakdown_is_raw_total_and_preserves_independent_input_policy(tmp
         await raw.aclose()
 
 
+@pytest.mark.parametrize("conservative", [False, True])
 def test_saved_selection_reaches_first_request_in_new_cli_session(
-        office_cli, office_login, tmp_path, monkeypatch, capsys):
+        office_cli, office_login, tmp_path, monkeypatch, capsys, conservative):
+    if conservative:
+        from box_agent.cli_settings import save_settings
+        save_settings({"conservative_compaction_reserve": True}, workspace=tmp_path)
+
     async def save_choice():
         session, raw = _office(tmp_path, office_login, full_catalog())
         try:
@@ -229,8 +234,13 @@ def test_saved_selection_reaches_first_request_in_new_cli_session(
     assert json.loads(captured.out)["final_content"].strip() == "Verified."
     assert calls == [("GET", "/api/web/llm/v2/model_catalog"), ("POST", "/api/web/llm/v2/chat/completions")]
     with closing(SessionService().open("new-context")) as log:
-        limits = [entry["data"]["tokenLimit"] for entry in log.events if entry["type"] == "request/context"]
-    assert limits == [derive_context_token_limit(300_000, 2048)]
+        request, = [entry["data"] for entry in log.events if entry["type"] == "request/context"]
+    if conservative:
+        assert request["tokenLimit"] == derive_context_token_limit(300_000, 2048)
+        assert "relativeBudget" not in request
+    else:
+        assert request["tokenLimit"] == 298_975
+        assert request["relativeBudget"] == {"softInputLimit": 270_000, "hardInputLimit": 298_975}
 
 
 @pytest.mark.asyncio
@@ -292,7 +302,7 @@ def test_normal_prompt_rebinds_window_after_login_change(
     assert calls == ["GET", "GET", "POST"]
     with closing(SessionService().open("switch-context")) as log:
         limits = [entry["data"]["tokenLimit"] for entry in log.events if entry["type"] == "request/context"]
-    assert limits == [derive_context_token_limit(32768 if offline else 200_000, 2048)]
+    assert limits == [(32768 if offline else 200_000) - 1025]
 
 
 def test_headless_stale_profile_uses_live_window_and_middle_effort_without_saved_effort_warning(
@@ -330,4 +340,4 @@ def test_headless_stale_profile_uses_live_window_and_middle_effort_without_saved
     assert json.loads(saved.read_text(encoding="utf-8")) == {"effort": "xhigh"}
     with closing(SessionService().open("default-context")) as log:
         limits = [entry["data"]["tokenLimit"] for entry in log.events if entry["type"] == "request/context"]
-    assert limits == [derive_context_token_limit(400_000, 2048)]
+    assert limits == [398_975]

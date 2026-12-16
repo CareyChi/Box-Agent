@@ -621,6 +621,8 @@ UTF-8初始化不得破坏原命令的解析位置：顶层`using namespace/modu
 
 终端设置 `compact_mode` 取 `normal | hybrid | claude | codex`，与主 Agent、模型、自动压缩开关相互独立。终端在启动和切换时将生效值传给 `configure_context`，供手动及自动压缩从 `session.context_policy["compact_mode"]` 读取。未指定策略的 Agent 切换保留当前值；不向非终端会话强加新字段。
 
+终端布尔设置 `conservative_compaction_reserve` 默认关闭。标准 CLI 客户端默认以有效窗口的 90% 触发自动压缩；`request/context` 里的 `tokenLimit` 与 `relativeBudget.hardInputLimit` 记录实际可发输入上限，`relativeBudget.softInputLimit` 记录不高于硬上限的软线。开启保守预留或沿用自定义 `compact_threshold` 时按原输入预算执行，不生成 `relativeBudget`。`/context` 和页脚使用同一条有效触发线。
+
 文件、键及顺序见 [data-model.md](data-model.md) §3.1，命令语法见 [ui.md](ui.md) §5.2。L06 保留 `cli_settings.CLISettings`、`load_settings`、`settings_path`、`prepare_settings`、`save_settings`、`saved_settings` 的已有调用方式，范围参数新增 `local`。新用户路径为 `<home>/settings.json`，旧用户文件继续只读参与合并。 四个原始层API继续原样返回，不在文件服务中筛掉legacy_user；Hook用户命名空间按§13选择兼容后备，permissions的既有追加去重语义保持（D53）。
 
 当用户和项目的设置目录重合时，四层视图保留项目层及其路径，但该层的 values 为空。项目范围的预览与写入不得指向用户设置文件。

@@ -1,4 +1,4 @@
-"""Offline checks for the opt-in 90% deferred foreground request budget."""
+"""Offline checks for the default 90% foreground request budget."""
 
 from dataclasses import replace
 import json
@@ -44,7 +44,7 @@ def test_budget_separates_soft_trigger_from_configured_safe_request_limit(window
     assert replace(budget, configured_input_limit=10_000).input_limit() == min(hard, 10_000)
 
 
-def test_resolution_uses_catalog_evidence_and_falls_back_for_unknown_routes():
+def test_default_window_budget_is_not_gated_to_one_model_or_catalog():
     class Route:
         model = MODEL
         api_base = RACCOON_API_BASE
@@ -60,17 +60,98 @@ def test_resolution_uses_catalog_evidence_and_falls_back_for_unknown_routes():
     session = SimpleNamespace(session_llm=route, _terminal_settings=CLISettings(),
                               _terminal_window=SimpleNamespace(source="catalog", window=400_000, maximum=400_000),
                               agent=SimpleNamespace(_context_token_calibration=calibration))
+    for model, source in ((MODEL, "catalog"), ("sn-minimax-m4-p", "catalog"), ("unknown", "fallback"),
+                          ("model-b", "profile"), ("", "config")):
+        session._terminal_window.source = source
+        route.model = model
+        budget, reason = terminal_relative_budget(session)
+        assert reason is None and budget.matches(route)
+        assert budget.soft_limit(budget.input_limit()) == 360_000
+    assert budget.route is None and not budget.matches(Route())
+    route.model = "new-binding"
+    assert not budget.matches(route)
+    session._terminal_settings = CLISettings(conservative_compaction_reserve=True)
     assert terminal_relative_budget(session) == (None, None)
-    session._terminal_settings = CLISettings(relative_context_budget=True)
-    assert terminal_relative_budget(session)[0].soft_limit(398_975) == 360_000
-    session._terminal_window.source = "fallback"
-    assert "verified" in terminal_relative_budget(session)[1]
-    session._terminal_window.source = "catalog"
+    session._terminal_settings = CLISettings()
     session.context_policy = {"compact_threshold": 0.8}
     assert "compact_threshold" in terminal_relative_budget(session)[1]
     session.context_policy = {}
-    route.model = "unknown"
-    assert "verified" in terminal_relative_budget(session)[1]
+    route.provider = LLMProvider.ANTHROPIC
+    session.thinking_enabled = True
+    assert terminal_relative_budget(session)[0].input_limit() == 400_000 - 1024 - 2048
+    route.generate_stream = lambda messages: None
+    assert "输出上限" in terminal_relative_budget(session)[1]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_config_persists_only_explicit_conservative_reserve_and_drops_retired_key(tmp_path, monkeypatch, legacy):
+    import asyncio
+
+    from box_agent.cli_settings import load_settings, save_settings
+    from tests.test_cli_commands import _panel_controller, _PanelTerminal, _saved_settings
+
+    key = "conservative_compaction_reserve"
+    terminal = _PanelTerminal([(1, key), None])
+    controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
+    controller.session.turn_active = False
+    controller.session.run_handle = SimpleNamespace(is_active=False)
+    path = tmp_path / "state" / "settings.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"relative_context_budget": legacy, "other": "kept"}), encoding="utf-8")
+    assert not load_settings(tmp_path).conservative_compaction_reserve
+    with pytest.raises(ValueError, match=key):
+        save_settings({key: 1}, workspace=tmp_path)
+    asyncio.run(controller.dispatch("/config"))
+    assert (key, "启用保守压缩预留  on") in terminal.panels[-1][1][1].values
+    assert not writes
+    assert controller.session._terminal_settings.conservative_compaction_reserve
+    assert load_settings(tmp_path, session={key: False}).conservative_compaction_reserve
+    assert _saved_settings(tmp_path) == {key: True, "other": "kept"}
+    asyncio.run(controller.dispatch(f"/config set {key} false"))
+    assert not controller.session._terminal_settings.conservative_compaction_reserve
+    assert not load_settings(tmp_path, session={key: True}).conservative_compaction_reserve
+    assert _saved_settings(tmp_path) == {key: False, "other": "kept"}
+    save_settings({key: True}, workspace=tmp_path, scope="project")
+    asyncio.run(controller.dispatch(f"/config set {key} false"))
+    assert controller.session._terminal_settings.conservative_compaction_reserve
+    assert load_settings(tmp_path).conservative_compaction_reserve
+
+
+@pytest.mark.asyncio
+async def test_runtime_footer_and_context_grid_follow_same_window_and_switch(tmp_path, monkeypatch):
+    from box_agent.context_control import (
+        configure_context, context_breakdown, context_status, set_autocompact_window, terminal_context_meter,
+    )
+    from box_agent.terminal_models import ensure_context_window
+    from tests.test_terminal_models import make_session
+
+    monkeypatch.setenv("BOX_AGENT_HOME", str(tmp_path / "state"))
+    session, raw = make_session(tmp_path / "state", model="example-model")
+    raw.context_window = 1_000_000
+    raw.max_output_tokens = 100_000
+    try:
+        await ensure_context_window(session)
+        for window, conservative, trigger in ((400_000, False, 360_000), (400_000, True, 304_000),
+                                               (200_000, False, 180_000), (600_000, False, 540_000)):
+            session._terminal_settings = CLISettings(conservative_compaction_reserve=conservative)
+            await set_autocompact_window(session, window)
+            engine = context_run_options(session, session.build_run_options()).compact_engine
+            assert (engine.relative_budget is None) == conservative
+            view = context_status(session)
+            assert view["trigger_tokens"] == trigger
+            assert view["input_limit"] == (304_000 if conservative else window - 1025)
+            assert terminal_context_meter(session, 10)[1] == trigger
+            assert context_breakdown(session)["auto_compact_reserve"] == window - trigger
+        configure_context(session, token_budget=150_000)
+        assert context_status(session)["trigger_tokens"] == 150_000
+        configure_context(session, token_budget=150_000, compact_threshold=0.75)
+        assert context_status(session)["trigger_tokens"] == 112_500
+        assert context_breakdown(session)["auto_compact_reserve"] == 487_500
+        configure_context(session, auto_compact=False)
+        assert context_breakdown(session)["auto_compact_reserve"] == 0
+        assert terminal_context_meter(session, 10)[1] == 598_975
+    finally:
+        await raw.aclose()
 
 
 @pytest.mark.asyncio
@@ -111,7 +192,7 @@ async def test_relative_budget_is_enforced_on_actual_transport_and_preserves_low
         session = AgentSession(agent=agent, session_llm=model)
         try:
             session._terminal_window = SimpleNamespace(source="catalog", window=400_000, maximum=400_000)
-            session._terminal_settings = CLISettings(relative_context_budget=True)
+            session._terminal_settings = CLISettings()
             agent._context_token_calibration.record(model, 100, 100)
 
             measure = DefaultContextEngine._prepare_request
@@ -149,7 +230,8 @@ async def test_relative_budget_is_enforced_on_actual_transport_and_preserves_low
 
 
 @pytest.mark.asyncio
-async def test_soft_trigger_defers_until_next_user_query_and_suspends_failed_summary():
+@pytest.mark.parametrize("next_projection", [359_000, 360_000])
+async def test_soft_trigger_waits_for_next_request_not_next_user_and_suspends_failed_summary(next_projection):
     from box_agent.compact_policy import ControlledCompactEngine, ThresholdState
 
     calls = []
@@ -167,29 +249,41 @@ async def test_soft_trigger_defers_until_next_user_query_and_suspends_failed_sum
         history=(Message(role="system", content="s"), Message(role="assistant", content="result")),
         token_limit=380_000, llm=None, skip_check=True,
     )
-    for total in (359_990, 360_001, 364_000):
+    first.observe_terminal_input(359_990, 398_975)
+    await first.compact_if_needed(inputs)
+    assert first.terminal_meter == (359_990, 360_000)
+    first.observe_terminal_output(360_000)
+    assert state.relative_pending and calls == [False]
+    # 只在下一次真实请求投影时触发，同轮继续也生效，失败后保留原请求并暂停重试。
+    for total, trigger in ((next_projection, 398_975), (368_000, 398_975), (359_900, 360_000), (360_010, 398_975)):
         first.observe_terminal_input(total, 398_975)
-        await first.compact_if_needed(inputs)
-        assert first.terminal_meter == (total, 360_000)
-    assert calls == [False, False, False]
-    first.observe_terminal_output(370_000)
-    assert state.relative_pending
-    # 自动续跑不是用户的新输入，保留 pending 而不加一次有费用的摘要。
-    continuation = ControlledCompactEngine(delegate=Reject(), stage_terminal_automatic=True,
-                                           threshold_state=state, relative_budget=budget,
-                                           relative_user_boundary=False)
-    continuation.observe_terminal_input(366_000, 398_975)
-    await continuation.compact_if_needed(inputs)
-    assert calls == [False, False, False, False] and state.relative_pending
-    # 下一条用户输入前可以尝试；失败仍可物理发出原请求，不反复摘要。
-    following = ControlledCompactEngine(delegate=Reject(), stage_terminal_automatic=True,
-                                        threshold_state=state, relative_budget=budget)
-    for total, trigger in ((367_000, 398_975), (368_000, 398_975), (359_900, 360_000)):
-        following.observe_terminal_input(total, 398_975)
-        result = await following.compact_if_needed(inputs)
+        result = await first.compact_if_needed(inputs)
         assert not result.blocked
-        assert following.terminal_meter == (total, trigger)
-    assert calls == [False, False, False, False, True, False, False]
+        assert first.terminal_meter == (total, trigger)
+    assert calls == [False, True, False, False, True]
+    assert not state.relative_pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,truncated", [("summary", True), ("fallback", False)])
+async def test_soft_line_never_commits_truncated_summary_or_failure_fallback(mode, truncated):
+    from box_agent.compact_policy import ControlledCompactEngine
+
+    class Lossy:
+        async def compact_if_needed(self, inputs):
+            assert inputs.force and not inputs.allow_resource_shedding
+            return CompactionOutcome([Message(role="system", content="s")], 360_000, 400,
+                                     mode=mode, head_truncated=truncated)
+
+    engine = ControlledCompactEngine(delegate=Lossy(), stage_terminal_automatic=True,
+                                     relative_budget=RelativeContextBudget(400_000))
+    engine.observe_terminal_input(360_000, 398_975)
+    outcome = await engine.compact_if_needed(CompactionInput(
+        history=(Message(role="system", content="s"), Message(role="assistant", content="result")),
+        token_limit=398_975, llm=None, skip_check=True,
+    ))
+    assert outcome.messages is None and outcome.plan is None and not outcome.blocked
+    assert engine.threshold_state.suspended
 
 
 @pytest.mark.asyncio
