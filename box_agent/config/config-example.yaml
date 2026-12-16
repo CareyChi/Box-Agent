@@ -178,7 +178,7 @@ tools:
   enable_bash: true # Bash command execution tool
   bash_default_timeout_seconds: 300 # Foreground command timeout when omitted
   bash_max_timeout_seconds: 1200 # Maximum foreground command timeout
-  enable_todo: true # Task tracking tool (TodoWriteTool, TodoReadTool)
+  enable_todo: true # Host capability; CLI also requires settings.enable_todo (off by default)
   enable_plan: true # Structured planning tool (PlanWriteTool, PlanReadTool)
 
   # Claude Skills

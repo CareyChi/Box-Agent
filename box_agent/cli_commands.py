@@ -92,6 +92,7 @@ class CommandOutcome:
     explicit_skill_invocation: bool = False
     settings_reopen: SettingsReopen | None = None
     replay_history: bool = False
+    reload_tools: bool = False
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,9 @@ class FreshConversation:
 class SessionSwitch(Exception):
     def __init__(self, session_id: str, config_file: Path | None = None, workspace: Path | None = None,
                  *, previous_session=None, settings_reopen: SettingsReopen | None = None,
-                 replay_history: bool = False, fresh: FreshConversation | None = None) -> None:
+                 replay_history: bool = False, fresh: FreshConversation | None = None,
+                 reload_tools: bool = False) -> None:
+        self.reload_tools = reload_tools
         self.fresh = fresh
         self.session_id = session_id
         self.replay_history = replay_history
@@ -712,6 +715,8 @@ class CommandController:
         """同步待办快照：会话恢复后 store 里已有任务项，读取一次让面板与 Ctrl+T 可见。"""
 
         if self.session.agent.tools.get("todo_read") is None:
+            # 关闭工具只影响可调用的能力，不抹去 /todos 和 Ctrl+T 的历史快照。
+            self._record_todos({"items": getattr(self.session.agent, "restored_todos", [])})
             return
         await self._tool("todo_read", {}, display=False)
 
@@ -866,12 +871,19 @@ class CommandController:
         async with asaved_settings({key: selected}, workspace=self.workspace, activation=activation):
             await self.apply_setting(key, selected, activation=activation)
 
-    async def _settings_panel(self, initial: int) -> None:
+    def _todo_outcome(self, previous: bool) -> CommandOutcome:
+        if previous == self.settings.enable_todo:
+            return CommandOutcome()
+        # 复用原会话的重载边界，一起更新工具注册、延迟搜索、提示词和子代理权限。
+        return CommandOutcome(resume=self.session_id, reload_tools=True)
+
+    async def _settings_panel(self, initial: int) -> CommandOutcome:
         """只有首次打开 Stats 时才读取会话；修改 Config 后保留该次快照。"""
 
         from box_agent.cli_input import PanelTab
         from box_agent.session_stats import collect_session_stats
 
+        previous_todo = self.settings.enable_todo
         stats = None
 
         async def load_stats() -> list[str]:
@@ -891,7 +903,7 @@ class CommandController:
             ]
             selected = await self.terminal.show_panel("Settings", tabs, initial=initial)
             if selected is None:
-                return
+                return self._todo_outcome(previous_todo)
             initial = selected[0]
             await self._change_config(selected[1])
 
@@ -1155,6 +1167,13 @@ class CommandController:
             # vim 键位只在现代输入的交互终端生效（ui.md §5.7）
             if self.terminal.input_mode == "modern":
                 self.terminal.set_editor_mode(value)
+        elif key == "enable_todo":
+            from .cli_settings import load_settings
+
+            # 项目及本机设置优先于用户层；关闭面板时只为有效值的变化重载一次。
+            effective = await asyncio.to_thread(load_settings, self.workspace)
+            self.settings = validate_settings({key: effective.enable_todo}, current=self.settings)
+            return
         elif key in {"notification_channel", "enable_default_effort", "enable_raccoon_auto_route"}:
             # 通知、选择器和模型校验在下次使用时读取当前值。
             pass
@@ -1167,6 +1186,10 @@ class CommandController:
     async def _tool(self, name: str, arguments: dict, *, display: bool = True) -> Any:
         tool = self.session.agent.tools.get(name)
         if tool is None:
+            if name in {"todo_read", "todo_write"}:
+                if not self.settings.enable_todo:
+                    raise ValueError("Todo tools are disabled; use /config set enable_todo true")
+                raise ValueError("Todo tools are unavailable; check tools.enable_todo and session tool restrictions")
             raise ValueError(f"{name} is not enabled in this session")
         result, _ = await invoke_tool_with_permissions(tool, arguments,
                                                        permission_negotiator=self.session.agent._permission_negotiator)
@@ -1239,8 +1262,7 @@ class CommandController:
             await memory_panel(self)
             return CommandOutcome()
         if command == "/stats" and not tail and self._panels_available():
-            await self._settings_panel(3)
-            return CommandOutcome()
+            return await self._settings_panel(3)
         if command in {"/clear", "/clear_all", "/history", "/stats", "/log", "/goal", "/memory", "/exit"}:
             return CommandOutcome(handled=False)
         args = [] if command == "/mcp" else split_command_arguments(tail)
@@ -1307,11 +1329,7 @@ class CommandController:
                 else:
                     raise ValueError("Usage: /context all, auto on|off, threshold 0.8, or budget TOKENS")
             if not args and command in {"/status", "/cost", "/usage"} and self._panels_available():
-                if command == "/status":
-                    await self._settings_panel(0)
-                else:
-                    await self._settings_panel(2)
-                return CommandOutcome()
+                return await self._settings_panel(0 if command == "/status" else 2)
             status = context_status(self.session)
             if command == "/status":
                 from box_agent import __version__
@@ -1444,8 +1462,7 @@ class CommandController:
         elif command in {"/settings", "/config"}:
             from box_agent.cli_settings import asaved_settings
             if not args and self._panels_available():
-                await self._settings_panel(1)
-                return CommandOutcome()
+                return await self._settings_panel(1)
             if not args or args == ["show"]:
                 print_value(declared_values(self.settings))
             elif args[0] == "get" and len(args) == 2:
@@ -1482,6 +1499,7 @@ class CommandController:
                     return CommandOutcome()
                 if key == "model" and value is None:
                     return await self._reset_model(scope)
+                previous_todo = self.settings.enable_todo
                 activation = SettingsActivation()
                 async with asaved_settings({key: value}, workspace=self.workspace, scope=scope,
                                            activation=activation) as path:
@@ -1490,6 +1508,8 @@ class CommandController:
                     else:
                         await self.apply_setting(key, value)
                 print(f"Saved {path}")
+                if key == "enable_todo":
+                    return self._todo_outcome(previous_todo)
             else:
                 raise ValueError("Usage: /settings [get KEY | set KEY VALUE [--project|--local]]")
         elif command == "/permissions":

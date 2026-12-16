@@ -147,6 +147,12 @@ def test_plan_write_description_guides_ordinary_tasks_to_execute(writer):
     assert "short messages like" in description
 
 
+def test_disabled_todo_not_advertised_by_plan_tool(store):
+    description = PlanWriteTool(store, todo_enabled=False).to_openai_schema()["function"]["description"]
+    assert "todo_write" not in description
+    assert "proceed with the task." in description
+
+
 def test_openai_schema(writer, reader):
     schema = writer.to_openai_schema()
     assert schema["type"] == "function"

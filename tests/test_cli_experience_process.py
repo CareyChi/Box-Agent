@@ -238,6 +238,33 @@ def test_real_headless_stdout_and_default_agent(terminal_process, format):
     assert any("Selected working profile" in str(message["content"]) for message in request["messages"])
 
 
+def test_real_headless_todo_opt_in_and_resume(terminal_process):
+    case = terminal_process
+    settings = case["home"] / "settings.json"
+    config = yaml.safe_load(case["config"].read_text())
+    config["tools"]["enable_todo"] = True  # 旧版自动复制的模板不能让终端默认开启。
+    case["config"].write_text(yaml.safe_dump(config))
+
+    def check(enabled, *, first=False):
+        result = case["run"]("--session-id" if first else "--resume", "todo-switch",
+                             "-p", "hello", "--output-format", "json", input="")
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["session_id"] == "todo-switch"
+        request = case["requests"][-1]
+        system = [message for message in request["messages"] if message["role"] == "system"]
+        assert ("todo_write" in json.dumps(system)) is enabled
+
+    check(False, first=True)
+    settings.write_text('{"enable_todo": true}', encoding="utf-8")
+    check(True)
+    settings.write_text('{"enable_todo": false}', encoding="utf-8")
+    check(False)
+    config["tools"]["enable_todo"] = False
+    case["config"].write_text(yaml.safe_dump(config))
+    settings.write_text('{"enable_todo": true}', encoding="utf-8")
+    check(False)
+
+
 def test_real_headless_original_and_piped_prompt(terminal_process):
     result = terminal_process["run"]("--agent", "original", "-p", "summarize", "--output-format", "json", input="piped material")
     assert result.returncode == 0, result.stderr
@@ -469,6 +496,7 @@ def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, 
     import pexpect
 
     case = terminal_process
+    (case["home"] / "settings.json").write_text('{"enable_todo": true}', encoding="utf-8")
     config = yaml.safe_load(case["config"].read_text())
     config["tools"]["enable_file_tools"] = True
     case["config"].write_text(yaml.safe_dump(config))

@@ -17,6 +17,15 @@ def test_settings_precedence_and_explicit_false(tmp_path):
     assert settings.verbose is False
 
 
+def test_todo_switch_follows_current_settings_not_session_metadata(tmp_path):
+    workspace, home = tmp_path / "project", tmp_path / "home"
+    assert load_settings(workspace, home=home, session={"enable_todo": True}).enable_todo is False
+    save_settings({"enable_todo": True}, workspace=workspace, home=home)
+    assert load_settings(workspace, home=home, session={"enable_todo": False}).enable_todo is True
+    save_settings({"enable_todo": False}, workspace=workspace, home=home, scope="local")
+    assert load_settings(workspace, home=home, session={"enable_todo": True}).enable_todo is False
+
+
 def test_development_yaml_cannot_enable_full_access(tmp_path):
     home = tmp_path / "user"
     workspace = tmp_path / "project"
@@ -85,6 +94,7 @@ def test_project_cannot_enable_full_access_on_write_or_read(tmp_path):
     {"compact_threshold": 1.2}, {"auto_compact": "false"}, {"model": " "},
     {"permission_mode": "unknown"}, {"execution_profile": "max"}, {"verbose": 1},
     {"enable_default_effort": 1}, {"enable_default_effort": "false"}, {"enable_default_effort": None},
+    {"enable_todo": 1}, {"enable_todo": "false"}, {"enable_todo": None},
     {"enable_raccoon_auto_route": 1}, {"enable_raccoon_auto_route": "false"}, {"enable_raccoon_auto_route": None},
     {"compact_mode": "unknown"}, {"compact_mode": None}, {"compact_mode": ["codex"]},
 ])

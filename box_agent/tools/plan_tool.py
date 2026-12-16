@@ -182,8 +182,9 @@ class PlanStore:
 class PlanWriteTool(Tool):
     """Create, replace, or clear the current user-visible plan."""
 
-    def __init__(self, store: PlanStore):
+    def __init__(self, store: PlanStore, *, todo_enabled: bool = True):
         self._store = store
+        self._todo_enabled = todo_enabled
         self._session_log: SessionLog | None = None
 
     def configure_session_persistence(
@@ -209,12 +210,15 @@ class PlanWriteTool(Tool):
 
     @property
     def description(self) -> str:
+        tracking = (
+            " and use todo_write separately to track completed/in-progress/pending work"
+            if self._todo_enabled else ""
+        )
         return (
             "Publish a structured, user-visible plan for the current task. Use this "
             "when the user explicitly asks to plan first or to revise the current "
             "execution plan, or when the host requires a plan card. For ordinary "
-            "requests, proceed with the task and use todo_write "
-            "separately to track completed/in-progress/pending work. Do not use this "
+            f"requests, proceed with the task{tracking}. Do not use this "
             "for greetings, acknowledgements, approval replies, or short messages like "
             "ok, continue, confirmed, 好的, 收到, or 继续 unless they also contain a new "
             "concrete task. Every call must include action. For action='set', always "

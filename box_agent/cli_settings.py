@@ -52,6 +52,7 @@ class CLISettings:
     compact_mode: CompactMode = DEFAULT_COMPACT_MODE
     enable_default_effort: bool = False
     enable_raccoon_auto_route: bool = False
+    enable_todo: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent, str) or not self.agent.strip():
@@ -65,6 +66,8 @@ class CLISettings:
             raise ValueError("enable_default_effort must be a boolean")
         if type(self.enable_raccoon_auto_route) is not bool:
             raise ValueError("enable_raccoon_auto_route must be a boolean")
+        if type(self.enable_todo) is not bool:
+            raise ValueError("enable_todo must be a boolean")
         if self.compact_mode not in COMPACT_MODES:
             raise ValueError("compact_mode must be normal, hybrid, claude or codex")
         if self.compact_threshold is not None and (
@@ -177,9 +180,9 @@ def load_settings(
         if _layer_updates and layer.scope in _layer_updates else layer.values, scope=layer.scope,
     )) for layer in read_settings_layers(workspace, home=home)]
     layers.extend([
-        # 恢复会话不能用旧快照重新开启用户已关掉的自动路由，也不能遮住刚开启的设置。
+        # 恢复会话时，自动路由和待办工具开关以当前设置为准，不沿用旧快照。
         ("session", {key: value for key, value in (session or {}).items()
-                     if key in SETTING_KEYS and key != "enable_raccoon_auto_route"}),
+                     if key in SETTING_KEYS and key not in {"enable_raccoon_auto_route", "enable_todo"}}),
         ("overrides", {key: value for key, value in (overrides or {}).items() if key in SETTING_KEYS and value is not None}),
     ])
     for scope, layer in layers:

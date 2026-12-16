@@ -947,7 +947,7 @@ def add_workspace_tools(tools: List[Tool], config: Config, workspace_dir: Path, 
     # Plan tool - user-visible approach/scope/verification snapshots
     if getattr(config.tools, "enable_plan", True):
         store = PlanStore()
-        tools.append(PlanWriteTool(store))
+        tools.append(PlanWriteTool(store, todo_enabled=config.tools.enable_todo))
         tools.append(PlanReadTool(store))
         _out(f"{Colors.GREEN}✅ Loaded plan tools (plan_write, plan_read){Colors.RESET}")
 

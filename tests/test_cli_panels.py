@@ -86,6 +86,7 @@ def test_config_rows_show_name_and_current_value():
         ("verbose", "verbose  off"),
         ("editor_mode", "Editor mode  normal"),
         ("notification_channel", "Local notifications  auto"),
+        ("enable_todo", "启用Todo工具  off"),
     ]
 
 

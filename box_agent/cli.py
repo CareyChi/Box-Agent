@@ -2461,6 +2461,8 @@ async def _run_agent_session(
             "profile_revision": inherited.model_profile_revision,
         }
         config.tools.allow_full_access = terminal_settings.permission_mode == "full"
+        # 旧配置模板会自动写入 true；它只代表宿主允许，不等于用户打开终端开关。
+        config.tools.enable_todo = config.tools.enable_todo and terminal_settings.enable_todo
 
     quiet = (bool(task) or stream_input) and not (terminal_settings and terminal_settings.verbose)
     # 现代输入的交互终端（与面板同一判定）在未开启 verbose 时不输出启动状态行（ui.md §4.2）。
@@ -3387,7 +3389,8 @@ async def _run_agent_session(
                                 raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
                                                     previous_session=agent_session,
                                                     settings_reopen=outcome.settings_reopen,
-                                                    replay_history=outcome.replay_history)
+                                                    replay_history=outcome.replay_history,
+                                                    reload_tools=outcome.reload_tools)
                             if outcome.exit:
                                 break
                             if outcome.prompt is not None:
@@ -4462,7 +4465,8 @@ async def _run_interactive_terminal(
                                 continue
                         raise SessionSwitch(outcome.resume, outcome.config_file, outcome.workspace,
                                             previous_session=session, settings_reopen=outcome.settings_reopen,
-                                            replay_history=outcome.replay_history)
+                                            replay_history=outcome.replay_history,
+                                            reload_tools=outcome.reload_tools)
                     if outcome.exit:
                         break
                     if outcome.prompt is not None:
@@ -5145,6 +5149,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
     transcript = cli_transcript.Transcript()
     # 会话累计器按会话 ID 保留：同一会话重开沿用旧累计，切到别的会话重新计数。
     usage_accumulators: dict[str, UsageAccumulator] = {}
+    verify_api = not args.no_verify_api
     while True:
         try:
             status = asyncio.run(
@@ -5154,7 +5159,7 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                     initial_goal=initial_goal,
                     session_id=session_id,
                     sandbox_mode=not args.no_sandbox,
-                    verify_api=not args.no_verify_api,
+                    verify_api=verify_api,
                     json_summary=args.json,
                     deep_think=args.deep_think,
                     force_plan_start=force_plan_start,
@@ -5172,6 +5177,8 @@ def _run_configured_terminal(args, workspace_dir: Path, output, *, config_path: 
                 )
             )
         except SessionSwitch as switch:
+            # 只重载原会话的工具不需要额外的模型探测请求。
+            verify_api = not args.no_verify_api and not (switch.same_session and switch.reload_tools)
             replay_history = switch.replay_history
             # 首个交互会话的 ID 在 run_agent 内生成；这里的 session_id 可能仍是 None。
             if not switch.same_session:

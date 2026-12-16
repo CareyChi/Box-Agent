@@ -71,6 +71,7 @@
 | `effort` | 非空字符串或 null；由选定模型校验。本机 Office 共享登录的托管档位使用 `low`、`medium`、`high`、`xhigh`、`max`；已有的 `level_1` 至 `level_5` 按对应名称恢复，不改写原设置文件。其他路由保留原值。 |
 | `permission_mode` | `default`、`acceptEdits`、`plan`、`full`；项目与本机层不能保存 full，也不能经项目选择的 Agent 默认值间接启用 full |
 | `auto_compact`、`verbose` | 布尔值 |
+| `enable_todo` | 布尔值，默认 `false`。交互终端与无头调用均须显式开启才能注册 `todo_read` 和 `todo_write`。会话恢复使用当前设置。旧 YAML 的 `tools.enable_todo` 只限定可用范围，不能代替终端开关；ACP 与 SDK 仍由宿主配置控制。 |
 | `enable_raccoon_auto_route` | 布尔值，默认 `false`。控制终端及无头模式能否选用小浣熊官方网关的 Raccoon 自动路由模型。恢复会话时以当前设置为准，不沿用历史开关。 |
 | `enable_default_effort` | 布尔值，默认 `false`。只控制交互式档位选择器是否显示 `Provider default`，不改变 `effort` 或无头请求的默认行为。 |
 | `compact_mode` | 终端上下文压缩策略：`normal`（Box-Agent 原有机制）、`hybrid`（混合）、`claude`（Claude Code 兼容）、`codex`（Codex 兼容，终端默认值）。各配置层与恢复的会话均未指定时才使用默认值，不回写旧文件。 |

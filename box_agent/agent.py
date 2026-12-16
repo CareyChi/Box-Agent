@@ -780,6 +780,9 @@ class Agent:
         configure_todos = getattr(todo_tool, "configure_session_persistence", None)
         if callable(configure_todos):
             configure_todos(self.session_log, projection.todos)
+        else:
+            # 允许宿主只读展示已有待办，无需向模型注册工具。
+            self.restored_todos = getattr(projection, "todos", [])
         # Skill state is optional session data. A damaged or older log may
         # contain null/non-object entries; ignore those entries instead of
         # letting session construction crash before the conversation can

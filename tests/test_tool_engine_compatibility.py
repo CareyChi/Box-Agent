@@ -405,6 +405,10 @@ def _assert_schema_contract(tools, profile):
         "or when the host requires a plan card. For ordinary requests, proceed with the task "
         "and use todo_write",
     )
+    if not any(tool.name == "todo_write" for tool in tools):
+        plan_schema["description"] = plan_schema["description"].replace(
+            " and use todo_write separately to track completed/in-progress/pending work", "",
+        )
     # Preserve the old fixture and enumerate the Skill Engine's public additions.
     expected["list_skills"] = deepcopy(_LIST_SKILLS_SCHEMA)
     expected["publish_artifact"] = deepcopy(_PUBLISH_ARTIFACT_SCHEMA)

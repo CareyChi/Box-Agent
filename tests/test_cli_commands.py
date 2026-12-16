@@ -1331,6 +1331,27 @@ def test_panel_commands_open_the_matching_tab(tmp_path, monkeypatch, command, ta
         ]
 
 
+@pytest.mark.asyncio
+async def test_todo_switch_persists_and_reloads_only_for_an_effective_change(tmp_path, monkeypatch):
+    terminal = _PanelTerminal([(1, "enable_todo"), None])
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    with pytest.raises(ValueError, match="/config set enable_todo true"):
+        await controller.dispatch("/todos add example")
+    controller.session.agent.restored_todos = [{"task": "existing", "status": "pending"}]
+    await controller.sync_todos()
+    assert controller.todo_snapshot() == controller.session.agent.restored_todos
+    outcome = await controller.dispatch("/config")
+    assert outcome.resume == "session-1" and outcome.reload_tools
+    assert ("enable_todo", "启用Todo工具  on") in terminal.panels[1][1][1].values
+    assert _saved_settings(tmp_path)["enable_todo"] is True
+    assert not (await controller.dispatch("/config set enable_todo true")).resume
+    outcome = await controller.dispatch("/settings set enable_todo false")
+    assert outcome.resume == "session-1" and outcome.reload_tools
+    assert _saved_settings(tmp_path)["enable_todo"] is False
+    controller.terminal = _PanelTerminal([(1, "enable_todo"), (1, "enable_todo"), None])
+    assert not (await controller.dispatch("/status")).resume
+
+
 def test_config_toggle_saves_user_settings_and_reopens_on_config(tmp_path, monkeypatch):
     terminal = _PanelTerminal([(1, "verbose"), None])
     controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)
