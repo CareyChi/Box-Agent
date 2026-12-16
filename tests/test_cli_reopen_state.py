@@ -349,7 +349,7 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
     try:
         with terminal(case, tmp_path, "--agent", "original", "--permission-mode", "full") as child:
             child.expect("Box Agent")
-            child.expect_exact("bypass permissions on")
+            child.expect_exact("bypass permissions")
             session_id = latest_session_id(case)
             child.send(first + "\r")
             child.expect("Preparing tool request")
@@ -374,7 +374,7 @@ def test_real_hook_reopen_consumes_accepted_queue_once_and_keeps_busy_draft(term
             child.expect_exact("Hello from fixture #5")
             child.send("/queue\r")
             child.expect_exact("[]")
-            child.expect_exact("bypass permissions on")
+            child.expect_exact("bypass permissions")
             case["behavior"]["tool"] = {"name": "extension_echo", "id": action + "-after",
                                         "arguments": {"text": action + "-after"}}
             child.send("Native plugin check after " + action + "\r")

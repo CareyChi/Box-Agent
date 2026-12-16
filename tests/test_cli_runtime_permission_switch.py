@@ -177,7 +177,7 @@ def test_shift_tab_confirms_full_once_for_this_session_only(interactive_runtime)
             await answer("\x1b[B\r")
             await _wait_for_condition(lambda: controller.settings.permission_mode == "full")
             assert writer.allow_full_access
-            assert "bypass permissions on" in _fragments_text(terminal._footer_fragments())
+            assert "bypass permissions(shift+tab)" in _fragments_text(terminal._footer_fragments())
             assert load_settings(workspace).permission_mode == "default"
             for mode in ("default", "acceptEdits", "plan", "full", "default"):
                 await shift_to(mode)
@@ -293,7 +293,7 @@ def test_permission_dialog_accept_all_edits_switches_mode_and_updates_footer(
     assert session.permission_mode == "acceptEdits"
     assert writer.confirm_workspace_edits is False
     assert captured_terminals[0]._permission_mode() == "acceptEdits"
-    assert "accept edits on" in footer_after_accept[0]
+    assert "accept edits(shift+tab)" in footer_after_accept[0]
 
 
 def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
@@ -391,7 +391,7 @@ def test_permission_dialog_mode_switch_failure_keeps_mode_and_shows_error(
     assert writer.confirm_workspace_edits is True
     assert captured_terminals[0]._permission_mode() == "default"
     assert not session.grant_store.has_grant("workspace_edit", "workspace_edit")
-    assert footer_after_failure[0] == "  ⏸ manual mode on · esc to interrupt"
+    assert footer_after_failure[0] == "  ⏸ manual mode · esc to interrupt"
     assert "● permission switch rejected" in out
 
 
@@ -486,6 +486,6 @@ def test_shift_tab_during_active_run_cycles_permission_mode_and_updates_footer(
 
     assert [state[0] for state in observed_states] == ["acceptEdits", "plan", "default"]
     assert [state[1] for state in observed_states] == [False, True, True]
-    assert "accept edits on" in observed_states[0][2]
-    assert "plan mode (shift+tab)" in observed_states[1][2]
-    assert observed_states[2][2] == "  ⏸ manual mode on · esc to interrupt"
+    assert "accept edits(shift+tab)" in observed_states[0][2]
+    assert "plan mode(shift+tab)" in observed_states[1][2]
+    assert observed_states[2][2] == "  ⏸ manual mode · esc to interrupt"

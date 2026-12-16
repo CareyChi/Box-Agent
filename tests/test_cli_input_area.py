@@ -126,26 +126,26 @@ def test_footer_left_line_follows_the_mode_and_run_state(tmp_path):
 
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:inactive", "⏸ manual mode on · ? for shortcuts"),
+            ("class:inactive", "⏸ manual mode · ? for shortcuts"),
         ]
 
         state["mode"] = "acceptEdits"
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:autoaccept", "⏵⏵ accept edits on"),
-            ("class:inactive", " (shift+tab)"),
+            ("class:autoaccept", "⏵⏵ accept edits"),
+            ("class:inactive", "(shift+tab)"),
         ]
         state["mode"] = "plan"
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:planmode", "⏸ plan mode"),
-            ("class:inactive", " (shift+tab)"),
+            ("class:inactive", "(shift+tab)"),
         ]
         state["mode"] = "full"
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:error", "⏵⏵ bypass permissions on"),
-            ("class:inactive", " (shift+tab)"),
+            ("class:error", "⏵⏵ bypass permissions"),
+            ("class:inactive", "(shift+tab)"),
         ]
 
         # 运行中：default 显示 `esc to interrupt`，其他模式在标签后追加
@@ -153,13 +153,13 @@ def test_footer_left_line_follows_the_mode_and_run_state(tmp_path):
         state["mode"] = "default"
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:inactive", "⏸ manual mode on · esc to interrupt"),
+            ("class:inactive", "⏸ manual mode · esc to interrupt"),
         ]
         state["mode"] = "plan"
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:planmode", "⏸ plan mode"),
-            ("class:inactive", " (shift+tab)"),
+            ("class:inactive", "(shift+tab)"),
             ("class:inactive", " · esc to interrupt"),
         ]
         terminal.set_busy(False)
@@ -169,7 +169,7 @@ def test_footer_left_line_follows_the_mode_and_run_state(tmp_path):
         terminal.configure_host(status_line=lambda: ["status line"])
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:inactive", "⏸ manual mode on"),
+            ("class:inactive", "⏸ manual mode"),
         ]
 
         await terminal.stop_reading()

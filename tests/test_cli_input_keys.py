@@ -509,7 +509,7 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         # 默认模式：常驻标签与 `? for shortcuts`（ui.md §4.3）
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:inactive", "⏸ manual mode on · ? for shortcuts"),
+            ("class:inactive", "⏸ manual mode · ? for shortcuts"),
         ]
 
         # Shift+Tab -> acceptEdits
@@ -517,8 +517,8 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         await wait_until(lambda: state["mode"] == "acceptEdits")
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:autoaccept", "⏵⏵ accept edits on"),
-            ("class:inactive", " (shift+tab)"),
+            ("class:autoaccept", "⏵⏵ accept edits"),
+            ("class:inactive", "(shift+tab)"),
         ]
 
         # Shift+Tab -> plan
@@ -527,7 +527,7 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         assert terminal._footer_fragments() == [
             ("", "  "),
             ("class:planmode", "⏸ plan mode"),
-            ("class:inactive", " (shift+tab)"),
+            ("class:inactive", "(shift+tab)"),
         ]
 
         # Shift+Tab -> default
@@ -535,7 +535,7 @@ def test_shift_tab_cycles_host_modes_and_updates_footer_label(tmp_path):
         await wait_until(lambda: state["mode"] == "default")
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:inactive", "⏸ manual mode on · ? for shortcuts"),
+            ("class:inactive", "⏸ manual mode · ? for shortcuts"),
         ]
 
         await terminal.stop_reading()
@@ -569,8 +569,8 @@ def test_shift_tab_includes_full_mode_when_host_provides_it(tmp_path):
         await wait_until(lambda: state["mode"] == "full")
         assert terminal._footer_fragments() == [
             ("", "  "),
-            ("class:error", "⏵⏵ bypass permissions on"),
-            ("class:inactive", " (shift+tab)"),
+            ("class:error", "⏵⏵ bypass permissions"),
+            ("class:inactive", "(shift+tab)"),
         ]
 
         await terminal.stop_reading()
@@ -815,8 +815,8 @@ def test_shift_tab_async_failure_keeps_input_responsive_and_mode_unchanged(tmp_p
             assert loop_exceptions == []
             assert terminal._footer_fragments() == [
                 ("", "  "),
-                ("class:autoaccept", "⏵⏵ accept edits on"),
-                ("class:inactive", " (shift+tab)"),
+                ("class:autoaccept", "⏵⏵ accept edits"),
+                ("class:inactive", "(shift+tab)"),
             ]
 
             pipe.send_text("still responsive\r")

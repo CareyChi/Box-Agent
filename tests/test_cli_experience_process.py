@@ -519,7 +519,7 @@ def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, 
         cwd=case["cwd"], env=environment, encoding="utf-8", timeout=30, dimensions=(70, 240))
     try:
         child.expect("Box Agent")
-        child.expect_exact("accept edits on")
+        child.expect_exact("accept edits")
         child.send("/copy\r")
         child.expect("No visible assistant response")
         assert not clipboard.exists()
@@ -542,12 +542,12 @@ def test_real_pty_directory_copy_diagnostics_and_todo_aliases(terminal_process, 
         child.send("/session new\r")
         child.expect("Box Agent")
         # 换会话沿用当前权限模式；附加目录不继承（下面的 /add-dir 断言）。
-        child.expect_exact("accept edits on")
+        child.expect_exact("accept edits")
         child.send("/add-dir\r")
         child.expect_exact('"directories": []')
         child.send("/resume directory-commands\r")
         child.expect("Box Agent")
-        child.expect_exact("accept edits on")
+        child.expect_exact("accept edits")
         child.send("/add-dir\r")
         child.expect_exact('"directories": [')
         child.expect_exact(str(shared))
@@ -1170,8 +1170,8 @@ def test_real_composite_agent_switch_and_resume_keep_the_selected_binding(termin
         child.send("/settings set agent combined-valid\r")
         child.expect("Saved ")
         _read_status_panel(child, "Agent: combined-valid", "Model: gpt-4o", "Effort: default",
-                           "Permission mode: full", footer="bypass permissions on")
-        _read_config_panel(child, "execution_profile  deep", footer="bypass permissions on")
+                           "Permission mode: full", footer="bypass permissions")
+        _read_config_panel(child, "execution_profile  deep", footer="bypass permissions")
         child.send("after-composite-agent-switch\r")
         child.expect("Hello from fixture")
         child.send("/exit\r")
@@ -1690,8 +1690,8 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
         child.expect_exact(title_sequence(""))
         child.expect_exact("Box Agent")
         child.expect_exact(f"Saved {hook_count} configured lifecycle hooks")
-        child.expect_exact("bypass permissions on")
-        assert _read_status_panel(child, footer="bypass permissions on") == session_id
+        child.expect_exact("bypass permissions")
+        assert _read_status_panel(child, footer="bypass permissions") == session_id
 
     def run_tool_turn(label, prompt):
         tool_request(label)
@@ -1709,8 +1709,8 @@ def test_real_hook_reload_add_remove_keep_plugin_execution_and_session_history(t
         cwd=case["cwd"], env=case["env"], encoding="utf-8", timeout=30, dimensions=(44, 160))
     try:
         child.expect("Box Agent")
-        child.expect_exact("bypass permissions on")
-        session_id = _read_status_panel(child, footer="bypass permissions on")
+        child.expect_exact("bypass permissions")
+        session_id = _read_status_panel(child, footer="bypass permissions")
         before_yaml = case["config"].read_bytes()
         child.send("First task before Hook reload\r")
         child.expect("Preparing tool request")

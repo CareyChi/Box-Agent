@@ -134,11 +134,11 @@ PASTE_EXPAND_HINT = "paste again to expand"
 SEND_QUEUED_NOW = "\x00box-agent:send-queued-now"
 
 _MODE_LABELS: dict[str, tuple[str, str]] = {
-    "acceptEdits": ("class:autoaccept", "⏵⏵ accept edits on"),
+    "acceptEdits": ("class:autoaccept", "⏵⏵ accept edits"),
     "plan": ("class:planmode", "⏸ plan mode"),
-    "full": ("class:error", "⏵⏵ bypass permissions on"),
+    "full": ("class:error", "⏵⏵ bypass permissions"),
 }
-DEFAULT_MODE_LABEL = "⏸ manual mode on"
+DEFAULT_MODE_LABEL = "⏸ manual mode"
 
 _FILE_REF = re.compile(r'''(?<![\w\\])@(?:"([^"]+)"|'([^']+)'|([^\s]+))''')
 
@@ -877,7 +877,7 @@ def _mode_label_fragments(
             suffix = "" if status_line_configured else " · ? for shortcuts"
         return [("class:inactive", DEFAULT_MODE_LABEL + suffix)]
     style, label = _MODE_LABELS[permission_mode]
-    fragments = [(style, label), ("class:inactive", " (shift+tab)")]
+    fragments = [(style, label), ("class:inactive", "(shift+tab)")]
     if busy:
         fragments.append(("class:inactive", " · esc to interrupt"))
     return fragments

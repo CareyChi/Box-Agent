@@ -758,7 +758,7 @@ def test_fullscreen_prompt_selector_and_editor_share_a_single_screen(tmp_path, m
             await _until(lambda: "❯ 草稿" in _frame(app))
             rows = _frame(app)
             assert rows[0] == "message"
-            assert rows[-4:] == ["─" * 50, "❯ 草稿", "─" * 50, "  ⏸ manual mode on · esc to interrupt"]
+            assert rows[-4:] == ["─" * 50, "❯ 草稿", "─" * 50, "  ⏸ manual mode · esc to interrupt"]
             assert rows[-8:-4] == ["", "working", "❯ queued", "  ⎿  Queued · ctrl+x ctrl+s to send now"]
             choice = asyncio.create_task(terminal.choose("Pick", [("one", "First"), ("two", "Second")]))
             await _until(lambda: dialogs and any("First" in line for line in _frame(dialogs[0])))

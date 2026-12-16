@@ -135,7 +135,7 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
         child.logfile_read = transcript
         try:
             child.expect("Box Agent")
-            child.expect_exact("bypass permissions on")
+            child.expect_exact("bypass permissions")
             child.send("before-switch\r")
             outcome = child.expect(["MODEL_OBSERVED:verified:before-switch", "CAPABILITY_ABSENT:before-switch"])
             assert outcome == int(restricted)
@@ -143,10 +143,10 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
                 assert not case["mcp_calls"].exists()
             child.send("/mcp status\r")
             child.expect_exact('"state": "connected"')
-            child.expect_exact("bypass permissions on")
+            child.expect_exact("bypass permissions")
             child.send("/agent codex\r")
             child.expect("Agent: codex")
-            child.expect_exact("bypass permissions on")
+            child.expect_exact("bypass permissions")
             for phase in ("after-switch", "following-turn"):
                 child.send(phase + "\r")
                 assert child.expect(["MODEL_OBSERVED:verified:" + phase, "CAPABILITY_ABSENT:" + phase]) == 0

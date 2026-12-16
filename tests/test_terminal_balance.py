@@ -43,17 +43,17 @@ def test_meter_uses_selected_window_and_preserves_columns_at_each_width(color):
         ):
             info = dict(context, estimated_tokens=used, context_window=window)
             for options, minimum in (
-                ({"busy": True}, 94),
+                ({"busy": True}, 90),
                 ({"exit_prompt": "ctrl+c again to exit"}, None),
                 ({"notice": "报错" * 100}, None),
-                ({"context_remaining_percent": 5}, 116),
+                ({"context_remaining_percent": 5}, 112),
             ):
                 row = _text(format_footer_line("full", context=info, office_points=points, width=width,
                                                color=color, **options))
                 assert "\n" not in row and get_cwidth(row) <= width
                 if minimum is not None:
                     assert row.startswith("  ⏵⏵ bypass ")
-                    assert ("permissions on" in row) == (width >= minimum)
+                    assert ("permissions(shift+tab)" in row) == (width >= minimum)
                 assert (get_cwidth(row.split(label)[0]), get_cwidth(row.split("✦")[0])) == positions
                 assert " ✦ " in row
 
@@ -70,7 +70,7 @@ def test_meter_fill_and_narrow_terminal_degradation():
         assert "\n" not in row and get_cwidth(row) <= width
         if width >= 10:
             assert row.startswith("  ⏸ manual")
-            assert ("mode on" in row) == (width >= 73)
+            assert ("manual mode ·" in row) == (width >= 70)
         if width >= 50:
             assert "25%" in row and "50K / 200K" in row and "✦ 460" in row
     missing = _text(format_footer_line(context={"estimated_tokens": 5, "input_limit": 100}, office_points="0"))
@@ -375,7 +375,7 @@ def test_footer_preserves_right_fields_and_restores_middle_without_a_second_row(
             assert "shift+tab" not in row and "esc to interrupt" not in row and "Context low" not in row
         elif width >= get_cwidth(short) + 2:
             restored = True
-            assert "mode on" in row or "shift+tab" in row
+            assert ("manual mode ·" if mode == "default" else "(shift+tab)") in row
     assert restored
 
 
@@ -401,7 +401,7 @@ def test_footer_keeps_both_meter_gaps_tight_and_preserves_left_margin(color):
         width=106, color=color, context={"estimated_tokens": 15_700, "context_window": 400_000},
         session_metrics=("13", 93.0), office_points="12345",
     ))
-    assert row.startswith("  ⏸ manual mode on")
+    assert row.startswith("  ⏸ manual mode")
     assert row.endswith(" 15.7K / 400K   ✦ 12345  ")
     bar = row.split("▤✓ 93%    ")[1].split(" 15.7K")[0]
     assert get_cwidth(bar) == 14 and bar.strip("━┄ ") == "3.9%"
@@ -456,7 +456,7 @@ async def test_live_footer_resize_at_exact_fit_preserves_draft_and_restores_curr
                 return next((line for line in frame().splitlines() if "bypass" in line), "")
 
             for width, busy, full in (
-                (94, False, False), (95, False, True), (117, True, False), (118, True, True),
+                (90, False, False), (91, False, True), (113, True, False), (114, True, True),
                 (120, True, True), (80, True, False), (60, True, False),
             ):
                 output.columns = width
@@ -475,7 +475,7 @@ async def test_live_footer_resize_at_exact_fit_preserves_draft_and_restores_curr
             app.invalidate()
             await _until(lambda: "($) 18 " in frame())
             row, = [line for line in frame().splitlines() if "bypass" in line]
-            assert all(word in row for word in ("permissions on (shift+tab)", "▤✓ 97.1%", "6.7K / 300K", "✦ 460"))
+            assert all(word in row for word in ("permissions(shift+tab)", "▤✓ 97.1%", "6.7K / 300K", "✦ 460"))
             pipe.send_text("\r")
             assert await asyncio.wait_for(draft, 3) == "草稿"
         finally:
