@@ -40,4 +40,70 @@ def box_capture(send, *, detail=False, region=None):
     params['clip'] = {'x': view['pageX'] + x, 'y': view['pageY'] + y,
                       'width': w, 'height': h, 'scale': scale}
     return base64.b64decode(send('Page.captureScreenshot', params)['data'], validate=True)
+
+
+def box_capture_cdp(connection, *, detail=False, region=None):
+    \"\"\"Capture a local page through an existing, dedicated Chromium WebSocket.\"\"\"
+    import ipaddress
+    import json
+    import re
+    import secrets
+    import time
+    from urllib.parse import urlsplit
+
+    # websocket-client is provided by the managed CLI Python; websockets.sync
+    # retains the request metadata and accepts a per-receive timeout.
+    socket = getattr(connection, 'sock', None)
+    websocket_client = socket is not None and callable(getattr(connection, 'gettimeout', None))
+    peer = socket.getpeername() if websocket_client else getattr(connection, 'remote_address', None)
+    request = getattr(connection, 'request', None)
+    path = getattr(request, 'path', None)
+    if (not peer or not ipaddress.ip_address(peer[0]).is_loopback
+            or (path is not None and not re.fullmatch(r'/devtools/page/[A-Za-z0-9_-]+', path))):
+        raise ValueError('Expected an existing loopback Chromium page socket')
+
+    def receive(timeout):
+        if not websocket_client:
+            return connection.recv(timeout=timeout)
+        original = connection.gettimeout()
+        try:
+            connection.settimeout(timeout if original is None else min(timeout, original))
+            return connection.recv()
+        finally:
+            connection.settimeout(original)
+
+    next_id = secrets.randbelow(1_000_000_000)
+
+    def send(method, params):
+        nonlocal next_id
+        next_id += 1
+        connection.send(json.dumps({'id': next_id, 'method': method, 'params': params}))
+        deadline = time.monotonic() + 10
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Chromium did not return a capture response in time')
+            reply = json.loads(receive(remaining))
+            if not isinstance(reply, dict) or reply.get('id') != next_id:
+                continue
+            if not isinstance(reply.get('result'), dict) or 'error' in reply:
+                raise RuntimeError(f'Chromium capture failed at {method}')
+            return reply['result']
+
+    def local_target():
+        # Report the connected target only; do not enumerate or attach to tabs.
+        info = send('Target.getTargetInfo', {}).get('targetInfo', {})
+        location = info.get('url', '')
+        url = urlsplit(location)
+        if (info.get('type') != 'page' or not info.get('targetId')
+                or not ((url.scheme == 'file' and url.netloc in ('', 'localhost') and not url.path.startswith('//'))
+                        or (url.scheme in ('http', 'https') and url.hostname in ('localhost', '127.0.0.1', '::1')))):
+            raise ValueError('This capture helper accepts local pages only')
+        return info['targetId'], location
+
+    target = local_target()
+    data = box_capture(send, detail=detail, region=region)
+    if local_target() != target:
+        raise ValueError('Chromium navigated during capture; no image returned')
+    return data
 """

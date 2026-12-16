@@ -273,3 +273,86 @@ async def test_native_capture_is_found_for_recorded_local_html_query_without_wid
     agent.tools.pop(sandbox.name)
     engine.prepare_tools()
     assert "local_browser_capture" not in json.loads((await search.execute(query=query)).content)
+
+
+_RECORDED_LOCAL_BROWSER_QUERIES = [
+    "browser screenshot playwright",
+    "manage browser local page",
+    "chrome devtools protocol screenshot",
+]
+
+
+@pytest.mark.asyncio
+async def test_recorded_split_search_finds_executable_native_capture_in_terminal_router(tmp_path):
+    from box_agent.core import run_agent_loop
+    from box_agent.events import ToolCallResult
+    from box_agent.invocation_capabilities import InvocationCapabilities, bind_invocation_capabilities
+    from box_agent.tools.jupyter_tool import JupyterSandboxTool
+    from tests.test_tool_engine_preparation_integration import ScriptedLLM
+
+    catalog, active = MCPToolCatalog(), OrderedDict()
+    desktop = FakeMCPTool("mcp__computer-use-win__screenshot", "computer-use-win", "Take desktop screenshot")
+    catalog.replace_server("computer-use-win", [desktop])
+    manager = MCPToolExposureManager(catalog, active)
+    search = ToolSearchTool(catalog, active)
+    manager.enable_stable_prefix(search)
+    sandbox = JupyterSandboxTool(workspace_dir=str(tmp_path))
+    tools = {tool.name: tool for tool in [search, CallTool(), sandbox]}
+    engine = DefaultToolEngine(tools=tools, tool_exposure=manager)
+    baseline = tuple(definition.to_schema() for definition in engine.prepare_tools().definitions)
+    assert engine.prepare_tools().validate_call("execute_code") is None
+
+    call = ToolCall(id="recorded-split-search", type="function", function=FunctionCall(
+        name="tool_search", arguments={"queries": _RECORDED_LOCAL_BROWSER_QUERIES, "top_k": 5}))
+    events = [event async for event in run_agent_loop(
+        llm=ScriptedLLM(call), tools=tools,
+        messages=[Message(role="system", content="Use provided tools only."),
+                  Message(role="user", content="Review the local HTML screenshot.")],
+        tool_exposure_manager=manager, max_steps=2,
+    )]
+    found, = [event for event in events if isinstance(event, ToolCallResult)]
+    assert found.tool_name == "tool_search" and found.success
+    result = json.loads(found.content)
+    hint = result["local_browser_capture"]
+    assert hint["tool_name"] == "execute_code" and hint["already_offered"]
+    assert "box_capture_cdp(connection)" in hint["usage"]
+    assert "tool_ref" not in hint and "execute_code" not in {item["name"] for item in result["activated"]}
+    assert result["notice"].startswith("For local webpage screenshots, use the already-offered execute_code")
+    assert tuple(definition.to_schema() for definition in engine.prepare_tools().definitions) == baseline
+
+    # With an actual per-invocation capability ceiling, no capture hint is advertised.
+    cap = InvocationCapabilities.from_rules(tmp_path, ["tool_search"])
+    with bind_invocation_capabilities(cap):
+        assert engine.prepare_tools().validate_call("execute_code") is not None
+        result = await search.execute(queries=_RECORDED_LOCAL_BROWSER_QUERIES)
+        assert "local_browser_capture" not in json.loads(result.content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [
+    {"queries": ["browser screenshot playwright", "local files"]},
+    {"queries": ["browser screenshot playwright", "manage browser local database integration"]},
+    {"queries": ["browser open local HTML screenshot", "desktop capture"]},
+    {"queries": ["box_capture", "take current tab image"]},
+    {"queries": _RECORDED_LOCAL_BROWSER_QUERIES + ["http://localhost:443@example.invalid/a"]},
+    {"queries": _RECORDED_LOCAL_BROWSER_QUERIES + ["wss://example.invalid/devtools/page/x"]},
+    {"queries": _RECORDED_LOCAL_BROWSER_QUERIES + ["file://remote.example/fixture.html"]},
+    {"queries": ["browser screenshot playwright", "mcp settings", "manage browser local page"]},
+    {"queries": ["browser screenshot playwright", "manage browser local page", "desktop screen capture"]},
+    {"queries": ["manage browser local page", "browser screenshot current tab"]},
+    {"queries": ["browser screenshot screen capture", "manage browser local page"]},
+    {"queries": ["manage browser local page", "browser screenshot https://example.test/"]},
+    {"query": "browser screenshot playwright", "queries": ["manage browser local page"]},
+    {"queries": _RECORDED_LOCAL_BROWSER_QUERIES, "server_name": "playwright"},
+    {"queries": _RECORDED_LOCAL_BROWSER_QUERIES, "connector": "playwright"},
+    {"queries": _RECORDED_LOCAL_BROWSER_QUERIES, "tool_names": ["managed_browser_snapshot"]},
+])
+async def test_split_search_never_combines_unrelated_or_scoped_capture_intent(tmp_path, arguments):
+    from box_agent.tools.jupyter_tool import JupyterSandboxTool
+
+    _, _, search, _, _, agent, engine, _ = setup(tmp_path)
+    sandbox = JupyterSandboxTool(workspace_dir=str(tmp_path))
+    agent.tools[sandbox.name] = sandbox
+    assert engine.prepare_tools().validate_call("execute_code") is None
+    result = await search.execute(**arguments)
+    assert "local_browser_capture" not in json.loads(result.content)

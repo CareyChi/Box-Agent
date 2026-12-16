@@ -10,6 +10,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from ..tool_result_storage import DEFAULT_MAX_RESULT_SIZE_CHARS
 from .base import Tool, ToolInvocationContext, ToolResult, build_tool_name_index
@@ -59,17 +60,57 @@ _ACTIVATION_COMPANIONS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _requests_local_browser_capture(text: str) -> bool:
-    text = unicodedata.normalize("NFKC", text[:512]).casefold()
+def _browser_capture_signals(text: str) -> frozenset[str] | None:
+    if len(text) > 512:
+        return None
+    text = unicodedata.normalize("NFKC", text).casefold()
     words = set(re.findall(r"[a-z0-9_]+", text))
-    if (words & {"desktop", "os", "window", "remote", "user_browser", "active_tab", "current_tab"}
-            or any(term in text for term in ("桌面", "当前标签页", "当前窗口", "current tab", "active tab"))
-            or re.search(r"https?://(?!localhost(?:[:/]|$)|127[.]0[.]0[.]1(?:[:/]|$)|\[::1\](?:[:/]|$))", text)):
+    if (words & {"desktop", "os", "window", "monitor", "remote", "user_browser", "active_tab", "current_tab",
+                 "screen_capture", "screen_recording"}
+            or any(term in text for term in ("桌面", "当前标签页", "当前窗口", "current tab", "active tab",
+                                             "screen capture", "capture the screen", "screen recording"))):
+        return None
+    local_url = False
+    for value in re.findall(r"(?:https?|wss?|file)://[^\s<>'\"\u0060]+", text):
+        try:
+            url = urlsplit(value.rstrip(".,;)。，）"))
+            local = (
+                url.scheme == "file" and url.netloc in {"", "localhost"} and not url.path.startswith("//")
+                or url.scheme != "file" and url.hostname in {"localhost", "127.0.0.1", "::1"}
+                and url.username is None and url.password is None
+                and (url.port is None or url.port > 0)
+            )
+        except ValueError:
+            return None
+        if not local:
+            return None
+        local_url = True
+    return frozenset(name for name, matched in (
+        ("helper", bool(words & {"box_capture", "box_capture_cdp"})),
+        ("browser", bool(words & {"browser", "chrome", "chromium", "playwright", "cdp"})
+                    or "浏览器" in text or "网页" in text),
+        ("local", local_url or "localhost" in words
+                  or bool(re.search(r"\blocal[- ]+(?:(?:browser|web)[- ]+)?(?:html|page|webpage|website|site|preview)\b", text))
+                  or ("本地" in text and any(term in text for term in ("浏览器", "网页", "页面", "html")))),
+        ("screenshot", bool(words & {"screenshot", "screenshots"}) or "截图" in text or "截屏" in text),
+    ) if matched)
+
+
+def _requests_local_browser_capture(queries: list[str], *, allow_related: bool) -> bool:
+    """Read adjacent, related search phrases, not arbitrary turn-wide keywords."""
+    signals = [_browser_capture_signals(query) for query in queries]
+    # An explicit desktop/current-tab/remote search must not become a local
+    # recommendation merely because another phrase happens to match.
+    if None in signals:
         return False
-    return "box_capture" in words or (
-        (bool(words & {"browser", "chromium", "playwright", "cdp"}) or "浏览器" in text or "网页" in text)
-        and (bool(words & {"local", "localhost", "html"}) or "本地" in text)
-        and (bool(words & {"screenshot", "screenshots"}) or "截图" in text or "截屏" in text)
+    if any(flags and ("helper" in flags or {"browser", "local", "screenshot"} <= flags) for flags in signals):
+        return True
+    if not allow_related or not 2 <= len(queries) <= 6 or any(len(query) > 160 for query in queries):
+        return False
+    return any(
+        left is not None and right is not None and "browser" in left and "browser" in right
+        and (("local" in left and "screenshot" in right) or ("screenshot" in left and "local" in right))
+        for left, right in zip(signals, signals[1:])
     )
 
 
@@ -889,23 +930,21 @@ class ToolSearchTool(Tool):
                 )
         local_capture = (self._stable_manager is not None and normalized_server_name is None
                          and normalized_connector is None and not normalized_tool_names
-                         and any(_requests_local_browser_capture(query) for query in normalized_queries)
+                         and _requests_local_browser_capture(normalized_queries, allow_related=not query)
                          and self._stable_manager.has_direct_browser_capture())
         if local_capture:
             # A use hint, not a ref, a permission grant, or a new tool offer.
             payload["local_browser_capture"] = {
                 "tool_name": "execute_code",
                 "already_offered": True,
-                "usage": "For local HTML QA in an already authorized Chromium CDP session, "
-                         "call the preloaded box_capture(session.send) through execute_code. "
-                         "It returns native JPEG (Q75, long edge at most 1080px); detail=True uses 1280px, "
-                         "or region=(x,y) returns a native local PNG crop. Write returned bytes, "
-                         "then inspect that file once if needed. This does not grant desktop, "
-                         "active-tab or blocked browser access.",
+                "usage": "In execute_code, use preloaded box_capture(session.send) with an authorized "
+                         "synchronous CDP sender, or box_capture_cdp(connection) with your existing "
+                         "loopback Chromium page socket (websocket-client or websockets.sync). Save the returned bytes and "
+                         "inspect the file once if needed. Default is JPEG Q75, max long edge 1080px "
+                         "(detail=True: 1280); region=(x,y) gives a native PNG crop. No socket or browser "
+                         "is opened for you; don't request desktop or active-tab access for this route.",
             }
             payload["success"] = True
-            if not activated_results and not conflicts and not has_actionable_user_mcp_statuses:
-                payload["notice"] = "Native local browser capture is already offered via execute_code."
         has_candidates = bool(payload.get("connector_candidates"))
         if not mcp_ready and not has_candidates and not has_actionable_user_mcp_statuses:
             payload.update(
@@ -922,6 +961,13 @@ class ToolSearchTool(Tool):
                     success=False, content=json.dumps(payload, ensure_ascii=False),
                     error="MCP catalog is still loading; retry tool_search shortly.",
                 )
+        if local_capture:
+            notice = "For local webpage screenshots, use the already-offered execute_code capture entry first."
+            if conflicts or not mcp_ready or has_actionable_user_mcp_statuses or has_candidates or omitted_count or oversized_count:
+                notice += " " + payload["notice"]
+            elif activated_results:
+                notice += " Use returned tool_refs only for other independently authorized tasks."
+            payload["notice"] = notice
         self._add_tool_catalogs(payload, protected_names)
         if activated_mcp_tools:
             max_chars = _DISCOVERY_ENTRY_BUDGET_CHARS - entry_chars

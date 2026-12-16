@@ -72,3 +72,91 @@ def test_managed_mcp_passes_only_declared_screenshot_options():
     assert managed_screenshot_arguments(schema) == {"type": "jpeg", "quality": 75}
     properties["quality"]["exclusiveMaximum"] = 75
     assert managed_screenshot_arguments(schema) == {"type": "jpeg"}
+
+
+class ConnectedPage:
+    def __init__(self, *, addresses=("file:///local-fixture.html",) * 2,
+                 peer=("127.0.0.1", 9222), path="/devtools/page/FIXTURE", target_type="page"):
+        import json
+        from types import SimpleNamespace
+
+        self.remote_address = peer
+        self.request = SimpleNamespace(path=path)
+        self.addresses = iter(addresses)
+        self.target_type = target_type
+        self.requests = []
+        self.pending = []
+        self.capture_params = []
+        self.send_capture = cdp(self.capture_params)
+        self.json = json
+
+    def send(self, message):
+        request = self.json.loads(message)
+        self.requests.append(request)
+        method, parameters = request["method"], request["params"]
+        if method == "Target.getTargetInfo":
+            assert parameters == {}
+            result = {"targetInfo": {"url": next(self.addresses), "type": self.target_type, "targetId": "FIXTURE"}}
+        else:
+            result = self.send_capture(method, parameters)
+        self.pending.extend([
+            {"method": "Page.frameResized", "params": {}},
+            {"id": request["id"], "result": result},
+        ])
+
+    def recv(self, timeout):
+        assert 0 < timeout <= 10
+        return self.json.dumps(self.pending.pop(0))
+
+
+class ManagedSocket(ConnectedPage):
+    """Use the same interface as websocket-client in the managed sandbox."""
+    def __init__(self, **options):
+        from types import SimpleNamespace
+
+        super().__init__(**options)
+        self.sock = SimpleNamespace(getpeername=lambda: self.remote_address)
+        del self.request
+        self.timeout = 2
+
+    def gettimeout(self):
+        return self.timeout
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def recv(self):
+        return super().recv(self.timeout)
+
+
+@pytest.mark.parametrize("connection", [ConnectedPage, ManagedSocket])
+def test_existing_local_page_socket_gets_exact_native_bytes_without_a_bound_sender(connection):
+    namespace = {}
+    exec(CAPTURE_SETUP, namespace)
+    page = connection()
+    assert namespace["box_capture_cdp"](page) == b"untouched browser bytes"
+    if isinstance(page, ManagedSocket):
+        assert page.timeout == 2
+    params, = page.capture_params
+    assert params["format"] == "jpeg" and params["quality"] == 75
+    assert params["clip"]["scale"] == 1080 / 1600
+    assert len({r["id"] for r in page.requests}) == len(page.requests) == 5
+
+
+@pytest.mark.parametrize(("options", "calls", "capture_count"), [
+    ({"peer": ("192.0.2.1", 9222)}, 0, 0),
+    ({"path": "/devtools/browser/FIXTURE"}, 0, 0),
+    ({"target_type": "browser"}, 1, 0),
+    ({"addresses": ("https://example.test/",)}, 1, 0),
+    ({"addresses": ("file://remote.example/fixture.html",)}, 1, 0),
+    ({"addresses": ("file:////remote.example/fixture.html",)}, 1, 0),
+    ({"addresses": ("file:///fixture.html", "http://127.0.0.1:8000/other")}, 5, 1),
+])
+def test_existing_socket_wrapper_never_returns_remote_or_changed_page_image(options, calls, capture_count):
+    namespace = {}
+    exec(CAPTURE_SETUP, namespace)
+    page = ConnectedPage(**options)
+    with pytest.raises(ValueError):
+        namespace["box_capture_cdp"](page)
+    assert len(page.requests) == calls
+    assert len(page.capture_params) == capture_count
