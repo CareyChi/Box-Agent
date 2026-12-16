@@ -59,6 +59,20 @@ _ACTIVATION_COMPANIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _requests_local_browser_capture(text: str) -> bool:
+    text = unicodedata.normalize("NFKC", text[:512]).casefold()
+    words = set(re.findall(r"[a-z0-9_]+", text))
+    if (words & {"desktop", "os", "window", "remote", "user_browser", "active_tab", "current_tab"}
+            or any(term in text for term in ("桌面", "当前标签页", "当前窗口", "current tab", "active tab"))
+            or re.search(r"https?://(?!localhost(?:[:/]|$)|127[.]0[.]0[.]1(?:[:/]|$)|\[::1\](?:[:/]|$))", text)):
+        return False
+    return "box_capture" in words or (
+        (bool(words & {"browser", "chromium", "playwright", "cdp"}) or "浏览器" in text or "网页" in text)
+        and (bool(words & {"local", "localhost", "html"}) or "本地" in text)
+        and (bool(words & {"screenshot", "screenshots"}) or "截图" in text or "截屏" in text)
+    )
+
+
 def _status_terms(text: str) -> set[str]:
     terms: set[str] = set()
     normalized = unicodedata.normalize("NFKC", text).casefold()[:512]
@@ -873,18 +887,37 @@ class ToolSearchTool(Tool):
                     f"{payload['notice']} Other MCP servers are still loading; retry "
                     "tool_search after the runtime readiness update if you need other tools."
                 )
+        local_capture = (self._stable_manager is not None and normalized_server_name is None
+                         and normalized_connector is None and not normalized_tool_names
+                         and any(_requests_local_browser_capture(query) for query in normalized_queries)
+                         and self._stable_manager.has_direct_browser_capture())
+        if local_capture:
+            # A use hint, not a ref, a permission grant, or a new tool offer.
+            payload["local_browser_capture"] = {
+                "tool_name": "execute_code",
+                "already_offered": True,
+                "usage": "For local HTML QA in an already authorized Chromium CDP session, "
+                         "call the preloaded box_capture(session.send) through execute_code. "
+                         "It returns native JPEG (Q75, long edge at most 1080px); detail=True uses 1280px, "
+                         "or region=(x,y) returns a native local PNG crop. Write returned bytes, "
+                         "then inspect that file once if needed. This does not grant desktop, "
+                         "active-tab or blocked browser access.",
+            }
+            payload["success"] = True
+            if not activated_results and not conflicts and not has_actionable_user_mcp_statuses:
+                payload["notice"] = "Native local browser capture is already offered via execute_code."
         has_candidates = bool(payload.get("connector_candidates"))
         if not mcp_ready and not has_candidates and not has_actionable_user_mcp_statuses:
             payload.update(
-                success=bool(activated_results),
-                state="partial_catalog_loading" if activated_results else "catalog_loading",
+                success=bool(activated_results or local_capture),
+                state="partial_catalog_loading" if activated_results or local_capture else "catalog_loading",
                 pending_tool_names=([name[:256] for name in pending[:12]] if self._stable_manager is not None else pending),
                 notice=(
                     "Local discovery completed; the MCP catalog is still loading. "
                     "Retry MCP searches after the runtime readiness update."
                 ),
             )
-            if not activated_results:
+            if not activated_results and not local_capture:
                 return ToolResult(
                     success=False, content=json.dumps(payload, ensure_ascii=False),
                     error="MCP catalog is still loading; retry tool_search shortly.",
@@ -904,7 +937,7 @@ class ToolSearchTool(Tool):
                 for note in instructions.get(_SERVER_INSTRUCTIONS_FIELD, [])
             )
         conflict_error = None
-        if conflicts and not activated_results and not has_candidates and not has_actionable_user_mcp_statuses:
+        if conflicts and not activated_results and not local_capture and not has_candidates and not has_actionable_user_mcp_statuses:
             conflict_error = (
                 "MCP tool name conflict; adjust MCP configuration before activation."
             )
@@ -944,6 +977,7 @@ class MCPToolExposureManager:
         self._stable_refs: dict[str, tuple[Tool, ToolDefinitionView, int | None]] = {}
         self._search_refs: set[str] = set()
         self._pending_search_descriptors: dict[str, set[str]] = {}
+        self._acknowledged_search_descriptors: dict[str, set[str]] = {}
         self._search_result_calls: dict[str, set[tuple[str, str]]] = {}
         self._search_tool: ToolSearchTool | None = None
         self._stable_candidates: dict[str, Tool] = {}
@@ -1027,6 +1061,20 @@ class MCPToolExposureManager:
                 and tool.name not in (self._stable_direct or {})
                 and (self._stable_visibility is None or self._stable_visibility(tool.name)))
 
+    def has_direct_browser_capture(self) -> bool:
+        entry = (self._stable_direct or {}).get("execute_code")
+        if entry is None:
+            return False
+        from .jupyter_tool import JupyterSandboxTool
+
+        tool, definition = entry
+        return (isinstance(tool, JupyterSandboxTool) and self.is_current_target(tool.name, tool)
+                and self.is_model_tool_allowed(tool)
+                and (self._stable_visibility is None or self._stable_visibility(tool.name))
+                and (self._search_tool is None or self._search_tool.model_tool_filter is None
+                     or self._search_tool.model_tool_filter(tool))
+                and definition.description == tool.description and definition.matches_target(tool))
+
     def describe(self, tool: Tool, generation: int | None) -> dict:
         from .engine.contracts import ToolDefinitionView
         definition = ToolDefinitionView.from_tool(tool)
@@ -1042,6 +1090,23 @@ class MCPToolExposureManager:
     @staticmethod
     def _canonical_descriptor(item: dict) -> str:
         return json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def _descriptor_identity(self, text: str, *, issued: bool = False) -> str | None:
+        """Compare issued local wrappers by exact ref and effective descriptor."""
+        try:
+            item = json.loads(text)
+            if not isinstance(item, dict) or not isinstance(item.get("tool_ref"), str):
+                return None
+            if not issued and text not in self._bootstrap_issued:
+                name = item["tool_ref"]
+                if self._canonical_descriptor(item) not in self._acknowledged_search_descriptors.get(name, ()):
+                    return None
+            if item.get("source") == "local" and type(item.get("already_active")) is bool:
+                item.pop("source")
+                item.pop("already_active")
+            return self._canonical_descriptor(item)
+        except (ValueError, TypeError, RecursionError):
+            return None
 
     def _remember_search_descriptor(self, item: dict) -> None:
         self._pending_search_descriptors.setdefault(item["tool_ref"], set()).add(
@@ -1105,8 +1170,9 @@ class MCPToolExposureManager:
                 continue
             issued = self._search_result_calls.get(getattr(message, "tool_call_id", None), set())
             matched = self._matching_search_descriptors(message.content) & issued
-            for ref, _ in matched:
+            for ref, text in matched:
                 self._search_refs.add(ref)
+                self._acknowledged_search_descriptors.setdefault(ref, set()).add(text)
             if matched:
                 payload = json.loads(message.content)
                 for catalog_field in ("connector_catalogs", "server_catalogs"):
@@ -1152,11 +1218,19 @@ class MCPToolExposureManager:
             return current is not None and current.tool is tool and self._entry_is_allowed(current)
         return self._live_candidates().get(name) is tool
 
+    def preview_bootstrap_descriptions(
+        self, *, visible_history: Iterable[Message], offered_tools: Iterable[Tool],
+    ) -> tuple[str, ...]:
+        return self.pending_bootstrap_descriptions(
+            visible_history, offered_tools=offered_tools, sync_receipts=False,
+        )
+
     def pending_bootstrap_descriptions(
         self,
         visible_history: Iterable[Message] | None = None,
         *,
         offered_tools: Iterable[Tool] = (),
+        sync_receipts: bool = True,
     ) -> tuple[str, ...]:
         from .local_tool_exposure import DISCOVERABLE_LOCAL_NAMES
 
@@ -1171,7 +1245,7 @@ class MCPToolExposureManager:
             and getattr(message, "name", None) == "tool_descriptions"
             and isinstance(getattr(message, "content", None), str)
         })
-        if visible_history is not None:
+        if visible_history is not None and sync_receipts:
             self._bootstrap_acked.intersection_update(visible)
         seen_instructions = (
             _visible_server_instruction_keys(visible_history) if visible_history is not None
@@ -1185,6 +1259,7 @@ class MCPToolExposureManager:
             )
             return (json.dumps(instructions, ensure_ascii=False),) if instructions else ()
 
+        visible_identities = None
         pending = []
         pending_size = 0
         omitted = 0
@@ -1202,6 +1277,7 @@ class MCPToolExposureManager:
             return True
 
         def queue_tool(name: str, description: str, tool: Tool, generation: int | None) -> bool:
+            nonlocal visible_identities
             placeholder = "tool:v1:" + "x" * 32
             preview = {"name": name, "description": description,
                        **_tool_call_description(placeholder, tool.parameters, tool=tool)}
@@ -1211,8 +1287,25 @@ class MCPToolExposureManager:
                     "error": "Tool schema exceeds the discovery size limit and cannot be delivered.",
                 }, ensure_ascii=False))
                 return False
-            return queue(json.dumps({"name": name, "description": description,
-                                     **self.describe(tool, generation)}, ensure_ascii=False))
+            text = json.dumps({"name": name, "description": description,
+                               **self.describe(tool, generation)}, ensure_ascii=False)
+            if text in visible:
+                return True
+            if visible_identities is None:
+                # The common path already has exact bootstrap receipts. Only
+                # inspect retained search results for a missing eligible entry.
+                retained = set(visible)
+                for message in visible_history or ():
+                    if message.role == "tool" and message.name == TOOL_SEARCH_NAME and isinstance(message.content, str):
+                        issued = self._search_result_calls.get(message.tool_call_id, set())
+                        if issued:
+                            retained.update(text for _, text in self._matching_search_descriptors(message.content) & issued)
+                visible_identities = {
+                    key for item in retained if (key := self._descriptor_identity(item)) is not None
+                }
+            if self._descriptor_identity(text, issued=True) in visible_identities:
+                return True
+            return queue(text)
 
         if self._deferred_local_names_provider is not None:
             deferred = self._deferred_local_names_provider()
@@ -1258,6 +1351,7 @@ class MCPToolExposureManager:
                 visible.update(text for _, text in self._matching_search_descriptors(message.content) & issued)
             elif message.role == "user" and message.source == "runtime" and message.name == "tool_descriptions":
                 visible.add(message.content)
+        visible_identities = {key for text in visible if (key := self._descriptor_identity(text)) is not None}
         restored = list(messages)
         for ref, (tool, definition, generation) in self._stable_refs.items():
             mcp_generation = generation if getattr(tool, "mcp_tool_id", None) is not None else None
@@ -1267,7 +1361,8 @@ class MCPToolExposureManager:
                     or self.validate_call(tool.name, mcp_generation, tool) is not None):
                 continue
             descriptions = self._pending_search_descriptors.get(ref, ())
-            if any(text in visible for text in descriptions):
+            if any(text in visible or self._descriptor_identity(text, issued=True) in visible_identities
+                   for text in descriptions):
                 continue
             # Search may have returned the same ref more than once. Deliver
             # one complete, deterministic descriptor, not all search receipts.

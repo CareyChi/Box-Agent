@@ -37,12 +37,18 @@ def _anchor_correction(messages: list[Message], correction: Message) -> list[Mes
     index = next((i for i in reversed(range(len(messages))) if messages[i] is correction), None)
     if index is None:
         return messages
-    for i in reversed(range(index)):
-        if messages[i].is_user_request:
-            if i + 1 == index:
-                break
-            return [*messages[:i + 1], correction, *messages[i + 1:index], *messages[index + 1:]]
-    return messages
+    anchor = next((i for i in reversed(range(index)) if messages[i].is_user_request), None)
+    # A committed compacted history may no longer have a real user message.
+    # Only the host's structured first history node can anchor the reference.
+    head_index = int(bool(messages) and messages[0].role == "system")
+    if anchor is None and head_index < index:
+        head = messages[head_index]
+        if (head.role == "user" and head.source == "runtime"
+                and head.compaction_node == "summary_head" and bool(head.summary_body)):
+            anchor = head_index
+    if anchor is None or anchor + 1 == index:
+        return messages
+    return [*messages[:anchor + 1], correction, *messages[anchor + 1:index], *messages[index + 1:]]
 
 
 def _latest_current_date(messages: list[Message]) -> Message | None:

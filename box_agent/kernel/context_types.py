@@ -123,6 +123,7 @@ class CompactionInput:
     resource_ledger: ContextResourceLedger | None = None
     resource_store: Any = None
     require_summary: bool = False
+    allow_resource_shedding: bool = True
 
 
 @dataclass(frozen=True, slots=True)

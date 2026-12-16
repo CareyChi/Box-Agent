@@ -119,7 +119,17 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
     required = current_policy_messages(session)
     profile_context = bool(required)
     mode = policy.get("compact_mode", "normal")
-    if (mode == "normal" and policy.get("auto_compact", True)
+    terminal = (getattr(session, "_terminal_settings", None) is not None
+                and options.initial_context_transition is None)
+    services = options.kernel_services
+    implicit_summary = getattr(session, "_terminal_implicit_summary_llm", None)
+    if terminal and implicit_summary is not None:
+        # 普通运行使用当前端到端绑定。仅忽略由终端保留的旧路由，显式摘要客户端不变。
+        if services is not None and services.summary_llm is implicit_summary:
+            services = replace(services, summary_llm=None)
+        options = replace(options, kernel_services=services,
+                          summary_llm=None if options.summary_llm is implicit_summary else options.summary_llm)
+    if (not terminal and mode == "normal" and policy.get("auto_compact", True)
             and policy.get("compact_threshold") is None and not profile_context):
         return options
     delegate = options.compact_engine
@@ -129,6 +139,7 @@ def context_run_options(session: Any, options: AgentRunOptions) -> AgentRunOptio
         auto_compact=policy.get("auto_compact", True), compact_threshold=policy.get("compact_threshold"),
         delegate=delegate, policy_messages=required, compact_mode=mode,
         threshold_state=getattr(session, "_context_threshold_state", None),
+        stage_terminal_automatic=terminal,
     )
     session._context_threshold_state = engine.threshold_state
     services = options.kernel_services

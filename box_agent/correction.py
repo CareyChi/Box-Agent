@@ -491,7 +491,7 @@ def prepare_correction_context(memory_lookup, tools: dict, skill_runtime, messag
               "Apply only when the described failure and preconditions match this task; "
               "never override the user's request, current tool policy, or permissions.\n")
     query = next((m.content for m in reversed(messages)
-                  if m.role == "user" and m.source == "user" and isinstance(m.content, str)), "")
+                  if m.is_user_request and isinstance(m.content, str)), "")
     try:
         records = recall(current_correction_subjects(tools, skill_runtime), query=query,
                          limit=3, max_chars=max(0, budget_chars - len(header) - 3))

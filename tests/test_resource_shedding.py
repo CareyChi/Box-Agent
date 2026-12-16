@@ -560,3 +560,182 @@ async def test_summary_resource_metrics_follow_published_suffix(tmp_path, durabl
     finally:
         if log is not None:
             log.close()
+
+
+@pytest.mark.parametrize("candidate", ["accepted", "budget_blocked", "cancelled", "optional_blocked"])
+async def test_terminal_automatic_compaction_stages_before_replacing_the_surface(tmp_path, monkeypatch, candidate):
+    from dataclasses import replace
+
+    from box_agent.context_control import context_run_options
+    from box_agent.context_input import DefaultContextEngine
+
+    async with read_session(tmp_path) as (agent, model, gate, _, _, full, log):
+        agent.token_limit = 60_000 if candidate == "optional_blocked" else 3_500
+        if candidate == "optional_blocked":
+            # The old read is beyond the five-round retention slice, so
+            # optional compaction genuinely proposes a smaller candidate.
+            for index in range(6):
+                agent.add_user_message(f"Earlier follow-up {index}.")
+                [event async for event in agent.run_events()]
+        agent.add_user_message("Continue from the inspected evidence.")
+        session = AgentSession(agent=agent)
+        session._terminal_settings = object()
+        if candidate == "optional_blocked":
+            session.context_policy = {"compact_threshold": 0.07}
+        options = context_run_options(session, session.build_run_options())
+        calls_before = len(model.requests)
+
+        def replacements():
+            return [event for event in log.events if isinstance(event.get("surfaceOp"), dict)
+                    and event["surfaceOp"]["op"] == "replace"]
+
+        state_before = replacements()
+        actual_preview = DefaultContextEngine.apreview_request
+        previews = []
+        preview_engines = []
+        live_binding = []
+        actual_stream = model.generate_stream
+
+        async def stream(messages, **options):
+            if options.get("call_kind") != "context_summary" and candidate == "optional_blocked":
+                live_binding.extend(preview_engines[0]._history)
+            async for event in actual_stream(messages, **options):
+                yield event
+
+        monkeypatch.setattr(model, "generate_stream", stream)
+
+        async def preview(self, history, **options):
+            view = await actual_preview(self, history, **options)
+            if any(message.compaction_node == "summary_head" for message in history):
+                assert replacements() == state_before
+                previews.append(view)
+                preview_engines.append(self)
+                if candidate in {"budget_blocked", "optional_blocked"}:
+                    return replace(view, blocked_reason="Compacted schema makes the exact candidate too large.",
+                                   budget_blocked=True)
+                if candidate == "cancelled":
+                    session.cancelled = True
+            return view
+
+        monkeypatch.setattr(DefaultContextEngine, "apreview_request", preview)
+        events = [event async for event in agent.run_events(options=options)]
+        assert len(previews) == len(gate.calls) == len(model.summary_requests) == 1
+        assert not any(event["data"].get("edit", {}).get("reason") == "resource_shedding" for event in log.events)
+        stored = next(message for _, message, _ in log.history_messages() if message.tool_call_id == full.tool_call_id)
+        assert stored.content == full.content and "EVIDENCE_239" in stored.content
+        stop = next(event for event in reversed(events) if isinstance(event, DoneEvent))
+        if candidate == "accepted":
+            published, = [event for event in events if isinstance(event, SummarizationEvent)]
+            assert published.mode == "summary" and not published.resource_shedding
+            assert len(model.requests) == calls_before + 1
+            assert stop.stop_reason == StopReason.END_TURN
+            assert len(replacements()) == len(state_before) + 1
+        else:
+            assert not any(isinstance(event, SummarizationEvent) for event in events)
+            assert len(model.requests) == calls_before + (candidate == "optional_blocked")
+            assert replacements() == state_before
+            assert any(message is full for message in agent.messages)
+            summary_end = [event for event in log.events if event["type"] == "compaction/end"][-1]["data"]
+            assert summary_end["stage"] == ("cancelled" if candidate == "cancelled" else "projection")
+            if candidate != "cancelled":
+                assert "exact candidate too large" in summary_end["error"]
+            if candidate == "optional_blocked":
+                assert stop.stop_reason == StopReason.END_TURN
+                assert any("EVIDENCE_239" in msg.content for msg in model.requests[-1] if msg.role == "tool")
+                assert options.compact_engine.threshold_state.suspended
+                assert any(msg.tool_call_id == full.tool_call_id and msg.content == full.content
+                           for msg in live_binding)
+                assert not any(msg.compaction_node == "summary_head" for msg in live_binding)
+
+
+@pytest.mark.parametrize("case", ["fits", "irreducible", "old_pressure", "old_irreducible"])
+async def test_terminal_current_upload_is_not_silently_removed_by_request_limit(tmp_path, case):
+    from box_agent.context_control import context_run_options
+    from tests.test_image_context_request_preflight import _message
+
+    class Provider(ReadingModel):
+        capabilities = {"image_input": True}
+
+        async def generate_stream(self, messages, **kwargs):
+            if messages[-1].content == "Begin the old transport fixture.":
+                yield StreamEvent(type="text", delta="Old large rendered content.")
+                yield StreamEvent(type="finish", finish_reason="stop")
+                return
+            async for event in super().generate_stream(messages, **kwargs):
+                yield event
+
+        def preflight_image_request(self, messages, tools, **kwargs):
+            count = sum(1 for message in messages if isinstance(message.content, list)
+                        for part in message.content if part.get("type") == "input_image")
+            old_size = 50 if any(
+                message.role == "assistant" and message.content == "Old large rendered content."
+                for message in messages
+            ) else 0
+            size = 1000 + old_size + 100 * count
+            cap = 1100 if case in {"fits", "old_pressure"} else 1000
+            return {"body_bytes": size, "budget_bytes": cap, "image_count": count, "fits": size <= cap}
+
+    model = Provider()
+    log = SessionLog.create(tmp_path / "sessions", session_id="image-limit-fixture", cwd=tmp_path)
+    agent = Agent(model, system_prompt="Inspect the image.", tools=[], enable_builtin_tools=False,
+                  deferred_mcp_loading_enabled=False, token_limit=60_000, workspace_dir=str(tmp_path), session_log=log)
+    try:
+        if case.startswith("old_"):
+            agent.add_user_message("Begin the old transport fixture.")
+            [event async for event in agent.run_events()]
+            for index in range(6):
+                agent.add_user_message(f"An earlier task {index} was completed.")
+                [event async for event in agent.run_events()]
+            model.requests.clear()
+        image = _message().content[-1]
+        agent.add_user_message("What is in this uploaded image?", image_content=[image])
+        session = AgentSession(agent=agent)
+        session._terminal_settings = object()
+        options = context_run_options(session, session.build_run_options())
+        events = [event async for event in agent.run_events(options=options)]
+        if case in {"fits", "old_pressure"}:
+            request, = model.requests
+            assert any(isinstance(msg.content, list) and any(part["type"] == "input_image" for part in msg.content)
+                       for msg in request)
+            assert agent.image_context.images[0]["delivered"]
+            assert len(model.summary_requests) == (1 if case == "old_pressure" else 0)
+            if case == "old_pressure":
+                published, = [event for event in events if isinstance(event, SummarizationEvent)]
+                assert published.mode == "summary"
+                assert any(message.content == "Old large rendered content."
+                           for _, message, _ in log.history_messages())
+        else:
+            assert not model.requests and not model.summary_requests
+            assert not agent.image_context.images[0]["evicted"]
+            assert not agent.image_context.images[0]["delivered"]
+            assert not any(isinstance(event, SummarizationEvent) for event in events)
+            assert any(isinstance(event, ErrorEvent) and event.is_fatal for event in events)
+            assert "What is in this uploaded image?" in str(log.replay().messages)
+    finally:
+        await agent.aclose()
+        log.close()
+
+
+@pytest.mark.parametrize("mode", ["normal", "hybrid", "codex", "claude"])
+async def test_terminal_single_overlong_text_input_is_not_sent_to_any_summary_router(tmp_path, mode):
+    from box_agent.context_control import context_run_options
+
+    model = ReadingModel()
+    log = SessionLog.create(tmp_path / "sessions", session_id="single-input-fixture", cwd=tmp_path)
+    agent = Agent(model, system_prompt="Read the input.", tools=[], enable_builtin_tools=False,
+                  deferred_mcp_loading_enabled=False, token_limit=3_500, workspace_dir=str(tmp_path), session_log=log)
+    try:
+        content = "A current input that must be preserved." * 800
+        agent.add_user_message(content)
+        session = AgentSession(agent=agent)
+        session._terminal_settings = object()
+        session.context_policy = {"compact_mode": mode}
+        options = context_run_options(session, session.build_run_options())
+        events = [event async for event in agent.run_events(options=options)]
+        assert not model.requests and not model.summary_requests
+        assert not any(isinstance(event, SummarizationEvent) for event in events)
+        assert any(isinstance(event, ErrorEvent) and event.is_fatal for event in events)
+        assert any(m.is_user_request and m.content == content for m in log.replay().messages)
+    finally:
+        await agent.aclose()
+        log.close()

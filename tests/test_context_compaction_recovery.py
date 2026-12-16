@@ -1345,3 +1345,56 @@ async def test_summary_retries_with_newest_images_without_removing_history(rejec
     assert [image_blocks(request) for request in provider.requests] == [pictures, pictures[1:]]
     assert "Original request 0" in str(provider.requests[1][1].content)
     assert [message.model_dump() for message in history] == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", [1, 2])
+async def test_terminal_reactive_recovery_publishes_only_one_verified_summary(tmp_path, rejected):
+    from box_agent.agent_session import AgentSession
+    from box_agent.context_control import context_run_options
+
+    log = SessionLog.create(tmp_path / "sessions", session_id="terminal-reactive", cwd=tmp_path)
+    provider = _ReactiveProvider(rejected)
+    agent = _agent(tmp_path, provider, max_steps=1, session_log=log)
+    try:
+        agent.messages.extend(_history(rounds=9, size=100)[1:])
+        session = AgentSession(agent=agent)
+        session._terminal_settings = object()
+        options = context_run_options(session, session.build_run_options())
+        events = [event async for event in agent.run_events(options=options)]
+        assert len(provider.main_requests) == 2
+        assert len(provider.summary_provider.requests) == 1
+        assert sum(isinstance(event, StepStart) for event in events) == 1
+        assert sum(isinstance(event, SummarizationEvent) for event in events) == 1
+        replacements = [event for event in log.events if isinstance(event.get("surfaceOp"), dict)
+                        and event["surfaceOp"]["op"] == "replace"]
+        assert len(replacements) == 1
+        stop = next(event for event in events if isinstance(event, DoneEvent))
+        assert stop.stop_reason == (StopReason.END_TURN if rejected == 1 else StopReason.ERROR)
+    finally:
+        await agent.aclose()
+        log.close()
+
+
+@pytest.mark.asyncio
+async def test_terminal_provider_rejection_does_not_summarize_the_only_user_input(tmp_path):
+    from box_agent.agent_session import AgentSession
+    from box_agent.context_control import context_run_options
+
+    provider = _ReactiveProvider(1)
+    agent = _agent(tmp_path, provider, max_steps=1)
+    try:
+        content = "A sole user input that local estimation thinks fits."
+        agent.add_user_message(content)
+        session = AgentSession(agent=agent)
+        session._terminal_settings = object()
+        options = context_run_options(session, session.build_run_options())
+        events = [event async for event in agent.run_events(options=options)]
+        error = next(event for event in events if isinstance(event, ErrorEvent) and event.is_fatal)
+        assert error.error_details["reactiveCompactionAttempts"] == 0
+        assert len(provider.main_requests) == 1
+        assert not provider.summary_provider.requests
+        assert not any(isinstance(event, SummarizationEvent) for event in events)
+        assert any(message.is_user_request and message.content == content for message in agent.messages)
+    finally:
+        await agent.aclose()

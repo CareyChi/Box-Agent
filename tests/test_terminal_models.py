@@ -873,3 +873,36 @@ async def test_non_gateway_routes_keep_local_model_list(tmp_path, monkeypatch):
         finally:
             await keyless_raw.aclose()
             await other_raw.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["normal", "hybrid", "codex", "claude"])
+async def test_automatic_terminal_summary_uses_current_bound_route_unless_explicit(tmp_path, mode):
+    session, original = make_session(tmp_path)
+    try:
+        set_model(session, "gpt-5.2")
+        assert session.session_llm.model == "gpt-5.2" and session.summary_llm.model == "gpt-5"
+        before = session.summary_llm
+        options = session.build_run_options()
+        assert context_run_options(session, options).summary_llm is before
+
+        session._terminal_settings = object()
+        session.context_policy = {"compact_mode": mode}
+        terminal = context_run_options(session, options)
+        assert terminal.compact_engine.stage_terminal_automatic
+        assert terminal.summary_llm is None
+        assert session.summary_llm is before
+
+        explicit = object()
+        terminal = context_run_options(session, session.build_run_options(summary_llm=explicit))
+        assert terminal.summary_llm is explicit
+
+        from box_agent.kernel.context_types import InitialContextTransition
+
+        staged = InitialContextTransition(10_000, 60_000, before, lambda: None)
+        transition = context_run_options(session, session.build_run_options(initial_context_transition=staged))
+        assert transition.initial_context_transition is staged
+        assert transition.summary_llm is before
+        assert not getattr(transition.compact_engine, "stage_terminal_automatic", False)
+    finally:
+        await original.aclose()

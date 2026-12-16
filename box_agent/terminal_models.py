@@ -795,6 +795,7 @@ class PreparedModelSelection:
             if isinstance(session.agent.llm, SessionBoundLLM):
                 summary.__dict__.update(session.agent.llm.__dict__)
             session.summary_llm = summary
+            session._terminal_implicit_summary_llm = summary
         session.reasoning_effort = self._reasoning_effort
         session.raccoon_thinking_level = self._raccoon_thinking_level
         if self._remember_default:

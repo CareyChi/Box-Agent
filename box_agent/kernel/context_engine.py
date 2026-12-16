@@ -1607,6 +1607,7 @@ async def _maybe_summarize(
     partial_turns: int | None = None,
     partial_direction: str = "up_to",
     continuation: ContinuationPolicy | None = None,
+    allow_resource_shedding: bool = True,
 ) -> CompactionOutcome:
     """Compact once when the complete next request exceeds its safe limit."""
     if skip_check:
@@ -1679,7 +1680,7 @@ async def _maybe_summarize(
             cut = first.stop
 
     original_effective = messages
-    candidates = resource_shedding_candidates(messages, resource_ledger)
+    candidates = resource_shedding_candidates(messages, resource_ledger) if allow_resource_shedding else ()
     if not isinstance(session_log, SessionLog) and not callable(getattr(resource_store, "save_full_result", None)):
         candidates = ()
 

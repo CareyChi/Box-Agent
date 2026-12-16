@@ -474,3 +474,36 @@ async def test_authentication_material_cannot_enter_evidence_or_durable_memory(m
     assert manager.correction_curator.observe_result(
         scope="auth", subject=subject, call_id="auth-success", arguments={"mode": "fixed"}, success=True) is None
     assert not any(value in path.read_text() for path in manager.memory_dir.rglob("*.md"))
+
+
+def test_compacted_correction_stays_after_validated_boundary_and_is_revoked_on_next_request(manager):
+    entry = stored_remedy(manager)
+    context = DefaultContextEngine()
+    context.configure_run()
+    context.bind_memory(manager)
+    prepared = prepare_tools([ProbeTool()])
+    head = Message(role="user", source="runtime", compaction_node="summary_head",
+                   summary_body="Export still pending", content="Export still pending")
+    tool_round = [
+        Message(role="assistant", content="", tool_calls=[ToolCall(
+            id="probe", type="function", function=FunctionCall(name="export_probe", arguments={}))]),
+        Message(role="tool", name="export_probe", tool_call_id="probe", content="ok"),
+    ]
+    history = [Message(role="system", content="system"), head, *tool_round]
+
+    def project():
+        return context.prepare_request(history, prepared_tools=prepared, token_limit=20_000).messages
+
+    first = project()
+    assert first[1] == head and first[3:] == tool_round
+    assert "supported grid layout" in first[2].content
+    assert "supported grid layout" not in str(history)
+    history.append(Message(role="assistant", content="Done"))
+    assert project() == first + history[-1:]
+    history[1] = head.model_copy(update={"compaction_node": None, "summary_body": None})
+    assert project()[1:-1] == history[1:]
+    history[1] = head
+    history.append(Message(role="user", content="Now export another artifact"))
+    assert project()[-2:] == [history[-1], first[2]]
+    manager.delete_correction(entry.id)
+    assert project()[1:] == history[1:]

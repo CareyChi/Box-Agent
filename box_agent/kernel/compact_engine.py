@@ -40,5 +40,6 @@ class DefaultCompactEngine:
             summary_request_history=inputs.summary_request_history,
             durable_history=inputs.durable_history,
             rejected_request_input=inputs.rejected_request_input, main_request_history=inputs.main_request_history,
+            allow_resource_shedding=inputs.allow_resource_shedding,
             **required,
         )

@@ -24,6 +24,7 @@ class ControlledCompactEngine:
         policy_messages: tuple[Message, ...] | None = None,
         threshold_state: ThresholdState | None = None,
         compact_mode: str = "normal",
+        stage_terminal_automatic: bool = False,
     ) -> None:
         if type(auto_compact) is not bool:
             raise ValueError("auto_compact must be a boolean")
@@ -34,6 +35,7 @@ class ControlledCompactEngine:
             raise ValueError("compact_threshold must be a ratio greater than 0 and at most 1")
         self.auto_compact = auto_compact
         self.compact_threshold = compact_threshold
+        self.stage_terminal_automatic = stage_terminal_automatic
         # 显式注册的第三方引擎与局部回退引擎保留自己的边界和策略。
         if compact_mode != "normal" and (delegate is None or type(delegate) is DefaultCompactEngine):
             from .compact_strategies import continuation_policy
@@ -44,6 +46,9 @@ class ControlledCompactEngine:
         self.threshold_state = threshold_state or ThresholdState()
 
     async def compact_if_needed(self, inputs: CompactionInput) -> CompactionOutcome:
+        if self.stage_terminal_automatic and not inputs.require_summary:
+            # 首次出站的工具预算负责分页。自动压缩不原位改写已提供的历史读取证据。
+            inputs = replace(inputs, allow_resource_shedding=False)
         if self.auto_compact:
             from .execution_profile import restore_policy_context
 

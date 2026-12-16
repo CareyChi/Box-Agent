@@ -226,3 +226,50 @@ async def test_third_party_computer_use_is_discoverable_and_callable(tmp_path, m
     results = [event for event in events if isinstance(event, ToolCallResult)]
     assert len(results) == 1 and results[0].success
     assert target.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_native_capture_is_found_for_recorded_local_html_query_without_widening_tools(tmp_path):
+    from box_agent.core import run_agent_loop
+    from box_agent.events import ToolCallResult
+    from box_agent.tools.jupyter_tool import JupyterSandboxTool
+    from tests.test_tool_engine_preparation_integration import ScriptedLLM
+
+    _, manager, search, _, _, agent, engine, _ = setup(tmp_path)
+    sandbox = JupyterSandboxTool(workspace_dir=str(tmp_path))
+    agent.tools[sandbox.name] = sandbox
+    query = "browser open local html screenshot evaluate javascript playwright"
+    prepared = engine.prepare_tools()
+    baseline = tuple(definition.to_schema() for definition in prepared.definitions)
+    assert prepared.validate_call("execute_code") is None
+    call = ToolCall(id="recorded-search", type="function", function=FunctionCall(
+        name="tool_search", arguments={"query": query, "top_k": 8}))
+    events = [event async for event in run_agent_loop(
+        llm=ScriptedLLM(call), tools=agent.tools,
+        messages=[Message(role="system", content="Use provided tools only."),
+                  Message(role="user", content="Review the local HTML screenshot.")],
+        tool_exposure_manager=manager, max_steps=2,
+    )]
+    found, = [event for event in events if isinstance(event, ToolCallResult)]
+    assert found.tool_name == "tool_search" and found.success
+    result = json.loads(found.content)
+    hint = result["local_browser_capture"]
+    assert hint["tool_name"] == "execute_code" and hint["already_offered"]
+    assert "box_capture(session.send)" in hint["usage"]
+    assert "tool_ref" not in hint and "execute_code" not in {item["name"] for item in result["activated"]}
+    assert tuple(definition.to_schema() for definition in engine.prepare_tools().definitions) == baseline
+    for kwargs in [{"query": "desktop screenshot local html playwright"},
+                   {"query": "current tab browser local HTML screenshot"},
+                   {"query": "browser HTML screenshot https://example.test"},
+                   {"query": query, "server_name": "playwright"},
+                   {"query": query, "connector": "browser"},
+                   {"query": query, "tool_names": ["user_browser_read_current_page"]}]:
+        assert "local_browser_capture" not in json.loads((await search.execute(**kwargs)).content)
+    manager.model_tool_filter = lambda tool: tool is not sandbox
+    assert "local_browser_capture" not in json.loads((await search.execute(query=query)).content)
+    manager.model_tool_filter = None
+    engine.prepare_tools(is_tool_visible=lambda name: name != sandbox.name)
+    assert "local_browser_capture" not in json.loads((await search.execute(query=query)).content)
+    agent.tools.pop(sandbox.name)
+    engine.prepare_tools()
+    assert "local_browser_capture" not in json.loads((await search.execute(query=query)).content)

@@ -669,3 +669,50 @@ async def test_subagent_executes_scoped_fork_after_sandbox_replacement(tmp_path,
     tool, code, owner, subprocess_required = observed[0]
     assert tool is not parent_sandbox and code == "print(1)"
     assert owner.startswith("parent:subagent-") and subprocess_required
+
+
+@pytest.mark.asyncio
+async def test_compaction_restores_a_current_ref_once_across_bootstrap_and_acknowledged_search():
+    from tests.test_local_tool_search import LocalTool
+
+    catalog = MCPToolCatalog()
+    active = OrderedDict()
+    required = set()
+    manager = MCPToolExposureManager(catalog, active,
+        deferred_local_names_provider=lambda: frozenset({"goal_write"} - required))
+    search = ToolSearchTool(catalog, active)
+    manager.enable_stable_prefix(search)
+    target = LocalTool("goal_write")
+    tools = {tool.name: tool for tool in [search, CallTool(), target]}
+    engine = DefaultToolEngine(tools=tools, tool_exposure=manager)
+    original = engine.prepare_tools().definitions
+    required.add("goal_write")
+    bootstrap, = manager.pending_bootstrap_descriptions()
+    manager.ack_bootstrap_descriptions([bootstrap])
+    ref = json.loads(bootstrap)["tool_ref"]
+    delivered = await search.execute(tool_names=["goal_write"])
+    assert json.loads(delivered.content)["activated"][0]["tool_ref"] == ref
+    search_output = Message(role="tool", name="tool_search", tool_call_id="discovery", content=delivered.content)
+    manager.record_search_result("discovery", delivered.content)
+    manager.acknowledge_search_results([search_output])
+    host_descriptor = Message(role="user", source="runtime", name="tool_descriptions", content=bootstrap)
+
+    assert manager.restore_compacted_descriptions([host_descriptor]) == [host_descriptor]
+    restored = manager.restore_compacted_descriptions([])
+    assert len(restored) == 1 and json.loads(restored[0].content)["tool_ref"] == ref
+    before = set(manager._bootstrap_acked)
+    assert manager.preview_bootstrap_descriptions(visible_history=restored, offered_tools=original) == ()
+    assert manager._bootstrap_acked == before
+    assert manager.pending_bootstrap_descriptions(visible_history=restored) == ()
+    assert manager.pending_bootstrap_descriptions(visible_history=[search_output]) == ()
+
+    manager.model_tool_filter = lambda tool: tool is not target
+    assert manager.restore_compacted_descriptions([]) == []
+    assert manager.pending_bootstrap_descriptions(visible_history=restored) == ()
+
+    manager.model_tool_filter = None
+    tools[target.name] = LocalTool("goal_write")
+    engine.prepare_tools()
+    assert manager.restore_compacted_descriptions([]) == []
+    new_bootstrap, = manager.pending_bootstrap_descriptions(visible_history=restored)
+    assert json.loads(new_bootstrap)["tool_ref"] != ref

@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Awaitable
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Callable, Final
@@ -134,6 +135,7 @@ LLM_PROVIDER_STALE_SECONDS: Final[float] = (
 )
 MAX_PROVIDER_STALE_RECOVERIES: Final[int] = 3
 MAX_CONTEXT_COMPACTION_ATTEMPTS: Final[int] = 3
+_CURRENT_UPLOAD_BUDGET_ERROR = "INPUT_IMAGE_NOT_ADOPTED: current user image is unavailable or over budget"
 MAX_REACTIVE_COMPACTION_ATTEMPTS: Final[int] = 2
 _COMPACTION_THRASHING_CODE = "CONTEXT_COMPACTION_THRASHING"
 _COMPACTION_THRASHING_MESSAGE = "上下文压缩后反复超限。可能是某个文件或工具输出过大，请分块读取或新开会话。"
@@ -1319,7 +1321,7 @@ async def _run_agent_loop_impl(
         async def project_compacted_history(history, *, max_skill_bodies=None):
             if getattr(tool_exposure_manager, "stable_prefix", False):
                 history = tool_exposure_manager.restore_compacted_descriptions(history)
-            append_tool_descriptions(history, compaction=True)
+            append_tool_descriptions(history, compaction=True, staging=stage_terminal_compaction)
             project = getattr(context_engine, "acompact_history", None)
             if not callable(project):
                 project = getattr(context_engine, "compact_history", None)
@@ -1523,18 +1525,57 @@ async def _run_agent_loop_impl(
             asyncio.create_task(memory_extractor.maybe_extract(snapshot, "pre_summarize", turn_id=memory_turn_id))
         return event
 
+    stage_terminal_compaction = getattr(compact_engine, "stage_terminal_automatic", False)
+    terminal_compacted_at_step = False
+
+    def has_compactable_history() -> bool:
+        return any(message.is_model_response or message.compaction_node in {"summary_head", "fallback_head"}
+                   for message in messages[1:])
+
     async def compact_context(
         history_token_limit, *, force=False, estimate_tools=None, skip_check=False, abandon_if_cancelled=False,
-        main_projection=None, rejected_request_input=None,
+        main_projection=None, rejected_request_input=None, candidate_preflight=None,
     ):
+        nonlocal terminal_compacted_at_step
         result = await prepare_compaction(
             history_token_limit, force=force, estimate_tools=estimate_tools, skip_check=skip_check,
             main_projection=main_projection, rejected_request_input=rejected_request_input,
         )
-        if abandon_if_cancelled and cancelled():
+        if (stage_terminal_compaction or abandon_if_cancelled) and cancelled():
             await run_session_write(session_log, end_failed_compaction, "cancelled", "Compaction cancelled")
             return result, None
-        return result, await publish_compaction(result)
+        if stage_terminal_compaction and result.messages is not None:
+            # 候选必须先通过完整投影；失败、拒绝或取消时保留原有已投递的历史。
+            reason = result.error if result.blocked else None
+            if (result.blocked or result.mode == "resource_shedding" or result.resource_edits
+                    or candidate_preflight is None):
+                reason = reason or "No verified terminal compaction candidate."
+            else:
+                try:
+                    reason = await candidate_preflight([messages[0], *result.messages[1:]])
+                except (Exception, asyncio.CancelledError) as exc:
+                    await run_session_write(session_log, end_failed_compaction, "projection",
+                                            str(exc) or "Compaction cancelled")
+                    raise
+            if cancelled():
+                await run_session_write(session_log, end_failed_compaction, "cancelled", "Compaction cancelled")
+                return result, None
+            if reason:
+                await run_session_write(session_log, end_failed_compaction, "projection", reason)
+                # The optional threshold may have proposed a cut while the
+                # original full projection still fits. Keep it in that case.
+                if skip_check and not force:
+                    threshold_state = getattr(compact_engine, "threshold_state", None)
+                    if threshold_state is not None:
+                        threshold_state.suspended = True
+                    return replace(result, messages=None, plan=None, mode="none",
+                                   still_over_limit=False, error=reason), None
+                return replace(result, messages=None, plan=None, mode="blocked",
+                               still_over_limit=True, error=reason), None
+        event = await publish_compaction(result)
+        if stage_terminal_compaction and result.messages is not None:
+            terminal_compacted_at_step = True
+        return result, event
 
     async def apply_local_replies(step):
         while isinstance(inject_queue, InjectionManager) and inject_queue.has_local_reply():
@@ -1546,6 +1587,7 @@ async def _run_agent_loop_impl(
 
     # One extra iteration lets the model answer the step-budget wrap-up notice.
     for step in range(max_steps + 1):
+        terminal_compacted_at_step = False
         step_budget_exhausted = step == max_steps
         if resource_ledger is not None:
             invalidated = resource_ledger.reconcile(messages)
@@ -1658,10 +1700,12 @@ async def _run_agent_loop_impl(
         bootstrap_descriptions = getattr(tool_exposure_manager, "pending_bootstrap_descriptions", None)
         tool_context_added = False
 
-        def append_tool_descriptions(history, *, compaction=False):
+        def append_tool_descriptions(history, *, compaction=False, staging=False):
             nonlocal tool_context_added
-            if bootstrap_descriptions is not None:
-                descriptions = bootstrap_descriptions(
+            describe = (getattr(tool_exposure_manager, "preview_bootstrap_descriptions", bootstrap_descriptions)
+                        if staging else bootstrap_descriptions)
+            if describe is not None:
+                descriptions = describe(
                     visible_history=history, offered_tools=prepared_tools.targets.values(),
                 )
                 history.extend(
@@ -1670,7 +1714,8 @@ async def _run_agent_loop_impl(
                             compaction_node="appended" if compaction else None)
                     for description in descriptions
                 )
-                tool_context_added |= bool(descriptions)
+                if not staging:
+                    tool_context_added |= bool(descriptions)
 
         append_tool_descriptions(messages)
         tool_list = list(prepared_tools.definitions)
@@ -1755,11 +1800,29 @@ async def _run_agent_loop_impl(
         if context_engine is not None:
             output_budget = getattr(llm, "max_output_tokens", 0)
             prepare = getattr(context_engine, "aprepare_request", context_engine.prepare_request)
-            if initial_context_transition is not None:
-                prepare = getattr(context_engine, "apreview_request", prepare)
+            preview_needed = initial_context_transition is not None
+            current_user = None
+            protected_input_images: set[str] = set()
+            if stage_terminal_compaction and initial_context_transition is None:
+                current_user = next((message for message in reversed(messages) if message.is_user_request), None)
+                if current_user is not None:
+                    image_ids = set(current_user._image_ids)
+                    image_ids.update(ref["imageId"] for ref in (current_user.input_facts or {}).get("images", ()))
+                    protected_input_images = {
+                        image["imageId"] for image in getattr(getattr(context_engine, "image_context", None), "images", ())
+                        if image["imageId"] in image_ids and image.get("source") == "user_upload"
+                        and not image.get("delivered") and not image.get("evicted") and image.get("eligible", True)
+                    }
+                    preview_needed = bool(protected_input_images)
+            preview_prepare = getattr(context_engine, "apreview_request", None)
 
-            async def prepare_request(history, *, input_limit=token_limit):
-                projection = prepare(
+            async def prepare_request(history, *, input_limit=token_limit, preview=False):
+                prepare_view = preview_prepare if preview or protected_input_images else (
+                    (preview_prepare or prepare) if preview_needed else prepare
+                )
+                if prepare_view is None:
+                    raise ValueError("The context engine cannot preview terminal compaction.")
+                projection = prepare_view(
                     history, prepared_tools=prepared_tools, token_limit=input_limit,
                     output_tokens=output_budget if isinstance(output_budget, int) else 0,
                     extra_messages=tuple(request_context_messages),
@@ -1767,7 +1830,22 @@ async def _run_agent_loop_impl(
                     transient_tokens=pending_transient_followup_tokens,
                 )
                 projection = await projection if inspect.isawaitable(projection) else projection
-                if initial_context_transition is None and (edits := getattr(projection, "history_edits", ())):
+                if protected_input_images:
+                    image_context = getattr(projection, "image_context", None) or {}
+                    selected = {item["imageId"] for item in image_context.get("selected", ())}
+                    missing = protected_input_images - selected
+                    if missing:
+                        from ..image_context import RETENTION_LIMIT_REASONS
+
+                        over_budget = {item["imageId"] for item in image_context.get("evicted", ())
+                                       if item["reason"] in RETENTION_LIMIT_REASONS}
+                        return replace(
+                            projection,
+                            blocked_reason=_CURRENT_UPLOAD_BUDGET_ERROR,
+                            budget_blocked=missing <= over_budget,
+                            on_committed=None, on_response=None,
+                        )
+                if not preview and not preview_needed and (edits := getattr(projection, "history_edits", ())):
                     await run_session_write(session_log, publish_history_edits, edits)
                 return projection
 
@@ -1777,7 +1855,36 @@ async def _run_agent_loop_impl(
                     projection.messages, budget_tools_by_name, llm=llm, calibration=calibration,
                 )
 
+            async def preflight_compacted(history, *, input_limit=token_limit):
+                if not callable(getattr(context_engine, "apreview_request", None)):
+                    return "The context engine cannot preview terminal compaction."
+                # Most summary candidates already include this bootstrap from
+                # plan construction. Local fallback must be checked with it too.
+                append_tool_descriptions(history, staging=True)
+                view = await prepare_request(history, input_limit=input_limit, preview=True)
+                if view.blocked_reason:
+                    return view.blocked_reason
+                if projected_input_tokens(view) > input_limit:
+                    return "Compacted context still exceeds the safe input budget."
+                return None
+
             projection = await prepare_request(messages)
+            cannot_compact_request = False
+            if stage_terminal_compaction and initial_context_transition is None and projection.blocked_reason:
+                # A sole untouched input is not a completed conversation.
+                # Do not send this input as a summary just to fail preflight again.
+                cannot_compact_request = not projection.budget_blocked or not has_compactable_history()
+                if (not cannot_compact_request and current_user is not None and protected_input_images
+                        and projection.blocked_reason == _CURRENT_UPLOAD_BUDGET_ERROR):
+                    # If the same user, tools and required request envelope
+                    # cannot fit without past turns, do not pay for a summary.
+                    minimum = await prepare_request([messages[0], current_user], preview=True)
+                    cannot_compact_request = bool(minimum.blocked_reason)
+                    if not cannot_compact_request:
+                        # Request preparation also binds tool/reference budgets.
+                        # Never use the shortened preview as the live binding.
+                        projection = await prepare_request(messages)
+                        cannot_compact_request = bool(projection.blocked_reason and not projection.budget_blocked)
             # A blocked projection means the complete request is over budget.
             # Compact at a slightly tighter history limit to leave room for
             # provider-side framing, then always rebind/reproject the live
@@ -1829,6 +1936,8 @@ async def _run_agent_loop_impl(
                     append_tool_descriptions(messages)
                     context_engine.bind_history(messages)
                     yield summarization_event
+            elif cannot_compact_request:
+                result = CompactionOutcome(None, 0, 0)
             else:
                 estimated_history, _ = _estimate_context_from_latest_response(
                     messages,
@@ -1852,6 +1961,7 @@ async def _run_agent_loop_impl(
                         force=projection_budget_blocked,
                         estimate_tools=budget_tools_by_name,
                         main_projection=projection,
+                        candidate_preflight=preflight_compacted if stage_terminal_compaction else None,
                         skip_check=(not projection.blocked_reason
                                     and projected_input_tokens(projection) <= token_limit),
                     )
@@ -1866,10 +1976,15 @@ async def _run_agent_loop_impl(
                         # Delivery facts must be rebound to the compacted surface.
                         append_tool_descriptions(messages)
                         projection = await prepare_request(messages)
+                    elif stage_terminal_compaction and result.error:
+                        # A rejected optional candidate must not leave its
+                        # history or tool/reference budget bound for dispatch.
+                        projection = await prepare_request(messages)
                     projection_budget_blocked = bool(
                         projection.blocked_reason and getattr(projection, "budget_blocked", False)
                     )
-                    if not projection_budget_blocked:
+                    if not projection_budget_blocked or stage_terminal_compaction:
+                        # 校验后如有撤销等状态变化，不再接连改写刚发布的历史。
                         break
                     if compaction_attempt + 1 == MAX_CONTEXT_COMPACTION_ATTEMPTS:
                         break
@@ -1896,6 +2011,8 @@ async def _run_agent_loop_impl(
                     "extraInputTokens": extra_tokens, "transientInputTokens": transient_tokens,
                     "skillReferenceTokens": 0,
                 }
+                if stage_terminal_compaction and result.error:
+                    budget_details["projectionBlockedReason"] = result.error
                 msg = result.error if result.mode == "hook_blocked" else (
                     _COMPACTION_THRASHING_MESSAGE if result.error_code == _COMPACTION_THRASHING_CODE else (
                     "Context remains above the safe context budget after bounded compaction "
@@ -1972,7 +2089,7 @@ async def _run_agent_loop_impl(
                 request_overlay_tokens = projection.request_only_input_tokens
                 on_request_committed = getattr(projection, "on_committed", None)
                 on_response_received = getattr(projection, "on_response", None)
-                if initial_context_transition is not None:
+                if preview_needed:
                     history_edits = getattr(projection, "history_edits", ())
                 materialized_messages = (
                     *getattr(projection, "history_updates", ()),
@@ -2433,7 +2550,10 @@ async def _run_agent_loop_impl(
                     if type(actual_input) is int and actual_input > 0:
                         calibration.record(llm, actual_input, request_local_input_tokens)
                         rejected_request_input = RequestInputMeasurement(actual_input, request_local_input_tokens)
-                    if not generated_output and reactive_compaction_attempts < MAX_REACTIVE_COMPACTION_ATTEMPTS:
+                    reactive_limit = 1 if stage_terminal_compaction else MAX_REACTIVE_COMPACTION_ATTEMPTS
+                    if (not generated_output and reactive_compaction_attempts < reactive_limit
+                            and not terminal_compacted_at_step
+                            and (not stage_terminal_compaction or has_compactable_history())):
                         reactive_compaction_attempts += 1
                         if type(reported_window) is int:
                             reactive_window = min(reported_window, reactive_window or reported_window)
@@ -2475,6 +2595,10 @@ async def _run_agent_loop_impl(
                             tightened_limit, force=True, estimate_tools=budget_tools_by_name,
                             abandon_if_cancelled=True, rejected_request_input=rejected_request_input,
                             main_projection=projection if context_engine is not None else None,
+                            candidate_preflight=(
+                                partial(preflight_compacted, input_limit=reactive_input_limit)
+                                if stage_terminal_compaction and context_engine is not None else None
+                            ),
                         )
                         if summarization_event is not None:
                             yield summarization_event
