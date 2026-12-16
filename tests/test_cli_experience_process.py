@@ -287,8 +287,18 @@ def test_real_headless_enhanced_logging_and_testing_prompt_are_independent_on_re
         assert len(calls) == (2 if index == 3 else 1)
         assert len([row for row in events if row["type"] == "assistant/message"]) == index + 1
     assert prompts[0] == prompts[1] == prompts[3]
-    directive = "Avoid repeatedly testing minor details"
-    assert directive not in prompts[0] and prompts[2].count(directive) == 1
+    assert all("Avoid repeatedly testing minor details" not in prompt for prompt in prompts)
+    marker = "Before delivery, combine the key acceptance checks"
+    assert marker not in prompts[0] and prompts[2].count(marker) == 1
+    prefix, added, tail = prompts[2].partition(f"\n\n{marker}")
+    directive, separator, suffix = tail.partition("\n\n")
+    assert added and (prefix + separator + suffix).rstrip() == prompts[1].rstrip()
+    assert "one minimal verification pass" in directive
+    assert "Reuse previous passing evidence when it still applies" in directive
+    assert "requirements, and necessary safety checks pass, stop testing" in directive
+    assert "specific defect, missing necessary evidence, or a change that affects previously verified behavior" in directive
+    assert "representative frames and key animation and interaction states" in directive
+    assert "explicitly required by the user or project and any necessary safety checks" in directive
     assert len({call["turn_id"] for call in calls}) == 2
     assert all(call["input_tokens"] == 32 and call["cached_input_tokens"] == 16
                and call["cache_creation_input_tokens"] is None and call["output_tokens"] == 5 for call in calls)

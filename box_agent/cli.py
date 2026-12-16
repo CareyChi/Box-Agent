@@ -2738,9 +2738,13 @@ async def _run_agent_session(
             host=HostBindings(
                 llm_client=llm_client, session_log=session_log,
                 prompt_suffix=(
-                    "After development, focus testing on the overall structure and critical workflows. "
-                    "Avoid repeatedly testing minor details. Still run all tests explicitly required "
-                    "by the user or project and verify fixes for known failures."
+                    "Before delivery, combine the key acceptance checks into one minimal verification pass. "
+                    "Reuse previous passing evidence when it still applies. Once critical workflows, explicit "
+                    "requirements, and necessary safety checks pass, stop testing. Run targeted follow-up checks "
+                    "only for a specific defect, missing necessary evidence, or a change that affects previously "
+                    "verified behavior. For visual tasks, check representative frames and key animation and "
+                    "interaction states rather than sweeping every viewport size or frame. Always run tests "
+                    "explicitly required by the user or project and any necessary safety checks."
                     if terminal_settings and terminal_settings.reduce_test_tasks else None
                 ),
                 base_tools_factory=partial(initialize_base_tools, quiet=True) if startup_quiet else initialize_base_tools,
