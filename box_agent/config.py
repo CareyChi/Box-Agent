@@ -537,8 +537,17 @@ class Config(BaseModel):
         with open(config_path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
 
+        return cls.from_yaml_mapping(data, config_path, desktop_overlay=True)
+
+    @classmethod
+    def from_yaml_mapping(
+        cls, data: dict[str, Any], config_path: Path, *, desktop_overlay: bool = False,
+    ) -> "Config":
+        """从 YAML 原始映射构造配置，供加载与写入前校验共用。"""
         if not data:
             raise ValueError("Configuration file is empty")
+        if not isinstance(data, dict):
+            raise ValueError("Configuration root must be a mapping")
 
         api_base = data.get("api_base", "https://api.anthropic.com")
         uses_hosted_gateway = should_attach_auth_header(api_base)
@@ -682,9 +691,10 @@ class Config(BaseModel):
         if agent_data.get("parallel_tool_timeout_seconds") is None:
             agent_data.pop("parallel_tool_timeout_seconds", None)
         agent_config = AgentConfig(**agent_data)
-        from .desktop_memory.launch import desktop_launch_agent
+        if desktop_overlay:
+            from .desktop_memory.launch import desktop_launch_agent
 
-        agent_config = desktop_launch_agent(agent_config)
+            agent_config = desktop_launch_agent(agent_config)
 
         # Parse tools configuration
         tools_data = data.get("tools", {})

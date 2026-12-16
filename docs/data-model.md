@@ -59,6 +59,8 @@
 - 模型服务字段 `provider` 取 `anthropic` 或 `openai`，决定使用的客户端；`api_base` 原样使用，不自动补路径。
 - 终端的 YAML 默认权限为 `tools.permission_mode`，取 `default`（常规审批）、`acceptEdits`（自动批准工作区内编辑）、`plan`（先批准计划）或 `full`（绕过审批）。启动优先级从低到高：YAML → Agent 声明 → §3.1 各层设置 → 恢复的会话 → `--permission-mode`。未指定时为 `default`。YAML 仅在用户目录 `<home>/config/` 下能启用 `full`，项目文件不能授权。会话内用 `/resume` 或 `/workspace` 切换时沿用当前受限模式；临时授权的 `full` 不跨会话传递，同一会话重开保留当前模式。该键不改变 ACP、SDK 的权限策略。
 
+终端 `/config` → 高级设置使用当前 YAML 的原始键布局。主模型对应顶层键（界面搜索用 `llm.*`），Agent 参数优先保留已有 `agent.*` 或平铺键。按一次编辑更新对应字段，以原加载器校验、加锁检查旧内容后原子写回。不会把宿主、运行时覆盖或脱敏占位值写进原文件；同其他终端 YAML 写入一样，文件会重新序列化，一般注释和排版可能变化。密钥、认证文件及隐藏的复合字段只允许写入用户配置目录。配置浏览不会激活挂钩、加载新模型或连接 MCP。
+
 ### 3.1 共享设置文件与终端键
 
 从低到高读取 `<home>/config/cli-settings.json`、`<home>/settings.json`、工作区 `.box-agent/settings.json`、工作区 `.box-agent/settings.local.json`。缺失文件为空层；文件必须为 UTF-8 JSON 对象。每层保留来源、路径与原始字段，已知字段值非法时报错，未知字段读取时保留但不作为终端设置执行。显式 `settings set` 只能写入下表已声明的键，未知键报错。模型服务商仍使用 YAML，L06 不新增服务商配置键。
@@ -81,7 +83,7 @@
 | `execution_profile` | `fast`、`standard`、`deep` |
 | `theme` | `auto`、`dark`、`light`、`plain` |
 | `tui` | `fullscreen`（缺省）、`default`；终端渲染器（[ui.md](ui.md) §4.11） |
-| `statusLine` | 对象 `{type:"command", command:非空字符串, padding?:非负整数}`；只从 `<home>/settings.json` 读取并执行，项目与本机层的同名键保留但不执行；没有 `settings set` 写法，手工编辑文件 |
+| `statusLine` | 对象 `{type:"command", command:非空字符串, padding?:非负整数}`；只从 `<home>/settings.json` 读取并执行，项目与本机层的同名键保留但不执行；通过 `/config` → 自定义状态行确认保存，不支持 `settings set`；首次从旧配置导入其他偏好时不复制此命令 |
 | `editorMode` | `normal`、`vim` |
 | `preferredNotifChannel` | `auto`、`terminal_bell`、`iterm2`、`kitty`、`ghostty`、`notifications_disabled` |
 

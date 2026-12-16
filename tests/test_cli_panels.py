@@ -78,7 +78,8 @@ def test_config_rows_show_name_and_current_value():
         ("enable_default_effort", "启用默认effort  off"),
         ("enable_raccoon_auto_route", "启用Raccoon自动路由模型(低性价比)  off"),
         ("agent", "agent  hybrid"),
-        ("permission_mode", "permission_mode  default"),
+        ("permission_mode", "本次权限模式  default"),
+        ("default_permission_mode", "默认权限模式  继承"),
         ("execution_profile", "execution_profile  standard"),
         ("theme", "theme  auto"),
         ("auto_compact", "auto_compact  off"),
@@ -87,6 +88,12 @@ def test_config_rows_show_name_and_current_value():
         ("editor_mode", "Editor mode  normal"),
         ("notification_channel", "Local notifications  auto"),
         ("enable_todo", "启用Todo工具  off"),
+        ("compact_threshold", "自动压缩阈值  default"),
+        ("token_budget", "上下文 Token 预算  default"),
+        ("tui", "终端显示模式  fullscreen"),
+        ("model_profile_revision", "模型配置版本  default"),
+        ("statusLine", "自定义状态行  off"),
+        ("advanced", "高级设置  工具、模型、MCP、记忆等 ›"),
     ]
 
 

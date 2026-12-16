@@ -202,9 +202,21 @@ def update_settings(
         previous, _ = _snapshot(path)
         current = (_decode(path, previous) if previous is not None else
                    read_settings_file(legacy_settings_path(home=home)) if scope == "user" else {})
+        if previous is None and scope == "user":
+            # 旧文件中的状态行从来不执行。首次保存其余设置不能顺带启用它。
+            current.pop("statusLine", None)
         values = update(current)
         if not isinstance(values, dict):
             raise ValueError("Settings update must return a JSON object")
         written = (json.dumps(values, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
         identity = _write_bytes(path, written)
         return SettingsWrite(path, previous, written, identity)
+
+
+def replace_settings_bytes(path: Path, previous: bytes, new: bytes) -> None:
+    """高级设置更新原文件；保存时不能覆盖面板打开后的其他编辑。"""
+    with _settings_lock(path):
+        current, _ = _snapshot(path)
+        if current != previous or path.is_symlink():
+            raise SettingsConflictError("Configuration changed or is a link; reopen settings before editing")
+        _write_bytes(path, new)

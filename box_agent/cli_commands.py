@@ -836,6 +836,8 @@ class CommandController:
             }
             return ("Compact mode", [{"id": mode, "label": f"{mode} — {descriptions[mode]}"}
                                      for mode in COMPACT_MODES], current)
+        if key == "tui":
+            return ("终端显示模式", [{"id": mode, "label": mode} for mode in TUI_MODES], current)
         if key == "theme":
             return ("Theme", [{"id": name, "label": name} for name in THEMES], current)
         if key == "editor_mode":
@@ -845,6 +847,48 @@ class CommandController:
                     [{"id": name, "label": name} for name in NOTIFICATION_CHANNELS], current)
         raise ValueError(f"Unknown setting: {key}")
 
+    async def _save_config_model(self, key: str, value: str | None, scope: str) -> Path:
+        from box_agent.cli_settings import asaved_settings
+        from box_agent.terminal_models import prepare_model_selection
+        model = value if key == "model" else self.session.config.llm.model
+        revision = value if key == "model_profile_revision" else None
+        prepared = await prepare_model_selection(self.session, model, profile_revision=revision)
+        try:
+            async with asaved_settings(self.model_settings(prepared.receipt),
+                                      workspace=self.workspace, scope=scope) as path:
+                result = prepared.commit()
+                self.remember_model(result)
+        finally:
+            await prepared.aclose()
+        return path
+
+    def _user_defaults(self) -> dict:
+        """用户启动默认与当前有效值分开，项目或恢复会话的权限不当作用户选择。"""
+        from box_agent.settings_store import legacy_settings_path, read_settings_file, settings_path
+
+        user = read_settings_file(settings_path(self.workspace))
+        legacy = read_settings_file(legacy_settings_path())
+        return {
+            "default_permission": user.get("permission_mode", legacy.get("permission_mode")),
+            "status_line": "statusLine" in user,
+        }
+
+    async def _default_permission_panel(self) -> None:
+        from box_agent.cli_config_panel import confirm_save
+        from box_agent.cli_settings import asave_settings
+
+        mode = await self.terminal.choose("默认权限模式 · 仅影响新会话", [
+            ("default", "default · 常规审批"),
+            ("acceptEdits", "acceptEdits · 自动批准工作区编辑"),
+            ("plan", "plan · 先批准计划"),
+            ("full", "full · 绕过文件与命令审批"),
+        ], self._user_defaults()["default_permission"])
+        if mode is None:
+            return
+        if mode == "full" and not await confirm_save(self.terminal, "新会话将默认绕过文件与命令审批，确认启用？"):
+            return
+        await asave_settings({"permission_mode": mode}, workspace=self.workspace)
+
     async def _change_config(self, key: str) -> None:
         """Config 标签：布尔值直接切换，枚举值弹出选择器，模型和档位复用各自的命令。
 
@@ -853,17 +897,51 @@ class CommandController:
 
         from box_agent.cli_settings import asaved_settings
 
+        if key == "default_permission_mode":
+            return await self._default_permission_panel()
+        if key == "statusLine":
+            from box_agent.cli_config_panel import status_line_panel
+
+            return await status_line_panel(self.terminal, self.workspace)
+        if key == "advanced":
+            from box_agent.cli_config_panel import advanced_settings
+
+            return await advanced_settings(self.terminal, self.config_path)
         if key in {"model", "effort"}:
             # 复用档位轨道的默认焦点，避免通用列表误选首档。
             await self.dispatch(f"/{key}")
             return
         value = getattr(self.settings, key)
-        if isinstance(value, bool):
+        if key in {"compact_threshold", "token_budget", "model_profile_revision"}:
+            titles = {
+                "compact_threshold": "自动压缩阈值（大于 0 且不超过 1）",
+                "token_budget": "上下文 Token 预算（正整数）",
+                "model_profile_revision": "当前模型的配置版本",
+            }
+            text = await self.terminal.prompt_panel_text(
+                titles[key] + " · 留空恢复默认", initial="" if value is None else str(value),
+            )
+            if text is None:
+                return
+            try:
+                parse = {"compact_threshold": float, "token_budget": int, "model_profile_revision": str}
+                selected = parse[key](text.strip()) if text.strip() else None
+                validate_settings({key: selected}, current=self.settings)
+            except ValueError:
+                await self.terminal.choose("未保存，请检查：" + titles[key], [("ok", "返回")])
+                return
+            if key == "model_profile_revision":
+                await self._save_config_model(key, selected, "user")
+                return
+        elif isinstance(value, bool):
             selected = not value
         else:
             selected = await self._pick(*self._config_options(key))
             if selected is None:
                 return
+        if key == "permission_mode":
+            await self.apply_setting(key, selected)
+            return
         if key == "agent":
             await self._select_agent(selected, scope="user")
             return
@@ -897,7 +975,7 @@ class CommandController:
         while True:
             tabs = [
                 PanelTab("Status", lines=self._status_lines(), fit_text=True),
-                PanelTab("Config", values=config_rows(self.settings)),
+                PanelTab("Config", values=config_rows(self.settings, **self._user_defaults())),
                 PanelTab("Usage", lines=usage_lines(self.usage)),
                 PanelTab("Stats", lines=stats or (), load_lines=load_stats if stats is None else None),
             ]
@@ -1488,17 +1566,7 @@ class CommandController:
                     print(f"Saved {path}")
                     return CommandOutcome()
                 if key == "model_profile_revision" or key == "model" and value is not None:
-                    from box_agent.terminal_models import prepare_model_selection
-                    model = value if key == "model" else self.session.config.llm.model
-                    revision = value if key == "model_profile_revision" else None
-                    prepared = await prepare_model_selection(self.session, model, profile_revision=revision)
-                    try:
-                        async with asaved_settings(self.model_settings(prepared.receipt),
-                                                  workspace=self.workspace, scope=scope) as path:
-                            result = prepared.commit()
-                            self.remember_model(result)
-                    finally:
-                        await prepared.aclose()
+                    path = await self._save_config_model(key, value, scope)
                     print(f"Saved {path}")
                     return CommandOutcome()
                 if key == "model" and value is None:

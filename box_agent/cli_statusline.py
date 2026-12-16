@@ -28,6 +28,7 @@ __all__ = [
     "clean_status_line_output",
     "install_permission_mode_trigger",
     "load_status_line_config",
+    "save_status_line",
 ]
 
 # 300ms 内的多次触发合并为一次执行；命令超过 10 秒视为超时并清空状态行。
@@ -83,6 +84,28 @@ def _parse_config(value: Any, path: Path) -> StatusLineConfig:
             f"Invalid statusLine setting: {path} padding must be a non-negative integer"
         )
     return StatusLineConfig(command=command, padding=padding)
+
+
+def save_status_line(workspace: str | Path, command: str | None, padding: int,
+                     *, previous: StatusLineConfig | None) -> None:
+    """只改用户层，不执行命令，不把项目提供的任何命令提升为用户授权。"""
+    from .settings_store import SettingsConflictError, update_settings
+
+    path = settings_path(workspace)
+
+    def update(values: dict) -> dict:
+        old = _parse_config(values["statusLine"], path) if "statusLine" in values else None
+        if old != previous:
+            raise SettingsConflictError("状态行已被修改，请重新打开设置")
+        if command is None:
+            values.pop("statusLine", None)
+        else:
+            new = {**values.get("statusLine", {}), "type": "command", "command": command, "padding": padding}
+            _parse_config(new, path)
+            values["statusLine"] = new
+        return values
+
+    update_settings(update, workspace=workspace)
 
 
 def build_status_line_payload(

@@ -50,12 +50,18 @@ CONFIG_KEYS = (
     "model", "effort", "enable_default_effort", "enable_raccoon_auto_route",
     "agent", "permission_mode", "execution_profile", "theme",
     "auto_compact", "compact_mode", "verbose", "editor_mode", "notification_channel", "enable_todo",
+    "compact_threshold", "token_budget", "tui", "model_profile_revision",
 )
 
 # Config 标签里的显示名称；其余项按设置键显示。
 CONFIG_LABELS = {
     "enable_default_effort": "启用默认effort",
     "enable_todo": "启用Todo工具",
+    "permission_mode": "本次权限模式",
+    "compact_threshold": "自动压缩阈值",
+    "token_budget": "上下文 Token 预算",
+    "tui": "终端显示模式",
+    "model_profile_revision": "模型配置版本",
     "enable_raccoon_auto_route": "启用Raccoon自动路由模型(低性价比)",
     "compact_mode": "Compact mode",
     "editor_mode": "Editor mode",
@@ -150,11 +156,18 @@ def setting_value(value: Any) -> str:
     return str(value)
 
 
-def config_rows(settings: Any) -> list[tuple[str, str]]:
-    """Config 标签的列表项：每项一行 `<名称>  <当前值>`。"""
-
-    return [(key, f"{CONFIG_LABELS.get(key, key)}  {setting_value(getattr(settings, key))}")
-            for key in CONFIG_KEYS]
+def config_rows(
+    settings: Any, *, default_permission: str | None = None, status_line: bool = False,
+) -> list[tuple[str, str]]:
+    """会话值与用户级启动默认值分列显示。"""
+    rows = []
+    for key in CONFIG_KEYS:
+        rows.append((key, f"{CONFIG_LABELS.get(key, key)}  {setting_value(getattr(settings, key))}"))
+        if key == "permission_mode":
+            rows.append(("default_permission_mode", f"默认权限模式  {default_permission or '继承'}"))
+    rows.append(("statusLine", f"自定义状态行  {setting_value(status_line)}"))
+    rows.append(("advanced", "高级设置  工具、模型、MCP、记忆等 ›"))
+    return rows
 
 
 def theme_choices(current: str) -> list[tuple[str, str]]:

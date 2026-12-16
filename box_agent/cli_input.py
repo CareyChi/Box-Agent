@@ -3056,9 +3056,13 @@ class TerminalInput:
             ))
             return await dialog.run_async()
 
-    async def prompt_panel_text(self, title: str, *, initial: str = "") -> str | None:
+    async def prompt_panel_text(self, title: str, *, initial: str = "", secret: bool = False) -> str | None:
         """面板内的单行编辑，提交原文，不写入会话输入历史。"""
 
+        from prompt_toolkit.layout.processors import PasswordProcessor
+
+        if secret:
+            initial = ""
         async with self.pause():
             buffer = Buffer(document=Document(initial, len(initial)), multiline=False)
             bindings = KeyBindings()
@@ -3079,7 +3083,8 @@ class TerminalInput:
             header = Window(FormattedTextControl(
                 lambda: render_selector_lines([[("class:text bold", title)]], width=self.columns())),
                 height=2, wrap_lines=False)
-            editor = Window(BufferControl(buffer=buffer), height=1, wrap_lines=False)
+            processors = [PasswordProcessor()] if secret else []
+            editor = Window(BufferControl(buffer=buffer, input_processors=processors), height=1, wrap_lines=False)
             dialog = self._track_activity(Application(
                 layout=Layout(HSplit([header, editor]), focused_element=editor),
                 key_bindings=bindings, style=self.session.style, erase_when_done=True,
