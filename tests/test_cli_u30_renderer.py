@@ -51,9 +51,9 @@ def test_turn_verb_usage_and_clock_survive_tool_and_permission(monkeypatch):
     assert renderer.live_fragments() == []
     now[0] += 61
     renderer.render(ToolCallResult("a", "bash", True, "/example"))
-    assert "Tinkering… (61s" in renderer.format_indicator()
+    assert "Tinkering… (1m 01s" in renderer.format_indicator()
     renderer.render(StepStart(2, 4))
-    assert "Tinkering… (61s" in renderer.format_indicator()
+    assert "Tinkering… (1m 01s" in renderer.format_indicator()
     assert "↓ 260" not in renderer.format_indicator()
     now[0] += 64
     renderer.render(DoneEvent(StopReason.END_TURN, "OK"))

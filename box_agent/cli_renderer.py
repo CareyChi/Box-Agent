@@ -341,6 +341,17 @@ _HR_RE = re.compile(r"^\s*([-*_])\1{2,}\s*$")
 _TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?$")
 
 
+def _format_indicator_elapsed(seconds: int) -> str:
+    """运行中的计时保留整秒，满分钟或小时后补齐低位。"""
+    minutes, seconds = divmod(seconds, 60)
+    if not minutes:
+        return f"{seconds}s"
+    hours, minutes = divmod(minutes, 60)
+    if not hours:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{hours}h {minutes:02d}m {seconds:02d}s"
+
+
 def _format_token_count(count: int) -> str:
     """按 ui.md §4.5 格式化 token 数：超过 1000 显示为 1.2k。"""
 
@@ -1155,7 +1166,7 @@ class TerminalRenderer:
             symbol = SPINNER_FRAMES[frame_index]
         compacting = self._summary_active or self._activity == "compacting"
         verb = "Compacting conversation" if compacting else self._verb
-        meta_parts = [f"{int(elapsed)}s"]
+        meta_parts = [_format_indicator_elapsed(int(elapsed))]
         received = self._received_tokens()
         token_segment = "" if compacting else self._indicator_token_segment(received)
         if token_segment:
@@ -1163,15 +1174,15 @@ class TerminalRenderer:
         lead = f"{symbol} {verb}…"
         metrics = "" if compacting else self._turn_metrics.live(current_time, received)
         if metrics:
-            # 运行栏不换行，窄屏先省略 token 计数和动词，再退回简写。
-            width = self._terminal_width()
             meta_parts.append(metrics)
-            if token_segment and calculate_display_width(f"{lead} ({' · '.join(meta_parts)})") > width:
-                meta_parts.remove(token_segment)
-            if calculate_display_width(f"{lead} ({' · '.join(meta_parts)})") > width:
-                lead = symbol
-            if calculate_display_width(f"{lead} ({' · '.join(meta_parts)})") > width:
-                meta_parts = [metrics.replace(" tok/s", "t/s").replace("Cache ", "")]
+        # 运行栏不换行，窄屏先省略 token 计数和动词，再退回简写。
+        width = self._terminal_width()
+        if token_segment and calculate_display_width(f"{lead} ({' · '.join(meta_parts)})") > width:
+            meta_parts.remove(token_segment)
+        if calculate_display_width(f"{lead} ({' · '.join(meta_parts)})") > width:
+            lead = symbol
+        if metrics and calculate_display_width(f"{lead} ({' · '.join(meta_parts)})") > width:
+            meta_parts = [metrics.replace(" tok/s", "t/s").replace("cache ", "")]
         return lead, f"({' · '.join(meta_parts)})"
 
     def format_indicator(self, *, now: float | None = None) -> str:

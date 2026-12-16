@@ -171,7 +171,8 @@
 
 ### 4.5 运行中指示器
 
-- 运行中在输入框上方显示一行：`<符号> <动词>… (<秒数>s · <箭头> <token 数> tokens · 53 tok/s · Cache 97.1%)`；中断提示只在输入框下方（§4.3）。
+- 运行中在输入框上方显示一行：`<符号> <动词>… (<时长> · <箭头> <token 数> tokens · 53 tok/s · cache 97.1%)`；中断提示只在输入框下方（§4.3）。
+  - 运行时长按整秒显示；不足一分钟用 `59s`，满一分钟用 `1m 05s`，满一小时用 `1h 02m 03s`。
   - 符号按 `·`、`✢`、`✲`、`✶`、`✻`、`✽` 依次循环再反向，每 120 毫秒一帧，`claude` 色，不使用终端标题图标 `✳`；`prefers_reduced_motion` 或无颜色时固定为 `✻`。
   - 动词：每回合从固定词表随机取一个（`Thinking`、`Working`、`Pondering`、`Crafting`、`Computing`、`Brewing`、`Cultivating`、`Deliberating`、`Mulling`、`Tinkering`），压缩时为 `Compacting conversation`；动词与省略号为 `claude` 色。
   - 括号内 `inactive` 色；`↑` 表示发送中（输入 token），`↓` 表示接收中（输出 token），token 数超过 1000 时显示为 `1.2k`；接收中按已收到的内容估算并持续更新；尚无数据时省略该段。

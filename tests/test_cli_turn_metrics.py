@@ -30,13 +30,13 @@ def test_stream_measures_only_model_spans_and_weights_cache():
     now[0] = 20  # 等待第一段流
     renderer.render(ThinkingEvent("四个字啊", _streaming=True))
     now[0] = 21
-    assert "↓ 4 tokens · 4 tok/s · Cache —)" in renderer.format_indicator()
+    assert "↓ 4 tokens · 4 tok/s · cache —)" in renderer.format_indicator()
     now[0] = 22
     renderer.render(LLMOutputEvent(1, "", usage={"completion_tokens": 106, "cached_tokens": 971,
                                                  "prompt_tokens": 1000}))
     renderer.render(ToolCallStart("a", "bash", {"command": "pwd"}))
     now[0] = 122
-    assert "53 tok/s · Cache 97.1%" in renderer.format_indicator()
+    assert "53 tok/s · cache 97.1%" in renderer.format_indicator()
     assert renderer.session_cache_percent == pytest.approx(97.1)
     renderer.render(SubAgentEvent("a", "child", LLMOutputEvent(
         1, "", usage={"completion_tokens": 9999, "cached_tokens": 0, "prompt_tokens": 100})))
@@ -45,7 +45,7 @@ def test_stream_measures_only_model_spans_and_weights_cache():
     renderer.render(ContentEvent("More", _streaming=True))
     now[0] = 201
     renderer.render(LLMOutputEvent(2, "", usage={"completion_tokens": 14, "prompt_tokens": 10000}))
-    assert "40 tok/s · Cache 88.3%" in renderer.format_indicator()
+    assert "40 tok/s · cache 88.3%" in renderer.format_indicator()
     renderer.render(DoneEvent(StopReason.END_TURN, ""))
     assert " · done " in output.getvalue()
     assert output.getvalue().rstrip().endswith(" · 40 tok/s · Cache 88.3%")
@@ -53,25 +53,50 @@ def test_stream_measures_only_model_spans_and_weights_cache():
     renderer.render(StepStart(1, 1))
     assert "tok/s" not in renderer.format_indicator()
     renderer.render(LLMOutputEvent(1, "", usage={"prompt_tokens": 900, "cached_tokens": 0}))
-    assert "— tok/s · Cache 0.0%" in renderer.format_indicator()
+    assert "— tok/s · cache 0.0%" in renderer.format_indicator()
     assert renderer.session_cache_percent == pytest.approx(48.55)
     renderer.render(DoneEvent(StopReason.CANCELLED, ""))
     assert output.getvalue().count(" · done ") == 1
 
 
+@pytest.mark.parametrize(("elapsed", "expected"), [
+    (59.999, "59s"), (60, "1m 00s"), (65, "1m 05s"), (2126, "35m 26s"),
+    (3599.999, "59m 59s"), (3600, "1h 00m 00s"), (3601, "1h 00m 01s"),
+    (3723, "1h 02m 03s"), (90061, "25h 01m 01s"),
+])
+def test_live_elapsed_units_in_text_and_terminal_fragments(elapsed, expected):
+    renderer = TerminalRenderer(theme="plain", output=io.StringIO(), width=100, clock=lambda: 10)
+    renderer.render(StepStart(1, 2))
+    line = renderer.format_indicator(now=10 + elapsed)
+    assert line.endswith(f"({expected})")
+    assert "".join(text for _, text in renderer.indicator_fragments(now=10 + elapsed)) == line
+
+
+def test_narrow_live_indicator_preserves_elapsed_before_metrics():
+    renderer = TerminalRenderer(theme="plain", output=io.StringIO(), width=20, clock=lambda: 0)
+    renderer.render(StepStart(1, 2))
+    renderer.render(LLMActivityEvent(1, {"input_tokens": 1200}))
+    line = renderer.format_indicator(now=3600)
+    assert calculate_display_width(line) <= 20
+    assert line.endswith("(1h 00m 00s)")
+
+
 @pytest.mark.parametrize("width", [20, 28, 40, 55, 80])
-def test_narrow_live_indicator_keeps_speed_and_percent(width):
+@pytest.mark.parametrize("elapsed", [3, 3723])
+def test_narrow_live_indicator_keeps_speed_and_percent(width, elapsed):
     renderer = TerminalRenderer(theme="plain", output=io.StringIO(), width=width, clock=lambda: 0)
     renderer.render(StepStart(1, 2))
     renderer.render(LLMActivityEvent(1, {"phase": "provider_stream"}))
     renderer._clock = lambda: 3
     renderer.render(LLMOutputEvent(1, "", usage={"prompt_tokens": 1000, "cached_tokens": 971,
                                                  "completion_tokens": 159}))
-    line = renderer.format_indicator()
+    line = renderer.format_indicator(now=elapsed)
     assert calculate_display_width(line) <= width
     assert "53" in line and "97.1%" in line
+    if width >= 80 and elapsed == 3723:
+        assert "(1h 02m 03s · ↓ 159 tokens · 53 tok/s · cache 97.1%)" in line
     if width >= 55:
-        assert "53 tok/s · Cache 97.1%" in line
+        assert "53 tok/s · cache 97.1%" in line
 
 
 @pytest.mark.parametrize("cached", [None, -1, True, 200, "10"])
@@ -81,7 +106,7 @@ def test_invalid_or_missing_usage_and_replay_do_not_charge_cache(cached):
     renderer.render(LLMOutputEvent(1, "", usage={"prompt_tokens": 100, "cached_tokens": cached}))
     renderer.render(LLMOutputEvent(1, "", usage={"prompt_tokens": 10, "cached_tokens": 2}), replayed=True)
     assert renderer.session_cache_percent is None
-    assert "Cache" not in renderer.format_indicator()
+    assert "cache" not in renderer.format_indicator().lower()
 
 
 async def test_cli_history_reopens_by_sequence_and_respects_rewind_and_fork(tmp_path, monkeypatch):

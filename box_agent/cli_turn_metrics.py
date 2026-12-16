@@ -29,10 +29,10 @@ class CacheUsage:
         return self.cached / self.prompt * 100 if self.prompt else None
 
 
-def _metrics(speed: int | None, percent: float | None) -> str:
+def _metrics(speed: int | None, percent: float | None, *, cache_label: str = "Cache") -> str:
     rate = str(speed) if speed is not None else "—"
     cache = f"{percent:.1f}%" if percent is not None else "—"
-    return f"{rate} tok/s · Cache {cache}"
+    return f"{rate} tok/s · {cache_label} {cache}"
 
 
 @dataclass
@@ -66,7 +66,7 @@ class TurnMetrics:
         speed = self.speed(now, estimate)
         if self.started is None and speed is None and not self.cache.prompt:
             return ""
-        return _metrics(speed, self.cache.percent)
+        return _metrics(speed, self.cache.percent, cache_label="cache")
 
 
 @dataclass(frozen=True)
