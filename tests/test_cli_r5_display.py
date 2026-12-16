@@ -168,7 +168,12 @@ async def test_interactive_invalid_summary_routes_warning_to_log_and_reports_fal
 async def test_denials_recorded_in_live_turn_without_rendering_including_hidden_child_calls(monkeypatch):
     pending = deque()
     monkeypatch.setattr(cli_rules_panel, "_RECENT_DENIALS", pending)
-    monkeypatch.setattr("box_agent.context_control.context_run_options", lambda session, options: options)
+
+    def context_options(session, options, *, relative_user_boundary):
+        assert relative_user_boundary is True
+        return options
+
+    monkeypatch.setattr("box_agent.context_control.context_run_options", context_options)
     denied = ToolCallResult("same", "bash", False, "", user_visible=False, policy_decision={"decision": "deny"})
     events = [
         ToolCallStart("same", "bash", {"command": "parent"}, user_visible=False),

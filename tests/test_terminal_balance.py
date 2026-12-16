@@ -102,6 +102,36 @@ def test_footer_uses_same_actual_threshold_for_label_bar_and_warning():
     assert _context_remaining(dict(info, auto_compact=False)) == (54, False)
 
 
+def test_footer_only_displays_a_declared_explicit_or_observed_context_budget():
+    from box_agent.context_control import terminal_context_meter
+
+    session = SimpleNamespace(agent=SimpleNamespace(llm=object(), token_limit=113_400, messages=[]))
+    info = {"estimated_tokens": 9, "context_window": None}
+    assert terminal_context_meter(session, 9) is None
+    row = _text(format_footer_line(context={**info, "footer_meter": terminal_context_meter(session, 9)}, busy=True))
+    assert row == "  ⏸ manual mode · esc to interrupt"
+
+    session.context_policy = {"token_budget": 12_000}
+    session.agent.token_limit = 12_000
+    assert terminal_context_meter(session, 9) == (9, 12_000)
+
+    session.context_policy = {}
+    session.agent.token_limit = 113_400
+    session._terminal_window = SimpleNamespace(source="fallback", window=180_000)
+    assert terminal_context_meter(session, 9) == (9, 113_400)
+    session._terminal_window = None
+
+    session.agent.llm = SimpleNamespace(context_window=400_000, max_output_tokens=20_000)
+    session.agent.token_limit = 400_000
+    assert terminal_context_meter(session, 9) == (9, 304_000)
+
+    session.agent.llm = object()
+    session._terminal_compact_engine = SimpleNamespace(terminal_meter=(21_000, 31_000))
+    assert terminal_context_meter(session, 9) is None
+    session._active_run_task = object()
+    assert terminal_context_meter(session, 9) == (21_000, 31_000)
+
+
 @pytest.fixture
 def office(tmp_path, monkeypatch):
     auth = tmp_path / "auth.json"

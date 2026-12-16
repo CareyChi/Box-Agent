@@ -251,8 +251,8 @@ def context_status(session: Any) -> dict[str, Any]:
     }
 
 
-def terminal_context_meter(session: Any, estimated: int) -> tuple[int, int]:
-    """给页脚提供同一口径的已用与阈值；空闲时显示下一次请求的本地估算。"""
+def terminal_context_meter(session: Any, estimated: int) -> tuple[int, int] | None:
+    """使用当前请求实测预算；空闲时只显示已声明窗口或显式输入预算。"""
     # /compact 也会标记 turn_active，但它没有可复用的上一轮主请求投影。
     if getattr(session, "_active_run_task", None) is not None:
         engine = getattr(session, "_terminal_compact_engine", None)
@@ -261,8 +261,11 @@ def terminal_context_meter(session: Any, estimated: int) -> tuple[int, int]:
 
     agent = session.agent
     llm = getattr(session, "session_llm", None) or getattr(agent, "llm", None)
-    limit = bound_context_token_limit(llm, agent.token_limit)
     policy = getattr(session, "context_policy", {})
+    if (getattr(session, "_terminal_window", None) is None and model_context_window(llm) is None
+            and policy.get("token_budget") is None):
+        return None
+    limit = bound_context_token_limit(llm, agent.token_limit)
     relative, _ = terminal_relative_budget(session)
     if relative is not None:
         limit = max(0, relative.input_limit())
