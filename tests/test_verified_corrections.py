@@ -158,6 +158,37 @@ def test_inactive_unverified_and_mismatched_versions_never_auto_recall(manager, 
     assert manager.auto_match_context("Use the supported grid layout") == []
 
 
+def test_reference_extends_a_stable_prefix_without_inheriting_tool_permissions(manager):
+    entry = stored_remedy(manager)
+    context = DefaultContextEngine()
+    context.configure_run()
+    context.bind_memory(manager)
+    prepared = prepare_tools([ProbeTool()])
+    history = [Message(role="system", content="system"), Message(role="user", content="Create an artifact")]
+
+    def project(tools=prepared):
+        return context.prepare_request(history, prepared_tools=tools, token_limit=20000).messages
+
+    first = project()
+    assert first[-1].role == "user" and first[-1].source == "runtime"
+    assert "supported grid layout" in first[-1].content
+    history.extend([
+        Message(role="assistant", content="", tool_calls=[ToolCall(
+            id="probe", type="function", function=FunctionCall(name="export_probe", arguments={}))]),
+        Message(role="tool", name="export_probe", tool_call_id="probe", content="ok"),
+    ])
+    second = project()
+    assert second == first + history[-2:]
+    assert "supported grid layout" not in str(project(prepare_tools([])))
+    history.append(Message(role="user", runtime_kind="local_reply", content="denied"))
+    assert project()[:len(second)] == second
+    history.append(Message(role="user", content="Try another artifact"))
+    assert project()[-2:] == [history[-1], first[-1]]
+    assert "supported grid layout" not in str(history)
+    manager.delete_correction(entry.id)
+    assert "supported grid layout" not in str(project())
+
+
 def test_request_projection_is_bounded_ephemeral_and_refreshes_after_revocation(manager):
     entry = stored_remedy(manager)
     context = DefaultContextEngine()

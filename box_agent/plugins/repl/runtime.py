@@ -24,7 +24,7 @@ from box_agent.tools.browser_runtime_scope import (
     current_browser_host_binding, set_browser_page_identity, reset_browser_page_identity,
 )
 from box_agent.tools.engine.execution import invoke_tool_once
-from .browser import BrowserBackend, active_tab_url, managed_screenshot
+from .browser import BrowserBackend, active_tab_url, managed_screenshot, managed_screenshot_arguments
 
 
 @dataclass
@@ -99,6 +99,8 @@ class ReplRuntime:
             tool, generation = self._resolve(name)
             if expected is not None and expected != generation:
                 raise ValueError("StaleObservation: backend reconnected; observe again")
+            if name == "managed_browser_take_screenshot" and not args:
+                args = managed_screenshot_arguments(tool.parameters)
             if name in {"managed_browser_click", "managed_browser_type", "managed_browser_hover",
                         "managed_browser_select_option"}:
                 properties = tool.parameters.get("properties", {})

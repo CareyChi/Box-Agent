@@ -728,6 +728,9 @@ class ImageContext:
                         metrics.close()
                     metrics = None
             if metrics is not None:
+                body_bytes = metrics.get("required_body_bytes", metrics.get("body_bytes", 0))
+                budget = metrics.get("budget_bytes")
+                limit = min(budget, MAX_IMAGE_CONTEXT_BODY_BYTES) if budget is not None else MAX_IMAGE_CONTEXT_BODY_BYTES
                 image_count = metrics.get("image_count")
                 if max_image_count is not None and type(image_count) is int and image_count > max_image_count:
                     oldest, _ = _removal_order(
@@ -742,8 +745,7 @@ class ImageContext:
                         remove_image(key, _PROVIDER_IMAGE_COUNT_LIMIT)
                     victims = deque(key for key in victims if key not in removed)
                     continue
-                body_bytes = metrics.get("required_body_bytes", metrics.get("body_bytes", 0))
-                fits = metrics.get("fits", True) and body_bytes <= MAX_IMAGE_CONTEXT_BODY_BYTES
+                fits = metrics.get("fits", True) and body_bytes <= limit
             elif candidates or raw_images:
                 # Custom adapters without wire preflight can only expose their
                 # model-facing messages and tool schemas.
@@ -768,7 +770,11 @@ class ImageContext:
                     "selected": selected, "encodedBytes": sum(item["base64Bytes"] for item in selected),
                     "evicted": evicted, "excluded": excluded}
         if metrics is not None:
-            manifest["requestSize"] = metrics
+            # 达到 80% 时仅记录预警，不提前删图或在提示中注入变化的计数。
+            manifest["requestSize"] = {
+                **metrics, "body_headroom_bytes": limit - body_bytes,
+                "near_body_limit": body_bytes * 5 >= limit * 4,
+            }
         if max_image_count is not None:
             manifest["imageCountLimit"] = max_image_count
         if self._notices:

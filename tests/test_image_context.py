@@ -78,6 +78,33 @@ class SizedLLM(RecordingLLM):
         return {"body_bytes": size, "fits": True}
 
 
+@pytest.mark.parametrize("required,warning", [(23_999_999, False), (24_000_000, True), (30_000_000, True)])
+def test_soft_request_pressure_is_not_an_eviction_trigger(required, warning):
+    llm = RecordingLLM()
+    llm.preflight_image_request = lambda *args, **kwargs: {
+        "body_bytes": required - 11, "required_body_bytes": required, "fits": True,
+    }
+    block = image_block()
+    history = [Message(role="user", content=[block])]
+    projection = ImageContext().prepare(history, llm=llm)
+    size = projection.manifest["requestSize"]
+    assert size["near_body_limit"] is warning
+    assert size["body_headroom_bytes"] == 30_000_000 - required
+    assert not projection.manifest["evicted"]
+    assert [b["data"] for b in image_blocks(projection.messages)] == [block["data"]]
+
+
+def test_sizing_survives_non_removable_provider_image_count():
+    llm = RecordingLLM()
+    llm.preflight_image_request = lambda *args, **kwargs: {
+        "body_bytes": 81, "budget_bytes": 100, "image_count": 2, "fits": True,
+    }
+    projection = ImageContext().prepare([Message(role="user", content="no local images")],
+                                        llm=llm, max_image_count=1)
+    assert "count limit" in projection.blocked_reason
+    assert projection.manifest["requestSize"]["body_headroom_bytes"] == 19
+
+
 def call(name, index=1):
     return ToolCall(id=f"call-{index}", type="function", function=FunctionCall(name=name, arguments={}))
 

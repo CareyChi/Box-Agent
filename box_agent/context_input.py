@@ -32,6 +32,19 @@ from .tools.engine.contracts import PreparedTools
 _log = logging.getLogger(__name__)
 
 
+def _anchor_correction(messages: list[Message], correction: Message) -> list[Message]:
+    """仅定位本次投影中的同一条临时参考，不靠文字匹配，也不写回会话。"""
+    index = next((i for i in reversed(range(len(messages))) if messages[i] is correction), None)
+    if index is None:
+        return messages
+    for i in reversed(range(index)):
+        if messages[i].is_user_request:
+            if i + 1 == index:
+                break
+            return [*messages[:i + 1], correction, *messages[i + 1:index], *messages[index + 1:]]
+    return messages
+
+
 def _latest_current_date(messages: list[Message]) -> Message | None:
     return next((message for message in reversed(messages) if message.role == "user"
                  and message.source == "runtime" and message.name == "current_date"), None)
@@ -645,6 +658,10 @@ class DefaultContextEngine:
                     acknowledge()
 
                 on_committed = commit_materialized
+        # 每次重新按权限、版本、撤销状态与本次预算选取。保持该轮相同的参考
+        # 紧跟真实输入，后续 assistant/tool 仅追加，避免每步替换请求尾项。
+        if correction_context is not None:
+            context_messages = _anchor_correction(context_messages, correction_context)
         reference_tokens = self.token_calibration.provider_tokens(self.llm, self._request_reference_tokens)
         actual_input_tokens = base_input_tokens + reference_tokens
         if getattr(self.references.runtime if self.references else None, "append_only_context", False):

@@ -58,6 +58,19 @@ def setup(tmp_path, *, stable=True, deferred=True):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["网页截图", "webpage screenshot"])
+async def test_managed_viewport_capture_is_discoverable_without_granting_extra_tools(tmp_path, query):
+    _, _, search, _, _, agent, engine, binding = setup(tmp_path)
+    binding.install_agent(agent)
+    try:
+        engine.prepare_tools()
+        result = json.loads((await search.execute(query=query)).content)
+        assert "browser_repl_js" in {tool["name"] for tool in result["activated"]}
+    finally:
+        binding.close()
+
+
+@pytest.mark.asyncio
 async def test_reset_or_native_repl_alone_does_not_hide_browser_actions(tmp_path):
     _, _, search, gui, _, agent, _, binding = setup(tmp_path)
     del agent.tools["browser_repl_js"]

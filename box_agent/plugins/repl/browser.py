@@ -13,6 +13,7 @@ import uuid
 from typing import Any, Callable
 
 from box_agent.tools.base import ToolResult
+from box_agent.tools.schema_validation import validate_tool_arguments
 
 
 _TAB_ROW = re.compile(r"- (\d+):(?P<current> \(current\))? \[(?P<title>.*?)\]\((?P<url>.*)\)(?: \[crashed\])?")
@@ -94,6 +95,19 @@ def active_tab_url(result: ToolResult) -> str | None:
         except ValueError:
             pass
     return None
+
+
+def managed_screenshot_arguments(parameters: dict) -> dict:
+    """只协商托管浏览器支持的编码，不修改坐标系或重编码原图。"""
+    properties = parameters.get("properties", {})
+    image_type = properties.get("type") if isinstance(properties, dict) else None
+    choices = image_type.get("enum") if isinstance(image_type, dict) else None
+    if isinstance(choices, list) and "jpeg" in choices:
+        if "quality" in properties and not validate_tool_arguments(parameters, {"type": "jpeg", "quality": 75}):
+            return {"type": "jpeg", "quality": 75}
+        if not validate_tool_arguments(parameters, {"type": "jpeg"}):
+            return {"type": "jpeg"}
+    return {"type": "png"}
 
 
 def managed_screenshot(result: ToolResult) -> dict:
@@ -524,7 +538,7 @@ class BrowserBackend:
                 raise ValueError("UnsupportedCapability: user screenshots are not exposed by Gateway")
             state = self._observe(deadline, handle) if method.endswith("AndScreenshot") else {"state": {}}
             expected = self.generation if index is not None else None
-            result, _ = self._call("take_screenshot", {"type": "png"}, deadline, expected=expected, handle=handle)
+            result, _ = self._call("take_screenshot", {}, deadline, expected=expected, handle=handle)
             canonical = result.image_content[0]
             state["state"]["pixels"] = {"width": canonical["width"], "height": canonical["height"]}
             state["image"] = {"type": "image", "data": canonical["data"], "mimeType": canonical["media_type"]}

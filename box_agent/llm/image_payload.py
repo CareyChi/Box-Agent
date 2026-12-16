@@ -97,26 +97,51 @@ def request_body_budget(limit: int) -> int:
     return MAX_IMAGE_CONTEXT_BODY_BYTES
 
 
+def _image_json_delta(value: Any) -> int:
+    """相对空字符串的 UTF-8 JSON 字节增量。标准 Base64 无需再次序列化。"""
+    if isinstance(value, str) and value.isascii() and value.isprintable() and '"' not in value and "\\" not in value:
+        return len(value)
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")) - 2
+
+
 def inspect_image_request(params: dict[str, Any], max_body_bytes: int | None) -> dict[str, Any]:
-    """Measure the exact wire body without transforming any image or input."""
-    size = request_body_bytes(params)
-    without_images = deepcopy(params)
-    images = _images(without_images)
-    image_count = len(images)
-    for image in images:
-        image["url"] = ""
-    messages = (without_images.get("extra_body") or {}).get("messages", without_images.get("messages", []))
-    for message in messages:
-        for block in message.get("content", []) if isinstance(message.get("content"), list) else ():
-            if (isinstance(block, dict) and block.get("type") == "image"
-                    and isinstance(block.get("source"), dict) and block["source"].get("type") == "base64"):
-                image_count += 1
-                block["source"]["data"] = ""
+    """按原请求的字段和顺序精确计量，避免整包深拷贝和大图重复序列化。"""
+    extra = params.get("extra_body") or {}
+    messages = extra.get("messages", params.get("messages", []))
+    image_count = 0
+    image_bytes = 0
+
+    def mask(block):
+        nonlocal image_count, image_bytes
+        if not isinstance(block, dict):
+            return block
+        if block.get("type") == "image_url" and isinstance(block.get("image_url"), dict):
+            key, field = "image_url", "url"
+        elif (block.get("type") == "image" and isinstance(block.get("source"), dict)
+              and block["source"].get("type") == "base64"):
+            key, field = "source", "data"
+        else:
+            return block
+        image_count += 1
+        if field not in block[key]:
+            return block
+        image_bytes += _image_json_delta(block[key][field])
+        return {**block, key: {**block[key], field: ""}}
+
+    masked = [{**message, "content": [mask(block) for block in message["content"]]}
+              if isinstance(message.get("content"), list) else message for message in messages]
+    if image_count:
+        if "messages" in extra:
+            params = {**params, "extra_body": {**extra, "messages": masked}}
+        else:
+            params = {**params, "messages": masked}
+    non_image_bytes = request_body_bytes(params)
+    size = non_image_bytes + image_bytes
     budget = request_body_budget(max_body_bytes) if max_body_bytes is not None else None
     return {
         "original_body_bytes": size, "body_bytes": size,
         "max_body_bytes": max_body_bytes, "budget_bytes": budget,
-        "image_count": image_count, "non_image_bytes": request_body_bytes(without_images),
+        "image_count": image_count, "non_image_bytes": non_image_bytes,
         "fits": budget is None or size <= budget, "transforms": [],
     }
 

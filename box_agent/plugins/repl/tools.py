@@ -25,6 +25,7 @@ class ReplTool(Tool):
                 self.call_example_arguments["code"] = init
                 action = (f"Run browser JS as directed by browser-use. In a fresh managed session: {init} "
                           "For user mode use 'user' in both the code and the mode field. Reuse browser and tab. "
+                          "Managed webpage screenshot (网页截图): await tab.getScreenshot(); it emits the image once. "
                           "For user current-page body text use tab.readText() on its current tab. "
                           "When asked to open a user-browser URL use browser.openAndRead(url). For managed navigation use tab.goto(url); refresh element refs with tab.getState() after evaluate.")
         elif reset:

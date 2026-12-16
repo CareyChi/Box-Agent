@@ -48,7 +48,7 @@ Follow the shared **Web Access Routing** policy before selecting a tool. There a
 - Independent managed browser automation uses Playwright MCP.
 - The user's visible real browser uses the connector and the user's existing page, login, extensions and network access.
 
-For local HTML rendering, page screenshots, layout or interaction checks, use the managed browser unless the user specifies another browser. Browser checks do not require desktop control. If the selected browser is unavailable, report the browser issue without requesting desktop setup.
+For local HTML rendering, page screenshots, layout or interaction checks, use the managed browser unless the user specifies another browser. Browser checks do not require desktop control. For routine QA prefer viewport JPEG when the selected backend offers it; use a native PNG region for small details. Keep the CSS viewport unchanged. If an image was already emitted, do not attach it again. If the selected browser is unavailable, report the browser issue without requesting desktop setup.
 
 After a failure, check the outcome in the selected channel. Switch only as permitted by Web Access Routing, respecting explicit choices, state dependencies and access restrictions. Start with fresh tabs and refs in the new channel.
 Stop before the final action whenever the user owns it, in either namespace. Review or personal submission alone does not select the user's browser. Sending, purchasing, publishing, deleting and submitting retain their confirmation requirements.

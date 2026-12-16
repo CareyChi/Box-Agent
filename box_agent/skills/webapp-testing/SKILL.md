@@ -68,10 +68,20 @@ with sync_playwright() as p:
 
 1. **Inspect rendered DOM**:
    ```python
-   page.screenshot(path='/tmp/inspect.png', full_page=True)
+   # 在已授权的 execute_code 内核中，对本地 Chromium 页面直接截图。
+   from pathlib import Path
+   session = page.context.new_cdp_session(page)
+   try:
+       Path("preview.jpg").write_bytes(box_capture(session.send))
+       # 仅在需要检查细节时，按视口 CSS 坐标截取原像素局部。
+       # Path("detail.png").write_bytes(box_capture(session.send, region=(x, y)))
+   finally:
+       session.detach()
    content = page.content()
    page.locator('button').all()
    ```
+
+   `box_capture` 由 `execute_code` 预置，不是普通 Python 脚本的全局函数。同步 CDP 回调返回对应的 result 对象。全景保持 CSS 视口和 DPR，以 JPEG 75 直接截取长边上限 1080 的预览（需要更多细节时用 `detail=True`，上限 1280）。局部 PNG 默认 480×360，`detail=True` 时为 640×360；可用 `region=(x,y,width,height)` 传入 CSS 区域。已保存的图片用 `inspect_images` 检查一次即可。固定动画时间再比较截图。普通 Playwright 脚本中不要改动视口来缩图；没有该助手时可用 `page.screenshot(path="preview.jpg", type="jpeg", quality=75, scale="css")`，注意 CSS 比例本身不是 1080 的尺寸限制。
 
 2. **Identify selectors** from inspection results
 

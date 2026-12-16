@@ -26,6 +26,7 @@ from typing import Any, Mapping, Optional
 
 from ._win_job import assign_pid_to_job
 from .base import Tool, ToolResult, current_tool_run_control
+from .browser_capture import CAPTURE_SETUP
 from .output_capture import CapturedOutput, OutputCapture, bound_output_text
 from .python_environment import probe_python
 from .process_cleanup import await_cleanup, start_cleanup
@@ -1237,7 +1238,7 @@ class JupyterKernelSession:
         # Run setup code in the kernel
         setup_code = f"""
 import os
-os.chdir(r'{self.workspace}')
+os.chdir({str(self.workspace)!r})
 
 # Set up matplotlib (non-interactive)
 try:
@@ -1248,6 +1249,7 @@ try:
     plt.rcParams['savefig.dpi'] = 100
 except ImportError:
     pass
+{CAPTURE_SETUP}
 """
         _, _, setup_error = await _run_kernel_worker(partial(self.execute, setup_code, 30), timeout=45)
         if setup_error:
@@ -1602,11 +1604,11 @@ class InProcessKernelSession:
 import sys, os
 
 # Prepend user-installed runtime packages directory
-_rt_pkg = r'{RUNTIME_PACKAGES_DIR}'
+_rt_pkg = {str(RUNTIME_PACKAGES_DIR)!r}
 if _rt_pkg not in sys.path:
     sys.path.insert(0, _rt_pkg)
 
-os.chdir(r'{self.workspace}')
+os.chdir({str(self.workspace)!r})
 
 try:
     import matplotlib
@@ -1616,6 +1618,7 @@ try:
     plt.rcParams['savefig.dpi'] = 100
 except ImportError:
     pass
+{CAPTURE_SETUP}
 """
         self._kc.execute(setup_code)
         # Wait for setup to complete
@@ -2012,6 +2015,7 @@ class JupyterSandboxTool(Tool):
     @property
     def description(self) -> str:
         return """Execute Python in a persistent Jupyter kernel for analysis, calculations and plots. Variables and imports persist within a session. Use print() for visible results. Read allowed inputs; durable writes are confined to the session cwd. For large static content use ordered write_file chunks.
+For local HTML browser screenshot QA with an allowed Chromium CDP connection, use preloaded box_capture(send) for JPEG Q75 (1080px max, detail=True for 1280), or box_capture(send, region=(x,y)) for a native PNG crop. send(method, params) returns CDP result, e.g. Playwright session.send. Save returned bytes and inspect once; don't print image bytes.
 Use only application-managed Python. If needed, call local_environment(action="ensure", capability="python") or wait for its installer. Do not use or install alternate runtimes. Check imports before installing packages; in a shell use that interpreter's `-m pip`.
 If the user forbids installation, do not install packages or trigger environment provisioning. Use existing compatible capabilities or report the blocker. An uncaught ModuleNotFoundError may trigger auto-install: use importlib.util.find_spec only for top-level module names (no dots), then catch ImportError without re-raising. Finding a spec does not verify transitive dependencies."""
 

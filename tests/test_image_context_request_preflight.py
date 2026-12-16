@@ -9,10 +9,12 @@ from openai import AsyncOpenAI
 from PIL import Image
 import pytest
 
-from box_agent.llm.image_payload import RequestBodyTooLargeError
+from box_agent.llm.image_payload import RequestBodyTooLargeError, inspect_image_request, request_body_bytes
 from box_agent.llm.llm_wrapper import LLMClient, SessionBoundLLM
 from box_agent.llm.openai_client import OpenAIClient
 from box_agent.image_context import ImageContext
+from box_agent.tools.image_inspection_tool import ImageInspectionTool
+from box_agent.tools.browser_capture import CAPTURE_SETUP
 from box_agent.schema import FunctionCall, LLMProvider, Message, ToolCall
 
 
@@ -179,3 +181,71 @@ async def test_retained_inspection_keeps_wire_prefix_until_request_budget_evicts
     assert evicted.manifest["evicted"][0]["reason"] == "provider_body_limit"
     assert first.manifest["encodedBytes"] == second.manifest["encodedBytes"] == third.manifest["encodedBytes"]
     assert len(captured) == 4
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_preflight_byte_sizes_match_full_serialization_with_escaping_and_repeated_blocks(extra):
+    url = {"type": "image_url", "image_url": {"url": 'https://x/"\n\\图'}}
+    block = {"type": "image", "source": {"type": "base64", "data": "YWJjZA=="}}
+    messages = [{"role": "user", "content": [url, block, url, {"type": "text", "text": "文"}]}]
+    params = {"model": "m", "messages": messages, "extra_headers": {"ignored": "none"}}
+    if extra:
+        params.update(messages=[], extra_body={"messages": messages, "other": 7})
+    original = json.dumps(params)
+    actual = request_body_bytes(params)
+    metrics = inspect_image_request(params, 30_000_000)
+    assert metrics["body_bytes"] == actual
+    assert metrics["image_count"] == 3
+    delta = 2 * (len(json.dumps(url["image_url"]["url"], ensure_ascii=False).encode()) - 2) + 8
+    assert metrics["non_image_bytes"] == actual - delta
+    assert json.dumps(params) == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("region,mime", [(None, "image/jpeg"), ((320, 200), "image/png")])
+async def test_native_qa_capture_reaches_sdk_once_with_original_bytes(tmp_path, region, mime):
+    namespace = {}
+    exec(CAPTURE_SETUP, namespace)
+    captures = []
+
+    def send(method, params):
+        if method == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": {"clientWidth": 1600, "clientHeight": 900, "pageX": 0, "pageY": 0}}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": 1}}
+        assert method == "Page.captureScreenshot"
+        clip = params["clip"]
+        dimensions = tuple(round(clip[k] * clip["scale"]) for k in ["width", "height"])
+        output = io.BytesIO()
+        options = {"quality": params["quality"]} if "quality" in params else {}
+        Image.new("RGB", dimensions, "navy").save(output, format=params["format"].upper(), **options)
+        captures.append(output.getvalue())
+        return {"data": base64.b64encode(captures[-1]).decode()}
+
+    filename = "preview.jpg" if region is None else "detail.png"
+    (tmp_path / filename).write_bytes(namespace["box_capture"](send, region=region))
+    tool = ImageInspectionTool(None, workspace_dir=str(tmp_path), allow_full_access=False, native_supported=True)
+    result = await tool.execute([filename], "Inspect layout")
+    assert result.success, result.error
+    call = ToolCall(id="qa", type="function", function=FunctionCall(
+        name=tool.name, arguments={"image_paths": [filename], "question": "Inspect layout"}))
+    messages = [Message(role="user", content="Check the page."),
+                Message(role="assistant", content="", tool_calls=[call]),
+                Message(role="tool", name=tool.name, tool_call_id="qa", content=result.content)]
+    context = ImageContext()
+    context.register(messages[-1], result.image_content, source=result.image_source)
+    requests = []
+    client = await _client(30_000_000, requests)
+    client.capabilities = {"image_input": True}
+    try:
+        projection = context.prepare(messages, llm=client)
+        _ = [event async for event in client.generate_stream(projection.messages)]
+    finally:
+        await client.client.close()
+    [(size, body)] = requests
+    assert size == projection.manifest["requestSize"]["body_bytes"]
+    [url] = [b["image_url"]["url"] for m in body["messages"] if isinstance(m.get("content"), list)
+             for b in m["content"] if b["type"] == "image_url"]
+    header, data = url.split(",", 1)
+    assert header == "data:" + mime + ";base64"
+    assert [base64.b64decode(data)] == captures
