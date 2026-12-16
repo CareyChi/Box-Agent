@@ -19,6 +19,19 @@ from tests.test_runtime_integration import BASE_PROMPT, config_at
 
 
 REMOTE = "mcp__startup__echo"
+# 全屏终端会用光标移动复用未变化的字，即使屏幕完整，PTY 也不保证有连续的整句。
+# 每个阶段用不同单字符标识成功、缺失；完整回复仍从实际会话回放逐字验证。
+PTY_REPLY_MARKERS = {
+    "before-switch": ("\ue000", "\ue001"),
+    "after-switch": ("\ue002", "\ue003"),
+    "following-turn": ("\ue004", "\ue005"),
+}
+
+
+def result_text(phase: str, *, observed: bool) -> str:
+    text = f"MODEL_OBSERVED:verified:{phase}" if observed else f"CAPABILITY_ABSENT:{phase}"
+    markers = PTY_REPLY_MARKERS.get(phase)
+    return text + markers[0 if observed else 1] if markers is not None else text
 
 
 def mcp_server(path, calls):
@@ -33,13 +46,13 @@ def mcp_server(path, calls):
 
 def model_reply(payload):
     messages = payload["messages"]
-    phases = {"before-switch", "after-switch", "following-turn", "headless-first"}
+    phases = {*PTY_REPLY_MARKERS, "headless-first"}
     user_index = max(index for index, message in enumerate(messages)
                      if message["role"] == "user" and message["content"] in phases)
     phase = messages[user_index]["content"]
     results = [message for message in messages[user_index + 1:] if message["role"] == "tool"]
     if any("verified:" + phase in message["content"] for message in results):
-        return {"content": "MODEL_OBSERVED:verified:" + phase}, "stop"
+        return {"content": result_text(phase, observed=True)}, "stop"
     offered = {item["function"]["name"] for item in payload.get("tools", [])}
     search = next((message for message in results if message.get("name") == "tool_search"), None)
     if search is None:
@@ -47,7 +60,7 @@ def model_reply(payload):
     if search is not None:
         found = json.loads(search["content"])
         if not found["matched_count"]:
-            return {"content": "CAPABILITY_ABSENT:" + phase}, "stop"
+            return {"content": result_text(phase, observed=False)}, "stop"
         if REMOTE in offered:
             name, arguments = REMOTE, {"text": phase}
         else:
@@ -58,7 +71,7 @@ def model_reply(payload):
     elif "tool_search" in offered:
         name, arguments = "tool_search", {"tool_names": [REMOTE]}
     else:
-        return {"content": "CAPABILITY_ABSENT:" + phase}, "stop"
+        return {"content": result_text(phase, observed=False)}, "stop"
     return {"tool_calls": [{"index": 0, "id": phase + "-" + name,
             "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}, "tool_calls"
 
@@ -137,7 +150,7 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
             child.expect("Box Agent")
             child.expect_exact("bypass permissions")
             child.send("before-switch\r")
-            outcome = child.expect(["MODEL_OBSERVED:verified:before-switch", "CAPABILITY_ABSENT:before-switch"])
+            outcome = child.expect_exact(PTY_REPLY_MARKERS["before-switch"])
             assert outcome == int(restricted)
             if restricted:
                 assert not case["mcp_calls"].exists()
@@ -149,7 +162,7 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
             child.expect_exact("bypass permissions")
             for phase in ("after-switch", "following-turn"):
                 child.send(phase + "\r")
-                assert child.expect(["MODEL_OBSERVED:verified:" + phase, "CAPABILITY_ABSENT:" + phase]) == 0
+                assert child.expect_exact(PTY_REPLY_MARKERS[phase]) == 0
             child.send("/exit\r")
             child.expect(r"Resume this session with: box-agent --resume (cli-[0-9a-f]+)")
             session_id = child.match.group(1)
@@ -168,12 +181,19 @@ def test_real_startup_mcp_survives_agent_switch_and_following_turns(startup_mcp,
         messages = [{**message.model_dump(mode="json"), "source": message.source}
                     for message in log.replay().messages]
         assert service.metadata(log)["agent"] == "codex"
+        assert [(event["data"]["turn"], event["data"]["reason"]["kind"])
+                for event in log.events if event["type"] == "turn/end"] == [
+                    (1, "completed"), (2, "completed"), (3, "completed")]
         (tmp_path / "session.jsonl").write_bytes(log.path.read_bytes())
     finally:
         log.close()
     assert [message["content"] for message in messages
             if message["role"] == "user" and message["source"] == "user"] == [
         "before-switch", "after-switch", "following-turn"]
+    assert [message["content"] for message in messages
+            if message["role"] == "assistant" and message["content"]] == [
+        result_text("before-switch", observed=not restricted), result_text("after-switch", observed=True),
+        result_text("following-turn", observed=True)]
     assert all(any("verified:" + phase in str(message["content"]) for message in messages
                    if message["role"] == "tool") for phase in expected)
     (tmp_path / "result.json").write_text(json.dumps({
