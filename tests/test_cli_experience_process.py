@@ -1161,7 +1161,7 @@ def test_real_clear_preserves_selected_agent_and_execution_in_following_requests
             assert current_id == original_id
         else:
             assert current_id != original_id
-        _read_config_panel(child, "agent  clear-profile", "execution_profile  deep")
+        _read_config_panel(child, "agent  ◂ clear-profile ▸", "execution_profile  ◂ deep ▸")
         case["behavior"]["number_replies"] = True
         child.send("new-user-turn-after-clear\r")
         child.expect_exact("Hello from fixture #2")
@@ -1210,7 +1210,7 @@ def test_real_composite_agent_switch_and_resume_keep_the_selected_binding(termin
         child.expect("Saved ")
         _read_status_panel(child, "Agent: combined-valid", "Model: gpt-4o", "Effort: default",
                            "Permission mode: full", footer="bypass permissions")
-        _read_config_panel(child, "execution_profile  deep", footer="bypass permissions")
+        _read_config_panel(child, "execution_profile  ◂ deep ▸", footer="bypass permissions")
         child.send("after-composite-agent-switch\r")
         child.expect("Hello from fixture")
         child.send("/exit\r")

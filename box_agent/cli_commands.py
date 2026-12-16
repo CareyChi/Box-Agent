@@ -23,6 +23,7 @@ import yaml
 from box_agent.api import ControlCommand
 from box_agent.cli_input import (
     KEYBINDINGS,
+    ModelSelection,
     SEND_QUEUED_NOW,
     _context_remaining,
     file_reference,
@@ -30,6 +31,7 @@ from box_agent.cli_input import (
     prepare_input,
 )
 from box_agent.cli_panels import (
+    CONFIG_KEYS,
     EXPORT_CHOICES,
     THEMES,
     UsageAccumulator,
@@ -64,6 +66,19 @@ from box_agent.terminal_commands import COMMANDS, canonical_command, command_ent
 
 
 _CONTEXT_SETTINGS = ("auto_compact", "compact_mode", "compact_threshold", "token_budget")
+
+_INLINE_CONFIG_ENUMS = frozenset({
+    "agent", "permission_mode", "default_permission_mode", "execution_profile", "theme",
+    "compact_mode", "summary_model", "tui", "editor_mode", "notification_channel",
+})
+
+
+def _step_config_value(values: list[str], current: str | None, direction: int) -> str | None:
+    if len(values) < 2:
+        return None
+    if current not in values:
+        return values[0 if direction > 0 else -1]
+    return values[(values.index(current) + direction) % len(values)]
 
 
 WORKFLOWS = {
@@ -896,17 +911,20 @@ class CommandController:
             "status_line": "statusLine" in user,
         }
 
-    async def _default_permission_panel(self) -> None:
+    async def _default_permission_panel(self, direction: int = 0) -> None:
         from box_agent.cli_config_panel import confirm_save
         from box_agent.cli_settings import asave_settings, reset_user_permission_default
 
-        mode = await self.terminal.choose("默认权限模式 · 下次启动时使用，不改变当前会话", [
+        choices = [
             ("default", "default · 常规审批"),
             ("acceptEdits", "acceptEdits · 自动批准工作区编辑"),
             ("plan", "plan · 先批准计划"),
             ("full", "full · 绕过文件与命令审批"),
             ("inherit", "恢复继承 · 移除用户设置覆盖"),
-        ], self._user_defaults()["default_permission"] or "inherit")
+        ]
+        current = self._user_defaults()["default_permission"] or "inherit"
+        mode = (_step_config_value([key for key, _ in choices], current, direction) if direction
+                else await self.terminal.choose("默认权限模式 · 下次启动时使用，不改变当前会话", choices, current))
         if mode is None:
             return
         if mode == "inherit":
@@ -917,16 +935,37 @@ class CommandController:
             return
         await asave_settings({"permission_mode": mode}, workspace=self.workspace)
 
-    async def _change_config(self, key: str) -> None:
-        """Config 标签：布尔值直接切换，枚举值弹出选择器，模型和档位复用各自的命令。
+    def _inline_config_keys(self) -> frozenset[str]:
+        keys = _INLINE_CONFIG_ENUMS | {key for key in CONFIG_KEYS if isinstance(getattr(self.settings, key), bool)}
+        # 未知模型能力仍由专用选择器按需加载，不为浏览设置发网络请求。
+        if hasattr(self.session, "reasoning_effort") and len(self._config_options("effort")[1]) > 1:
+            keys |= {"effort"}
+        return frozenset(keys)
+
+    async def _save_effort_selection(self, selection: ModelSelection) -> None:
+        from box_agent.cli_settings import asaved_settings
+        from box_agent.terminal_models import set_effort
+
+        activation = (asaved_settings(
+            {"effort": None if selection.value == "default" else selection.value}, workspace=self.workspace,
+        ) if selection.save_default else nullcontext())
+        async with activation:
+            result = set_effort(self.session, selection.value)
+        self._report_switch("Set effort level to", result["effort"], result, selection)
+        self.remember(effort=selection.value)
+
+    async def _change_config(self, key: str, *, direction: int = 0) -> None:
+        """Config 标签：←/→ 调整离散值，回车沿用开关或原有编辑器。
 
         修改立即保存为用户设置并生效；选择仅本会话时不保存，取消时不做改动。
         """
 
         from box_agent.cli_settings import asaved_settings
 
+        if direction and key not in self._inline_config_keys():
+            return
         if key == "default_permission_mode":
-            return await self._default_permission_panel()
+            return await self._default_permission_panel(direction)
         if key == "statusLine":
             from box_agent.cli_config_panel import status_line_panel
 
@@ -935,6 +974,19 @@ class CommandController:
             from box_agent.cli_config_panel import advanced_settings
 
             return await advanced_settings(self.terminal, self.config_path)
+        if key == "effort" and direction:
+            from box_agent.terminal_models import ensure_effort_catalog, picker_effort_focus
+
+            await ensure_effort_catalog(self.session)
+            _, options, current = self._config_options(key)
+            current = picker_effort_focus(
+                [item for item in options if item["id"] != "default"],
+                current, enable_default_effort=self.settings.enable_default_effort,
+            )
+            selected = _step_config_value([item["id"] for item in options], current, direction)
+            if selected is not None:
+                await self._save_effort_selection(ModelSelection(selected))
+            return
         if key in {"model", "effort"}:
             # 复用档位轨道的默认焦点，避免通用列表误选首档。
             await self.dispatch(f"/{key}")
@@ -963,10 +1015,19 @@ class CommandController:
                 return
         elif isinstance(value, bool):
             selected = not value
+        elif direction:
+            if key == "agent":
+                # 快捷循环不隐式启用用户从未授权的全权限 Agent 档案。
+                allow_full = "full" in self.cyclable_permission_modes()
+                choices = [profile.name for profile in self.registry.list()
+                           if profile.permission_mode != "full" or allow_full]
+            else:
+                choices = [item["id"] for item in self._config_options(key)[1]]
+            selected = _step_config_value(choices, value, direction)
         else:
             selected = await self._pick(*self._config_options(key))
-            if selected is None:
-                return
+        if selected is None and key not in {"compact_threshold", "token_budget"}:
+            return
         if key == "permission_mode":
             await self.apply_setting(key, selected)
             return
@@ -987,10 +1048,11 @@ class CommandController:
     async def _settings_panel(self, initial: int) -> CommandOutcome:
         """只有首次打开 Stats 时才读取会话；修改 Config 后保留该次快照。"""
 
-        from box_agent.cli_input import PanelTab
+        from box_agent.cli_input import PanelListView, PanelTab
         from box_agent.session_stats import collect_session_stats
 
         previous_settings = self.settings
+        config_view = PanelListView()
         stats = None
 
         async def load_stats() -> list[str]:
@@ -1004,7 +1066,10 @@ class CommandController:
         while True:
             tabs = [
                 PanelTab("Status", lines=self._status_lines(), fit_text=True),
-                PanelTab("Config", values=config_rows(self.settings, **self._user_defaults())),
+                PanelTab(
+                    "Config", values=config_rows(self.settings, **self._user_defaults()),
+                    list_view=config_view, adjustable=self._inline_config_keys(),
+                ),
                 PanelTab("Usage", lines=usage_lines(self.usage)),
                 PanelTab("Stats", lines=stats or (), load_lines=load_stats if stats is None else None),
             ]
@@ -1012,7 +1077,11 @@ class CommandController:
             if selected is None:
                 return self._reload_outcome(previous_settings)
             initial = selected[0]
-            await self._change_config(selected[1])
+            direction = {"left": -1, "right": 1}.get(getattr(self.terminal, "last_panel_key", None), 0)
+            if direction:
+                await self._change_config(selected[1], direction=direction)
+            else:
+                await self._change_config(selected[1])
 
     async def run_manual_compaction(self, **options) -> bool:
         """手动压缩与回退菜单的部分摘要共用指示器、取消与结果渲染。"""
@@ -1550,7 +1619,6 @@ class CommandController:
                         await prepared.aclose()
                     self._report_switch("Set model to", result["model"], result, selection)
         elif command == "/effort":
-            from box_agent.cli_settings import asaved_settings
             from box_agent.terminal_models import ensure_effort_catalog, picker_effort_focus, set_effort
             if not args or args[0] != "default":
                 await ensure_effort_catalog(self.session)
@@ -1575,14 +1643,7 @@ class CommandController:
                     title, [(item["id"], item["label"]) for item in options], current=focus,
                 )
                 if selection is not None:
-                    activation = (asaved_settings(
-                        {"effort": None if selection.value == "default" else selection.value},
-                        workspace=self.workspace,
-                    ) if selection.save_default else nullcontext())
-                    async with activation:
-                        result = set_effort(self.session, selection.value)
-                    self._report_switch("Set effort level to", result["effort"], result, selection)
-                    self.remember(effort=selection.value)
+                    await self._save_effort_selection(selection)
         elif command in {"/agent", "/agents"}:
             return await self._agents(command, args)
         elif command in {"/settings", "/config"}:

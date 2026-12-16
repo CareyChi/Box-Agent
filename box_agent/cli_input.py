@@ -157,6 +157,7 @@ SELECTOR_MAX_ROWS = 10
 # ui.md §3.1 的按键提示原文
 SELECTOR_KEY_HINT = "↑/↓ to select · Enter to confirm · Esc to cancel"
 PANEL_LIST_KEY_HINT = "←/→ or Tab to switch · ↑/↓ to select · Enter to confirm · Esc to cancel"
+CONFIG_LIST_KEY_HINT = "Tab/Shift+Tab tabs · ↑/↓ select · ←/→ adjust · Enter edit · Esc close"
 PANEL_TEXT_KEY_HINT = "←/→ or Tab to switch · Esc to close"
 # 只有一个标签时不显示标签名行，按键提示省去切换项；列表页沿用选择器的提示
 PANEL_TEXT_KEY_HINT_SINGLE = "Esc to close"
@@ -1135,6 +1136,32 @@ def _effort_index(choices: Sequence[tuple[str, str]], current: str | None) -> in
     return ids.index("default") if "default" in ids else None
 
 
+@dataclass
+class PanelListView:
+    """在子选择器前后复用列表焦点、筛选条件和滚动视口。"""
+
+    selected: str | None = None
+    offset: int = 0
+    query: str = ""
+    searching: bool = False
+    rows: int = SELECTOR_MAX_ROWS
+
+    def fit(self, count: int, selection: int, rows: int) -> None:
+        self.rows = max(1, rows)
+        first = max(self.offset, selection - self.rows + 1)
+        self.offset = max(0, min(first, selection, count - self.rows))
+
+    def follow(self, count: int, selection: int, direction: int) -> None:
+        # 从移动方向相反的一端计数，到视口的四分之三后随焦点滚动。
+        lower_edge = (3 * self.rows - 1) // 4
+        upper_edge = self.rows - 1 - lower_edge
+        if direction > 0:
+            self.offset = max(self.offset, selection - lower_edge)
+        else:
+            self.offset = min(self.offset, selection - upper_edge)
+        self.fit(count, selection, self.rows)
+
+
 @dataclass(frozen=True)
 class PanelTab:
     """标签面板的一页：标题、选项列表或只读文本行，以及可选的分组。"""
@@ -1146,6 +1173,8 @@ class PanelTab:
     description: Sequence[str] = ()
     fit_text: bool = False
     load_lines: Callable[[], Awaitable[Sequence[str]]] | None = None
+    list_view: PanelListView | None = None
+    adjustable: frozenset[str] = frozenset()
 
 
 def render_selector_lines(lines: list[list[tuple[str, str]]], *, width: int) -> list[tuple[str, str]]:
@@ -1247,6 +1276,16 @@ def _model_rows(
         lines.append(line)
 
 
+def _inline_option_label(label: str, width: int) -> str:
+    """优先保留两边箭头与当前值，过窄时缩短名称。"""
+    name, _, value = label.partition("  ")
+    if width < 8 or not value:
+        return truncate_with_ellipsis(label, width)
+    value = truncate_with_ellipsis(value, width - 7)
+    room = width - 6 - calculate_display_width(value)
+    return f"{truncate_with_ellipsis(name, room)}  ◂ {value} ▸"
+
+
 def format_selector_fragments(
     title: str,
     visible: list[tuple[str, str]],
@@ -1271,6 +1310,9 @@ def format_selector_fragments(
     description: Sequence[str] = (),
     option_rows: dict[int, int] | None = None,
     searching: bool = False,
+    list_view: PanelListView | None = None,
+    list_height: int | None = None,
+    adjustable: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]]:
     """按 ui.md §3.1 构造输入框位置的选择器与标签面板片段。"""
 
@@ -1299,6 +1341,14 @@ def format_selector_fragments(
             lines.append([])
     footer_lines = _wrap_fragments([("class:inactive", footer)], inner_width) if footer else []
 
+    if list_view is not None and list_height is not None:
+        # 顶线之外至少留出一条选项；极小终端优先保证焦点行可见。
+        body = max(1, list_height - 1)
+        lines = lines[:body - 1]
+        remaining = body - len(lines)
+        footer_lines = footer_lines[:remaining - 1]
+        max_rows = min(max_rows, remaining - len(footer_lines))
+
     if text_lines is not None:
         start = min(max(0, scroll), max(0, len(text_lines) - max_rows))
         for line in text_lines[start:start + max_rows]:
@@ -1316,7 +1366,11 @@ def format_selector_fragments(
     else:
         total = len(visible)
         clamped = min(max(0, selection), total - 1)
-        offset = max(0, min(clamped - max_rows + 1, total - max_rows))
+        if list_view is None:
+            offset = max(0, min(clamped - max_rows + 1, total - max_rows))
+        else:
+            list_view.fit(total, clamped, max_rows)
+            offset = list_view.offset
         window = visible[offset:offset + max_rows]
         for pos, (item_id, label) in enumerate(window):
             item_index = offset + pos
@@ -1329,7 +1383,13 @@ def format_selector_fragments(
             current = item_index == clamped
             prefix = ("❯ " if current else "  ") + num_prefix
             style = "class:suggestion" if current else "class:text"
-            for row, part in enumerate(_wrap_fragments([(style, label)], max(1, width - len(prefix)))):
+            if list_view is None:
+                parts = _wrap_fragments([(style, label)], max(1, width - len(prefix)))
+            else:
+                room = max(0, width - len(prefix))
+                content = _inline_option_label(label, room) if item_id in adjustable else truncate_with_ellipsis(label, room)
+                parts = [[(style, content)]]
+            for row, part in enumerate(parts):
                 if option_rows is not None:
                     # 顶线占一行；每条选项折出的各行均指向同一项。
                     option_rows[len(lines) + 1] = item_index
@@ -3173,6 +3233,34 @@ class TerminalInput:
                     if folded in item[1].casefold() or folded in item[0].casefold()
                 ]
                 selections[tab_index] = 0
+                view = tabs[tab_index].list_view
+                if view is not None:
+                    view.offset = 0
+
+            def restore_list_view() -> None:
+                nonlocal query, searching
+                view = tabs[tab_index].list_view
+                if view is None:
+                    return
+                offset = view.offset
+                query, searching = view.query, view.searching
+                refilter()
+                view.offset = offset
+                selections[tab_index] = next(
+                    (index for index, (key, _) in enumerate(visible) if key == view.selected),
+                    min(offset, max(0, len(visible) - 1)),
+                )
+
+            def accept_row(app, index: int, key: str | None = None) -> None:
+                selected = visible[index][0]
+                view = tabs[tab_index].list_view
+                if view is not None:
+                    view.selected = selected
+                    view.query, view.searching = query, searching
+                self.last_panel_key = key
+                app.exit(result=(tab_index, selected))
+
+            restore_list_view()
 
             async def load_tab(index: int, tab: PanelTab) -> None:
                 assert tab.load_lines is not None
@@ -3188,11 +3276,16 @@ class TerminalInput:
 
             def switch_tab(delta: int) -> None:
                 nonlocal tab_index, query, visible, searching
+                view = tabs[tab_index].list_view
+                if view is not None:
+                    view.selected = visible[selections[tab_index]][0] if visible else None
+                    view.query, view.searching = "", False
                 tab_index = (tab_index + delta) % len(tabs)
                 query = ""
                 searching = False
                 tab = tabs[tab_index]
                 visible = list(tab.values)
+                restore_list_view()
                 if tab.load_lines is not None:
                     # 尚未加载时仍视为文本页，快速来回切换不会重复扫描。
                     tabs[tab_index] = replace(tab, lines=("",), load_lines=None)
@@ -3209,6 +3302,8 @@ class TerminalInput:
                 else:
                     footer = PANEL_LIST_KEY_HINT if is_list_page() else PANEL_TEXT_KEY_HINT
                     tab_names = [(item.title, index == tab_index) for index, item in enumerate(tabs)]
+                if tab.list_view is not None:
+                    footer = CONFIG_LIST_KEY_HINT
                 footer = hint if hint is not None else footer
                 width = self.columns()
                 text_lines = tab.lines
@@ -3244,11 +3339,14 @@ class TerminalInput:
                     tabs=tab_names,
                     text_lines=text_lines or None,
                     scroll=scrolls[tab_index],
+                    list_view=tab.list_view,
+                    list_height=self.session.output.get_size().rows - 2 if tab.list_view is not None else None,
+                    adjustable=tab.adjustable,
                 )
 
             def click(row, _column):
                 if row in option_rows:
-                    get_app().exit(result=(tab_index, visible[option_rows[row]][0]))
+                    accept_row(get_app(), option_rows[row])
 
             control = ClickControl(fragments, click, focusable=True)
 
@@ -3258,6 +3356,8 @@ class TerminalInput:
                 if is_list_page():
                     if visible:
                         selections[tab_index] = (selections[tab_index] - 1) % len(visible)
+                        if (view := tabs[tab_index].list_view) is not None:
+                            view.follow(len(visible), selections[tab_index], -1)
                 else:
                     scrolls[tab_index] = max(0, scrolls[tab_index] - 1)
                 event.app.invalidate()
@@ -3268,17 +3368,33 @@ class TerminalInput:
                 if is_list_page():
                     if visible:
                         selections[tab_index] = (selections[tab_index] + 1) % len(visible)
+                        if (view := tabs[tab_index].list_view) is not None:
+                            view.follow(len(visible), selections[tab_index], 1)
                 else:
                     scrolls[tab_index] = min(scroll_limits[tab_index], scrolls[tab_index] + 1)
                 event.app.invalidate()
 
+            def adjust(event, direction: int) -> None:
+                tab = tabs[tab_index]
+                if tab.list_view is None:
+                    switch_tab(direction)
+                    event.app.invalidate()
+                elif visible and visible[selections[tab_index]][0] in tab.adjustable:
+                    accept_row(event.app, selections[tab_index], "left" if direction < 0 else "right")
+
             @bindings.add("left")
+            def adjust_left(event) -> None:
+                adjust(event, -1)
+
+            @bindings.add("right")
+            def adjust_right(event) -> None:
+                adjust(event, 1)
+
             @bindings.add("s-tab")
             def previous_tab(event) -> None:
                 switch_tab(-1)
                 event.app.invalidate()
 
-            @bindings.add("right")
             @bindings.add("tab")
             def next_tab(event) -> None:
                 switch_tab(1)
@@ -3292,7 +3408,7 @@ class TerminalInput:
                         if not is_list_page():
                             return
                         if not searching and not query and num <= len(visible):
-                            event.app.exit(result=(tab_index, visible[num - 1][0]))
+                            accept_row(event.app, num - 1)
                             return
                         query += str(num)
                         refilter()
@@ -3304,7 +3420,7 @@ class TerminalInput:
             def accept(event) -> None:
                 self.last_panel_key = None
                 if is_list_page() and visible:
-                    event.app.exit(result=(tab_index, visible[selections[tab_index]][0]))
+                    accept_row(event.app, selections[tab_index])
                 elif close_on_enter:
                     # 文本页：Enter、Space 与 Esc 一样关闭面板
                     event.app.exit(result=None)

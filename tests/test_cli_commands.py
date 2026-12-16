@@ -1353,6 +1353,58 @@ async def test_todo_switch_persists_and_reloads_only_for_an_effective_change(tmp
 
 
 @pytest.mark.asyncio
+async def test_settings_arrow_changes_preserve_editors_and_use_existing_savers(tmp_path, monkeypatch):
+    from prompt_toolkit.input import create_pipe_input
+
+    from tests.test_cli_selector import make_terminal, record_frames, wait_for_frame
+
+    frames = record_frames(monkeypatch)
+    with create_pipe_input() as pipe:
+        terminal = make_terminal(tmp_path, pipe)
+        controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+        pending = asyncio.create_task(controller.dispatch("/config"))
+        await wait_for_frame(frames, lambda text: "theme  ◂ auto ▸" in text)
+        pipe.send_text("theme")
+        await wait_for_frame(frames, lambda text: "❯ 1. theme  ◂ auto ▸" in text and "Filter: theme" in text)
+        pipe.send_text("\x1b[C")
+        await wait_for_frame(frames, lambda text: "❯ 1. theme  ◂ dark ▸" in text and "Filter: theme" in text)
+        pipe.send_text("\x1b[D")
+        await wait_for_frame(frames, lambda text: "❯ 1. theme  ◂ auto ▸" in text and "Filter: theme" in text)
+        pipe.send_text("\r")
+        await wait_for_frame(frames, lambda text: text.splitlines()[1] == "Theme")
+        pipe.send_text("\x1b[B\r")
+        await wait_for_frame(frames, lambda text: "❯ 1. theme  ◂ dark ▸" in text and "Filter: theme" in text)
+        pipe.send_text("\x7f" * len("theme") + "reduce_test_tasks")
+        await wait_for_frame(frames, lambda text: "❯ 1. 减少测试任务  ◂ off ▸" in text)
+        pipe.send_text("\r")
+        await wait_for_frame(frames, lambda text: "❯ 1. 减少测试任务  ◂ on ▸" in text)
+        pipe.send_text("\x1b")
+        outcome = await asyncio.wait_for(pending, 3)
+    assert outcome.reload_tools and outcome.resume == "session-1"
+    assert _saved_settings(tmp_path) == {"theme": "dark", "reduce_test_tasks": True}
+
+
+@pytest.mark.asyncio
+async def test_default_permission_inline_cycle_keeps_confirmation(tmp_path, monkeypatch):
+    from box_agent.cli_settings import save_settings
+
+    terminal = _PanelTerminal(choices=["cancel", "save", "cancel", "save"])
+    controller, _ = _panel_controller(tmp_path, monkeypatch, terminal)
+    save_settings({"permission_mode": "plan"}, workspace=tmp_path)
+    await controller._change_config("default_permission_mode", direction=1)
+    assert "绕过文件" in terminal.choices[-1][0]
+    assert _saved_settings(tmp_path)["permission_mode"] == "plan"
+    await controller._change_config("default_permission_mode", direction=1)
+    assert _saved_settings(tmp_path)["permission_mode"] == "full"
+    await controller._change_config("default_permission_mode", direction=1)
+    assert "移除用户覆盖" in terminal.choices[-1][0]
+    assert _saved_settings(tmp_path)["permission_mode"] == "full"
+    await controller._change_config("default_permission_mode", direction=1)
+    assert "permission_mode" not in _saved_settings(tmp_path)
+    assert controller.settings.permission_mode == "default"  # 不修改当前会话
+
+
+@pytest.mark.asyncio
 async def test_logging_switch_is_live_and_only_prompt_changes_reload(tmp_path, monkeypatch):
     terminal = _PanelTerminal([(1, "enable_enhanced_logging"), None])
     controller, writes = _panel_controller(tmp_path, monkeypatch, terminal)

@@ -17,6 +17,7 @@ from box_agent.cli_input import (
     PANEL_TEXT_KEY_HINT,
     PANEL_TEXT_KEY_HINT_SINGLE,
     SELECTOR_KEY_HINT,
+    PanelListView,
     ModelSelection,
     PanelTab,
     TerminalInput,
@@ -700,6 +701,66 @@ def test_panel_switches_tabs_keeps_selection_and_clears_filter(tmp_path, monkeyp
         assert not pending.done()
         pipe.send_text("\x1b")
         assert await asyncio.wait_for(pending, 2) is None
+
+    with create_pipe_input() as pipe:
+        asyncio.run(exercise(pipe))
+
+
+def test_settings_list_follows_three_quarters_and_restores_focus_on_reopen(tmp_path, monkeypatch):
+    frames = record_frames(monkeypatch)
+    view = PanelListView()
+    values = [(str(i), f"Option-{i:02}  on") for i in range(30)]
+    tabs = [PanelTab("Config", values=values, list_view=view, adjustable=frozenset({"14"})),
+            PanelTab("Status", lines=["status-line"])]
+
+    async def exercise(pipe):
+        terminal = make_terminal(tmp_path, pipe)
+        apps = []
+        track = terminal._track_activity
+
+        def capture(app):
+            apps.append(app)
+            return track(app)
+
+        monkeypatch.setattr(terminal, "_track_activity", capture)
+        pending = asyncio.create_task(terminal.show_panel("Settings", tabs))
+        await wait_for_frame(frames, lambda text: "❯ 1. Option-00" in text)
+        pipe.send_text("\x1b[B" * 7)
+        await wait_for_frame(frames, lambda text: "❯ 8. Option-07" in text)
+        assert view.offset == 0
+        pipe.send_text("\x1b[B")
+        await wait_for_frame(frames, lambda text: "❯ 9. Option-08" in text)
+        assert view.offset == 1  # 未到可视末行时已开始滚动
+        pipe.send_text("\x1b[B" * 10)
+        await wait_for_frame(frames, lambda text: "❯ 19. Option-18" in text)
+        assert view.offset == 11
+        pipe.send_text("\x1b[A" * 6)
+        await wait_for_frame(frames, lambda text: "❯ 13. Option-12" in text)
+        assert view.offset == 10  # 向上同样提前移动视口
+        pipe.send_text("\x1b[B" * 2)
+        await wait_for_frame(frames, lambda text: "❯ 15. Option-14  ◂ on ▸" in text)
+        pipe.send_text("\x1b[C")
+        assert await asyncio.wait_for(pending, 2) == (0, "14")
+        assert terminal.last_panel_key == "right" and view.offset == 10
+        values[14] = ("14", "Option-14  off")
+        pending = asyncio.create_task(terminal.show_panel("Settings", tabs))
+        await wait_for_frame(frames, lambda text: "❯ 15. Option-14  ◂ off ▸" in text)
+        assert view.offset == 10
+
+        # 缩到只能显示一项时，仍保留选中态，可以继续浏览或用 Tab 切页。
+        monkeypatch.setattr(apps[-1].output, "get_size", lambda: Size(rows=6, columns=80))
+        apps[-1].invalidate()
+        await wait_for_frame(frames, lambda text: text.count("Option-") == 1 and "❯ 15." in text)
+        pipe.send_text("\x1b[A")
+        await wait_for_frame(frames, lambda text: "❯ 14. Option-13" in text)
+        pipe.send_text("\x1b[D")  # 非可调项的左键不会切走标签
+        pipe.send_text("\t")
+        await wait_for_frame(frames, lambda text: "status-line" in text)
+        pipe.send_text("\x1b[Z")
+        await wait_for_frame(frames, lambda text: "❯ 14. Option-13" in text)
+        pipe.send_text("\r")
+        assert await asyncio.wait_for(pending, 2) == (0, "13")
+        assert terminal.last_panel_key is None and view.selected == "13"
 
     with create_pipe_input() as pipe:
         asyncio.run(exercise(pipe))
