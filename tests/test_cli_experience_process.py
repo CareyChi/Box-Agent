@@ -287,18 +287,25 @@ def test_real_headless_enhanced_logging_and_testing_prompt_are_independent_on_re
         assert len(calls) == (2 if index == 3 else 1)
         assert len([row for row in events if row["type"] == "assistant/message"]) == index + 1
     assert prompts[0] == prompts[1] == prompts[3]
-    assert all("Avoid repeatedly testing minor details" not in prompt for prompt in prompts)
-    marker = "Before delivery, combine the key acceptance checks"
+    assert all(
+        obsolete not in prompt
+        for prompt in prompts
+        for obsolete in ("Avoid repeatedly testing minor details", "Before delivery, combine the key acceptance checks")
+    )
+    marker = "Combine acceptance checks into the smallest set"
     assert marker not in prompts[0] and prompts[2].count(marker) == 1
     prefix, added, tail = prompts[2].partition(f"\n\n{marker}")
     directive, separator, suffix = tail.partition("\n\n")
     assert added and (prefix + separator + suffix).rstrip() == prompts[1].rstrip()
-    assert "one minimal verification pass" in directive
-    assert "Reuse previous passing evidence when it still applies" in directive
-    assert "requirements, and necessary safety checks pass, stop testing" in directive
-    assert "specific defect, missing necessary evidence, or a change that affects previously verified behavior" in directive
-    assert "representative frames and key animation and interaction states" in directive
     assert "explicitly required by the user or project and any necessary safety checks" in directive
+    assert "Reuse valid passing evidence when the relevant inputs and behavior are unchanged" in directive
+    assert "identify the acceptance criterion it serves and the specific failure, missing necessary evidence" in directive
+    assert "relevant change that warrants it" in directive
+    assert "Limit the check to the affected behavior or evidence gap" in directive
+    assert "Do not repeat CLI or browser checks, screenshots, file reads, or reviews" in directive
+    assert "just for extra confidence, even in a different form" in directive
+    assert "checks pass, proceed directly to delivery instead of looking for minor or cosmetic defects" in directive
+    assert "or adding unrequested polish" in directive
     assert len({call["turn_id"] for call in calls}) == 2
     assert all(call["input_tokens"] == 32 and call["cached_input_tokens"] == 16
                and call["cache_creation_input_tokens"] is None and call["output_tokens"] == 5 for call in calls)

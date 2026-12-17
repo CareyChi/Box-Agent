@@ -133,7 +133,7 @@ def test_real_settings_reload_is_quiet_and_repaints_history(terminal_process, tm
     entries = reload["renderer"].transcript.entries
     assert sum(entry.kind == "user" and entry.payload == "Prior turn survives settings reload" for entry in entries) == 1
     old, new = case["requests"]
-    marker = "Before delivery, combine the key acceptance checks"
+    marker = "Combine acceptance checks into the smallest set"
     assert marker not in json.dumps(old)
     assert json.dumps(new).count(marker) == 1
     assert any(message["content"] == "Prior turn survives settings reload" for message in new["messages"])

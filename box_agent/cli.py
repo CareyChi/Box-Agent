@@ -2743,13 +2743,15 @@ async def _run_agent_session(
                 host=HostBindings(
                     llm_client=llm_client, session_log=session_log,
                     prompt_suffix=(
-                        "Before delivery, combine the key acceptance checks into one minimal verification pass. "
-                        "Reuse previous passing evidence when it still applies. Once critical workflows, explicit "
-                        "requirements, and necessary safety checks pass, stop testing. Run targeted follow-up checks "
-                        "only for a specific defect, missing necessary evidence, or a change that affects previously "
-                        "verified behavior. For visual tasks, check representative frames and key animation and "
-                        "interaction states rather than sweeping every viewport size or frame. Always run tests "
-                        "explicitly required by the user or project and any necessary safety checks."
+                        "Combine acceptance checks into the smallest set needed to verify key criteria. "
+                        "Run all tests explicitly required by the user or project and any necessary safety checks. "
+                        "Reuse valid passing evidence when the relevant inputs and behavior are unchanged. "
+                        "Before a follow-up check, identify the acceptance criterion it serves and the specific failure, "
+                        "missing necessary evidence, or relevant change that warrants it. Limit the check to the affected "
+                        "behavior or evidence gap. Do not repeat CLI or browser checks, screenshots, file reads, or reviews "
+                        "just for extra confidence, even in a different form. Once key, explicitly required, and safety "
+                        "checks pass, proceed directly to delivery instead of looking for minor or cosmetic defects "
+                        "or adding unrequested polish."
                         if terminal_settings and terminal_settings.reduce_test_tasks else None
                     ),
                     base_tools_factory=partial(initialize_base_tools, quiet=True) if startup_quiet else initialize_base_tools,
